@@ -76,12 +76,15 @@ result = optimize_box(
 )
 box = result.candidate_box
 check = np.random.default_rng(99).uniform(box.lower, box.upper, size=(10_000, 2))
-print(result.termination_reason.value, round(result.final_measure, 2))  # iteration-limit 2.09
+print(
+    result.termination_reason.value, round(result.final_measure, 2)
+)  # consolidation-complete 2.09
 print(np.mean(np.sum(check**2, axis=1) <= 1.0))  # 0.999
 ```
 
 The returned area is close to the analytic value 2.
 It is slightly larger, because 100 samples per iteration rarely fall in the thin violating corners.
+`consolidation-complete` states that the last consolidation batch was fully acceptable; it is a sampled certificate, not a proof.
 The independent check estimates that 99.9% of the box satisfies the requirement.
 Always validate a returned region with separate samples before relying on it.
 `estimate_solution_space_purity` performs this check and adds a 95 percent Wilson interval (see [Independent purity estimate](#independent-purity-estimate)).
@@ -134,6 +137,7 @@ These adapters implement the protocol:
   Automatic normalization factors come from the limits only, so a design gets the same deficit in every batch and X-Ray chunk.
   The record has no observed-normalization switch.
   When the limits give no useful scale, pass explicit `normalization_factor` values, for example from `measure_normalization_factor` on a reference batch.
+  Construction converts a zero-row batch of each group with its limits, factors, and weights, so an invalid setting raises `ValueError` before any mapping work. `FastForwardEvaluator` applies the same check.
 - `FastForwardEvaluator` replaces the mapping with fitted surrogate models. It composes `designopt.core.SurrogateMapping` with `MappingEvaluator`.
   Without a model, it repeats a configured default deficit row.
   `performance_trusted_range` and `physical_trusted_range` are explicit `(2, n)` design boxes `[lower; upper]`, `None` by default.
@@ -285,7 +289,7 @@ Growth returns such a region unchanged, because the whole domain cannot grow.
 A planar or corner region is the domain, an envelope box, and its cuts.
 The envelope is the explicit `sampling_bounds`, or for `generated` without `envelope` the tight box of the in-domain rows that pass every cut.
 `generated` with neither an envelope nor such a row raises `ValueError`: negative evidence alone does not define a region, and the domain is not a substitute.
-`update_candidate_space` keeps the envelope of the region, its `sampling_box`, so new rows can never enlarge the region.
+`update_candidate_space` keeps the envelope of the region (its `membership_box`), so new rows can never enlarge the region. A planar update recomputes the tightened `sampling_box` from this envelope and the cuts, so membership never depends on the linear-program rounding of `sampling_box`.
 A pending region keeps its box as the envelope. A region without an initial box, such as `PlanarRegion(bounds)`, is generated from the new evidence instead.
 Every evidence row gets the label of the default membership, so a row outside the envelope is labeled outside.
 `generated` replaces geometry and retained evidence. `update_candidate_space` keeps only the coordinate extrema of the existing evidence, for all and for inside rows, and adds the new samples and the anchors of the cuts that remain after pruning (and, for corner regions, after anchor alignment).
@@ -358,18 +362,21 @@ of its coordinate transformation. The same allowance decides default membership,
 `ConvexHullRegion.fit` then raises `GeometryUnavailableError` with `hull-consistency` status: the evidence is valid,
 but its hull is unavailable. Component trimming records such a refit as an unavailable proposal.
 
-Corner redundancy proofs check cell interiors and boundary faces in an anchor partition.
-Membership is constant within each partition piece, so one representative suffices for each piece.
-If `redundancy_maximum_cells` is insufficient, the detailed proof retains every cut presented to it.
-`redundancy_batch_size` controls the number of representatives processed together.
+Corner pruning first removes same-direction cuts that another cut contains (exact anchor dominance).
+The detailed corner proof then checks cell interiors and boundary faces in an anchor partition.
+Membership is constant within each partition piece, so one representative suffices for each piece, and the proof is exact.
+It removes, in input order, each cut whose removed representatives another retained cut also removes.
+If the partition has more than `redundancy_maximum_cells` representatives (default 100000), the proof retains every cut presented to it.
+The proof classifies the representatives in fixed internal batches of 16384, which changes only time and memory.
 Planar pruning first keeps the strictest of the cuts whose unit normals in unit-domain coordinates are bitwise equal; nearly parallel cuts are not grouped, because a narrow strip between them can be necessary.
 Detailed pruning then keeps a cut unless the other cuts imply it with at least `redundancy_margin`, default 1e-6 domain fractions: a non-redundancy witness is a point of the bounds that satisfies every other cut and projects below this cut's threshold plus the margin.
 Keeping a cut is always safe, so every tolerance lies on the keep side and pruning never changes the represented set.
 A bounded linear program finds such a witness or shows that none exists, so planar pruning has no batch-size control.
 `prune_planar_cuts` returns the witnesses, and a planar region keeps them. A later check solves linear programs only for new cuts and for cuts whose witness a new cut excludes.
-A planar region runs the detailed check only in an update that adds cuts, because only new cuts can make earlier cuts redundant there.
-An update without cuts, such as the evidence refresh before trimming, and a growth step with `check_redundant_trimming_growth` apply only the equal-normal rule.
-Each of these pruning events of a region with at least two cuts counts toward `check_redundancy_cadence`.
+Planar and corner regions run the detailed check only in an update that adds cuts, because only new cuts can make earlier cuts redundant there.
+An update without cuts, such as the evidence refresh before trimming, and a growth step with `check_redundant_trimming_growth` apply only the cheap rule: equal normals for planar cuts, anchor dominance for corner cuts.
+Each of these pruning events of a region with at least two cuts counts toward `check_redundancy_cadence` (default 1 for planar and 10 for corner regions).
+Pruning never changes membership at that moment. A covered cut that stays until the next proof still moves at later growth and still adds its anchor to the evidence, so the cadence can change later iterations.
 Finite evidence alone cannot certify either kind of geometric redundancy.
 Corner `detach_tolerance` is a separate optional anchor-alignment operation.
 Positive values can change geometry; the default zero disables alignment.
@@ -455,7 +462,7 @@ NaN and negative-infinity ordinary ranking scores remain invalid.
 Planar regions, and corner regions with `detach_tolerance=0`, have exact proposal masks (`exact_proposal_masks`).
 Applying such a proposal removes from the current members exactly the rows of its mask, and the proposals do not depend on the cuts already applied.
 Component trimming therefore ranks these proposals on their masks and applies only the selected cut.
-A planar mask uses the same plane test as membership. The applied region keeps the current proposal box, tightened with the tolerance-shifted cuts, as its envelope. The mask and the applied membership can therefore differ only within the linear-program rounding of that box; the pass keeps the applied membership.
+A planar mask uses the same plane test as membership. The applied region keeps the envelope of the current region, so the mask equals the applied membership exactly.
 If the selected cut cannot be applied, the next-ranked component competes.
 Box and hull regions refit their geometry to the kept rows, so component trimming applies each of their proposals to a separate trial copy before it ranks the proposal.
 A cut's region measures (`CutDiagnostics.component_measure` and `total_measure`) are computed only when a ranking reads them.
@@ -527,6 +534,11 @@ Box SSO measures the change as the largest endpoint change in unit coordinates o
 It must return a finite nonnegative real scalar; box SSO raises `ValueError` otherwise. Bind extra settings with a closure or `functools.partial`.
 A custom metric can state convergence in problem terms, for example a relative volume change.
 `BoxIterationRecord.geometry_change` keeps the value; it is `None` when no comparison ran (consolidation, a rolled-back batch, or `fixed_exploration_iterations=True`).
+Component runs compare the geometry only for an accepted exploration batch that can converge: convergence enabled, a completed trim, and purity at least `exploration_purity`.
+`ComponentIterationRecord.geometry_evidence` is empty for the other batches.
+`save_geometry_change=True` computes and records the comparison of every accepted exploration batch, also under fixed iterations.
+It is a diagnostic that shows how the region settles and helps to choose `exploration_geometry_tolerance`; the extra comparisons change no decision.
+A component comparison can solve linear programs or build corner partitions, so the diagnostic can cost time. It defaults to `False`.
 
 Consolidation accepts a suitable sample at `consolidation_purity`, which defaults to 1.0.
 This skips ordinary trimming even while fixed iteration counts continue; iteration leanness still applies under `ALWAYS`.
@@ -534,10 +546,12 @@ If `fixed_consolidation_iterations=False`, that acceptance also permits early st
 Consolidation has no geometry-change criterion.
 
 Each phase iteration limit comes from one source.
-Explicit `maximum_exploration_iterations` and `maximum_consolidation_iterations` are used as given.
+An explicit phase setting takes precedence over the generic setting.
+Explicit `maximum_exploration_iterations` and `maximum_consolidation_iterations` are used as given, also when `maximum_iterations` differs from their sum.
 Otherwise, the total `maximum_iterations` allocates each missing limit.
 Its default `None` means a total of 40, so the default run gives twenty iterations to each phase.
-An explicit total must equal the sum of two explicit phase limits and must not be smaller than one explicit phase limit.
+With one explicit phase limit, the other phase receives `max(0, total - explicit limit)`.
+A total that disagrees with explicit phase limits therefore does not raise; `phase_iterations()` returns the executed limits.
 Evaluation caps never set or change an iteration limit. They only stop a phase.
 A total and a cap can therefore be given together, for example at most 40 iterations and at most 1000 evaluated rows.
 With a total cap and no phase cap, exploration can spend the whole cap and leave no consolidation; set `maximum_exploration_evaluations` to reserve consolidation work.
@@ -577,8 +591,10 @@ Unsupported analytical or custom comparisons raise an error.
 A phase admits a scheduled batch only when the whole batch fits every remaining evaluation cap; otherwise the phase stops, before growth and sampling.
 A truncated final batch could accept a grown region, or end consolidation, from very few rows, so whole batches keep every purity signal at its scheduled size.
 Up to one batch minus one row of a cap can stay unused. Padding and shape rows are not evaluated.
-A run that ends at its iteration limit reports `evaluation-limit` when the run total reached `maximum_function_evaluations` or that cap refused a batch in either phase, or when the last phase reached its own cap: consolidation, or exploration in a run without consolidation.
-Only the refusal shows this: the row count alone cannot, because whole-batch admission can leave rows of a cap unused.
+Each cap has its own status: `evaluation-limit` when the run total reached `maximum_function_evaluations` or that cap refused a batch in either phase; `consolidation-evaluation-limit` when, in a run with a consolidation phase, the consolidation rows reached `maximum_consolidation_evaluations` or that cap refused a batch; and `exploration-evaluation-limit` for the exploration cap in a run without consolidation.
+The exploration cap ends only exploration, so with a consolidation phase it does not name the run.
+The row count alone cannot show a refusal, because whole-batch admission can leave rows of a cap unused.
+A cap that refuses the first batch leaves the run without an evaluated batch, so the status is `not-run`, with the cap status second in `termination_reasons`.
 `maximum_trimming_passes` limits each trimming search.
 Shape rows have no separate cap. Their count grows linearly with the boundary evidence rows of the current regions.
 `maximum_sampler_evaluations` caps the candidate-region proposals of each sampler call. It defaults to `None`, no cap.
@@ -623,8 +639,18 @@ A custom `growth_adaptation` receives clipped purity, target purity, dimension, 
 
 ## Results and unavailable data
 
-`termination_reason` is an `SsoTerminationReason`: `iteration-limit`, `evaluation-limit`, `converged`, `work-limit`,
-`geometry-unavailable`, `no-valid-sample`, or `not-run`.
+A run can meet several reasons at once, so `termination_reasons` keeps every triggered reason in priority order, and `termination_reason` is the first one.
+The reasons have this priority:
+
+1. `not-run`: no batch was evaluated, so the run returns its seed without evidence.
+2. `no-valid-sample`: the returned region has no supporting evaluated evidence (see below).
+3. `consolidation-complete`: the last evaluated consolidation batch met `consolidation_purity`, also with fixed consolidation iterations. This is a sampled purity certificate, not a convergence of the geometry.
+4. `exploration-converged`: exploration converged in a run without a consolidation phase.
+5. `work-limit` or `geometry-unavailable` (Python only): a work budget or unavailable geometry stopped the run, or a trimming search was incomplete.
+6. `evaluation-limit`, `consolidation-evaluation-limit`, and `exploration-evaluation-limit`: the total cap and the phase caps (see [Convergence and stopping](#convergence-and-stopping)).
+7. `iteration-limit`: no other reason applies.
+
+A default run has no cap and fixed iterations, so it reports `consolidation-complete` when its last consolidation batch is pure and `iteration-limit` otherwise.
 `no-valid-sample` means that the returned region has no supporting evaluated evidence: a consolidation batch had no row that is both acceptable and useful, or, after final leanness, the returned region keeps no acceptable and useful evaluated row of the latest accepted evidence.
 Such a row is a witness. Box runs test the latest accepted batch inside the returned box; component runs test the latest trimming evidence, without padding and shape rows, inside every returned region.
 A run that evaluated a batch and keeps no witness reports `no-valid-sample` above convergence and every limit, because those statuses would overstate a region without evidence.
@@ -685,7 +711,7 @@ The property and `estimate_measure()` then give the same estimate.
 It draws `sample_count` uniform designs from `sampling_box`, keeps the draws inside the region, evaluates them once, and returns a `SolutionSpacePurityEstimate`.
 `region` is a `Box`, or one candidate region per component with the `component_layout` that maps them to design columns.
 A draw is accepted when every performance and physical deficit is at most zero. Positive infinity marks an unavailable response and rejects; negative infinity is an inactive limit and accepts.
-A NaN deficit is malformed data in the `DesignEvaluation` contract and raises `ValueError`.
+A NaN deficit is malformed data in the `DesignEvaluation` contract and raises `ValueError`, as in the optimizers.
 The estimate holds `draw_count`, `in_region_count`, `accepted_count`, the in-region `design_samples`, their acceptance `labels`, `empirical_purity`, and `purity_interval`.
 `sample_count=0` returns `None`. Without an in-region draw, the evaluator is not called, and `empirical_purity` and `purity_interval` are `None`.
 
@@ -882,6 +908,8 @@ A `CommonDesignOptions` record selects `find_common_design` with those options.
 A function with the `CommonDesignFinder` signature replaces the search. The workflow still verifies every witness that it claims.
 The component optimizers define `constraint_function`, `constraint_options`, `use_variant_score`, and `feasibility_tolerance` for the whole family problem.
 Their built-in common-design search inherits these values. Options that set the constraint fields or `use_variant_score=False` therefore raise `ValueError`.
+Options whose `feasibility_tolerance` differs from both the default `1e-6` and the family `feasibility_tolerance` raise `ValueError` too; the default counts as unset.
+One family run decides feasibility with one tolerance: the witness search supplies the starts, gates metaheuristic assignments, and reports subset results as feasible.
 
 Within one call, the grouping and optimization functions store verified shared designs and certified infeasibility in a memo and reuse them for repeated subsets and equivalent assignments.
 Reusing a completed solve for the same canonical group or assignment key is memoization.
@@ -909,11 +937,15 @@ Pure backtracking removes the greedy clique's last member repeatedly.
 Every greedy clique ranks candidates by witnessed links to the clique, then by witnessed and eligible degree among the remaining variants, then by index.
 Restricted searches save work but can produce more groups. No mode certifies a globally minimum group cover.
 `CliqueSearchOptions.evaluation_budget` limits the new common-design searches of the complete run; reused answers are free.
+`CliqueGroupingResult.stop_reason` is `"completed"` for a complete cover, and `"evaluation-budget"` or `"cancelled"` for a partial cover.
+A singleton is searched once. When its search finds no witness, `clique_compatible_groups` raises `ValueError` at once, also at an exhausted budget.
 `SearchDiagnostics.singleton_fallbacks` counts completed clique-selection passes that query a singleton while several variants remain.
 It counts grouping decisions, not new physical evaluations.
 
 `random_compatible_groups` accepts `constraint_function`, `constraint_options`, and `feasibility_tolerance`: a sample whose physical residual exceeds the tolerance loses all memberships before coverage counting.
 `sample_ranking="worst-case"` (default) or `"cumulative"` selects the score that picks the witness and breaks ties among equally frequent patterns.
+`"cumulative"` is the fixed default cumulative score (unit weights, the negative geometric mean of the member margins). Random grouping offers no cumulative-score options.
+A NaN physical residual raises `ValueError`, and `+inf` rejects the sample, for both inequality and equality constraints.
 
 `validate_component_commonality` reports witnessed, certified-infeasible, and unresolved patterns separately.
 Its `evaluation_budget` counts explicit pattern checks; pruned supersets of a certified-infeasible pattern are free.
@@ -933,6 +965,7 @@ Every processed assignment is retained, including reused answers and unavailable
 The optimizer checks them between subproblems. They do not limit calls inside a continuous solver.
 Automatic enumeration generates the assignments one at a time, so a budget stops before all assignments exist.
 Each `ExhaustiveFamilyResult` reports `complete` and `stop_reason` and retains useful verified candidates.
+`stop_reason` is `"completed"` after the full traversal, and `"evaluation-budget"` or `"cancelled"` after a stop; `complete` is true exactly for `"completed"`.
 `complete` means that the requested assignment traversal finished.
 It does not certify a global continuous optimum, because the default SLSQP solver is local.
 Without supplied bounds, the component optimizer cost-solves every assignment whose groups are not certified infeasible.
@@ -968,12 +1001,16 @@ This keeps unavailable model results separate from finite requirement violations
 
 `plot_region` and the `plot_candidate_space_*` functions draw region slices on a finite grid.
 A slice fixes the omitted coordinates. The grid covers the region's `plot_envelope` at the displayed coordinates with `ceil(1 / step_size)` equal segments per axis, so every spacing is at most `step_size` times the interval.
+`step_size` is a fraction in `(0, 1]`. A value above one raises `ValueError`, because it most likely is a step in physical units.
 The region class owns the envelope: a box or fitted hull region uses its relaxed evidence box (the domain without evidence), a hull before fitting its pending box, a planar or corner region its envelope `sampling_box`, and an analytical region its `sampling_box` with the box check, otherwise the domain.
 The membership labels decide the side of each grid node, and the signed scores locate the boundary between nodes by linear interpolation.
 A score that is NaN or disagrees in sign with its label gets a tiny score of the label's sign, so the drawn region equals the membership at every grid node.
 One-dimensional slices draw the inside intervals, two-dimensional slices a filled region (`contourf`), and three-dimensional slices one triangulated surface (`Poly3DCollection`), closed at the envelope.
 The boundary is exact for an affine score; when scores carry no magnitude, it falls at the midpoints between nodes of different labels.
 Features narrower than the grid spacing can be missed. A smaller `step_size` adds resolution, evaluations, and memory.
+`maximum_grid_points`, default 2,000,000, caps the queried grid nodes, `(ceil(1 / step_size) + 1) ** k` for k displayed coordinates, and raises `ValueError` before any allocation. Increase `step_size`, or pass `None` to remove the cap.
+The default admits the default steps (0.001 in one and two dimensions, 0.01 in three) and rejects a two-dimensional step below 1/1413 (about 0.00071) or a three-dimensional step below 1/124 (about 0.0081).
+`membership_batch_size`, default 10,000, sets the rows of one membership query. `None` queries every node at once. It changes only time and memory, not the drawn region.
 In `fixed_variables`, NaN marks a displayed coordinate. With `dimensions`, omitted coordinates default to box midpoints.
 `dimensions` also sets the axis order; the `plot_candidate_space_*` functions accept it for the NaN coordinates of `fixed_variables`.
 
@@ -1091,10 +1128,12 @@ CSV headings that start with formula characters receive an apostrophe prefix, so
 ### Resource limits and trust
 
 Projection work has one admission rule: a request admits at most 2,000,000 total samples, the pairs times the samples per pair.
-The check runs before any sample is drawn. Select fewer pairs or fewer samples per pair for a larger study.
-The domain also applies the rule when its construction or a change of variables, pairs, or samples per plot sets the planned work; a rejected change keeps the previous configuration.
+The projection request checks the rule before any sample is drawn or any evaluator row runs. Select fewer pairs or fewer samples per pair for a larger study.
+The configuration itself accepts any size, so its settings can change in any order: for example, raise the samples per plot first and select fewer pairs next.
+A configuration above the rule fails only when a projection request, such as `evaluate_projections` or an application job, plans its work.
 No count of variables, quantities, pairs, or figures has its own limit, and no memory, evaluator-row, or output limit rejects work or exports; a request larger than the available memory raises `MemoryError`.
 The workbook reader takes its file, archive, worksheet, and literal limits from `designopt.core.InputLimits`, as every DesignOpt reader does.
+These workbook and input limits are input-security validation of an untrusted file, not resource caps on the work.
 
 | Scope | Owner | Default limits |
 | --- | --- | --- |
@@ -1106,15 +1145,14 @@ The workbook reader takes its file, archive, worksheet, and literal limits from 
 
 Every `XRayResourceLimits` value is a positive finite number. Pass a larger value directly, for example `XRayResourceLimits(maximum_wall_time_seconds=7_200.0)`.
 `None` and environment variables cannot disable a limit.
-`XRayDomain.plan_workload()` returns an `XRayWorkPlan` with pairs, samples, evaluations, figures, memory, and output estimates, and it rejects a request above the total-sample rule.
-The `set_*` methods pass their proposed records to it, so a rejected edit changes nothing.
-`XRaySession.plan_optimization()` returns an `XRayOptimizationWorkPlan` with phase schedules, evaluator rows, and optimizer memory.
-The memory and output estimates are diagnostic records; the optimizer's own evaluation caps stop its work.
+`XRayDomain.plan_workload()` returns an `XRayWorkPlan` with the pairs, samples, evaluator rows, and figures of a request, and it rejects a request above the total-sample rule.
+The plan of a computed result also records the numeric channel layout of the evaluator output and the retained numeric bytes.
+`XRaySession.plan_optimization()` returns an `XRayOptimizationWorkPlan` with the phase iteration limits, evaluator rows, and the largest batch.
+The plans are diagnostic records of exact counts; they hold no memory or output estimates, and the optimizer's own evaluation caps stop its work.
 Its `hard_deadline_enforced` is `False`: the in-process worker cannot stop a running evaluator.
-Memory allocated inside an evaluator, and evaluator metadata other than the known numeric channels, are outside these estimates.
 
 The workbook reader opens files read-only with OpenPyXL. It checks the ZIP container first and rejects encryption and duplicate members.
-It parses theme XML with `defusedxml`. These checks limit resources; they do not sandbox code.
+It parses theme XML with `defusedxml`. These checks bound what the parser reads; they do not sandbox code.
 An evaluator is ordinary Python code that runs with the permissions of the current process. Use trusted workbooks and evaluator modules.
 
 ## Supported numeric domain

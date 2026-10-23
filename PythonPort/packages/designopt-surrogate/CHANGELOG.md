@@ -10,8 +10,15 @@
   (xray-projection:XRP-08)
 - Breaking behavior change: `train_svm_classifier` uses class-balanced weights (a uniform class prior), weighted
   standardization, and the kernel scale `sqrt(d)`. A two-class fit
-  tunes `C` and the scale by random search (new `hyperparameter_trials=50`, scored by weighted balanced accuracy over
-  stratified folds, and `rng` with a fixed default seed). `hyperparameter_trials=None` gives the fixed fit. An exactly
+  tunes `C` and the scale by random search (new `hyperparameter_trials=50`, and `rng` with a fixed default seed).
+  The search assigns the rows once to `K = min(5, n_rows)` stratified folds by one stratified K-fold rule (shuffle
+  the rows of each label with the generator, place the label groups one after the other, and deal the sequence to the
+  folds in one continuous modulo-K order). Every trial scores the balanced accuracy of all its out-of-fold predictions
+  once (pooled, weighted by `sample_weight`), and the first best trial wins. The objective is the pooled
+  class-balanced out-of-fold error. Labels with fewer rows than folds are accepted. The search draws random trials,
+  because scikit-learn has no Bayesian optimization (SL-01 resolution). (R2-030, amendment T1-01; an
+  interim rule used scikit-learn `StratifiedKFold(min(5, minority count))` and the mean of the per-fold balanced
+  accuracies.) `hyperparameter_trials=None` gives the fixed fit. An exactly
   constant design column gets its constant as the center and the scale 1 in every fold and in the final fit. Before
   this rule, the rounding of the weighted mean (for example `6.999999999999999` for the value 7 with six `False` rows
   and one `True` row) could give a scale near `1e-15`, which magnified a query change of 0.1 into a label change.
@@ -19,8 +26,8 @@
   column standard deviation; before, it acted in design units. For one design column, multiply an old value by the
   weighted column variance to keep its kernel; for example, a one-class `gamma=1` on rows with sample variance `5/32`
   becomes `gamma=5/32`.
-  Tradeoff: about 251 SVC fits per model update instead of one, and selected designs change.
-  (surrogate-learning:SL-01)
+  Tradeoff: about 251 SVC fits per model update instead of one (also with 2 to 4 minority rows, which now use up to 5
+  folds), and selected designs change. (surrogate-learning:SL-01)
 - Breaking interface change: resuming `train_svm_active` from `initial_model` requires `resume_predicate`, a
   `ClassificationPredicate` with the same channel and limits; a mismatch raises `ValueError`. Before, labels of two
   feasibility rules could mix silently. (surrogate-learning:SL-02)
@@ -57,11 +64,44 @@
 - Breaking change: `gaussian_misclassification_probability` is removed; `gaussian_misclassification_acquisition`
   remains. (surrogate-learning:SL-17)
 - Behavior change (default): `ActiveLearningSnapshotPolicy` defaults to `SnapshotMode.FULL_MODELS`, so default
-  traces can be plotted. Tradeoff: one deep model copy per round; pass
+  traces can be plotted. Tradeoff: one deep model copy per model update; pass
   `SnapshotMode.METRICS_ONLY` for long runs. (surrogate-learning:SL-18)
-- Behavior change: `train_top_down_mapping` and `train_bayesian_uncertainty` require only the selected channel to be
-  finite; the unused channel may keep signed infinite signals, because the model never uses it.
-  (surrogate-learning:SL-19)
+- Behavior change and interface change (no alias): `ActiveLearningSnapshotPolicy` counts its `cadence` in completed
+  model updates. The trainers capture a snapshot only in a round that updates the model
+  and pass the one-based update number. `retains_iteration(iteration, ...)` is replaced by
+  `retains_update(update_number, ...)`. `CHECKPOINTS` and `PARAMETERS` also keep the first update, whose pre-update
+  model is the initial model;
+  `retain_final` keeps the final update. A record of a round without an update holds no snapshot, and
+  `final_checkpoint` is the record of the final model update. Before, the cadence tested the one-based round number,
+  `FULL_MODELS` copied an unchanged model into the record of every empty round, `CHECKPOINTS` kept other rounds than
+  the cadence whenever rounds were skipped or empty, and with a cadence above 1 no initial model was kept. Reason: each
+  retained copy belongs to one model change, and a round without an update copies no unchanged model.
+  Tradeoff: `FULL_MODELS` uses less memory in runs with empty rounds; `CHECKPOINTS`
+  keeps the initial model, the models before updates k, 2k, ..., and the final update (about `k / cadence + 2`
+  copies). Rounds without a novel design can end the run after any update, and the trainer cannot know this before the
+  update. With `retain_final=True`, the trainers therefore hold the pre-update state of each update that the cadence
+  skips as one pending snapshot until the next update. When the run ends, `final_checkpoint` is a copy of the record
+  of the final update with that snapshot; the record in `iterations` and the streamed event keep the cadence decision.
+  Cost: `CHECKPOINTS` then copies the model at every update and `PARAMETERS` calls its snapshotter at every update,
+  with at most one pending copy at a time; pass `retain_final=False` to copy only on the cadence. (An interim rule
+  kept the final update only when it was on the cadence or known in advance as final.) Fitted models and selected
+  designs do not change. (R2-033, surrogate-learning:SL-18)
+- Behavior change: `train_top_down_mapping` and `train_bayesian_uncertainty` check only the selected channel; the
+  unused channel may keep signed infinite signals, because the model never uses it. (surrogate-learning:SL-19)
+- Behavior change: `train_top_down`, `train_top_down_mapping`, `train_bayesian_uncertainty`, and `train_active` accept
+  a selected response of `+inf` or `-inf` as a rejected design. Such a row is evaluated, counted, recorded (the round
+  records keep the raw value), and added to the evaluation ledger, and the complete-row filter of the model fit or
+  update leaves it out. `_chosen_measure` loses its `require_finite` option,
+  and the measure callback check (`_evaluate_measure`) rejects only `NaN`. The result `design_samples` and `measures`
+  of `train_top_down` and `train_top_down_mapping` are now read from the model after each update, as
+  `train_bayesian_uncertainty` already did, so they no longer contain rows that the model dropped. Before, the first
+  infinite selected response raised `ValueError` ("the selected ... measures must be finite for regression
+  learning", or "measure_function returned an invalid sample-major measure matrix") and ended the run. Reason: a
+  mapping returns signed infinity for a design that it rejects, for example after a failed analysis; the model still
+  trains on the other rows. A fit or an update batch without any finite selected row still raises ("no finite
+  training samples are available"), so one round whose every design is rejected ends the run (round-2
+  resolution: no change to that SR10 rule). `NaN` still raises. (R2-029, surrogate-learning:SL-19,
+  surrogate-regression:SR10)
 - Behavior change: `LinearSurrogate.fit` accepts a weight matrix within `1e-12` relative Frobenius asymmetry and fits
   its symmetric part; before, a roundoff asymmetry was rejected and only one triangle entered the fit.
   (surrogate-regression:SR02)
@@ -109,6 +149,28 @@
   `hyperparameters_at_bounds` reports it. Cost: each likelihood evaluation also forms the inverse covariance, but a
   fit needs fewer evaluations; the 20-row Booth fit needs 37 evaluations instead of 250.
   (surrogate-regression:SR04, S1-04 follow-up)
+- Documentation: the `GaussianProcessSurrogate` Notes, the `_fit_single_output` Notes, and the README state the
+  shared convergence rule (optimizer success and a line-search stop are converged; an iteration or evaluation limit is
+  a recognized nonconvergence failure). (R2-025, surrogate-regression:SR04, SR06)
+- Documentation: the `_profile_fit` Notes, the `_design_standardization` Notes, and the README state that
+  a rank-deficient whitened basis gets the minimum-norm coefficients (SR01). Fitted values at the training rows do not
+  depend on this choice; only extrapolation along an unidentified direction does. (R2-026, surrogate-regression:SR01,
+  SR04)
+- Documentation: the `_select_output_family` Notes, the `GaussianProcessSurrogate.fit` Raises section, and the README
+  state that a nonfinite held-out prediction or selection loss raises `ValueError` outside ordinary magnitudes
+  (P1). (R2-027, surrogate-regression:SR04)
+- Behavior change: `Prediction` checks its mean before the array-format check and raises `ValueError("prediction mean
+  is not finite: the fitted response overflowed float64 or the model has nonfinite coefficients; scale the design
+  variables or query closer to the training data")`. `PolynomialSurrogate.fit` and `.predict` compute their monomial
+  features with NumPy overflow warnings suppressed and raise `ValueError("polynomial features overflow float64; scale
+  the design coordinates before polynomial expansion")` for a nonfinite feature, before the least-squares solve or the
+  product; the public `polynomial_features` keeps its documented infinite result. The products of
+  `LinearSurrogate.predict`, `PolynomialSurrogate.predict`, and `GaussianProcessSurrogate.predict` run with NumPy
+  overflow warnings suppressed, so the owned error is the only signal. Before, the generic "mean must be a finite one-
+  or two-dimensional array" message came with a NumPy `RuntimeWarning`, and a polynomial fit at `1e200` raised
+  `numpy.linalg.LinAlgError` ("SVD did not converge"), which named the wrong cause. Reason: policy P1 asks for owned
+  errors that name the cause and the remedy. The exception class stays `ValueError`. Finite results do not change.
+  (R2-077)
 - Breaking behavior change: the tree, ensemble, kernel, network, and SVM factories default to
   `parameter_space="auto"`, a 50-trial randomized search over preset hyperparameter spaces; explicit random
   searches also try 50 instead of 20. Tradeoff: about 251 fits per output instead of one, and at least 5 training

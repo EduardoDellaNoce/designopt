@@ -6,8 +6,28 @@
   `raw_physical_feasibility_deficit`, because `FastForwardEvaluator` no longer predicts out-of-range rows. Measures
   and effective deficits stay. (evaluation-mapping:EM-05)
 - Breaking change: `XRayRenderPolicy.plan` no longer takes `memory_limit`, `save()` no longer estimates or limits the
-  export bytes, and the staged export has no combined byte check. The panel and raster limits still apply. Reason: the
-  engine removed its memory and output limits, so a workload that fits in memory runs. (xray-projection:XRP-11)
+  export bytes, and the staged export has no combined byte check. Reason: the engine removed its memory and output
+  limits, so a workload that fits in memory runs. The panel and raster limits are removed too (R2-070, below).
+  (xray-projection:XRP-11)
+- Breaking change: `XRayRenderPolicy` loses `maximum_panels` (default 64) and `maximum_raster_bytes` (default 256 MiB).
+  `XRayRenderPolicy.plan` loses `current_raster_bytes` and no longer computes the peak estimate of three buffers plus
+  the current canvas; `XRayRenderPlan` loses `memory_estimate_bytes`. `plan` validates the panel count, the
+  dimensions, and the resolution, and records the panels, the size, the dpi, and the exact bytes of one red, green,
+  blue, and alpha (RGBA) buffer in `raster_bytes`. Before, a window with more than 64 panels, or a canvas or export
+  whose peak estimate exceeded 256 MiB, raised `ValueError`; for example, 65 pairs of 3,000 samples, which the
+  2,000,000-sample rule admits, could not render. Reason: a pixel estimate is not a measured diagnostic, and the
+  caps rejected such work even when it fits in memory. Tradeoff: a large window or export now allocates
+  its buffers; a failing allocation raises the Matplotlib error or `MemoryError` instead of an early `ValueError`.
+  (R2-070, related xray-projection:XRP-11)
+- Behavior change: `XRayController.save` validates the size of every export image once, before it writes the first
+  file; the per-image save step no longer repeats the check. Opening the exact-configuration editor no longer runs a
+  render plan, because its fixed 11 x 5.5-inch window at the validated `render_dpi` cannot fail a size check. (R2-070)
+- Behavior change: because the domain now accepts a configuration above the 2,000,000-sample rule,
+  `XRayJobService.submit_projection_evaluation` rejects it with `ValueError` before it queues a job, and the controller
+  shows that error in its status area and in `last_error`. Reduce the pairs or the samples
+  per plot and evaluate again. (R2-061, related xray-projection:XRP-11)
+- Documentation: the README records the workbook input limits (`maximum_sheets`, `maximum_theme_bytes`, and
+  `designopt.core.InputLimits`) as input-security validation, not resource caps on the work. (R2-070 resolution)
 - Documentation and callers: the README example and the tests import `DesignVariable`, `QuantityOfInterest`,
   `XRayDomain`, and the other X-Ray names from `designopt.sso.xray`, `DesignEvaluation` from `designopt.core`, and
   `Box` from `designopt.core.geometry`, because `designopt.sso` no longer lists them. The job service imports
@@ -24,8 +44,8 @@
   `figure` raises `RuntimeError` before construction finishes and after `close()`. `controller.view` and the
   write-only `controls`, `draggable_vertical_lines`, and `draggable_horizontal_lines` dictionaries are removed.
 - Behavior change (limits): `save()` and the editor `Output` row no longer check a trusted destination, because
-  `XRayResourceLimits` no longer has one. The output byte estimate, the staged export with its combined byte check,
-  and the job deadline stay.
+  `XRayResourceLimits` no longer has one. The job deadline stays; the output byte estimate and the combined byte
+  check of the staged export are removed by xray-projection:XRP-11 (above).
 
 - Correctness fix (result signal): a new controller for a session raises `RuntimeError` while the worker of an
   earlier controller of that session still runs the model, also after that window was closed. Construction raises

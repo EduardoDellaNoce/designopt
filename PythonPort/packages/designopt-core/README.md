@@ -254,6 +254,7 @@ These offsets are at the rounding level for a valid hull.
 With `compute_variant_score=True`, `is_in_convex_hull_with_facet_normal` scores that matrix with `variant_score_policy`, a `DeficitScoringPolicy` with weights and named or custom scorers; `None` selects `DeficitScoringPolicy()`.
 The labels do not change. The score then combines every facet instead of the closest one.
 A facet projection or tolerance that is not finite raises `ValueError`, for example when a query-to-facet difference overflows.
+An explicit `tolerance` returns labels also when the hull extent or `|q - p| @ |n|` overflows.
 `find_facet_reference_point_normal` divides each facet edge by its length before the rank test and the singular value decomposition.
 The rank test then measures the angles between the edges, so a valid facet with edge lengths 1e10 and 1e-10 is not degenerate.
 Facet centers and the hull center are computed as `sum(x / n)`, which stays finite for points near the float64 limit.
@@ -471,6 +472,8 @@ Closures and external handles are not portable; archive values and their provena
 Workbook readers, the spreadsheet literal parser, and the `designopt.sso` batch-table reader take one `InputLimits` object.
 Each reader applies the given limits as they are, including limits raised above the defaults.
 A reader rejects input that exceeds a limit before it creates the related data.
+These limits are input-security validation of untrusted files, not resource caps on the work.
+The readers keep `InputLimits` deliberately, because they parse untrusted files with OpenPyXL and `defusedxml`.
 The spreadsheet literal parser reads data values only; it never executes input expressions.
 Numerical and plotting functions take no input limits.
 Their method options, such as sample counts, iteration budgets, and grid sizes, set their work.
@@ -521,7 +524,8 @@ A subnormal number is smaller and has fewer significant bits.
   No step product such as `h*h` is formed, so a step whose square is subnormal or overflows stays usable.
   Stencil nodes that are not finite and distinct, or whose rounding changes a relative offset by more than `1e-6` of its size, raise before the function is called.
   That error names `step_size`.
-  Stencil weights that miss their polynomial moment equations raise before the call and name `relative_points`.
+  The weights of a fitted stencil that miss their polynomial moment equations raise before the call and name `relative_points`.
+  A fixed coordinate fits no stencil, so a call whose coordinates are all fixed checks no weights and returns zero derivatives.
   A derivative that is not finite raises and names its sample, output, and dimensions.
   Derivative weights sum to zero, so each weighted sum first subtracts one stencil response: the first response of a gradient or Hessian stencil (the base response when the stencil uses offset zero), or the value at the derivative sample of a signal.
   This keeps a large constant response offset out of the sum and reduces cancellation error.
@@ -540,7 +544,8 @@ A subnormal number is smaller and has fewer significant bits.
   These count ratios return `NaN` when their denominator is zero.
   A count sum that is not finite raises `ValueError` that names the metric.
 - Facet classification in [`convex_hull.py`](src/designopt/core/geometry/convex_hull.py) uses the plain difference `q - p` and its dot product with the facet normal.
-  A facet projection or rounding tolerance that is not finite raises and names its facet and query row.
+  A facet projection that is not finite raises and names its facet and query row.
+  With an omitted tolerance, a rounding tolerance that is not finite raises with its own message; an explicit tolerance does not form it.
   Each facet edge is divided by its largest entry before its Euclidean norm, so edge lengths such as 1e200 and 1e-200 give unit directions.
   An edge that is zero or not finite raises as a degenerate facet.
 - `region_limit_line_search` in [`regions.py`](src/designopt/core/regions.py) uses the plain face distances and the quotient by the direction.

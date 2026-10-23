@@ -88,10 +88,11 @@ This selection is dispatch. Each bundled solver has one name. Case and underscor
 | --- | --- | --- | --- | --- | --- |
 | `steepest-descent`, `conjugate-gradient`, `quasi-newton`, `modified-newton` | Finite or outward infinite, projected directions | Merit or penalty terms; final feasibility checked | No | Scalar or scalarized | Accepted iterations and line searches |
 | `trust-region`, `limited-memory-bfgs` | Finite or outward infinite, projected steps | Merit or penalty terms; final feasibility checked | No | Scalar or scalarized | Model agreement or memory pairs |
-| `nelder-mead`, `covariance-matrix-adaptation` | Finite box; fixed variables removed | Rejected | No | Scalar or scalarized | Simplex operations or sampling distribution |
-| `augmented-lagrangian` | Finite box | Linear and nonlinear | No | Scalar or sum of objective columns | Inner solves, multipliers, penalty, optimality residuals |
-| `slp`, `sqp`, `mma` | Finite box | Linear and nonlinear | No | Scalar or scalarized | Subproblems and constraint linearizations |
-| `gauss-newton`, `levenberg-marquardt` | Unbounded | Rejected by the problem type | No | Half sum of squared residuals | Linearizations, trials, damping |
+| `nelder-mead`, `covariance-matrix-adaptation` | Finite box; fixed variables removed | Merit or penalty terms; final feasibility checked | No | Scalar or scalarized | Simplex operations or sampling distribution |
+| `augmented-lagrangian` | Finite or outward infinite, passed to the inner solver | Linear and nonlinear | No | Scalar or sum of objective columns | Inner solves, multipliers, penalty, optimality residuals |
+| `slp`, `sqp` | Finite or outward infinite; SLP absolute move limits need a finite box | Linear and nonlinear | No | Scalar or scalarized | Subproblems and constraint linearizations |
+| `mma` | Finite box | Linear and nonlinear | No | Scalar or scalarized | Subproblems and constraint linearizations |
+| `gauss-newton`, `levenberg-marquardt` | Finite or outward infinite (`LeastSquaresProblem.bounds`) | Rejected by the problem type | No | Half sum of squared residuals | Linearizations, trials, damping |
 | `genetic-algorithm`, `differential-evolution`, `particle-swarm` | Finite box | Merit or penalty terms; final feasibility checked | Yes | Scalar or scalarized | Population per iteration |
 | `pattern-search` | Finite box | Feasibility-aware polling | No | Scalar | Polls and accepted iterations |
 | `sampling` with generated points | Finite box | Best feasible sample | Yes | Scalar or scalarized | Batches and evaluated rows |
@@ -104,6 +105,9 @@ This selection is dispatch. Each bundled solver has one name. Case and underscor
 Integer-capable solvers project integer variables before every evaluation. Continuous-only solvers reject integer metadata.
 Steepest descent, conjugate gradient, quasi-Newton, and modified Newton accept infinite bounds: their line searches start at the unit step and expand along a ray without a restricting bound.
 Limited-memory BFGS also accepts them: its Armijo backtracking starts at the unit step and only shortens it. Trust region accepts them because the trust radius limits every step.
+SLP and SQP accept them: the default relative SLP move box is finite for every design, and an infinite-width QP coordinate is free with scale one. Absolute SLP move limits scale by the design-box width, so an infinite width raises the move-box `ValueError`.
+The augmented Lagrangian passes them to its inner solver; the default `quasi_newton` accepts them. `penalty_barrier` leaves them to its base optimizer: the default `differential_evolution` needs a finite box, and `quasi_newton` accepts outward infinite bounds.
+MMA needs a finite box, because its asymptotes lie a multiple of the design width from the design.
 For infinite bounds with another local method, choose a compatible SciPy local method.
 Dispatch rejects unsupported bound or constraint capabilities before objective evaluation.
 
@@ -191,6 +195,9 @@ Modified Newton adds the smallest tried multiple of the identity that makes the 
 
 Each `GradientIteration` of these four methods records `descent_fallback`. It is `True` when the bound-projected
 method direction was not a descent direction, so the step used the projected negative gradient instead.
+The descent check uses the plain dot product `direction @ gradient`. Only a negative value keeps the method direction.
+A zero or NaN product gives no evidence of descent, and a product that underflows below the float64 range counts as zero.
+The four methods normalize after this projection and fallback when `normalize_direction=True`.
 The four methods reuse the current objective value: the finite-difference gradient and the golden-section search
 make no extra call at the current design. They also reuse the line-search trial at exactly the accepted design, so the committed value is the value that selected the step.
 The default golden-section search receives the problem bounds, so it clips each trial design to the box.
@@ -219,7 +226,10 @@ A zero projected gradient at an exact stationary or bounded minimum remains a su
 For derivative-free optimization, inspect the reflection, expansion, and contraction decisions in `nelder_mead`.
 Then inspect the sampling distribution and evolution paths in `covariance_matrix_adaptation`.
 An evolution path accumulates successive mean movements to guide later sampling.
-Both methods require finite box bounds, remove fixed coordinates from the search, and reject general constraints.
+Both methods require finite box bounds and remove fixed coordinates from the search.
+They accept linear and nonlinear constraints: the penalty, barrier, and merit-weight terms of `options.evaluation` enter the merit that the simplex or the ranking compares, and the accounting boundary classifies the returned design with the constraint rows observed at its evaluation.
+The default `penalty_constant=0` adds no term, so the search itself is unconstrained and only the final verdict uses the constraints (a converged infeasible design reports `INFEASIBLE`).
+`max_evaluations` counts the objective rows plus the nonlinear constraint callback rows.
 Nelder-Mead uses a geometric simplex of trial designs.
 The linear programming (LP) method named `simplex` instead pivots a coefficient model between feasible bases.
 A basis selects variables determined by the constraint equations. A pivot exchanges one selected variable.
@@ -229,7 +239,10 @@ Compare `augmented_lagrangian` with `penalty_barrier` to inspect the effect of m
 The augmented Lagrangian outer records retain the inner solve, original objective, multiplier changes, and three residual checks.
 These checks measure feasibility, stationarity, and complementarity. All three must pass for success.
 Stationarity means that no feasible first-order direction can decrease the objective.
-Projected stationarity uses the updated Lagrangian gradient to test descent directions allowed by the box.
+Projected stationarity is the infinity norm of the projected gradient of the updated Lagrangian: each component is zero where the design lies at a bound and the negative gradient points out of the box.
+The check passes when it is at most `stationarity_tolerance * max(1, ||pg_0||_inf)`, with the projected objective gradient `pg_0` at the initial design; each record keeps this `stationarity_threshold`.
+This is the test of the line-search methods and of the default inner solver. It keeps gradient units, so a box narrower than the tolerance cannot certify a nonstationary design, as the earlier mapping `x - clip(x - g)` could.
+The scale costs one objective gradient at the start. Each outer iteration reuses its evaluation of the returned design as the base value of the stationarity stencil, so the stencil evaluates only its probe designs.
 Complementarity requires each inequality residual times its multiplier to vanish, so an inactive inequality has a zero multiplier.
 Feasibility, stationarity, and complementarity together are the Karush-Kuhn-Tucker (KKT) conditions.
 This first-order check does not prove a local minimum.
@@ -255,6 +268,7 @@ Each penalty iteration retains `inner_result`, the `penalty_factor` of the subpr
 The factor is updated only before a next subproblem, so an `update` callback is not called after the last permitted subproblem.
 In barrier mode the final stationarity check also receives the multiplier estimates `factor * B'(c)`: a barrier design lies a distance `factor / lambda` inside an active inequality, and a large multiplier term keeps that inequality active.
 An inner `STOPPED` or `NUMERICAL_ERROR` stops the outer loop with that status. Other inner statuses, such as `MAX_ITERATIONS`, do not stop it: an inexact inner solve is acceptable for penalty continuation.
+A stop request comes first. An outer `stop_callback` that returns `True` for the completed outer record, or an inner `STOPPED`, gives `STOPPED` before the `NUMERICAL_ERROR` test, as in `augmented_lagrangian`.
 
 Sequential linear programming (SLP) and sequential quadratic programming (SQP) solve a sequence of local models.
 Each model is a linear program or a quadratic program (QP) of the linearized problem.
@@ -275,12 +289,14 @@ A rejected merit search keeps the current design and stops with `NO_FEASIBLE_STE
 With `use_bfgs=True`, SQP applies `damped_bfgs_hessian_update` (Powell damping, Nocedal and Wright Procedure 18.2): a step with too little or negative curvature is damped, not skipped, so the matrix stays positive definite.
 The function returns the updated matrix and a `BfgsUpdateRecord` (`skipped`, `damping`, `curvature`, `model_curvature`). It skips only a zero step or a matrix whose model curvature `s.T @ B @ s` is not positive.
 SQP reports an infeasible linearized subproblem as `NO_FEASIBLE_STEP`. This status does not prove nonlinear infeasibility.
+Every other failed QP status, such as its iteration limit or an unbounded QP model, gives `NUMERICAL_ERROR` with the message `SQP subproblem failed at iteration k: <QP status>: <QP message>`. A QP limit is not an SQP budget stop, so `budget_exhausted` stays `False`. `SqpResult.subproblem_failure` keeps the failed QP result.
 SQP skips the line search for a step below the subproblem accuracy: every step coordinate within its rounding scale (`is_negligible_step`, `10 * spacing(max |x_i|)` of the current and candidate designs), or within `10 * tolerance * width` with the QP tolerance `quadratic_program_options.tolerance` (default `1e-10`) and the coordinate's finite bound width. Such a zero step lets the stopping rule decide at the unchanged design; when it does not converge, the run stops. The accuracy rule makes algebraically equal constraint formulations give the same status; the tradeoff is that a true step below the subproblem accuracy is not taken.
 A `hessian_function` must return a symmetric matrix within `1e-8 * max|H|`. SQP uses its symmetric part, as `modified_newton` does.
 
 The method of moving asymptotes (MMA) solves Svanberg's subproblem with artificial variables `y >= 0` (costs `artificial_linear_cost=1000` and `artificial_quadratic_cost=1`), so an inconsistent linearization does not stop the run; the final feasibility signal reports an infeasible result.
 The native primal-dual interior-point solver follows the barrier parameters 1, 0.1, ... down to `subproblem_tolerance=1e-7`, with at most `subproblem_max_iterations=200` Newton steps per parameter; a nonconverged subproblem stops the run with `NUMERICAL_ERROR`.
 Equalities enter as two linear rows. Asymptote distances stay within `asymptote_distance_bounds=(0.01, 10)` design widths.
+`asymptote_update` (default 0.7) lies in `(0, 1]` and `asymptote_relaxation_exponent` (default 0.5) is finite and nonnegative. The update 1 keeps the asymptote distances fixed (no adaptation), so a run can cycle until `max_iterations`; the exponent 0 contracts after oscillation and never relaxes.
 A custom `subproblem_solver(objective, start, bounds, constraint)` works in `w = [x, y]` and returns `(w, success)` with `success` True, False, or None.
 Fixed coordinates keep their value and do not enter the subproblem; their recorded asymptotes are NaN. When every coordinate is fixed, one iteration applies the stopping rule at the unchanged design without derivatives or a subproblem and stops: `CONVERGED` at a feasible design, `INFEASIBLE` when the rule passed at an infeasible design, else `NO_FEASIBLE_STEP`.
 Each `MmaIteration` keeps the asymptotes, move bounds, and the `MmaSubproblemResult` with its artificial variables.
@@ -295,6 +311,9 @@ from the donor with probability `CR` (`crossover_probability`, default 0.5) plus
 The population needs at least four rows. A trial equal to its target reuses the known value and costs no callback row.
 `particle_swarm` uses the inertia-weight update `v = w*v + c1*R1*(p - x) + c2*R2*(g - x)` with uniform factors per particle and coordinate.
 The defaults `w=0.7298`, `c1=c2=1.49618` are the Clerc-Kennedy constriction values, and `velocity_bounds` (default 0.2) are fractions of each design width.
+The initial velocities are uniform inside these limits; `particle_swarm(..., velocity_sampling_function=..., velocity_sampling_options=...)` replaces that draw, for example with zero or Latin-hypercube velocities.
+The sampler is called as `(velocity_box, population_size, rng, options)` with `velocity_box = [lower; upper]` of the velocity limits, and its rows must lie inside those limits.
+`genetic_algorithm` calls `mutation_function` only when at least one row is selected for mutation, as it calls `crossover_function` only for selected pairs.
 Both methods project per coordinate: a coordinate that leaves the box is clipped to its bound, so the other coordinates keep moving.
 A clipped particle coordinate also loses its velocity (an absorbing bound).
 `genetic_algorithm` reuses the known value of a new proposal that exactly repeats a current row, which assumes a deterministic objective.
@@ -306,6 +325,7 @@ A one-member population has no objective spread, so its default convergence test
 Without `convergence_function`, `convergence_options={"tolerance": value}` sets the tolerance of the default test and replaces `population_tolerance`. Another option name raises `TypeError`.
 When the evaluation budget denies a batch, each population method returns its best evaluated design with `MAX_EVALUATIONS`.
 Every population batch also evaluates the constraints, so under a finite budget the final check reuses the constraint rows observed with the returned design and needs no new row.
+The population methods keep no witness of their own, so the accounting boundary compares every recorded observation of the returned design. Their verdicts must agree; otherwise the final check queries the constraints again. See [callback accounting](#callback-accounting-and-budgets).
 
 Direct sampling evaluates generated or supplied designs and keeps the best feasible sample.
 A feasible sample has a finite objective, satisfies its constraint tolerances, and lies in the design domain (inside the bounds, with integer values in integer coordinates).
@@ -316,6 +336,8 @@ Sweep rows outside the bounds or with a fractional integer coordinate are record
 A sweep of all supplied points, fewer than the cap, ends with `EVALUATIONS_COMPLETED`; reaching the cap ends with `MAX_EVALUATIONS`.
 `batch_size` defaults to `ceil(sqrt(n))` rows for `n` planned rows, independent of the objective threshold.
 Any `objective_threshold` above negative infinity is active; positive infinity accepts the first batch with a feasible design.
+`SamplingResult.selected_observation_index` identifies the evaluated row of the returned design. Final qualification reads that row, so it spends no extra constraint row.
+A problem `evaluation_budget` smaller than the planned rows stops the sweep with `MAX_EVALUATIONS` and the incumbent of the completed batches; a denied first batch returns the first planned row with a NaN objective and no observation.
 Bayesian optimization fits a Gaussian process (GP) surrogate and evaluates each design once by default.
 For noisy repeated evaluations, set `allow_repeated_evaluations=True` explicitly.
 The default GP has one isotropic squared-exponential kernel with a constant mean, fitted by maximum marginal likelihood
@@ -327,11 +349,16 @@ Predictions therefore do not depend on the response units or on the units of a c
 The noise standard deviation has the lower bound `max(1e-3, 0.01 * std(y))` in response units (`noise_standard_deviation_lower_bound`); the bound keeps the covariance well conditioned for nearly duplicate designs.
 The length scale (standardized design units) and the signal standard deviation (response units) are at least `1e-6`, which keeps the kernel finite. No setting has an upper bound.
 `kernel_length_scale`, `signal_variance`, and `noise` are starting values in standardized units; they set where the search begins and do not limit the fitted values.
+Their default `None` uses the data-based start: length scale `max(1e-3, mean column standard deviation of the standardized designs)`, which is 1 unless a coordinate is near-constant, and signal and noise standard deviations `max(1e-3, std(y) / sqrt(2))`; a fitted noise starts at least `1e-3` above its lower bound, so the search does not begin on the bound.
+With `fit_hyperparameters=False`, these start values are the fixed settings.
+The likelihood can have several local maxima, so the start decides which one the local search finds.
+Tradeoff: the data-based start gives half of the response variance to noise, so on small data sets the fit can stop at a smoother, noisier model than a near-interpolating start, and acquisition choices change. Pass explicit start values to choose another start.
 Each fit runs one three-parameter L-BFGS-B search with these lower bounds, so fitting costs more than a fixed kernel; it searches one kernel family, not the basis and kernel families of a nested hyperparameter search.
 `max_training_samples` fits each model to the newest observations only; incumbent selection still uses all of them.
 With `retain_surrogates=False`, the solver fits a model only when an acquisition needs it, and the result keeps no model.
 `reevaluate_final_candidate=True` evaluates the selected design once more and returns that fresh observation; a fresh result can withdraw threshold success
-(`INFEASIBLE` or `FINAL_OBJECTIVE_THRESHOLD_FAILED`).
+(`FINAL_FEASIBILITY_FAILED` or `FINAL_OBJECTIVE_THRESHOLD_FAILED`).
+An acquisition iteration that returns only known designs did real work. It counts in `n_iterations` and keeps a record with its trial points, candidates, and scores and no evaluated point. The run then stops with `NO_FEASIBLE_STEP`.
 Its public predictions default to response uncertainty, which includes observation noise.
 Request `uncertainty_kind="latent"` for noise-free process uncertainty.
 Expected improvement and probability of improvement request latent uncertainty explicitly.
@@ -359,17 +386,23 @@ result against it. The accounting module therefore does not depend on the Bayesi
 
 `gauss_newton` and `levenberg_marquardt` require [`LeastSquaresProblem`](src/designopt/point/least_squares.py).
 They exploit the residual vector instead of differentiating a precomputed scalar sum of squares.
-Define `LeastSquaresProblem(residual=..., initial_design=..., jacobian=...)`.
+Define `LeastSquaresProblem(residual=..., initial_design=..., jacobian=..., bounds=..., evaluation_budget=...)`.
 The residual callback maps `(n_samples, n_variables)` to `(n_samples, n_residuals)`.
 The optional Jacobian takes one design vector and returns `(n_residuals, n_variables)`.
 A Jacobian stores residual derivatives in rows and design variables in columns.
-Both methods minimize `0.5 * sum(residuals**2)` over unconstrained continuous variables.
-They have no design bounds and no `evaluation_budget`: `LeastSquaresProblem` holds neither, and no accounting
-boundary wraps them. `max_iterations` limits their work. Their results report `elapsed_seconds` for their own loop.
+Both methods minimize `0.5 * sum(residuals**2)` over continuous variables inside optional `bounds` (outward infinite limits allowed; None means unbounded).
+Bounds express physical parameter limits, for example a positive rate constant. Every residual evaluation, including finite-difference probes and trials, stays inside them.
+At active bounds both methods use an active-set step. Blocked coordinates keep a zero step, and the linear model is solved on the free Jacobian columns.
+Gauss-Newton then projects the direction (a non-descent direction falls back to the projected negative gradient and sets `descent_fallback`) and runs `backtracking_search` inside the box.
+Levenberg-Marquardt removes outward step components, shortens the trial to the box along its ray, and computes the predicted reduction from the evaluated trial step.
+The optional `evaluation_budget=EvaluationBudget(total=...)` caps the residual callback rows, finite-difference probes included; analytic Jacobian calls cost no row.
+A denied row ends the run with `MAX_EVALUATIONS` at the last accepted design; a denied initial evaluation gives objective NaN and `final_residuals=None`.
+No accounting boundary wraps these solvers: their own evaluator counts and limits the work. Their results report `elapsed_seconds` for their own loop.
+The numerical Jacobian reuses the known residual vector at the current design, so it costs two residual rows per free coordinate.
 
 Call `solve(problem, "gauss-newton")` or `solve(problem, "levenberg-marquardt")`, or call either method directly.
 `solve` rejects an ordinary `OptimizationProblem` for a residual solver; objective columns are never reinterpreted as residuals.
-Call custom residual solvers directly. `to_optimization_problem()` exposes the scalar cost with unbounded variables.
+Call custom residual solvers directly. `to_optimization_problem()` exposes the scalar cost with the same bounds (infinite where none are set) and budget.
 
 Compare the Gauss-Newton step with the damped Levenberg-Marquardt (LM) step and inspect rejected trials.
 Each record identifies the retained endpoint and the last trial separately. `final_residuals` belongs to the final design.
@@ -377,11 +410,13 @@ These separate states explain the local model even when a trial is rejected.
 Success means that the stationarity test passed.
 A small objective gradient can occur with nonzero residuals; stationary least squares does not require an exact residual solution.
 
-Both methods test `||J.T @ r||_inf <= gradient_tolerance * max(1, ||J.T @ r0||_inf)` before every step, with `r0` the initial residuals
+Both methods test `||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)` before every step, with `pg` the projected gradient of `J.T @ r` (each component zero whose descent an active bound blocks), `pg0` its value at the initial design,
 and the default `gradient_tolerance=1e-8`. Below an initial gradient norm of one the threshold is absolute.
 A step with `||step|| <= step_tolerance * (1 + ||x||)` requests one more pass, which tests the resulting design:
 `CONVERGED` when the test passes, `STALLED` otherwise. This pass runs also after the last permitted step.
 Without it, the run ends with `MAX_ITERATIONS` and evaluates no further Jacobian.
+Gauss-Newton accepts an Armijo trial also at an equal cost, as `backtracking_search` does. The stationarity test still decides success.
+A rejected search stops with `NO_FEASIBLE_STEP`, and an accepted step that cannot change the stored design with `NO_REPRESENTABLE_PROGRESS`.
 
 ## Workflow options of solve
 
@@ -431,43 +466,6 @@ See [`workflow_wrappers.py`](src/designopt/point/workflow_wrappers.py) and [`opt
 Its `equality_penalty_factor` defaults to 1, applied after the caller normalizes each constraint group.
 Explicit nonnegative factors, including zero, remain supported.
 
-## Solver option defaults
-
-The option records of each method hold its settings and their defaults.
-Start repair and best-feasible selection are opt-in workflow options of `solve`:
-`feasible_start=FeasibleStartOptions(...)` repairs a start, and `return_best_feasible=True` returns the best feasible iterate.
-`"pareto-search"` handles nonlinear equalities.
-See [`solve`](src/designopt/point/workflow_dispatch.py) for the option contract.
-
-| Method or setting | Options and defaults |
-| --- | --- |
-| Integer variables | `OptimizationProblem(..., integer_variables=...)` (0-based columns); NumPy `rint` rounds an exact half to the even integer |
-| Population stop criteria | `population_objective_range` compares the largest and smallest population objectives; `best_objective_change` compares successive best objectives |
-| Line searches | `GoldenSectionOptions(initial_step=1.0, initial_step_relative_factor=0.01, sectioning_relative_tolerance=...)`, `BacktrackingOptions(initial_step=1.0)`; `backtracking_search(..., directional_derivative=..., starting_value=..., bounds=Bounds(...))` and `golden_section_search(..., starting_value=..., bounds=Bounds(...))` |
-| Gradient methods | `LocalOptions(gradient_tolerance=1e-6)`, relative to `max(1, ||pg_0||_inf)`; `LocalOptions(gradient_step=cbrt(eps), hessian_step=1e-4, typical_x=1.0)`, each one scalar or one value per variable |
-| Derivative callbacks | `gradient_function=...`, `hessian_function=...`; `gradient_function(scalar, point)` receives the solver scalar; `NewtonIteration.hessian_shift` records the modified-Newton shift |
-| Evaluation limit | `OptimizationProblem(..., evaluation_budget=EvaluationBudget(total=...))` counts callback rows |
-| Gauss-Newton and Levenberg-Marquardt | `gauss_newton(LeastSquaresProblem(residual=..., initial_design=x0), options=GaussNewtonOptions(...))` and `levenberg_marquardt(LeastSquaresProblem(...), options=LevenbergMarquardtOptions(...))`; a least-squares problem has no design bounds |
-| Least-squares derivatives | `LeastSquaresProblem(jacobian=...)`, `jacobian_step` (default the central step `eps^(1/3)`) |
-| Least-squares stops | `gradient_tolerance` (`1e-8`), `step_tolerance` (`1e-12`), `max_iterations` (`100`) |
-| Gauss-Newton step control | `sufficient_decrease_fraction`, `step_contraction_factor`, `max_backtracks` |
-| Levenberg-Marquardt damping | `initial_damping`, `minimum_damping`, `maximum_damping`, `damping_increase`, `damping_decrease`, `acceptance_threshold` |
-| Nelder-Mead | `nelder_mead(problem, options=NelderMeadOptions(...))` or `solve(problem, "nelder-mead", ...)`; `initial_step` (`0.05`), `reflection` (`1`), `expansion` (`2`), `contraction` (`0.5`), `shrink` (`0.5`) |
-| CMA-ES | `covariance_matrix_adaptation(problem, options=CovarianceMatrixAdaptationOptions(...))` or `solve(problem, "covariance-matrix-adaptation", ...)`; `population_size` (`None`: `4 + floor(3*log(n))`), `initial_step_size` (`0.2`), `rng` |
-| Nelder-Mead and CMA-ES stops | `point_tolerance` (`1e-7`), `objective_tolerance` (`1e-10`), `max_iterations` (`500` or `300`), `max_evaluations` (`10000` or `100000`); the cap counts the objective rows plus the nonlinear constraint callback rows, and the final check reuses the constraint rows observed with the accepted value of the returned design (its witness, `final_constraints`) |
-| L-BFGS | `limited_memory_bfgs(problem, options=LimitedMemoryBFGSOptions(...))` or `solve(problem, "limited-memory-bfgs", ...)`; `memory_size` (`10`), `curvature_tolerance` (`1e-10`), `sufficient_decrease_fraction` (`1e-4`), `step_contraction_factor` (`0.5`), `max_line_search_iterations` (`40`), `max_iterations` (`200`) |
-| Trust region | `trust_region(problem, options=TrustRegionOptions(...))` or `solve(problem, "trust-region", ...)`; `initial_radius` (`1`), `maximum_radius` (`100`), `minimum_radius` (`1e-12`), `acceptance_threshold` (`0.1`), `cg_tolerance` (`0.1`), `max_iterations` (`100`) |
-| L-BFGS and trust-region derivatives | `gradient_tolerance` (`1e-6`), `gradient_step` (`cbrt(eps)`), `hessian_step` (`1e-4`, trust region), `typical_x` (`1.0`), `gradient_function`, `hessian_function` (trust region) |
-| Trust-region conjugate-gradient stop | `TrustRegionIteration.cg_stop_reason` values `"residual_tolerance"`, `"negative_curvature"`, `"trust_boundary"`, `"dimension_limit"` |
-| Sequential linear programming (SLP) | `move_limit` (`0.5`), `move_limit_update` (`0.5`), `minimum_move_limit` (`1e-6`), `initial_penalty_weight` (`1`), `optimality_tolerance` (`1e-6`), `simplex_options` (`SimplexOptions(tolerance=1e-6)`) |
-| Sequential quadratic programming (SQP) | `curvature_policy` (`"diagonal-shift"`), `minimum_subproblem_curvature` (`1e-8`), `use_bfgs` (`False`; Powell-damped update) |
-| Method of moving asymptotes (MMA) | `asymptote_distance_bounds` (`(0.01, 10.0)`), `artificial_linear_cost` (`1000`), `artificial_quadratic_cost` (`1`), `subproblem_tolerance` (`1e-7`), `subproblem_max_iterations` (`200`) |
-| Penalty and barrier | `penalty_function` (`squared_inequality_penalty`), `barrier_function` (`logarithmic_barrier`), `duality_gap_tolerance` (`1e-6`) |
-| Constrained stationarity check | `StationarityOptions` `verify` (`True`), `tolerance` (`None` = `max(sqrt(constraint_tolerance), 1e-6)`, relative to `max(1, ||pg_0||_inf)`), `active_set_tolerance` (`None` = `max(constraint_tolerance, 1e-8)`), `radius` (`1.0`), `simplex_options` |
-| Plots | `plot_objective_value_progress_nd` accepts two or more variables; `plot_population_progress(result, stage="differential_evolution")`, `stage="genetic_algorithm"`, or `stage="particle_swarm"`; `animation_options=AnimationOptions(...)`, with the slider in `AnimationOptions(slider=SliderOptions(...))` |
-
-Typed result records hold the normalized result data of each method.
-
 ## Mapped workflows
 
 `optimize_quantities_of_interest` optimizes quantities derived from a bottom-up mapping. It shares one cached response between objectives and constraints.
@@ -475,7 +473,7 @@ Typed result records hold the normalized result data of each method.
 Mapping responses and evaluator results follow the [core result contract](../designopt-core/README.md#evaluator-and-mapping-results).
 `optimize_performance_score` requires deficits, so a measure result raises `TypeError`.
 `optimize_quantities_of_interest_pareto` runs `pareto-search` on two or more mapped objective columns.
-It returns a `MappedParetoResult` with the reconstructed full archive designs, their objective rows, a per-row rejection mask, the Pareto result, and the response evidence.
+It returns a `MappedParetoResult` with the reconstructed full archive designs, their objective rows, a per-row rejection mask (`rejected`), a per-row final verdict (`final_feasible`), the Pareto result, and the response evidence.
 `optimize_quantities_of_interest` stays scalar-only and raises `ValueError` for `"pareto-search"`.
 
 Mapped workflows accept one initial design, as a vector or one-row matrix, or an empty start such as `np.empty((0, n_variables))`.
@@ -485,17 +483,23 @@ A solver that needs a start raises its own error for an empty start.
 Fixed coordinates retain their initial values. See [`workflow_mapping.py`](src/designopt/point/workflow_mapping.py).
 
 Mapped responses keep inactive `-inf` and rejected `+inf` values as raw evidence.
-The solver receives finite values instead: `finite_solver_residuals` replaces `-inf` with -1 and `+inf` with +1, then applies the positive physical weight.
+The solver receives finite values instead: `finite_solver_residuals` replaces `-inf` with -1, then applies the positive physical weight.
 For example, a physical weight of two turns an inactive `-inf` deficit into -2.
-A rejected row uses the objective placeholder one and the residual placeholder zero.
+A rejected row uses the objective placeholder one and the residual placeholder zero in every mapped column, in both workflows.
 A separate unweighted inequality, +1 for a rejected row and -1 otherwise, preserves rejection even when a custom mapper omits that response.
+A solver that ranks infeasible rows by summed violation, such as pattern search or Pareto search, therefore ranks all rejected rows equally.
 Final qualification always rejects a raw `+inf` row, and the reported objective of a rejected selected design is `inf`, not the placeholder.
 These finite placeholders keep the solver arithmetic defined; the raw response stays authoritative.
 An inequality mapper can return `-inf` only in a row whose raw response contains `-inf`. A `-inf` derived from finite measures, for example through `log(0)`, raises `ValueError`.
 
 The solver tolerance guides the search, but final feasibility uses the requirement label `deficit <= 0`.
 `optimize_performance_score` reads the raw physical deficits of the selected observation.
-A positive deficit, even one inside the solver tolerance, reports `feasible=False`, `success=False`, and status `INFEASIBLE`.
+A positive deficit, even one inside the solver tolerance, reports `feasible=False`, `success=False`, and status `FINAL_FEASIBILITY_FAILED`.
+A failed final qualification reports one of three statuses: `REJECTED_DESIGN` (raw `+inf`), `FINAL_FEASIBILITY_FAILED` (a positive raw physical deficit, or a noisy mapped residual above `constraint_tolerance`), or `FINAL_OBJECTIVE_THRESHOLD_FAILED` (a failed noisy threshold recheck).
+`solver_status` keeps the termination of the solver run, for example `CONVERGED` or `MAX_ITERATIONS`, because the qualification describes the returned design and not the run.
+A rejected Bayesian design also reports `optimization.objective_value=inf`; `selected_observation_index`, the point, and `evaluated_objectives` keep the observation and its finite placeholder.
+`final_evaluation` is the mapping record that qualified the returned design: the response of the returned design in deterministic mode, which needs no model row when the latest request was that design.
+A deterministic Bayesian result is qualified by `selected_observation_index` instead and keeps `final_evaluation=None`; `response_retention="all"` keeps the mapping record of that observation.
 
 Quantity mappers receive performance and physical-feasibility matrices, rather than design coordinates.
 Both matrices contain the same usable sample rows. Rejected model rows are omitted before mapping.
@@ -514,7 +518,13 @@ After the solve, one fresh final observation of the returned design gives the re
 For `optimize_quantities_of_interest`, the final check allows mapped residuals up to `constraint_tolerance` (default `1e-6`).
 For `optimize_performance_score`, it requires every raw physical deficit to be at most zero.
 `feasible` is False when the final check fails, the solver verdict when it passes, and None when the solver gave no verdict.
-An `OBJECTIVE_THRESHOLD` stop is rechecked against the final objective; a failed recheck sets `success=False`.
+The returned objective is on the solver's objective scale: the scalarization and merit terms of the solver's evaluation policy applied to the fresh mapped values.
+An `OBJECTIVE_THRESHOLD` stop is rechecked against that final objective; a failed recheck sets `success=False` and the status `FINAL_OBJECTIVE_THRESHOLD_FAILED`.
+`optimize_quantities_of_interest_pareto` accepts `noisy_repeat_evaluations` and `constraint_tolerance` too.
+In noisy mode it observes every archive design once more, returns the fresh objective rows, and checks each row against the mapped residual tolerance; `final_feasible` keeps the verdict of each row.
+The Pareto objectives are not scalarized, so the fresh objective rows are already on the archive scale.
+When any archive row fails its final check, in either mode, `optimization.feasible` and `optimization.success` are False, and the status is `REJECTED_DESIGN` (any rejected row) or `FINAL_FEASIBILITY_FAILED`.
+The scalar mapped workflow uses the same rule.
 
 ## Linear and quadratic programs
 
@@ -547,8 +557,10 @@ HiGHS reports one status for the whole solve, so its phase statuses are `None`, 
 
 The Python simplex stores the problem in a tableau, the table of constraint and objective coefficients.
 Phase I finds a feasible basis. Phase II minimizes the original objective. One pivot budget covers both phases and the artificial-basis cleanup.
-It scales each design coordinate by a finite movement range and scales the constraint rows.
-Small slopes across wide coordinates therefore keep their full objective contribution.
+The simplex scales each design coordinate by its finite positive bound width, and it scales the constraint rows.
+A coordinate whose finite bounds have a width beyond the float64 range, such as [-1e308, 1e308], uses `max(|lower|, |upper|)`; any other coordinate keeps the scale one.
+The solver scales before it shifts by the lower bound, so such a box still solves.
+Small slopes across wide coordinates therefore keep their full objective contribution; on a coordinate without a finite width, the attainable-gain rule below keeps them material.
 A reduced cost is the objective-change coefficient of a nonbasic variable.
 The simplex pivots only on a material reduced cost: one above `tolerance` times the largest reduced-cost magnitude, or one whose largest allowed step changes the objective by more than `tolerance * max(1, |objective|)` in caller units.
 A positive reduced cost on a column that no row blocks is always material, because its gain has no limit.
@@ -558,13 +570,15 @@ The Bland rule enters the lowest-index material column and breaks ratio ties by 
 It prevents repeated bases (cycling) in degenerate problems in exact arithmetic, but it can need more pivots.
 A lower bound of `-inf` makes a coordinate free. The simplex writes it as `x = x_plus - x_minus` with two nonnegative parts and turns a finite upper bound into the row `x_plus - x_minus <= u`.
 Results map back to the caller's coordinates; the free coordinate has the slack entry `x - lower = inf`, and pivot tableaus belong to the split problem.
-Before it reports `OPTIMAL`, it checks an independent dual lower bound, including residual costs over the movement ranges.
+Before it reports `OPTIMAL`, it checks an independent dual lower bound, including residual costs over the row-implied movement ranges.
+After every Phase II end (`OPTIMAL`, `MAX_ITERATIONS`, `UNBOUNDED`, or a failed certificate), `feasible` reports the primal feasibility check of the returned design.
 A residual cost within its own rounding error counts as zero, so a free or basic coordinate cannot fail the check at random.
 A dual bound is an independently calculated lower limit on the minimized objective. Pivot designs and objectives remain in caller units.
 
 It scales each coordinate by its finite bound width, without translation, and each row and right-hand side by `max(|row|, |rhs|)`.
 A row with scaled residual at least `-tolerance` starts active.
 The start is clipped to the bounds. A start that still violates a constraint is repaired with Phase I of the Python simplex, within `feasibility_max_iterations` pivots (default 100).
+The repair LP solves for the displacement from the clipped start with the supplied rows only; the bounds go to the simplex as displacement bounds. A free coordinate therefore keeps its start value when the repair does not need it. A violated constant row is proved infeasible by Phase I, so its result keeps the repair evidence.
 A failed repair returns a result at the clipped start: `INFEASIBLE`, `MAX_ITERATIONS` with the message "feasibility repair reached feasibility_max_iterations", or `NUMERICAL_ERROR`, with `n_iterations=0` and `feasible=False`.
 `preparation_iterations` reports the repair pivots separately from the active-set iterations, and `preparation_result` keeps the repair simplex result.
 A working-set point is stationary when the gradient-balance residual and the Newton correction are small relative to their own arithmetic terms.
@@ -573,6 +587,8 @@ Before it reports `OPTIMAL`, the solver checks primal feasibility and the convex
 A residual passes within `tolerance * (1 + |b| + |A| @ |x|)`, and a Lagrangian-gradient entry within the stationarity tolerance counts as zero.
 Both gap terms are nonnegative, so a multiplier on an inactive row cannot cancel a remaining descent; the gap must be at most `tolerance * max(1, |objective|)`.
 It reports mathematical QP infeasibility as `INFEASIBLE`.
+Every new iterate passes a step guard: it is finite, and each scaled residual stays within `10 * tolerance * max(1, |b| + |A| @ |x|)`. A failed guard stops the run with `NUMERICAL_ERROR` at the last checked point.
+`feasible` is therefore `True` for every result after a feasible start (also `MAX_ITERATIONS`, `UNBOUNDED`, and `NUMERICAL_ERROR`), `False` after a failed start repair, and the primal check of the final certificate when that certificate fails.
 The solver retains every positive tangent eigenvalue.
 Tangent directions preserve active constraint equalities; their eigenvalues measure curvature along independent directions.
 Positive curvature bounds residual effects on unbounded coordinates.
@@ -625,6 +641,10 @@ Numerical validation evaluates four designs inside the probe domain: the probe c
 `extract_program_coefficients` and both callback wrappers use this one rule.
 For the objective and for every constraint column, validation compares the values and also the changes from the center, so a large constant cannot hide a nonlinear response.
 Numerical validation checks agreement at finite sample points. It cannot certify the polynomial degree of an arbitrary callback.
+The comparison tolerance (`validation_tolerance` of the wrappers, `tolerance` of `extract_program_coefficients`, default `1e-8`) must be positive and finite; it is checked before any callback runs, also when validation is off. A zero tolerance would demand bit-exact agreement and reject a valid model for the rounding of its recovered coefficients.
+After the solve, both callback wrappers evaluate the constraint callback once at the returned design. This row joins `counts.constraints`.
+A residual passes within `tolerance * (1 + |b| + |A| @ |x|)` with the solver tolerance, so a design that the coefficient solver accepts is not rejected for rounding alone.
+A violation sets `feasible=False` and `success=False` and replaces `OPTIMAL` by `INFEASIBLE`. A pass keeps the solver `feasible` value.
 
 `extract_program_coefficients_symbolic(objective, inequality_constraints, equality_constraints, n_dimension, *, programming="linear")` is the exact route.
 It calls each callback once with a `(1, n_dimension)` array of real SymPy symbols, differentiates the expanded expressions, and rejects a nonconstant gradient (linear objective), Hessian (quadratic objective), or constraint Jacobian.
@@ -645,6 +665,9 @@ The model trainer returns any object that satisfies the `SurrogateModel` protoco
 `ScipyMinimizeOptions` accepts single-point `gradient` and `hessian` functions, and `scipy_minimize` forwards them to supporting SciPy methods.
 Iterative methods accept `stop_callback`. It receives each completed iteration record and returns `True` to stop.
 It sees every iteration, independently of history retention.
+The method calls it after the record is complete and the iterate is accepted, and before its own stop tests of that iteration.
+A `True` result therefore gives `STOPPED` and `success=False`, also when a convergence test, an objective threshold, or a rejected step of the same iteration would also end the run.
+An iteration that the evaluation budget interrupted gets no call.
 
 The call layouts differ by method family. Keep the selected method's layout when you supply a collaborator.
 
@@ -706,6 +729,7 @@ A Hessian evaluates each distinct probe design once. The mixed probes of a one-s
 Modified Newton uses it when no derivative callback is supplied and `gradient_step` equals `hessian_step`.
 SLP, SQP, MMA, and the final stationarity check estimate the inequality and equality Jacobians in one sweep.
 Each probe design calls each constraint callback once.
+They pass the objective value and the residuals that the solver already holds at the design as `value_at_point`, so a numerical gradient or Jacobian evaluates only its probe designs, and an analytic `jacobian_function` costs no constraint row. The reuse keeps deterministic values unchanged and saves rows under the total evaluation budget.
 A smaller step reduces the truncation error but increases the rounding error from the callback values.
 
 Method options set other steps. SLP, SQP, MMA, and penalty options take one `designopt.point.DerivativePolicy` for gradient, Jacobian, and Hessian relative steps.
@@ -763,6 +787,7 @@ Generic point and objective histories stack retained selected records; they do n
 Pareto results expose `pareto_designs` and `pareto_objectives` because multiple objective tradeoffs do not define one best design.
 One design dominates another when no objective is worse and at least one is better.
 The Pareto archive retains feasible designs that no other compared design dominates.
+The crowding distance divides neighbor gaps by the objective span of a front; a finite span above the float64 range raises `ValueError`, so rescale such objectives.
 
 Conjugate gradient records contain `conjugacy_coefficient` (the raw callback value), `effective_coefficient`, and `restarted`, which is `True` when a changed blocked set or a descent fallback forced the effective coefficient to zero.
 The first step calls the coefficient function with a zero previous projected gradient and always uses the effective coefficient zero.
@@ -785,6 +810,7 @@ Armijo backtracking accepts a step at exact equality with the sufficient-decreas
 `golden_section_search` also takes optional `bounds`. The box then limits `maximum_step`, and each trial design is clipped to the box, so a rounded trial at the step limit cannot leave it.
 If a search rejects its step, it returns step zero with `converged=False`.
 `last_rejected_trial` separately keeps the last evaluated rejected design and value.
+On a zero-length golden-section line (`maximum_step=0` after the bound reduction, or a zero direction) the start is the only admissible point: the search evaluates no trial, and `last_rejected_trial` is the start record at step zero, so a solver reports no descent.
 The unchanged design is a no-motion fallback; it does not satisfy the failed search criterion.
 Plots label that point as a fallback without changing the zero step.
 Records prevent field reassignment and retain independent, read-only numerical copies.
@@ -828,14 +854,16 @@ A deterministic method records `None`. A nested result, such as `inner_result`, 
 | `MAX_ITERATIONS`, `MAX_EVALUATIONS` | An iteration or evaluation budget ended the run; `budget_exhausted` is `True`. |
 | `EVALUATIONS_COMPLETED` | `sampling_optimization` evaluated every supplied point, fewer than `max_evaluations`, without reaching its threshold. It is not a budget stop. |
 | `NO_FINITE_CANDIDATE` | `genetic_algorithm` found no member with a finite objective, for example because a barrier rejected every member, so selection could not continue. The returned incumbent can still be finite. |
-| `FINAL_OBJECTIVE_THRESHOLD_FAILED` | The fresh final observation of `bayesian_optimization` (`reevaluate_final_candidate=True`) is feasible but above the threshold that the loop reached. |
-| `INFEASIBLE` | The run returned no feasible design. Only the LP and QP solvers certify mathematical infeasibility. A Bayesian fresh final observation that violates the constraints also reports it. SLP and SQP report it when the stopping rule passed at an infeasible design with a zero step that would repeat. |
+| `FINAL_OBJECTIVE_THRESHOLD_FAILED` | A fresh final observation is feasible but above the threshold that the run reached: in `bayesian_optimization` (`reevaluate_final_candidate=True`) or in a noisy mapped workflow. |
+| `REJECTED_DESIGN` | The model rejected the observation that qualifies the returned design of a mapped workflow (raw `+inf`). The reported objective is `inf`. |
+| `FINAL_FEASIBILITY_FAILED` | The observation that qualifies the returned design violates a requirement: a positive raw physical deficit, a noisy mapped residual above `constraint_tolerance`, or a Bayesian fresh final observation that violates the constraints. |
+| `INFEASIBLE` | The run returned no feasible design. Only the LP and QP solvers certify mathematical infeasibility. The callback LP and QP wrappers also report it when the true constraint callback rejects the coefficient-model candidate; this does not certify infeasibility. SLP and SQP report it when the stopping rule passed at an infeasible design with a zero step that would repeat. |
 | `UNBOUNDED` | The objective decreases without bound. |
 | `NO_FEASIBLE_STEP` | The method found no acceptable step before stationarity. Nonlinear infeasibility is not proved. The uses are listed below. |
 | `NO_REPRESENTABLE_PROGRESS` | An accepted step could not change the represented coordinates. |
 | `STALLED` | Steepest descent, conjugate gradient, quasi-Newton, or modified Newton met its stop rule (the objective-change rule or a supplied `convergence_function`), but the projected gradient exceeded `gradient_tolerance * max(1, ||pg_0||_inf)`. `gauss_newton` and `levenberg_marquardt` report it when a step met `step_tolerance` but the residual gradient failed the stationarity test. SLP, SQP, MMA, and `penalty_barrier` report it when the stop rule fired at a feasible design, but the final first-order check found a linearized feasible descent direction. The design is not certified stationary. |
-| `NUMERICAL_ERROR` | A numerical operation failed. |
-| `STOPPED` | A stop callback requested termination. |
+| `NUMERICAL_ERROR` | A numerical operation failed. SQP and MMA: the step subproblem failed. SQP keeps the failed QP result in `subproblem_failure`. |
+| `STOPPED` | A stop callback requested termination after a completed iteration. The request takes priority over the stop tests of that iteration, so it is never a success. |
 | `BEST_FEASIBLE_SELECTED` | `return_best_feasible=True` returned an earlier feasible design instead of the final solver design. `success` is `False`, because the solver did not stop at that design. |
 
 `NO_FEASIBLE_STEP` has these uses. In each case the method could not continue, and the design is not certified.
@@ -843,10 +871,10 @@ A deterministic method records `None`. A nested result, such as `inner_result`, 
 - Steepest descent, conjugate gradient, quasi-Newton, and modified Newton: the line search rejected its step (`converged=False`), and the current design was kept. The message names a rejected zero step (no evaluated step lowers the objective) or a rejected positive step.
 - `limited_memory_bfgs`: the Armijo search rejected its step, also after the retry along the projected negative gradient.
 - `trust_region`: the trust radius fell below `minimum_radius`, or only roundoff-sized bound motion remained.
-- `gauss_newton` and `levenberg_marquardt`: the residual linearization gave no descent direction, backtracking found no sufficient decrease, or a trial was rejected at `maximum_damping`.
+- `gauss_newton` and `levenberg_marquardt`: the Armijo backtracking of Gauss-Newton found no sufficient decrease, or a Levenberg-Marquardt trial was rejected at `maximum_damping`. A Gauss-Newton direction without descent is replaced by the projected negative gradient (`descent_fallback`) and does not stop the run.
 - `sequential_linear_programming`: a trial was rejected below `minimum_move_limit` and the linearized merit slope exceeded `optimality_tolerance`, or a zero step did not converge.
 - `sequential_quadratic_programming`: the quadratic subproblem was infeasible, the merit line search rejected its step, or a zero step did not converge.
-- `bayesian_optimization`: the acquisition returned no unevaluated design.
+- `bayesian_optimization`: the acquisition returned no unevaluated design. That iteration counts in `n_iterations` and keeps a record without evaluated points.
 - `scipy_minimize` with SLSQP: SciPy exit mode 8, a positive directional derivative in its line search.
 
 `scipy_minimize` translates the numeric SciPy status code of each method, not its message text.
@@ -865,6 +893,7 @@ An unknown code gives `STOPPED`; `backend_result` keeps the SciPy status and mes
 
 `solver_status` keeps the termination of the solver run after the final feasibility check.
 It equals `status` unless best-feasible selection returned an earlier design, or the evaluation budget denied the final feasibility check; then `status` is `MAX_EVALUATIONS`, `feasible` is `None`, and `solver_status` keeps the nominal termination.
+A mapped workflow whose final qualification fails also keeps `solver_status`: `status` names the qualification failure (`REJECTED_DESIGN`, `FINAL_FEASIBILITY_FAILED`, or `FINAL_OBJECTIVE_THRESHOLD_FAILED`), and `solver_status` keeps the termination of the solver run.
 Pareto results follow the same rule for their final archive check.
 For example, a solver that converges to a design that violates the constraints has `solver_status` `INFEASIBLE`.
 If selection then returns a feasible start, `status` is `BEST_FEASIBLE_SELECTED` and `feasible` is `True`.
@@ -914,15 +943,30 @@ A whole batch must fit before its callback runs. A batch that does not fit raise
 The error has status `MAX_EVALUATIONS`, the completed row and batch counts, and the best feasible scalar incumbent when one was captured.
 An incumbent is the best feasible design recorded so far. Unavailable incumbent evidence is `None`.
 No verification calls are spent after exhaustion. Work inside callbacks and later plotting are outside the budget.
-Steepest descent, conjugate gradient, quasi-Newton, modified Newton, `nelder_mead`, `covariance_matrix_adaptation`, `differential_evolution`, `genetic_algorithm`, `particle_swarm`, `bayesian_optimization`, the constrained methods, and `pareto_search` catch this error and return a result with `MAX_EVALUATIONS` and `success=False`.
+Steepest descent, conjugate gradient, quasi-Newton, modified Newton, `nelder_mead`, `covariance_matrix_adaptation`, `differential_evolution`, `genetic_algorithm`, `particle_swarm`, `bayesian_optimization`, `sampling_optimization`, the constrained methods, and `pareto_search` catch this error and return a result with `MAX_EVALUATIONS` and `success=False`.
 A denied first batch returns the initial design with NaN objective values. A later denial returns the last accepted design, the best retained simplex vertex, the CMA-ES incumbent, or the best evaluated population member or observation; the denied generation or acquisition iteration has no record.
 A NaN objective means that no design was evaluated, so the accounting boundary runs no constraint query and reports `feasible=None`.
 A denied initial Bayesian batch also leaves no observation, so `selected_observation_index` is `None`.
-Under a finite budget, the final feasibility check reuses the newest constraint rows observed together with an objective row of the returned design, from any earlier batch (its constraint witness), so it needs no new row; without a budget it queries the constraints again, because a noisy or stateful callback can return another value.
+The observation whose constraint rows qualify the returned design is its constraint witness.
+A Bayesian or sampling result qualifies its design from the row of `selected_observation_index`, with or without a budget, so the final check needs no new row.
+Under a finite budget, other results take the witness in this order:
+
+1. The result's own record of the returned design: `final_constraints` of a constrained, pattern-search, `nelder_mead`, or `covariance_matrix_adaptation` result.
+2. The recorded observations of the returned design, when they all agree on one feasibility verdict. A recorded observation is a row of an objective batch with finite values whose constraint rows were also observed, from any batch of the run and for any number of objective columns. The incumbent observation (the best feasible design seen) is one of them.
+
+In both cases the final check needs no new row.
+`nelder_mead` keeps the witness with each retained vertex, and `covariance_matrix_adaptation` keeps it with its incumbent, so rule 1 qualifies the accepted observation.
+Rule 2 is a fallback for methods that keep no witness, for example `differential_evolution`, `genetic_algorithm`, `particle_swarm`, and the gradient methods.
+It matches the returned point by coordinate equality alone, so it does not know which observation the solver accepted.
+Observations of one design with conflicting verdicts occur only for a noisy or stateful callback, for example when such a callback gives repeated population members different residuals.
+Then rule 2 certifies nothing, and the final check queries the constraints again, because any choice could borrow the verdict of an observation that the solver did not accept.
+When the verdicts agree, the verdict is the same for every recorded observation, but the reported objective can still come from another observation of the same design.
+Without a budget, the final check queries the constraints again, because a noisy or stateful callback can return another value.
 When the budget denies the final feasibility check, the accounting boundary returns the design with `feasible=None`, `success=False`, and `MAX_EVALUATIONS`; `solver_status` keeps the nominal solver termination.
 
 The constrained methods `sequential_linear_programming`, `sequential_quadratic_programming`, `method_of_moving_asymptotes`, `penalty_barrier`, and `augmented_lagrangian` follow the same contract.
-Their initial evaluation is the objective and the constraints of the start. A denial there returns the start with a NaN objective, `final_constraints=None`, and `feasible=None`.
+Their initial evaluation is the objective batch and then the constraint batch of the start. A denied objective batch returns the start with a NaN objective, `final_constraints=None`, and `feasible=None`.
+When only the constraint batch is denied, SLP, SQP, and MMA keep the observed start objective in `objective_value` and `initial_objective_value`, because the budget already charged that row; `final_constraints` is `None`, the final feasibility check is denied too, and `feasible` is `None`. `penalty_barrier` and `augmented_lagrangian` return a NaN objective for a denial in either batch.
 A later denial returns the last accepted design with its objective, residuals, history, and counts.
 A denial in the final stationarity check also gives `MAX_EVALUATIONS`, in `status` and in `solver_status`: the stop rule fired, but the claim was not verified, so it is not convergence evidence.
 The `penalty_barrier` and `augmented_lagrangian` subproblems call the counted callbacks of the run. An inner solver can catch a denial and return early, so the subproblem objective records the denial, and the outer method stops at its last accepted design instead of judging the inner design.

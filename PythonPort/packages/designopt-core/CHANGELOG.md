@@ -22,11 +22,22 @@
   must satisfy its moment equations within `1e-6`. Before, tiny far weights were dropped, which gave a wrong slope for
   the offsets `(0, 1, 1e8)`. Cost: one more row per tiny far weight. The default stencil does not change.
   (core-numerics:CNUM-05)
+- Behavior change: `designopt.core.numdiff.gradient` and `hessian` no longer solve and check the weights of the
+  requested stencil before fitting. Only the fitted stencils are checked.
+  A call whose coordinates are all fixed, or an empty batch, with an unusable requested stencil (for example a Hessian
+  with `relative_points=(0, 1)` and equal bounds) now returns zero derivatives instead of raising `ValueError`. The
+  inferred default step uses the requested first-derivative weights without a moment check, so it does not change.
+  The ill-conditioning `RuntimeWarning` now comes from the
+  fitted stencils only, once per distinct stencil and call; an unshifted unusable stencil with a free coordinate still
+  raises before the callback. (R2-006, core-numerics:CNUM-02, CNUM-03)
 - Documentation: the `signal_derivative` docstring and the core README state the exact coordinate tolerance, the real
   value domain, and the subtraction of the derivative-sample value. (core-numerics:CNUM-06, CNUM-07, CNUM-08)
 - Behavior change: `signal_derivative` subtracts the value at the derivative sample before the weighted sum, and the
   generated-weight paths of `gradient` and `hessian` always subtract the first stencil response. Before, the
   subtraction depended on a weight-sum test. Results change at the rounding level. (core-numerics:CNUM-07)
+- Documentation: the `gradient` notes state that the base point is evaluated only for a stencil with a nonzero weight
+  at offset zero, so a central gradient evaluates `2 * n_dimensions` rows per sample.
+  (R2-005, core-numerics:CNUM-02)
 - Behavior change: `integrate_runge_kutta` scales each tableau coefficient by `h` before it weights a stage
   derivative, so finite steps no longer overflow in the unscaled sum. Trajectories change in the last
   bit. (core-numerics:CNUM-09)
@@ -40,10 +51,19 @@
   its fit. Before, `1e15 + [0, 1, 4, 9]` gave `-1/3` instead of 0. (core-geometry:CG-14)
 - Behavior change and new option: `ConvexPolytope.classify` returns the largest facet deficit, tolerance included, so
   a nonpositive score means inside; before, an accepted point could score `+0.0707`. Labels do not change. A nonfinite
-  facet projection or tolerance raises `ValueError` instead of a NaN score. Projections add coordinates in order,
-  so a stored point keeps the projection that placed its plane. Breaking:
+  facet projection or automatic tolerance raises `ValueError` instead of a NaN score. Projections add coordinates in
+  order, so a stored point keeps the projection that placed its plane. Breaking:
   `find_convex_hull_facet_normal_inside` returns a fifth element `facet_offsets`, and
   `is_in_convex_hull_with_facet_normal` accepts `facet_offset=None` (default: no shift). (core-geometry:CG-01)
+- Behavior change: `ConvexPolytope.facet_deficits`, `ConvexPolytope.classify`, and
+  `is_in_convex_hull_with_facet_normal` with an explicit `tolerance` no longer form or check the automatic rounding
+  allowance. Before, they raised `ValueError` when that unused allowance was not finite, for example for facet
+  references `2e308` apart or an overflowing `|q - p| @ |n|`, and the message named the projection. Now a finite
+  deficit returns its label. With an omitted tolerance, a
+  non-finite allowance raises a separate `ValueError` that names the rounding allowance and suggests rescaling or an
+  explicit tolerance. The hull extent is computed without an overflow `RuntimeWarning`. `ConvexPolytope` construction
+  and `find_convex_hull_facet_normal_inside` skip the unused allowance work; their results do not change. The default
+  automatic tolerance does not change. (R2-004, core-geometry:CG-01)
 - Behavior change: `find_facet_reference_point_normal` scales each facet edge before its norm and rank test, so valid
   anisotropic facets and edges near `1e200` get a unit normal instead of a degenerate-facet error. Facet and hull
   centers use `sum(x / n)`, which stays finite near the float64 limit. Ordinary results change at the rounding level.

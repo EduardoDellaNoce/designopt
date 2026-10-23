@@ -6,12 +6,30 @@
   `constraint_tolerance` (default `1e-6`), the name of the constraint tolerance of the other point methods.
   It still sets only the feasibility check of the KKT test; the final `feasible` verdict
   keeps the tolerance of each constraint source. Results do not change. (point-constrained:PC-19)
+- Behavior change and new field: `augmented_lagrangian` measures stationarity with the projected gradient of the
+  updated Lagrangian (blocked components zero, `_projected_gradient`) in the infinity norm, and the check passes when
+  it is at most `stationarity_tolerance * max(1, ||pg_0||_inf)`, with the projected objective gradient `pg_0` at the
+  initial design. The new `AugmentedLagrangianIteration.stationarity_threshold` keeps this limit.
+  Before, it compared `max|x - clip(x - g)|` with the absolute `stationarity_tolerance`.
+  Reason: the mapping mixes design and gradient units and certified a nonstationary design in a box narrower than the
+  tolerance; this is the stationarity test and scale of the line-search methods and of the default inner
+  solver. Tradeoffs: the run evaluates one objective
+  gradient at the initial design (objective rows only; `counts.gradient` includes it), and an initial projected
+  gradient norm above one loosens the threshold in proportion (for example `4e-5` instead of `1e-5` for an initial
+  gradient norm of 4), so such runs can stop earlier at a less stationary design. A denied scale gradient returns the
+  initial design with its objective and residuals and `MAX_EVALUATIONS`. (R2-078, point-gradient:PG01,
+  point-constrained:PC-19)
+- Behavior change: the stationarity gradient of `augmented_lagrangian` receives the zero-penalty Lagrangian value of
+  the returned design, `candidate_value + equality @ mu + inequality @ lambda` with the updated multipliers, as
+  `value_at_point`. Each outer iteration evaluates one objective row and one row per nonlinear constraint callback
+  fewer. Values do not change for deterministic callbacks. Reason: the value at the design is already known.
+  (R2-016, point-constrained:PC-19, point-gradient:PG14)
 - Behavior change and new method: `ConstraintValues.violation` returns the largest excess per row, the standard
   reported violation; the new `total_violation` returns the former sum, which pattern and Pareto search keep using.
   The constraint plot shows the largest violation. Feasibility verdicts do not change. (evaluation-mapping:EM-06)
-- Fix (behavior change): `optimize_performance_score` reports `INFEASIBLE` when a raw physical deficit of the selected
-  observation is positive; before, deficits within the solver tolerance passed as feasible.
-  (evaluation-mapping:EM-07)
+- Fix (behavior change): `optimize_performance_score` reports a failed final qualification when a raw physical deficit
+  of the selected observation is positive; before, deficits within the solver tolerance passed as feasible. The status
+  is `FINAL_FEASIBILITY_FAILED` (R2-010, below). (evaluation-mapping:EM-07)
 - Behavior change: a mapped workflow reports `objective = inf` for a selected design that the model rejected, and
   gives the solver the inequality placeholder 0 instead of 1 for rejected rows. Tradeoff: solver paths
   through rejected rows can change; rejected rows stay infeasible. (evaluation-mapping:EM-08)
@@ -31,7 +49,53 @@
   stays opt-in. (point-global:PG-14)
 - New features: mapped workflows accept an empty start when no variable is fixed, and the new
   `optimize_quantities_of_interest_pareto` returns `MappedParetoResult` for two or more mapped objectives. A rejected
-  archive design gives `INFEASIBLE` and `success=False`. (point-global:PG-22)
+  archive design gives `REJECTED_DESIGN` (R2-010, below) and `success=False`. (point-global:PG-22)
+- New statuses: `OptimizationStatus.REJECTED_DESIGN` (`"rejected_design"`) and
+  `OptimizationStatus.FINAL_FEASIBILITY_FAILED` (`"final_feasibility_failed"`).
+  Neither is a success. (R2-010, workflow-policies:WF-02, evaluation-mapping:EM-07)
+- Behavior change: the mapped workflows report `REJECTED_DESIGN` for a raw `+inf` rejection (both modes and the mapped
+  Pareto archive), `FINAL_FEASIBILITY_FAILED` for a positive raw physical deficit and for a noisy mapped residual
+  above `constraint_tolerance`, and `FINAL_OBJECTIVE_THRESHOLD_FAILED` for a failed noisy threshold recheck. A
+  Bayesian fresh final observation that violates the constraints (`reevaluate_final_candidate=True`) reports
+  `FINAL_FEASIBILITY_FAILED`. Before, all feasibility failures reported `INFEASIBLE`, and a failed threshold recheck
+  kept `OBJECTIVE_THRESHOLD` with `success=False`. `success`, `feasible`, and the returned design do not change,
+  except the mapped Pareto `feasible` (R2-012, below).
+  Reason: truthful signals; `INFEASIBLE` is also a solver-run verdict (LP and QP certificates, SLP and SQP at an
+  infeasible stationary design), and the three names state whether a model rejection, a requirement violation, or a
+  threshold recheck failed. (R2-010, workflow-policies:WF-02, evaluation-mapping:EM-07)
+- Behavior change: after a failed mapped final qualification, `solver_status` keeps the termination of the solver run
+  (for example `CONVERGED` or `MAX_ITERATIONS`), also in the mapped Pareto archive. Before, it became `INFEASIBLE`
+  when it equaled `status`. Reason: the qualification describes the returned design, not the solver run, so no
+  evidence of the run is lost. The accounting boundary's own final feasibility verdict
+  still sets `solver_status`. (R2-011, workflow-policies:WF-02, point-gradient:PG13)
+- Behavior change: a deterministic non-Bayesian mapped run now returns the mapping record that qualified the returned
+  design in `MappedOptimizationResult.final_evaluation` (the reused response, or the one more observation of the
+  returned design). No model rows are added. A deterministic Bayesian result keeps `None`:
+  `selected_observation_index` identifies its qualifying observation, and `response_retention="all"` keeps the
+  mapping record of that batch. Before, `final_evaluation` was `None` in deterministic mode. Reason: one contract for
+  both workflows. (R2-013, evaluation-mapping:EM-07)
+- Behavior change: a mapped Bayesian result whose selected observation is rejected reports
+  `optimization.objective_value=inf` together with `REJECTED_DESIGN`, `feasible=False`, and `success=False`, in one
+  construction, in deterministic and noisy mode. `solver_status`, `selected_observation_index`, the point, and the raw
+  `evaluated_objectives` (with the finite placeholder) do not change. `BayesianOptimizationResult` now accepts the
+  objective `inf` for status `REJECTED_DESIGN` instead of exact equality with the observation objective. Before, the
+  qualified copy kept the placeholder 1. Reason: the placeholder is adapter data, not an objective value of the
+  design. (R2-014, evaluation-mapping:EM-08, Sol T1-03)
+- New options and behavior change: `optimize_quantities_of_interest_pareto` accepts
+  `noisy_repeat_evaluations: bool = False` and `constraint_tolerance: float = 1e-6`, with the validation of the scalar
+  workflow. Noisy mode evaluates every solver request again, observes every archive design once more after the search,
+  returns the objective rows of that fresh observation (rejected rows `inf`), and checks each row for a raw rejection,
+  a mapped inequality above the tolerance, or an absolute mapped equality above the tolerance. The new
+  `MappedParetoResult.final_feasible` holds one verdict per archive row (`~rejected` in deterministic mode). When any
+  row fails, in either mode, `optimization.feasible` is False together with `success=False` and the status
+  `REJECTED_DESIGN` or `FINAL_FEASIBILITY_FAILED` (R2-010): `MultiobjectiveOptimizationResult.feasible` returns False
+  for these two statuses, also when the archive check of the solver was unavailable. Before, `feasible` stayed True
+  for a nonempty archive, so a result could report a failed qualification together with `feasible=True`. Reason: a
+  noisy mapping otherwise reused responses silently and qualified the archive with a reused observation, and a failed
+  qualification must not report a feasible archive, and the scalar mapped workflow sets `feasible` False for
+  the same statuses. Default change: a deterministic run with a rejected archive row now
+  reports `feasible=False`; the search and the returned archive do not change. (R2-012, evaluation-mapping:EM-07,
+  workflow-policies:WF-03)
 - Behavior change: `steepest_descent`, `conjugate_gradient`, `quasi_newton`, and `modified_newton` test first-order
   stationarity after every gradient evaluation: the projected-gradient infinity norm must be at most
   `gradient_tolerance * max(1, ||pg_0||_inf)`. Before, an absolute mapping that mixes design and
@@ -83,7 +147,12 @@
   methods (SLP, SQP, MMA, `penalty_barrier`, `augmented_lagrangian`) and `pareto_search` follow the same contract;
   before, they raised `EvaluationBudgetExceededError` and lost the completed run (Sol findings C1-01 and C1-02). A
   denied initial evaluation returns the start with a NaN objective and `final_constraints=None`
-  (`ConstrainedOptimizationResult.final_constraints` is now `ConstraintValues | None`). A later denial keeps the last
+  (`ConstrainedOptimizationResult.final_constraints` is now `ConstraintValues | None`). When the budget admits the
+  initial objective row and denies the initial constraint batch, SQP, SLP, and MMA return the start with the observed
+  objective as `objective_value` and `initial_objective_value`, `feasible=None`, and `MAX_EVALUATIONS`, because that
+  row was observed and charged (S1-07); `penalty_barrier`
+  and `augmented_lagrangian` keep the NaN objective for a denial in either batch (R2-049,
+  point-constrained:PC-09). A later denial keeps the last
   accepted design, residuals, history, and counts. A denied final stationarity check gives `MAX_EVALUATIONS` instead
   of `CONVERGED`, because the claim was not verified. When an inner solver of `penalty_barrier` or
   `augmented_lagrangian` catches a denial and returns, the outer method stops at its last accepted design instead of
@@ -98,12 +167,21 @@
   `finite_difference_gradient_and_hessian` takes the gradient from one Hessian stencil. Cost: fewer objective rows;
   deterministic values do not change. (point-gradient:PG14)
 - Behavior change: the four line-search methods accept outward infinite bounds, and the line searches accept
-  `maximum_step=inf`. `limited_memory_bfgs` and `trust_region` also accept them (point-gradient:PG17). The
-  constrained methods (SLP, SQP, MMA, penalty/barrier, and the augmented Lagrangian method) keep the finite-box
-  requirement. (point-gradient:PG15)
+  `maximum_step=inf`. `limited_memory_bfgs` and `trust_region` also accept them (point-gradient:PG17). SLP, SQP, and
+  the augmented Lagrangian method accept them too, and `penalty_barrier` leaves them to its base optimizer (R2-045,
+  below). `method_of_moving_asymptotes` keeps the finite-box requirement. (point-gradient:PG15)
 - Interface change (breaking, no alias): `backtracking_search` takes `directional_derivative` instead of `gradient`
   and gains `bounds`; `golden_section_search` gains `bounds`. With bounds, trials are clipped to the box and
   derivative probes stay inside it. (point-gradient:PG16)
+- Behavior change: `LineSearchResult.last_rejected_trial` also returns the single `"zero_length"` start record of a
+  rejected zero-length golden-section search, so a solver reports the no-descent text
+  instead of the positive-rejection text. Before, it returned None. Reason: on a zero-length line the start is the
+  only admissible point, so the search selected the start itself. (R2-042, point-gradient:PG02)
+- Behavior change: `_is_descent_direction` uses the plain dot product `direction @ gradient < 0`.
+  Before, it divided both vectors by their largest components first. Tradeoff: when the
+  products underflow below the float64 range, quasi-Newton and modified Newton now replace a descent direction by the
+  projected negative gradient and record `descent_fallback`; no change within ordinary magnitudes. Reason: policy P1.
+  (R2-044)
 - Behavior change: `is_negligible_step` compares each coordinate with `10 * spacing(max |reference|)`;
   before, a norm test treated a step of `1e-10` at `x = 1` as zero. SLP and SQP now line-search small steps, so some
   runs take more iterations. (point-gradient:PG20)
@@ -117,6 +195,17 @@
 - Breaking behavior change: `absolute_move_limits` moves each coordinate by `move_limit * (upper - lower)`, a fraction
   of the box width; before, `move_limit` was in physical units. The default relative mode does not
   change. (point-constrained:PC-08)
+- Behavior change: `sequential_linear_programming`, `sequential_quadratic_programming`, `penalty_barrier`, and
+  `augmented_lagrangian` accept outward infinite bounds. Before, they raised `ValueError("local optimization requires
+  finite bounds.")`. SLP needs a finite move box: the default relative move limits are finite for every design, while
+  `relative_move_limit=False` (width-scaled absolute limits) with an infinite width raises the move-box
+  `ValueError`. SQP scales an infinite-width coordinate by one. `penalty_barrier` leaves the bounds to
+  its base optimizer: the default `differential_evolution` still raises its own finite-bounds error, and
+  `base_optimizer=quasi_newton` accepts them. The augmented Lagrangian passes them to
+  its inner solver; the default `quasi_newton` accepts them. `method_of_moving_asymptotes` keeps the finite-bounds
+  requirement, because its asymptotes lie a multiple of the design width from the design. Reason: no step of
+  these four methods needs a finite box. Results for finite
+  bounds do not change. (R2-045, R2-016, point-constrained:PC-08, PC-19)
 - Behavior change: `sequential_quadratic_programming` sets merit weights strictly above the QP multipliers;
   before, a zero multiplier gave the weight `1e-6`. A rejected merit search keeps the design and stops with
   `NO_FEASIBLE_STEP`. A QP step below the subproblem accuracy (rounding, or `10 * tolerance * width`) is a zero step,
@@ -129,6 +218,16 @@
 - Breaking interface change (no alias): `damped_bfgs_hessian_update` replaces `bfgs_hessian_update`, applies Powell
   damping, and returns a `BfgsUpdateRecord`; `SqpOptions.curvature_tolerance` is removed. Before, weak or negative
   secant curvature skipped the update. The default route (`use_bfgs=False`) does not change. (point-constrained:PC-11)
+- New field: `SqpResult.subproblem_failure` keeps the `QuadraticProgrammingResult` of the step subproblem that failed
+  and stopped the run, or `None`. (R2-024, point-constrained:PC-03,
+  PC-04, PC-09)
+- Behavior change: a failed QP step subproblem stops `sequential_quadratic_programming` with `NO_FEASIBLE_STEP` for an
+  `INFEASIBLE` QP and with `NUMERICAL_ERROR` for every other QP status, for example `MAX_ITERATIONS` or `UNBOUNDED`.
+  The message is `SQP subproblem failed at iteration k: <QP status>: <QP message>`.
+  Before, the run passed the QP status through, so a QP iteration limit gave the false budget signal
+  `MAX_ITERATIONS` with `budget_exhausted=True`, and an unbounded QP model reported `UNBOUNDED`; the failed QP result
+  was discarded. Reason: an SQP result must not report its own budget or an unbounded objective when only the step
+  subproblem failed. (R2-024, point-constrained:PC-03, PC-04, PC-09)
 - Behavior change (default): `DerivativePolicy` gradient and Jacobian steps default to `cbrt(eps)` and the Hessian
   step to `1e-4` (before `sqrt(eps)` and `cbrt(eps)`), so central differences have lower rounding
   error. Iterates change; probe counts do not. (point-constrained:PC-12)
@@ -141,6 +240,15 @@
   `linear_program_options`), a tolerance relative to the initial projected gradient, and width-relative bound
   activity. Inactive bounds no longer truncate the direction. Tradeoff: designs near a narrow bound now report
   `STALLED` when descent remains. (point-constrained:PC-13)
+- Behavior change: the private `_jacobians` helper of SLP, SQP, MMA, and the final stationarity check takes the
+  residuals that the solver holds at the design as a required argument and evaluates no constraint row at the design
+  itself. Before, it evaluated the residuals once more before every Jacobian. Each numerical Jacobian now costs only
+  its probe rows, and an analytic `jacobian_function` costs no constraint row; each derivative step and each
+  stationarity check saves one row per constraint callback. Values do not change for deterministic callbacks.
+  Budget-limited runs reach further; tests that pin row counts change. Reason: the round-1 reuse rule PG14 and the
+  base-value reuse rule: a value that the solver already holds at the design is not evaluated again. Tradeoff: a
+  stateful or noisy constraint callback is not queried again at the design. (R2-048, point-gradient:PG14,
+  point-constrained:PC-12)
 - Breaking behavior and interface change (no alias): `method_of_moving_asymptotes` solves Svanberg's subproblem with
   artificial variables by a native primal-dual interior-point method; SciPy SLSQP is no longer used.
   New `MmaOptions` fields `artificial_linear_cost=1000`, `artificial_quadratic_cost=1`, and
@@ -149,6 +257,12 @@
 - Behavior change and new option: `MmaOptions.asymptote_distance_bounds=(0.01, 10.0)` clamps the asymptote
   distances. Fixed coordinates leave the subproblem; with every coordinate fixed, one iteration without
   derivatives decides the status. Tradeoff: better conditioning, less curvature adaptation. (point-constrained:PC-15)
+- Behavior change: `MmaOptions.asymptote_update` accepts the interval `(0, 1]` and `asymptote_relaxation_exponent`
+  accepts finite values `>= 0`. Before, the options
+  required `(0, 1)` and `> 0`. The value 1 keeps the asymptote distances fixed (the classical fixed-asymptote
+  configuration, no oscillation damping), so a run can cycle until `max_iterations`; the exponent 0 contracts after
+  oscillation and never relaxes. Both endpoints define valid MMA variants and give no false signal. The defaults stay
+  0.7 and 0.5. (R2-046, point-constrained:PC-14)
 - Behavior change and new option: `penalty_barrier` cannot converge after one subproblem, and barrier mode also
   requires the duality gap below `PenaltyOptions.duality_gap_tolerance=1e-6`. The factor updates only before a next
   subproblem. Before, a bound could freeze the design away from an active constraint and report `CONVERGED`. Tradeoff:
@@ -157,6 +271,16 @@
 - New options: `PenaltyOptions.penalty_function` (default `squared_inequality_penalty`) and `barrier_function`
   (default `logarithmic_barrier`, or `inverse_barrier`). Defaults
   give the same formulas. A NaN or `-inf` merit now raises `ValueError`. (point-constrained:PC-17)
+- Behavior change: `penalty_barrier` calls `options.stop_callback` for the completed outer record before it tests an
+  inner `NUMERICAL_ERROR`. A `True` result, or an inner `STOPPED`, gives `STOPPED` ("Stopped by outer or inner
+  callback."); an inner `NUMERICAL_ERROR` without a stop request still gives `NUMERICAL_ERROR` ("Inner optimizer
+  reported a numerical failure."). Before, an inner `STOPPED` or `NUMERICAL_ERROR` ended the run before the outer
+  callback was called. Reason: one rule for every method: the request of a completed
+  iteration decides its status, as in `augmented_lagrangian`. (R2-016, point-constrained:PC-19)
+- Documentation: `OptimizationStatus.STOPPED`, `StopCallback`, `ParetoStopCallback`, and the README state the shared
+  stop-callback call point (after the completed record, before the method's own stop tests), the priority of a stop
+  request. The SciPy adapters keep `STOPPED` for a backend code without
+  another name. (R2-016)
 - Behavior change: with `bounds`, a coefficient probe may cross a bound by at most `4 * spacing(|center| + scale)` and
   is clipped; before, about 6 percent of random intervals were rejected. A `center` on a bound of a
   movable coordinate without `scale` raises `ValueError`; before, the coordinate got a false zero coefficient.
@@ -178,10 +302,28 @@
   four validation designs (the probe center and three fixed off-center patterns) with their allowances, and
   checks every constraint column like the objective. Before, `1e10 + x**2` passed
   as an affine constraint. Cost: the wrappers evaluate four validation rows instead of three. (core-numerics:CNUM-16)
+- Behavior change: `validation_tolerance` of `optimization_linear_programming` and
+  `optimization_quadratic_programming`, and `tolerance` of `extract_program_coefficients`, must be positive and
+  finite. The wrappers check it before any callback runs, also when
+  `validate_model=False`. Before, zero was accepted, and the wrappers checked the value only inside the validation
+  step. Reason: a zero tolerance reads as strict validation but demands bit-exact agreement, so it rejected valid
+  affine models such as `-0.1*x - 0.2*x` for the rounding of the recovered coefficients. Tradeoff: none for the
+  default `1e-8`; `validation_tolerance=0` and `tolerance=0` now raise `ValueError`. (R2-023, core-numerics:CNUM-16)
 - Breaking interface change (no alias): `optimization_linear_programming` solves its model with the dense two-phase
   `simplex` and takes `SimplexOptions` instead of `LPBackendOptions`. Before, the HiGHS absolute tolerance returned
   `x = 0` as `OPTIMAL` for `min -1e-8 * x` on `[0, 1]`. Tradeoff: dense tableaus are slower for large programs; use
   `solve_linear_program` (HiGHS) for those. (point-constrained:PC-01)
+- Behavior change: `optimization_linear_programming` and `optimization_quadratic_programming` evaluate the constraint
+  callback once at the returned design. A residual passes within
+  `tolerance * (1 + |b| + |A| @ |x|)` with the solver tolerance. A violation sets `feasible=False` and
+  `success=False` and replaces `OPTIMAL` by `INFEASIBLE` in `status` and `solver_status`, with the message "The
+  numeric model candidate violates callback constraints."; other statuses stay. A pass
+  keeps the solver `feasible` value. Before, no callback ran at the candidate: for `min -x` on `[0, 1]` with
+  `c(x) = 0.1 - (x - 1)**2` and `validate_model=False` the wrapper returned `OPTIMAL` at `x = 0.8`, where `c = 0.06`.
+  Reason: four validation designs are evidence, not proof, of the model degree, and `validate_model=False` skips
+  them. Tradeoff: one more constraint row per call when a constraint callback exists; tests that pin row counts gain
+  one row. This `INFEASIBLE` does not certify that the callback problem is infeasible. (R2-022,
+  point-constrained:PC-03, point-constrained:PC-01, core-numerics:CNUM-16)
 - Breaking behavior change: `solve_quadratic_program` follows these active-set rules: width scaling, scaled
   initial activity, relative stationarity, multiplier-contribution release, and the certificate residuals. The
   duality-gap sign is corrected; before, a multiplier on an inactive row could cancel remaining descent and pass a
@@ -194,6 +336,22 @@
 - Behavior change: the active-set flat-descent test suppresses a zero-curvature slope only within the roundoff bound
   of the full gradient. Before, 198 of 200 random constant-objective problems with a rotated equality reported a false
   `UNBOUNDED`. (point-constrained:PC-05)
+- Behavior change: `simplex` sets `feasible` from its primal feasibility check after every Phase II end (`OPTIMAL`,
+  `MAX_ITERATIONS`, `UNBOUNDED`, and a failed certificate) and leaves it `None` when Phase I or the artificial-basis
+  cleanup stops first. `solve_quadratic_program` checks every new point: it must
+  be finite and its scaled residuals must stay within `10 * tolerance * max(1, |b| + |A| @ |x|)`; a failed check stops
+  with `NUMERICAL_ERROR` ("The computed step violates finite-state or primal-feasibility requirements.") at the last
+  checked point. The QP result then reports `feasible=True` after every normal return, `False` after a failed start
+  repair, and the primal check of the final certificate when that certificate fails. Before, both solvers left
+  `feasible=None` on normal paths. Reason: every returned iterate carries a truthful feasibility signal, and the
+  callback qualification (R2-022) needs the solver evidence. Tradeoff: a QP step that drifts beyond
+  `10 * tolerance` now stops with `NUMERICAL_ERROR` instead of continuing. (R2-021, point-constrained:PC-03)
+- Behavior change: `solve_quadratic_program` no longer rejects a violated constant row (all coefficients zero) before
+  the start repair. Phase I of the repair simplex proves the infeasibility (positive artificial sum), so the result
+  reports `INFEASIBLE` with `preparation_result` and its pivot count. `preparation_result` is `None` only when the
+  clipped start was feasible. Reason: one path through Phase I, and the repair evidence stays
+  available. Tradeoff: none for the status; the repair simplex runs for such a model. (R2-019,
+  point-constrained:PC-04)
 - New capability: `simplex` accepts lower bounds of `-inf` through a free-coordinate split; each split adds one
   tableau column. (point-global:PG-18)
 - New option and changed default: `SimplexOptions.pivot_rule` (`"dantzig"` default, or `"bland"`) with the
@@ -201,6 +359,17 @@
   fewer pivots but loses
   Bland's anti-cycling guarantee; set `pivot_rule="bland"` for it. Budgeted partial results change.
   (point-global:PG-19)
+- Behavior change: the dense simplex scales each coordinate by `upper - lower` when that width is finite and positive,
+  by `max(|lower|, |upper|)` when both bounds are finite but the width overflows, and by 1 otherwise (including the
+  split parts of a free coordinate). It scales before the lower-bound shift, `z = x / s - lower / s`.
+  Before, a coordinate without a finite width used the largest `|rhs / coefficient|`
+  estimate of the rows, and the shift came first. Reason: one rule, "a coordinate unit is its bound width"; the
+  attainable-gain materiality rule (PG-19) already keeps small slopes over unbounded ranges material, because
+  `cost * step` does not change under column scaling. Finite bounds with an overflowing width now solve: `min x` on
+  `[-1e308, 1e308]` returns `OPTIMAL` at `-1e308` instead of `NUMERICAL_ERROR`. Tradeoff: pivot sequences change for
+  LPs with unbounded columns or row-limited bounded columns, so partial results under a pivot budget change and pivot
+  counts can rise or fall (Dantzig on unit-scaled unbounded columns). Unique optima do not change. The certificate
+  floor of one normalized objective unit follows the width scale. (R2-018, point-global:PG-19, point-global:PG-18)
 - Breaking behavior and interface change: `differential_evolution` applies canonical DE/rand/1/bin:
   three distinct donors other than the target, the full mutation factor, per-coordinate projection, and binomial
   crossover with one forced coordinate. Before, the donors could include the target and `crossover_probability=0`
@@ -214,9 +383,22 @@
 - Breaking behavior change: `particle_swarm` clips each coordinate that leaves the box and zeroes only that velocity
   coordinate (an absorbing bound). Before, one crossed coordinate shortened the whole move. Seeded results change.
   (point-global:PG-03)
+- New options: `particle_swarm(..., velocity_sampling_function=..., velocity_sampling_options=...)`, called as
+  `(velocity_box, population_size, rng, options)` with `velocity_box = [lower; upper]` of the velocity limits in
+  design units. The returned rows must be finite, of
+  shape `(population_size, n_variables)`, and inside the velocity limits; otherwise `ValueError`. The callback runs
+  only when `max_iterations` is positive, because no update uses the velocities otherwise. `None` keeps the
+  uniform draw inside the limits. Reason: the
+  initial-velocity policy, for example zero or Latin-hypercube velocities, is a meaningful particle-swarm choice. No
+  default changes; the default uniform draw is also skipped for `max_iterations=0`, where no update uses it, so the
+  returned result does not change. (R2-037)
 - Behavior change: `genetic_algorithm` reuses the known value of a proposal that repeats a population row
   (`evaluation_is_reused`), and ages grow every generation, so `maximum_population_age` is truthful. Tradeoff: reuse
   assumes a deterministic objective. The objective row count can fall. (point-global:PG-04)
+- Behavior change: `genetic_algorithm` calls `mutation_function` only when at least one row is selected for mutation,
+  as it calls `crossover_function` only for selected pairs. Before, it also called it with an empty matrix. The
+  default operators draw no random values for an empty selection, so default runs do not change. Reason: a custom
+  mutation operator never has to handle an empty matrix. (R2-037)
 - Behavior change: `normalized_fitness` gives `+inf` zero fitness and accepts `exponent >= 0`; `genetic_algorithm`
   reports the new `NO_FINITE_CANDIDATE` without a finite incumbent instead of raising, and accepts barrier objectives.
   `inverse_fitness` returns `min(f) / f` for finite positive values. Default finite runs do not change.
@@ -245,21 +427,57 @@
   bounds fitted a different model; for example, a constant response stopped at the
   signal variance `1e-6` with a far response deviation of `0.00141421` instead of `0.001`. Tradeoff: each fit costs
   one L-BFGS-B search with lower bounds only, and seeded runs choose different designs. (point-global:PG-10)
+- Behavior change (default): `BayesianOptions` and `GaussianProcess.fit` let `kernel_length_scale`,
+  `signal_variance`, and `noise` default to `None`, the data-based start: length scale
+  `max(1e-3, mean column standard deviation of the standardized designs)` (1 unless a coordinate is near-constant),
+  signal and noise standard deviations `max(1e-3, std(y) / sqrt(2))`, with a fitted noise at least the lower bound
+  plus `1e-3` and a fixed noise at least the lower bound. With `fit_hyperparameters=False`, these values are the fixed
+  settings. Explicit floats keep their meaning. Before, the defaults were
+  1, 1, and `1e-8` in standardized units. Reason: the marginal likelihood has several local maxima, and the S1-04 and
+  SR04 contract is the exact marginal-likelihood fit with its data-based starts, which the `designopt-surrogate` GP
+  already follows. Tradeoff: the data-based start gives half of the response variance to noise, so on small data
+  sets a fit can stop at a smoother, noisier model than the former near-interpolating start, and acquisition choices
+  and selected designs can change. With `fit_hyperparameters=False`, the default fixed noise becomes
+  `std(y) / sqrt(2)` instead of `1e-8`. Pass explicit start values to keep the former start. (R2-035,
+  point-global:PG-10, surrogate-regression:SR04)
 - New option and behavior change: `BayesianOptions.max_training_samples` (default `None`) fits each model to the
   newest observations. With `retain_surrogates=False`, models are fitted only when an acquisition needs them.
   `model_trainer` may return any `SurrogateModel`. Tradeoff: a finite window lowers the fitting cost but can change
   acquisition choices. Default runs fit the same models. (point-global:PG-11)
 - New option: `BayesianOptions.reevaluate_final_candidate` (default `False`) observes the selected design once more; a
-  failing fresh observation withdraws threshold success (`INFEASIBLE` or the new `FINAL_OBJECTIVE_THRESHOLD_FAILED`).
-  (point-global:PG-12)
+  failing fresh observation withdraws threshold success (`FINAL_FEASIBILITY_FAILED` since R2-010, or the new
+  `FINAL_OBJECTIVE_THRESHOLD_FAILED`). (point-global:PG-12)
+- Behavior change: when the acquisition returns only known designs, `bayesian_optimization` counts that iteration in
+  `n_iterations` and keeps a `BayesianIteration` record with its trial points, candidates, and scores and empty
+  evaluated arrays (incumbent and model unchanged), then stops with `NO_FEASIBLE_STEP`. Before, it stopped before the
+  count and the record. `plot_bayesian_progress_1d` draws no newly evaluated series for such a record. Reason: the
+  iteration did real work (sampling and acquisition optimization), so `n_iterations` stays truthful and the evidence
+  that explains the stop remains. Results that stop for lack of new candidates report one
+  more iteration and one more record. (R2-037)
+- Behavior change: `bayesian_optimization` also calls `stop_callback` for the completed iteration that finds no
+  unevaluated candidate; a `True` result gives `STOPPED` instead of `NO_FEASIBLE_STEP`. A
+  `reevaluate_final_candidate` observation that reaches `objective_threshold` no longer turns a `STOPPED` run into
+  `OBJECTIVE_THRESHOLD`; the run keeps `STOPPED` with `success=False`. Before, the no-new-candidate record got no
+  call, and a fresh final observation promoted a stopped run to a success. Reason: a stop request is no convergence
+  evidence, and every completed iteration gets the call. (R2-016)
 - Behavior change: `expected_improvement` and `probability_of_improvement` use the Gaussian formulas for every
   positive deviation; before, deviations up to machine epsilon used the zero-uncertainty limit, a scale-dependent
   cutoff. (point-global:PG-13)
 - Behavior change: under `problem.evaluation_budget`, `differential_evolution`, `genetic_algorithm`, `particle_swarm`,
   and `bayesian_optimization` stop with `MAX_EVALUATIONS` and keep their best design instead of raising. A denied
-  initial batch reports `feasible=None` without a constraint query. The final check reuses the newest constraint
-  observation of the returned design. Tradeoff: a budgeted run stores its evaluated rows. Runs without a budget do not
-  change. (point-global:PG-16)
+  initial batch reports `feasible=None` without a constraint query. Under a finite evaluation budget, the accounting
+  boundary qualifies the returned design from, in this order: (1) the result's own record of that design
+  (`final_constraints` of a constrained, pattern-search, `nelder_mead`, or `covariance_matrix_adaptation` result),
+  so the reported objective and the verdict come from one observation (the witness rule); (2) the verified
+  observations of the design from all batches, the incumbent observation included, only when they all agree on one
+  feasibility verdict (R2-034; interim rules took the incumbent first and then the first matching row of the newest
+  batch, sol review U2-01). Rule (2) matches coordinates only. Conflicting verdicts at one design come from a noisy
+  or stateful callback, so they give the final constraint query instead; a budget that denies that query gives
+  `MAX_EVALUATIONS`, `feasible=None`, `success=False`, and the nominal `solver_status`. When the verdicts agree,
+  rule (2) can still pair the reported objective with another observation of the same design; the documentation
+  states this limit. Tradeoff: a budgeted run stores its evaluated rows, and conflicting observations cost one more
+  constraint row or end in a budget stop. Runs without a budget do not change, and the witness order changes no
+  result for deterministic callbacks. (point-global:PG-16)
 - Fix (status): `genetic_algorithm` reports `NO_FINITE_CANDIDATE` when an age replacement leaves no member with a
   finite objective after a finite incumbent was found, and returns that incumbent. Before, the early stop reported
   `MAX_ITERATIONS`, although the iteration limit did not end the run. (point-global:PG-16)
@@ -268,6 +486,22 @@
   `population_tolerance` (or `1e-6` for one
   member); another name raises `TypeError`. Before, the options were silently ignored. The default range rule also
   returns `False` without a `RuntimeWarning` for a population with an infinite objective. (point-global:PG-16)
+- New field: `SamplingResult.selected_observation_index`, the evaluated row of the returned design, or `None` after a
+  denied first batch; `SamplingResult.selected_constraints` returns its residual row. `SamplingResult` now lives in
+  `designopt.point.results` (as `BayesianOptimizationResult`) and is still exported by `designopt.point`. (R2-036,
+  point-global:PG-16, point-gradient:PG13)
+- Behavior change: `sampling_optimization` catches a batch that `problem.evaluation_budget` denies and returns
+  `MAX_EVALUATIONS`, `success=False`, the incumbent of the completed batches, and a message that names the denied
+  callback kind; a denied first batch returns the first planned row with a NaN objective, empty evaluated arrays,
+  `selected_observation_index=None`, and `n_iterations=0`. The accounting boundary qualifies a sampling result from
+  its selected row (also without a budget, with the finite-objective rule of sampling), so final qualification spends
+  no extra constraint row. Before, a budget smaller than the planned rows raised `EvaluationBudgetExceededError`, and
+  an unbudgeted run queried the constraints once more at the returned point. `feasible` is the same value for
+  deterministic callbacks. Reason: a budget stop is a normal termination (S1-07), and sampling selects an observed
+  row, so its verdict is that row's observed verdict; a fresh query costs a row and can describe
+  another observation of a noisy callback. Mapped sampling runs keep their model row count, because the mapped
+  workflow observes the returned design for its own qualification. (R2-036, point-global:PG-16, point-gradient:PG13,
+  Sol S1-07)
 - Fix: `optimize_quantities_of_interest` and `optimize_performance_score` observe no design for qualification when
   the evaluation budget denied the initial batch; the objective stays NaN and `feasible` stays `None`, in both modes.
   Before, the workflow evaluated the unevaluated start once more, outside the budget. The workflow now returns
@@ -279,6 +513,37 @@
   best retained design when the evaluation budget denies a batch; before, they raised `EvaluationBudgetExceededError`.
 - Fix: when the problem evaluation budget denies a `nelder_mead` expansion, the result keeps the evaluated reflection
   that beat the best vertex. Before, the run returned the older best vertex. (point-global:PG-17)
+- Behavior change: `nelder_mead` and `covariance_matrix_adaptation` accept linear and nonlinear constraints instead of
+  raising `ValueError`. The merit uses the penalty, barrier, merit-weight, and multiplier terms of
+  `options.evaluation`; the default `penalty_constant=0` leaves the search unconstrained, and the accounting boundary
+  classifies the returned design (`INFEASIBLE` for a converged infeasible design). `max_evaluations` now counts the
+  objective rows plus the nonlinear constraint callback rows; every batch is planned
+  in whole designs, `floor(remaining_rows / (1 + callback_count))`, and the final check reuses the constraint rows
+  observed at the returned design, so it stays inside the cap. A cap that admits no complete design returns the
+  initial design with objective NaN and `MAX_EVALUATIONS`. Unconstrained runs do not change. Reason: a penalty merit
+  with an independent final verdict is a meaningful constraint treatment for derivative-free search, and the other
+  direct-search methods have it. New helper: `designopt.point._accounting.with_row_cap`.
+  (R2-017, point-global:PG-17, point-gradient:PG13, sol amendment T1-02)
+- Fix and new fields: `nelder_mead` keeps the constraint witness (the constraint values observed with the accepted
+  objective value) with each retained vertex, and `covariance_matrix_adaptation` keeps it with its incumbent.
+  The result returns it in `final_constraints`: `nelder_mead` now
+  returns a `ConstrainedOptimizationResult`, and `PopulationOptimizationResult` gains `final_constraints` (default
+  None; best-feasible selection in `solve` replaces it by the residuals of the selected design). The accounting
+  boundary qualifies the returned design with this witness. Before, a vector objective discarded the matched
+  constraint evidence, so a fixed design under a two-row cap ended with `MAX_EVALUATIONS` and `feasible=None`; and a
+  design observed twice borrowed the earlier feasible observation by coordinate equality, so a stateful constraint
+  could report `feasible=True` for an infeasible accepted observation. The boundary also keeps the matched constraint
+  evidence of a vector objective for the methods without a witness; only its incumbent still needs one raw scalar
+  per row. This evidence certifies a design only when every verified observation of that design agrees on the
+  verdict; otherwise the final check queries the constraints again. Without this rule, the wider evidence made a
+  `differential_evolution` run with a two-column objective and four equal initial members whose constraint rows
+  differed (only the first was feasible) borrow that first verdict for the accepted infeasible member and report
+  `CONVERGED`, `feasible=True`, and `success=True`. It now reports `MAX_EVALUATIONS`, `feasible=None`, and
+  `success=False` when the budget denies the final query, with `solver_status` `CONVERGED`. New methods:
+  `ObjectiveEvaluator.values_and_constraints` returns the merits with the constraint values of the same batch, and
+  `ConstraintValues.row` selects the witness of one design. Deterministic scalar runs do not change; deterministic
+  vector-objective runs under a finite budget no longer spend a final constraint row. (R2-017, sol review U1-01,
+  U1-02, U2-01)
 - Behavior change: `limited_memory_bfgs` and `trust_region` use the projected-gradient stationarity rule, accept
   outward infinite bounds, and return `MAX_EVALUATIONS` at the last accepted design when the budget denies a batch.
   Before, an absolute mapping could certify a narrow-box design, and a budget denial raised. Tradeoff: the relative
@@ -292,6 +557,40 @@
   small step that fails the test. A run that uses all iterations ends with `MAX_ITERATIONS` and one Jacobian fewer.
   Tradeoff: an initial gradient norm above one can stop earlier at a less accurate design.
   (point-gradient:PG18)
+- New options: `LeastSquaresProblem` gains `bounds: Bounds | None = None` (None means `-inf` to `inf` in every
+  coordinate; the start must lie inside) and `evaluation_budget: EvaluationBudget | None = None` (a cap on the
+  residual callback rows, finite-difference probes included; analytic Jacobian calls cost no row). `gauss_newton` and
+  `levenberg_marquardt` use an active-set step: the stationarity test uses the projected gradient with the
+  scale `max(1, ||pg0||_inf)`, the linear model is solved on the free columns, Gauss-Newton projects its direction
+  and searches inside the box, and Levenberg-Marquardt removes outward step components, shortens the trial to the
+  box, and computes the predicted reduction from the evaluated trial step. A denied residual row returns
+  `MAX_EVALUATIONS` with the last accepted design; a denied initial evaluation returns the initial design, objective
+  NaN, and `final_residuals=None` (`LeastSquaresResult.final_residuals` is now `FloatArray | None`). An accepted
+  Gauss-Newton step that leaves the design unchanged reports `NO_REPRESENTABLE_PROGRESS`. `to_optimization_problem`
+  passes the bounds and the budget. Before, both solvers were unbounded and had no budget. Reason: physical parameter
+  limits (for example a positive rate constant) and a work cap for expensive simulations fit residual fitting.
+  (R2-001, point-gradient:PG18)
+- Behavior change: the finite-difference residual Jacobian reuses the known residual vector at the current design,
+  so each numerical Jacobian uses one residual row fewer (two rows per free coordinate). Unbounded runs without a
+  budget give the same designs; residual counts fall by one per Jacobian. The Levenberg-Marquardt predicted reduction
+  now uses the evaluated trial step `trial_point - x`, which can differ from the solved step by rounding, and the
+  record keeps this step in `search_direction`. Reason: the reuse rule (PG14), and fewer residual rows
+  under a budget. (R2-001, point-gradient:PG14)
+- Behavior change: `gauss_newton` no longer stops with `NO_FEASIBLE_STEP` when the Gauss-Newton direction does not
+  descend; it takes the projected negative gradient and records `descent_fallback=True` in `GaussNewtonIteration`.
+  The inline search is replaced by `backtracking_search`, so a trial that meets the Armijo inequality with an equal
+  cost is now accepted (the former extra `trial_value < current_value` test is removed), and `line_search` now starts
+  with the start record at step 0. Both differences occur only with rank truncation in the minimum-norm solve or
+  rounding. Tradeoff: a step whose required decrease is below the cost resolution can be accepted with an equal cost;
+  the stationarity test still decides success, so this cannot give a false `CONVERGED`. Reason: the projected
+  negative gradient descends at every nonstationary design, and one Armijo rule serves every backtracking
+  user. (R2-002,
+  point-gradient:PG17, point-gradient:PG18)
+- Behavior change: `_crowding_distance` of `pareto_search` raises `ValueError` ("objective span ... exceeds the
+  float64 range; rescale the objectives") for a finite objective span above the float64 range. Before, it divided
+  the column by its largest magnitude.
+  Reason: policy P1, plain formulas and owned errors outside ordinary engineering magnitudes. (R2-069,
+  workflow-policies:WF-03)
 - New options: `ackley` and `branin` accept their benchmark coefficients as keywords; a coefficient that is not a
   finite real scalar raises `ValueError`. The defaults do not change.
   (truss-examples:TE-11)
@@ -465,9 +764,10 @@
   the objective and constraint logs of a refinement workflow. The refinement workflow no longer sums the row counts
   that its accounting boundary replaces; `EvaluationCounts` documents that the boundary owns the row and batch
   counts. Dead status-message branches and unused genetic-algorithm and pattern-search state are removed.
-- Documentation: Gauss-Newton and Levenberg-Marquardt state that they have no design bounds and no
-  `evaluation_budget`. `ParticleSwarmOptions.randomize_coefficients` stated that the signed draws can repel a particle
+- Documentation: `ParticleSwarmOptions.randomize_coefficients` stated that the signed draws can repel a particle
   from its remembered design, unlike the textbook draws on `[0, c]`; point-global:PG-02 removes the option.
+  (A former note that Gauss-Newton and Levenberg-Marquardt have no design bounds and no `evaluation_budget` is
+  superseded by R2-001.)
 - Interface change: the SciPy adapters take one typed options record, like every other point solver.
   `scipy_minimize(problem, options=ScipyMinimizeOptions(...))` replaces the keyword parameters `method`, `options`
   (the SciPy mapping), `gradient`, `hessian`, `history_limit`, and `retain_backend_result`; the SciPy mapping is now

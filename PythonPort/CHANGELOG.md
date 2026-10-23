@@ -13,7 +13,9 @@
     to relative steps and accept bounds; hull scores include the facet tolerance, and hulls return facet offsets; the
     degenerate-distance fallback is removed; `SurrogateMapping` screens trusted ranges; the worst-case scorers divide
     satisfying margins by their weights; `classification_evaluation_metrics` returns nine values. New: `box_measure`,
-    filter continuation state, and `marching_tetrahedra`.
+    filter continuation state, and `marching_tetrahedra`. Audit round 2: an explicit hull tolerance skips the unused
+    automatic allowance, and `numdiff` checks only the fitted stencils, so a fully fixed call with an unusable
+    requested stencil returns zero derivatives.
   - Point: see [packages/designopt-point/CHANGELOG.md](packages/designopt-point/CHANGELOG.md). Result signals:
     steepest descent, conjugate gradient, quasi-Newton, and modified Newton report `STALLED`, not success, when the
     objective-change stop fires away from a stationary point; budget stops are never a success; SciPy work limits
@@ -26,7 +28,22 @@
     projected-gradient test, and line searches accept only a strict decrease. Differential evolution, particle swarm,
     and the Bayesian surrogate use their canonical rules and defaults. `EvaluationBudget` has one `total` cap, and
     budget denials end every method with `MAX_EVALUATIONS` instead of an exception. The callback LP wrapper and the QP
-    start repair use the native simplex.
+    start repair use the native simplex. Audit round 2: least-squares
+    solvers gain design bounds and a residual row budget (`LeastSquaresProblem.bounds`, `evaluation_budget`), and the
+    numerical Jacobian reuses the known residual row; Gauss-Newton falls back to the projected negative gradient and
+    uses the shared Armijo search; Nelder-Mead and CMA-ES accept constraints with a penalty merit, count
+    constraint rows in `max_evaluations`, and qualify the returned design with the constraint witness of its
+    accepted observation (`final_constraints`); Pareto search raises an owned error for an objective span above the float64
+    range; a zero-length golden search reports its start as the rejected zero step; the descent test uses the plain
+    dot product. SLP, SQP, and the augmented Lagrangian accept outward infinite bounds, and penalty/barrier passes
+    them to its base optimizer; a failed SQP step subproblem gives `NO_FEASIBLE_STEP` or `NUMERICAL_ERROR` with
+    `subproblem_failure`; the augmented Lagrangian uses the relative projected-gradient test. The simplex scales by
+    bound widths, the simplex and QP report a checked
+    `feasible`, and the callback LP and QP wrappers qualify the candidate with the true callback. Mapped workflows
+    report `REJECTED_DESIGN` and `FINAL_FEASIBILITY_FAILED`, keep `solver_status`, and return `final_evaluation` in
+    deterministic mode; the mapped Pareto workflow gains a noisy mode. Sampling stops at a budget denial, the Bayesian
+    Gaussian process starts from data-based values, particle swarm accepts an initial-velocity sampler,
+    and stop callbacks decide the status of their completed iteration.
   - SSO: see [packages/designopt-sso/CHANGELOG.md](packages/designopt-sso/CHANGELOG.md). Result signals:
     product-family infeasibility certificates use membership boxes, model-work counts belong to each operation and
     count each model row once, and sampler exhaustion ends a run with `WORK_LIMIT`. Rejected designs: the validity
@@ -39,7 +56,14 @@
     set iteration limits, growth adapts once per batch, and `no-valid-sample` replaces `invalid-consolidation-sample`.
     Product-family searches use one `feasibility_tolerance`, a local score search, and no enumeration caps.
     `CompensationEvaluator` ranks witnesses in unit coordinates, `FastForwardEvaluator` screens trusted ranges, and
-    X-Ray admission keeps only the total-sample cap.
+    X-Ray admission keeps only the total-sample cap. Audit round 2: one run-status vocabulary
+    (`exploration-converged`, `consolidation-complete`, three cap statuses, and `termination_reasons`); explicit phase
+    iteration limits take precedence over `maximum_iterations`; `save_geometry_change` keeps the boundary comparison
+    as a diagnostic. Planar updates keep the envelope, the corner partition proof runs only at updates that add cuts,
+    and `redundancy_batch_size` is removed. The family records share `stop_reason` with `"completed"`, and a
+    conflicting common-design tolerance raises. Mapping-evaluator settings fail at construction. Candidate plots
+    require `step_size` in `(0, 1]` and gain `maximum_grid_points` and `membership_batch_size`; X-Ray checks the
+    total-sample rule at the projection request and drops its heuristic byte estimates.
   - Surrogate: see [packages/designopt-surrogate/CHANGELOG.md](packages/designopt-surrogate/CHANGELOG.md).
     Top-down learning skips unscheduled rounds and reports its region fallback truthfully; Gaussian-process searches
     score only folds of the named kernel and count only fits that run. New: `LearningStopReason` and
@@ -48,7 +72,10 @@
     fitted by marginal likelihood; the support-vector classifier standardizes and tunes; the learner factories tune
     by default. These defaults cost more fits. Candidate pools use `default_candidate_count(d)` rows (1,000,000 up
     to 15 variables), top-down rounds without a novel
-    design continue, and full-model snapshots are the default.
+    design continue, and full-model snapshots are the default. Audit round 2: regression learning accepts a signed
+    infinite selected response as a rejected design, the SVM search uses `min(5, n_rows)` stratified folds and a
+    pooled objective, snapshot cadences count model updates (`retains_update`), and prediction overflow raises owned
+    errors.
   - Truss: see [packages/designopt-truss/CHANGELOG.md](packages/designopt-truss/CHANGELOG.md). The equilibrium check
     accepts valid rigid trusses with near-zero bar forces. A tube wall thicker than its radius, a rejected solve, or a
     rejected node position gives that row `+inf` performance and a `+inf` structural-rejection deficit, instead of
@@ -58,7 +85,9 @@
   - X-Ray application: see [apps/designopt-xray/CHANGELOG.md](apps/designopt-xray/CHANGELOG.md). The figure and the
     exported numbers always describe the same samples, a second controller cannot run beside an active worker, and
     the window draws projections with the library rule. `XRayViewState` is removed. Audit consolidation: the
-    save path no longer limits export bytes, and selections no longer record raw predicted deficits.
+    save path no longer limits export bytes, and selections no longer record raw predicted deficits. Audit round 2:
+    the panel and raster caps are removed, and an oversized projection configuration reaches the window and fails at
+    the job submission.
 - Examples (the examples project has no changelog of its own):
   - `solution_space_sphere` and `data_to_model_to_solution_space` validate their regions with the new
     `estimate_solution_space_purity`. `solution_space_sphere.run()` returns the box and the estimate, and
@@ -71,7 +100,8 @@
   - Breaking: `quadrotor_uav_model` bounds the rotor speed by the motor no-load speed `Kv*battery_voltage/60` (new
     option `battery_voltage=24.0`) and adds `QuadrotorResult.speed_diagnostics`. Before, thrust and speed were
     overpredicted. Default change: designs above the bound lose thrust and speed (one audit design: thrust-to-weight
-    7.66 to 1.36). (truss-examples:TE-07)
+    7.66 to 1.36 and speed 35.1 to 13.4 m/s). (truss-examples:TE-07,
+    R2-071)
   - Breaking: `brachistochrone_endpoint_squared_error` becomes `brachistochrone_endpoint_error` and returns signed
     residuals; squared residuals slowed Newton-type solvers. The cycloid functions (`brachistochrone_endpoint_error`,
     `solve_brachistochrone`, and `BrachistochroneSolution.absolute_height`) evaluate `theta - sin(theta)` with the Taylor
@@ -81,7 +111,16 @@
   - New examples (truss-examples:TE-09, TE-10, TE-12): `continuous_area_stiffness.py` (stiffness of bars with sampled
     area distributions, with a range check), `car_crash_feasible_geometry` (the closed-form crash region and its
     largest box), and `uav_seed_search.py` (check and repair of quadrotor starting designs; a NaN or `+inf` deficit
-    never becomes the best candidate).
+    never becomes the best candidate). `continuous_area_stiffness.run()` validates
+    each returned box, planar, and corner region with `designopt.sso.estimate_solution_space_purity` from
+    `validation_samples` independent uniform draws (keyword, default 64; `0` skips the check). Each method starts a new
+    validation generator from `(seed + 104729) % 2**32`, so its draws stay apart from the search draws, which start
+    from the seed itself; a component search samples the full-design box that joins the sampling box of each component
+    region. `ContinuousAreaSearch.validation` (`SolutionSpacePurityEstimate | None`) keeps the
+    estimate, and the module run prints the empirical purity with its 95 percent Wilson interval. Reason: a returned
+    region is a candidate supported by finite samples, so independent purity is its truthful quality signal.
+    Tradeoff: the default run evaluates up to `3 * 64 = 192` more model rows. (R2-065, truss-examples:TE-09,
+    sso-search:SSO-11)
   - Tutorials print analytic references beside their results. Tutorials 02 and 09 add `sampled_purity` checks that use
     separate generators. Tutorials 02, 03, and 09 add an optional `figure_path`, and tutorial 06 adds
     `figure_folder`; both are off by default and draw with library views. `inspect_optimization_decisions` adds

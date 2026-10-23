@@ -17,9 +17,15 @@
   Seeded component runs can change from the first trimming. `PlanarRegion.classify` and `membership_box` use this
   envelope, not the cut-tightened `sampling_box`; before, the tightened box, which
   follows the configured `tolerance`, rejected `x = 0.45` for envelope `[0, 1]`, cut `x >= 0.5`, and
-  `distance_to_plane_tolerance=0.1`. `sampling_box` still sets proposals, measure samples, growth, updates, and
-  plots. Product-family searches can intersect a larger planar membership box. Classification solves no linear
-  program; the planar proposal box (up to 2d linear programs) is computed at its first use. (candidate-regions:CR03)
+  `distance_to_plane_tolerance=0.1`. `PlanarRegion.updated` (and so `update_candidate_space` and `apply_trimming`)
+  stores this envelope, `membership_box`, as the new `sampling_bounds`; an interim rule stored the cut-tightened
+  `sampling_box`, which bounded linear programs compute and
+  widen by `10 * eps` in unit coordinates. Membership is "domain AND envelope AND half-spaces" with no solver rounding
+  inside it, so `exact_proposal_masks` is exact; labels change only for rows within the linear-program rounding of
+  the tightened box (R2-038). `sampling_box` is recomputed from the kept envelope and the cuts at its first use and
+  still sets proposals, measure samples, growth, and plots. Product-family searches can intersect a larger planar
+  membership box. Classification solves no linear program; the planar proposal box (up to 2d linear programs) is
+  computed at its first use. (candidate-regions:CR03)
 - Behavior change: planar and corner growth move only in-domain evidence rows, along their rays up to the first domain
   face; before, clipping bent the directions and moved outside rows in. Corner growth without inside evidence keeps
   the anchors. The envelope still grows by `grow_box`. (candidate-regions:CR04)
@@ -38,6 +44,18 @@
   add cuts, evidence keeps only retained-cut anchors, and growth with `check_redundant_trimming_growth=True` applies
   only the equal-normal rule. `check_redundancy_cadence` defaults to 1 instead of 5. Tradeoff: more
   linear programs per update; set a larger cadence to save solves. (candidate-regions:CR07)
+- Behavior change: `CornerRemovalRegion.updated` runs the exact partition proof (`_detailed_corner_prune`) only at a
+  cadence opportunity of an update that adds cuts. Before, an evidence refresh without cuts, such as the refresh
+  before component trimming, also ran it. Pruning now runs, and counts toward `check_redundancy_cadence`, only when the
+  combined cuts number at least two, as for planar regions. `expanded` with
+  `check_redundant_trimming_growth` applies only the dominance rule (`prune_corner_cuts`) and counts one pruning event;
+  before, it also ran the partition proof and did not count. Reason: one schedule for both cut representations;
+  only new cuts can make retained cuts redundant at an update. Tradeoff: membership is unchanged at
+  each pruning, but a covered cut can stay longer, keep moving at growth, and keep adding its anchor to the evidence,
+  so seeded corner-region SSO trajectories change. (R2-039, candidate-regions out-of-scope observation 0)
+- Breaking change: `CornerRemovalRegion.redundancy_batch_size` and the `batch_size` argument of
+  `_detailed_corner_prune` are removed. The proof classifies the representatives in fixed internal batches of 16384.
+  The batch changes only time and memory, not the retained cuts. (R2-039)
 - Breaking change and new option: `MeasureEstimate` gains `accepted_count`, `confidence_level`, `fraction_interval`,
   and `measure_interval` (Wilson score interval); `estimate_measure` gains `confidence_level=0.95` and
   loses `maximum_evaluations`. Before, zero or full hits reported a zero standard error. A region without cuts returns
@@ -92,12 +110,47 @@
   the X-Ray domain always use limit-based factors. Before, a batch-dependent scale gave the same design different
   deficits for other batches or chunk sizes. Pass explicit `normalization_factor` values when the limits give no
   scale. The default does not change. (evaluation-mapping:EM-03)
+- Behavior change: `MappingEvaluator` and `FastForwardEvaluator` convert a zero-row measure batch of each response
+  group with its limits, normalization factor, and weights at construction, with a provisional width (the largest
+  entry count of a vector setting, or 1). An invalid setting, for example a lower limit of `+inf`, an upper limit of
+  `-inf`, reversed finite limits, a zero normalization factor, a nonpositive weight, or vector settings of different
+  lengths, now raises `ValueError` before any mapping work. Before, each of these raised only at the first
+  `evaluate`, after the mapping batch ran. Valid configurations do not change; `evaluate` still checks the width that
+  the mapping returns. Reason: a configuration error must fail before model work, which can be an expensive
+  simulation; the conversion function itself checks the settings.
+  (R2-009, evaluation-mapping:EM-02)
 - Breaking change: evaluation caps never set iteration limits. Missing phase limits come only from
   `maximum_iterations` (`None`: 20 + 20). Before, a cap without phase limits was split between the phases, so a
-  10,000-row cap ran 50 + 50 iterations. A run reports `evaluation-limit` only when a cap refused a batch or was
-  exhausted. Tradeoff: with a total cap and no phase caps, exploration can
-  spend the whole cap and leave no consolidation; set `maximum_exploration_evaluations` to reserve it. Default runs do
-  not change. (sso-search:SSO-01)
+  10,000-row cap ran 50 + 50 iterations. A run reports a cap status (`evaluation-limit`,
+  `exploration-evaluation-limit`, or `consolidation-evaluation-limit`, see R2-052 below) only when that cap refused a
+  batch or was exhausted. Tradeoff: with a total cap and no phase caps,
+  exploration can spend the whole cap and leave no consolidation; set `maximum_exploration_evaluations` to reserve
+  it. Default runs do not change. (sso-search:SSO-01)
+- Breaking change and default change: one SSO run-status vocabulary and priority.
+  `SsoTerminationReason.CONVERGED` is replaced by `EXPLORATION_CONVERGED` (`"exploration-converged"`) and
+  `CONSOLIDATION_COMPLETE` (`"consolidation-complete"`), and `EXPLORATION_EVALUATION_LIMIT`
+  (`"exploration-evaluation-limit"`) and `CONSOLIDATION_EVALUATION_LIMIT` (`"consolidation-evaluation-limit"`) are
+  new; `EVALUATION_LIMIT` now names only the total cap `maximum_function_evaluations`. `optimize_box` and
+  `optimize_components` record the stopping facts of a run (which cap refused a batch, exploration convergence, the
+  purity of the last evaluated consolidation batch, an invalid consolidation sample, work stops, and incomplete trims)
+  and classify them after the loops with one priority order: `not-run`,
+  `no-valid-sample`, `consolidation-complete`, `exploration-converged` (without a consolidation phase), `work-limit`
+  or `geometry-unavailable`, `evaluation-limit`, `consolidation-evaluation-limit` (with a consolidation phase),
+  `exploration-evaluation-limit` (without one), and `iteration-limit`. `BoxOptimizationResult` and
+  `ComponentOptimizationResult` gain `termination_reasons`, every triggered reason in that order;
+  `termination_reason` is its first entry. The private `_reconcile_termination` becomes
+  `_classify_termination`. Before, Python reported `converged` for both exploration convergence and consolidation
+  purity convergence, merged the three cap statuses into `evaluation-limit`, reported `evaluation-limit`,
+  `work-limit`, or `geometry-unavailable` for a run that evaluated no batch, let an unavailable final leanness replace
+  a convergence status, and kept no secondary reasons. Reason: the new names state what the run established; a
+  consolidation purity certificate is not a convergence of the geometry, and the stopping cap is a distinct fact
+  when three caps exist. Default change: `consolidation-complete` holds whenever the last evaluated consolidation
+  batch met `consolidation_purity`, also with fixed consolidation iterations. A default run (no caps,
+  fixed iterations, `consolidation_purity=1`) therefore reports `consolidation-complete` when its last consolidation
+  batch is fully acceptable, and `iteration-limit` otherwise; the round-2 decision text claimed that default
+  statuses do not change, which holds only for runs whose last consolidation batch is not pure. A run whose first
+  batch a cap or a work limit refuses reports `not-run`, with the stopping cause second in `termination_reasons`.
+  Search decisions and returned regions do not change. (R2-052, related sso-search:SSO-01)
 - Behavior change and new record: each exploration batch updates the growth rate once, after its rollback decision.
   A rollback multiplies the rate by `min(0.5, minimum_growth_factor)`, also at purity one, and the
   initial rate is clipped to its bounds. New `GrowthRateUpdate` and the record fields `growth_rate_update` and
@@ -133,6 +186,14 @@
 - New option: `BoxSsoOptions.geometry_change`, an exploration convergence metric,
   recorded in `BoxIterationRecord.geometry_change`. `None` keeps the largest normalized endpoint change.
   (sso-search:SSO-14)
+- New option: `CommonSsoOptions.save_geometry_change` (bool, default `False`) computes and records the exploration
+  boundary comparison of every accepted exploration batch, also with `fixed_exploration_iterations=True` and, in
+  component runs, for batches that cannot converge. Box runs record it in `BoxIterationRecord.geometry_change` and
+  component runs in `ComponentIterationRecord.geometry_evidence`. The extra comparisons change no decision.
+  Reason: AGENTS.md asks high-level algorithms to keep
+  optional diagnostics; the change history under fixed iterations shows how the region settles and helps to choose
+  `exploration_geometry_tolerance`. Tradeoff: none by default; with the flag, component comparisons can solve linear
+  programs or build corner partitions, so a run can take longer. (R2-055, related sso-search:SSO-14)
 - New option: `case_limits` (`BatchCaseLimits`) of `batch_sso_stochastic_analysis` caps the sample counts, iteration
   limits, and evaluation cap of every case with one sample factor; `CaseLimitsWarning`
   names changed or equalized cases, and `BatchSsoRun` gains `executed_options`. Tradeoff: a limited study is cheaper
@@ -195,6 +256,31 @@
   `RandomGroupingOptions.maximum_classification_cells`, and `CommonDesignOptions.maximum_evaluations` are removed.
   `validate_component_commonality` gains `evaluation_budget` and the fields `unresolved_patterns`, `complete`, and
   `stop_reason`. (product-family:PF17)
+- Breaking change (no alias): `CliqueGroupingResult.termination_reason` is renamed `stop_reason`, and a complete clique
+  or random grouping reports `"completed"` instead of `"complete"`. `ExhaustiveFamilyResult.stop_reason` is
+  `"completed"` after a complete run of `optimize_box_product_family_exhaustive` or
+  `optimize_component_product_family_exhaustive` instead of `None`. Both fields have the type
+  `Literal["completed", "evaluation-budget", "cancelled"]` and the default `"completed"`. `complete` is true exactly
+  for `"completed"`. Reason: one completion vocabulary for one concept; `None` is an
+  unavailable value, not a status, so callers had to treat it as a special case. The four family records
+  (`CliqueGroupingResult`, `ExhaustiveFamilyResult`, `CommonalityValidationResult`,
+  `RestrictedAssignmentEnumeration`) now share the field name `stop_reason`.
+  `AssignmentGeneticOutput.termination_reason` reports the genetic stop rule, a different concept, and stays.
+  (R2-057, related product-family:PF01)
+- Behavior change: `optimize_component_product_family_exhaustive` and `optimize_component_product_family_metaheuristic`
+  raise `ValueError` when `common_design` is a `CommonDesignOptions` whose `feasibility_tolerance` differs from both
+  the default `1e-6` and the family `feasibility_tolerance`. Before, the family value silently replaced the option
+  value. The default value counts as unset, because a dataclass field cannot record whether the caller set it;
+  `CommonDesignOptions()` with a family tolerance of `1e-3` still inherits `1e-3`. Reason: one family run must decide
+  feasibility with one tolerance, and a silent replacement hid a caller setting. Default calls do not change. (R2-058, related
+  product-family:PF12 and product-family:PF11)
+- Documentation: the `sample_ranking` docstring of `random_compatible_groups` and the README state that
+  `"cumulative"` uses the fixed default cumulative score (unit weights, the negative geometric mean of the member
+  margins). (R2-060, related
+  product-family:PF08)
+- Documentation: the README states that a NaN physical residual raises in every constraint channel, and
+  that a failed singleton is searched once before `clique_compatible_groups` raises `ValueError`, also at an exhausted
+  budget. (R2-059, R2-056)
 - Behavior change and breaking change: X-Ray projection records keep the raw deficit of an inactive quantity; the
   activation decides only labels, scores, and violation indices. New `XRayDomain.limit_evaluator()`;
   `XRayDomain.active_qoi_limits` is removed. Before, records and exports showed `-inf` for an inactive quantity.
@@ -212,6 +298,24 @@
 - New protocol member and breaking change: `CandidateRegion.plot_envelope` gives the box that the plotters grid, with
   `ceil(1 / step_size)` equal segments; a custom region must provide it. Before, every plot covered the whole domain,
   so evidence-backed regions now get a finer spacing at the same cost. (xray-projection:XRP-09)
+- Behavior change: `plot_candidate_space_1d`, `_2d`, `_3d`, and `plot_region` require `step_size` in `(0, 1]` and raise
+  `ValueError("step_size must lie in (0, 1]")` for a value that is not finite, not positive, or above one. Before, any
+  finite positive value was accepted, and a step of one or more drew one segment. Reason: `step_size` is a fraction
+  of the plotted interval, whose domain is `(0, 1]`; a value above one has no meaning beyond one
+  segment and most likely is a step in physical units. The grid nodes are unchanged for every value in `(0, 1]`.
+  (R2-062, related xray-projection:XRP-09)
+- New options: `plot_candidate_space_1d`, `plot_candidate_space_2d`, `plot_candidate_space_3d`, and `plot_region`
+  gain the keyword-only options `maximum_grid_points` (default 2,000,000; `None` removes the cap) and
+  `membership_batch_size` (default 10,000; `None` classifies every grid node in one query). Before the envelope and
+  the grid exist, a slice whose queried nodes `(ceil(1 / step_size) + 1) ** k` exceed `maximum_grid_points` raises
+  `ValueError` that names `maximum_grid_points` and `step_size`. The outside layer of the contour or surface step is
+  not queried and does not count. Before, Python had no grid cap and used a fixed internal batch of 10,000 rows.
+  Reason: the owner kept a grid cap and a membership batch size after Q2, and the round-1 P1/P2 scope amendment makes
+  Python adopt that cap; the batch option replaces a hidden constant with a documented
+  control. Tradeoff of the new default: a two-dimensional step below 1/1413 (about 0.00071) or a three-dimensional
+  step below 1/124 (about 0.0081) now raises before allocation; pass `maximum_grid_points=None` for the previous
+  unbounded behavior. The default steps (0.001 and 0.01) stay admitted. The batch size changes only time and memory,
+  not the drawn region. (R2-063, related xray-projection:XRP-09)
 - New option and default change: `evaluate_selective_projection` and `plot_selective_projection` accept
   `maximum_total_samples` (default 2,000,000; `None` removes the cap), checked before sampling. A standalone
   projection above the cap now fails. (xray-projection:XRP-11)
@@ -219,10 +323,37 @@
   loses its count, memory, row, and byte fields, `XRayWorkPlan.validate()` takes no argument, and
   `XRayOptimizationWorkPlan.validate` is removed. Before, for example 528 pairs or a CSV export above 200 MiB were
   rejected. Default change: such workloads run when they fit in memory. (xray-projection:XRP-11)
+- Behavior change: `XRayDomain` construction, `configure(number_samples_per_plot=...)`, `set_design_variables`,
+  `set_quantities_of_interest`, and `set_plot_desired_pairs` no longer check the 2,000,000 total-sample rule. A
+  configuration above it is stored; the projection request (`XRaySession.compute_projections`,
+  `evaluate_projections`, the application job submission, or an explicit `XRayDomain.plan_workload()`) rejects it
+  with `ValueError` before any sample or evaluator row. Before, such a configuration raised at construction or at the
+  edit and kept the previous configuration, so, for example, a 38-variable model with the default 703 pairs could not
+  be constructed at the automatic 3,000 samples per plot. Reason: the rule is an admission rule for projection work,
+  so it applies when the projections are computed; a valid configuration that is too
+  large to project at once must stay editable in any order, for example more samples first and fewer pairs next. No
+  work is lost, because the request still fails before sampling. (R2-061, related xray-projection:XRP-11)
+- Breaking change: the `XRayDomain.plan_workload` keyword arguments `variables`, `quantities`, and `pairs` are removed.
+  `plan_workload(number_samples=None)` plans the stored configuration. Before, the `set_*` methods passed their
+  proposed records to it. Reason: no edit checks the total-sample rule any more, so the proposals have no caller.
+  (R2-061)
+- Breaking change: `XRayWorkPlan` loses `memory_estimate_bytes`, `export_row_count` (always equal to `sample_count`),
+  `export_byte_estimate`, and `temporary_numeric_bytes`; `XRayOptimizationWorkPlan` loses `memory_estimate_bytes`, so
+  `hard_deadline_enforced` is now its fifth field. The session record (`projection_work_plan`,
+  `optimization_work_plan`) and the archive member `optimization_work_plan_json` no longer contain these keys. The
+  exact counts stay: pairs, samples per pair, sample and evaluator rows, figures, the numeric channel layout, the
+  retained numeric bytes, the phase iteration limits, and the largest batch. Before, the plans carried heuristic
+  multiples of the row counts that no limit read since XRP-11. Reason: policy P2 and the XRP-11 resolution removed
+  every byte, memory, and output guard; an estimate without a consumer is not a measured diagnostic. A request larger
+  than the available memory raises `MemoryError`. (R2-070, related xray-projection:XRP-11)
+- Documentation: `XRayResourceLimits.maximum_sheets` (16) and `maximum_theme_bytes` (1 MiB) stay, together with
+  `designopt.core.InputLimits` for the workbook reader. They are input-security validation of an untrusted file
+  parsed with OpenPyXL and `defusedxml`, not resource caps on the work. The docstring and the README record this
+  decision: the limits guard the parser, not the projection work. (R2-070 resolution)
 - Behavior change: integer controls use the core rule `designopt.core.validation.validate_integer`. A Boolean, a
   float, text, or another non-integer raises `TypeError` instead of `ValueError`. An integer below the minimum raises
   `ValueError`. The rule applies to the region fields `measure_samples`, `check_redundancy_cadence`,
-  `measure_estimation_factor`, `redundancy_batch_size`, and `redundancy_maximum_cells`; to `estimate_measure`
+  `measure_estimation_factor`, and `redundancy_maximum_cells`; to `estimate_measure`
   (`number_samples` and `seed`); to
   `PlanarTrimmingOptions` and `CornerTrimmingOptions` (`maximum_candidates`) and the trimming target index; to
   `SamplingControls`; to the region samplers (`number_samples`, `maximum_batches`,
@@ -564,7 +695,7 @@
     bit-identical to ranking on trial copies. In the first planar iteration, all 12,960 trial memberships equal
     their masks.
 - The detailed corner redundancy proof classifies each partition representative against each cut once, in
-  batches of `redundancy_batch_size`. It counts the retained cuts that remove each representative and tests the cuts
+  batches (since R2-039 a fixed internal batch of 16384 rows; before, `redundancy_batch_size`). It counts the retained cuts that remove each representative and tests the cuts
   in the same order. Results are unchanged. Memory holds one Boolean per representative and cut, at most
   `redundancy_maximum_cells` times the cut count.
   - Before, the proof classified every representative against all other cuts again for each cut.
@@ -668,7 +799,8 @@
   - `XRaySession` keeps the accepted `XRayProjectionResult` and `XRayOptimizationResult` records instead of copying
     their parts into separate fields. The new `is_current(kind)` decides whether a retained result belongs to the
     current domain identity, revision, and declared inputs. Exports, the session record, and the application use it.
-  - `XRayDomain.plan_workload` also checks proposed edits, so one planner replaces three names.
+  - `XRayDomain.plan_workload` also checked proposed edits, so one planner replaced three names. R2-061 later
+    removed the proposal arguments, because edits no longer check the total-sample rule.
   - The workbook reader checks the archive in one function and drops an unused loader parameter and unused default
     limits. The input limits and the quarter-point default solution box are unchanged.
   - The engine source has 4,564 instead of 6,608 lines.
@@ -692,8 +824,8 @@
     `update_quantities_of_interest_active_status`, `update_quantities_of_interest_color_when_violated`,
     `update_design_parameters`, and `update_points_per_figure`. Use `configure(number_samples_per_plot=...)` for
     the last one.
-  - Removed `create_work_plan` and `validate_projection_workload`. `plan_workload` takes the proposed records as
-    keyword arguments.
+  - Removed `create_work_plan` and `validate_projection_workload`. `plan_workload` plans the stored configuration
+    (R2-061 removed its proposed-record keyword arguments).
   - The domain no longer rejects a measure-limit edit when the evaluator has an `evaluate` method. Such limits are
     display values only, because the evaluator owns its deficit conversion. The application still rejects the edit.
 - Behavior change: `XRaySession` stores `projection_result`, `optimization_result`, and
@@ -870,15 +1002,19 @@
   `CornerRemovalRegion.use_only_other_anchors_in_redundancy_check`,
   `CornerRemovalRegion.updated(redundancy_tolerance=...)`, and `prune_corner_cuts(tolerance=...)`. The detailed
   redundancy proofs use only geometry: bounded linear programs for planar cuts and an exact partition for corner
-  cuts. `CornerRemovalRegion.redundancy_batch_size` stays; it sets the proof batch size. Results are unchanged.
+  cuts. `CornerRemovalRegion.redundancy_batch_size` stayed here as the proof batch size; R2-039 removed it later.
+  Results are unchanged.
 - Behavior change: `maximum_iterations` of `BoxSsoOptions` and `ComponentSsoOptions` is an optional total with
-  default `None`. Each phase iteration limit comes from one source. Two explicit phase limits are used as given.
-  Otherwise, the total allocates each missing phase limit; `None` means a total of 40. Evaluation caps take no part
-  (sso-search:SSO-01). An explicit total must equal the sum of two explicit phase limits and must not be smaller than
-  one explicit phase limit. These conflicts raise `ValueError`. Before, explicit phase limits and an evaluation budget
-  silently replaced the total: `maximum_iterations=2` with phase limits 8 and 4 ran 12 iterations.
-  `maximum_iterations=None` now means the default total instead of raising `ValueError`.
-  Runs that set no total, or a total without a conflict, are unchanged; the default gives 20 iterations to each phase.
+  default `None`. Each phase iteration limit comes from one source. Two explicit phase limits run as given, and one
+  explicit limit leaves `max(0, total - explicit limit)` to the other phase; otherwise, the total allocates each
+  missing phase limit, and `None` means a total of 40. This is the precedence rule ("a
+  nonempty phase setting takes precedence over its generic setting"); `phase_iterations()` returns the executed
+  limits. Evaluation caps take no part (sso-search:SSO-01). A contradictory total is not reported; read
+  `phase_iterations()` to see what runs. An interim rule raised `ValueError` when the total differed from the sum of
+  two explicit phase limits or was smaller than one explicit limit; the parent override of the round-2 decision
+  removed it, so these options are accepted again (R2-053). `maximum_iterations=None` now means the default
+  total instead of raising `ValueError`. Runs that set no total are unchanged; the default gives 20 iterations to each
+  phase.
 - Behavior change: Each SSO strategy kind has one fixed call with a keyword-only `controls` record.
   Component SSO calls every candidate sampler as `sampler(regions, layout, number_samples, rng, *, controls)`
   with `SamplingControls(maximum_evaluations, maximum_padding)`. It calls every shape sampler as

@@ -114,6 +114,7 @@ Here `K` is the training covariance matrix, `k(x)` holds the covariances to the 
 A native kernel is `sf**2` times its correlation, where `sf` is the fitted signal standard deviation.
 For every covariance setting, generalized least squares (GLS) gives the trend coefficients `beta` that maximize the likelihood; the fit inserts them, which is a profile likelihood.
 The `"zero"` basis has no coefficients, so its prior mean is zero in response units. Responses are never centered, so no hidden intercept enters.
+A rank-deficient basis, for example a linear basis with a constant design column, gets the minimum-norm coefficients, the rule of every other least-squares model of this package. Every least-squares solution gives the same fitted values at the training rows; only a query that changes the constant coordinate depends on the choice. Remove such columns, or use the `"zero"` or `"constant"` basis.
 Prediction holds `beta` and the covariance settings fixed.
 The deviations therefore exclude uncertainty from estimating `beta`, the length scales, and the noise.
 
@@ -129,7 +130,7 @@ That integration is marginalization. The resulting density is the marginal likel
 Density describes probability spread across continuous response values.
 The default fit of each output has two stages:
 
-1. Discrete selection. Score every pair of `kernel_candidates` (default `"exponential"`, `"matern32"`, `"matern52"`, `"rational_quadratic"`, `"squared_exponential"`) and `basis_candidates` (default `"zero"`, `"constant"`, `"linear"`, `"quadratic"`) by the held-out mean squared error of 5 deterministic modulo folds. Keep the first pair with the smallest score.
+1. Discrete selection. Score every pair of `kernel_candidates` (default `"exponential"`, `"matern32"`, `"matern52"`, `"rational_quadratic"`, `"squared_exponential"`) and `basis_candidates` (default `"zero"`, `"constant"`, `"linear"`, `"quadratic"`) by the held-out mean squared error of 5 deterministic modulo folds. Keep the first pair with the smallest score. A pair whose fit fails scores infinity. A nonfinite held-out prediction or loss raises `ValueError`, because every pair would then score infinity and the comparison would select nothing; it occurs only for responses far outside ordinary magnitudes, so scale the responses.
 2. Continuous fit. Fit the length scales, the signal standard deviation, the rational-quadratic shape, and the noise standard deviation of the selected pair by maximum marginal likelihood (type-II maximum likelihood).
 
 The selection records `model_selection_scores`, `model_selection_fit_count`, `selected_kernel`, and `selected_basis`, one entry per output.
@@ -144,7 +145,7 @@ For responses that vary by less than about 0.1, the absolute part `1e-3` dominat
 For a native kernel, the optimizer receives the analytic gradient of the negative log marginal likelihood; a callable kernel uses finite differences.
 A finite-difference gradient divides the rounding error of the likelihood by its small step, so near the maximum its error can be as large as the gradient itself.
 A start counts as converged when the optimizer reports success, or when L-BFGS-B ends with an `ABNORMAL` line-search stop at an iterate whose likelihood is larger than at its start.
-An iteration or evaluation limit counts as nonconvergence.
+An iteration or evaluation limit is a recognized nonconvergence failure, because the fitted settings are then not the maximum-likelihood estimate; `fit_failure_kinds` records `"convergence"`.
 `fitted_length_scale`, `fitted_signal_standard_deviation`, `fitted_noise_standard_deviation`, `fitted_rational_quadratic_alpha`, and `fitted_log_marginal_likelihood` report the settings of each output.
 `hyperparameters_at_bounds` flags an output whose fitted noise ended at its lower bound.
 
@@ -176,6 +177,8 @@ The term count alone does not bound memory, because the feature matrix also grow
 The estimate covers the feature and exponent matrices. Coefficients, predictions, and the least-squares workspace lie outside it.
 A default candidate pool of 1,000,000 rows passes the default budget in one prediction call only for a basis of at most 34 terms, for example a quadratic in six variables (28 terms).
 Split a larger prediction query into row batches, or raise the budget explicitly.
+A monomial feature that overflows float64 in a fit or a prediction raises `ValueError` ("polynomial features overflow float64; ...").
+A prediction mean that overflows raises `ValueError` ("prediction mean is not finite: ..."). Every surrogate builds its `Prediction` through one check, so the linear, polynomial, and Gaussian-process models give the same message. NumPy overflow warnings are suppressed, so the owned error is the only signal.
 Cascade-forward networks connect original inputs and earlier hidden outputs directly to each later layer.
 Hidden activations are unit outputs after applying their configured activation functions.
 Training uses every accepted row and minimizes the mean squared error. `l2_regularization` (default 0) optionally adds a squared-weight penalty. This is L2 regularization, also called weight decay; it reduces overfitting on noisy data and biases the weights toward zero.
@@ -208,14 +211,17 @@ See the [scikit-learn one-class SVM reference](https://scikit-learn.org/stable/m
 
 Two-class fitting tunes the box constraint `C` and the kernel scale `s` by cross-validated random search.
 `hyperparameter_trials` (default 50) pairs are drawn log-uniformly from `[1e-3, 1e3]` for both.
-Each pair is scored by the mean balanced accuracy over `min(5, minority count)` stratified folds; the best pair is refitted on all rows.
-With `sample_weight`, the balanced accuracy weights each validation row.
+The rows are assigned once to `K = min(5, n_rows)` stratified folds: the rows of each label are shuffled, the label groups follow each other, and one continuous modulo-K sequence deals all rows to the folds.
+When each label has at least two rows, every training part keeps both labels. The rule also accepts labels with fewer rows than folds, for example three rows of each label with five folds, which scikit-learn `StratifiedKFold` rejects.
+Each pair is scored once by the balanced accuracy of all its out-of-fold predictions together (the pooled score); the best pair is refitted on all rows.
+Balanced accuracy equals one minus the class-balanced error rate, in which each class holds half of the total weight.
+A pooled score gives each row the same weight, so it is steadier than a mean of fold scores when the folds are small, as early in active learning.
+With `sample_weight`, the balanced accuracy weights each row.
 Each fold repeats the class weighting and the standardization on its own training rows.
 The adapter records `box_constraint`, `kernel_scale`, and `search_score`.
 The search draws random trials, because scikit-learn has no Bayesian optimization.
-The search uses fewer than five folds only while the smaller class has fewer than five rows, so every stratified fold holds both labels.
 `rng=None` uses the fixed seed 0 (`designopt.surrogate.classification.SVM_HYPERPARAMETER_SEED`), so default fits repeat.
-The search makes about `5 * hyperparameter_trials + 1` fits per two-class model, about 251 by default.
+The search makes `K * hyperparameter_trials + 1` fits per two-class model, 251 by default from five rows on.
 `hyperparameter_trials=None` fits the fixed `C=1` and `s = sqrt(d)`, or the `C` and `gamma` of `two_class_options`; it is cheaper and can classify worse.
 A smaller class with fewer than two rows also uses the fixed values, because stratified folds could not keep both labels in every fold.
 These classifier controls affect fitted boundaries; they do not certify accuracy on unseen designs.
@@ -351,26 +357,35 @@ Options that store candidate pools multiply this cost.
 store about `8 * number_candidates * (n_dimensions + 1)` bytes per round.
 `save_candidate_acquisition` in `train_active` stores only the scores, `8 * candidate_count` bytes per round.
 
-`ActiveLearningSnapshotPolicy` selects which pre-update model state each round record keeps:
+`ActiveLearningSnapshotPolicy` selects which pre-update model state the record of each model update keeps.
+The `cadence` counts completed model updates:
 
 | `SnapshotMode` | Retained state |
 | --- | --- |
 | `METRICS_ONLY` | No model state |
-| `PARAMETERS` | The result of the supplied `parameter_snapshotter`, every `cadence` rounds |
-| `CHECKPOINTS` | A deep copy of the model, every `cadence` rounds |
-| `FULL_MODELS` (default) | A deep copy of the model in every round |
+| `PARAMETERS` | The result of the supplied `parameter_snapshotter` at the first update and every `cadence`-th update |
+| `CHECKPOINTS` | A deep copy of the model at the first update and every `cadence`-th update |
+| `FULL_MODELS` (default) | A deep copy of the model at every update |
 
 The default keeps every pre-update model, so a reader can plot iteration progress and reconstruct earlier predictions from any run.
+A round without an update (no novel design) keeps its record but no snapshot, so no unchanged model is copied twice.
+The first update holds the initial model, so the parameter and checkpoint modes keep it.
+The snapshot of update `k * cadence` holds the model from before that completed update.
 Select `SnapshotMode.METRICS_ONLY` for long runs or large models when that history is not needed; the fitted models and selected designs do not change.
 Deep copying recursively copies nested data, so later model updates cannot change the saved state.
-With `retain_final=True`, the default, parameter and checkpoint modes also keep the actual final round when it is off cadence.
-Trainers decide finality before each update, so the live `trace_sink` event of the final round already carries its snapshot.
+With `retain_final=True`, the default, parameter and checkpoint modes also keep the actual final update when it is off cadence.
 Bayesian, top-down, and classifier results expose that pre-update record as `final_checkpoint`, also when `retain_trace=False`.
-It is `None` in metrics-only mode, with `retain_final=False`, or when no round runs.
-A final round that evaluated nothing still keeps its checkpoint, although it does not count in `completed_rounds`.
+It is `None` in metrics-only mode, with `retain_final=False`, or when no update runs.
+When the iteration count or the evaluation budget ends the run, trainers know before the update that it is final, so the live `trace_sink` event of the final update already carries its snapshot.
+Rounds without a novel design can follow any update and end the run, which the trainer cannot know before the update.
+The trainers therefore hold the pre-update state of each update that the cadence skips as a pending snapshot until the next update.
+When the run ends, `final_checkpoint` is a copy of the record of the final update with this pending snapshot attached.
+The record in `iterations` and the streamed event keep the cadence decision, and the record of a round without an update holds no snapshot.
 The final post-update model is always `result.model`.
 A full-model snapshot of a Gaussian process with `n` training rows and `m` outputs holds one `n`-by-`n` covariance factor per output, about `8 * m * n**2` bytes.
-`FULL_MODELS` keeps one such copy per round. Checkpoints keep one copy per `cadence` rounds and the final round.
+`FULL_MODELS` keeps one such copy per update. Checkpoints keep the first update, one copy per `cadence` updates, and the final update.
+With `retain_final=True`, the pending snapshot makes checkpoint mode copy the model at every update, and parameter mode call its snapshotter at every update; at most one pending copy exists at a time.
+Pass `retain_final=False` to copy only on the cadence.
 The library does not limit this memory. Choose the snapshot mode, the cadence, and the iteration count to fit the available memory.
 Result records prevent field reassignment and protect copied numeric arrays against ordinary writes. These numeric results are immutable.
 
@@ -435,7 +450,13 @@ Each sampler owns its settings.
 Bind a setting in the route options, for example `sampling_limits_options={"acquisition_parameters": {"ExplorationFactor": 0.8}}`.
 A custom regional sampler receives `(model, design_space, measure_index, lower_limit, upper_limit)` and the keywords `rng`, `evaluation_ledger`, and `allow_repeated_evaluations`.
 
-The regression trainers require only the selected response group to be finite. The other group can hold signed infinite requirement signals; it does not enter the model and stays unchanged in the records.
+The regression trainers accept signed infinity in the selected response group as a rejected design, for example after a failed analysis.
+Such a row gives no regression information, but its rejection is an expected result, not malformed data.
+The trainer evaluates, counts, and records it and adds it to the evaluation ledger; the complete-row filter of the model fit or update leaves it out.
+The result `design_samples` and `measures` of the Bayesian and top-down trainers are the rows that the final model fitted; `train_active` keeps every evaluated row in evaluation order.
+A fit or an update batch without any finite selected row still raises `ValueError` ("no finite training samples are available").
+NaN is always an error.
+Unselected measures can hold signed infinite requirement signals; they do not enter the model and stay unchanged in the records.
 
 ## Observed classification uncertainty
 
