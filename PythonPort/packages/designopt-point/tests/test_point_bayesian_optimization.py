@@ -267,14 +267,44 @@ def test_gaussian_process_noise_lower_bound_applies_in_response_units() -> None:
 
     A response that varies by about 1e-6 has ``0.01 * std(y)`` far below 1e-3, so the fitted
     noise standard deviation stays at least 1e-3 in response units, the documented
-    default. A smaller explicit bound lets the noise follow the response scale.
+    default. A smaller explicit bound lets the noise follow the response scale. The data-based
+    noise start ``max(1e-3, std(y) / sqrt(2))`` also has the absolute part 1e-3, so the free
+    fit starts from explicit near-interpolating settings instead.
     """
     points = np.linspace(-2.0, 2.0, 15).reshape(-1, 1)
     values = 1e-6 * np.sin(2.5 * points[:, 0])
     floored = GaussianProcess.fit(points, values)
     assert floored.noise_standard_deviation >= 1e-3 * (1.0 - 1e-9)
-    free = GaussianProcess.fit(points, values, noise_standard_deviation_lower_bound=1e-12)
+    free = GaussianProcess.fit(
+        points,
+        values,
+        length_scale=1.0,
+        signal_variance=1.0,
+        noise=1e-8,
+        noise_standard_deviation_lower_bound=1e-12,
+    )
     assert free.noise_standard_deviation < 0.1 * np.std(values, ddof=1)
+
+
+def test_gaussian_process_default_fixed_settings_are_the_documented_start() -> None:
+    """Without fitting, the default settings are the documented data-based start values.
+
+    The twelve designs have coordinates of very different spreads, so standardization rescales
+    both. Each standardized column then has the sample standard deviation 1, so the start
+    length scale ``max(1e-3, mean(std(u_j)))`` is 1. The signal and noise standard deviations
+    both start at ``std(y) / sqrt(2)``. In standardized units, divided by ``std(y)`` and
+    squared, the signal and noise variances are therefore both 0.5.
+    """
+    rng = default_rng(0)
+    points = rng.random((12, 2)) * np.array([10.0, 0.1])
+    values = 50.0 * np.sin(points[:, 0]) + 3.0
+    model = GaussianProcess.fit(points, values, optimize_hyperparameters=False)
+    deviation = np.std(values, ddof=1) / np.sqrt(2.0)
+    assert model.length_scale == pytest.approx(1.0, rel=1e-12)
+    assert model.signal_variance == pytest.approx(0.5, rel=1e-12)
+    assert model.noise == pytest.approx(0.5, rel=1e-12)
+    assert model.signal_standard_deviation == pytest.approx(deviation, rel=1e-12)
+    assert model.noise_standard_deviation == pytest.approx(deviation, rel=1e-12)
 
 
 def test_gaussian_process_constant_response_uses_the_signal_floor() -> None:
@@ -494,7 +524,12 @@ def test_bayesian_zero_iterations_keep_empty_history() -> None:
 def test_bayesian_known_designs_are_not_repeated_unless_noisy_mode_is_explicit(
     repeat: bool, expected_rows: int
 ) -> None:
-    """Repeated acquisition optima do not spend extra default training work."""
+    """Repeated acquisition optima do not spend extra default training work.
+
+    Without repeats, the first acquisition returns only the known design 0.5. That iteration
+    did real acquisition work, so it counts in ``n_iterations`` and keeps a record with its two
+    candidates and no evaluated point.
+    """
     problem = OptimizationProblem(lambda x: x[:, 0] ** 2, [[0.5]], Bounds([0.0], [1.0]))
     result = bayesian_optimization(
         problem,
@@ -513,6 +548,12 @@ def test_bayesian_known_designs_are_not_repeated_unless_noisy_mode_is_explicit(
     else:
         assert result.status is OptimizationStatus.NO_FEASIBLE_STEP
         assert not result.converged
+        assert result.n_iterations == 1
+        assert len(result.history) == 1
+        record = result.history[0]
+        assert record.evaluated_points.shape == (0, 1)
+        assert_allclose(record.candidate_points, [[0.5], [0.5]], atol=0.0)
+        assert record.predicted_improvement.shape == (2,)
 
 
 def test_bayesian_budget_completion_is_feasible_with_or_without_harmless_constraints() -> None:
@@ -598,6 +639,38 @@ def test_bayesian_zero_history_keeps_actual_work_and_current_callback_records(
     assert result.status is (
         OptimizationStatus.STOPPED if stop_early else OptimizationStatus.MAX_ITERATIONS
     )
+
+
+def test_bayesian_stop_request_is_no_success_after_a_fresh_threshold_observation() -> None:
+    """A stop request keeps STOPPED, also when the fresh final observation meets the threshold.
+
+    The initial objective 0.36 at x=0.8 is above the threshold 0.1. The first acquisition
+    evaluates x=0.4 with objective 0.04, and the callback stops the run there. The fresh final
+    observation of x=0.4 also meets the threshold, but a stop request claims no success.
+    """
+    result = bayesian_optimization(
+        OptimizationProblem.from_bounds(
+            objective=lambda points: (points[:, 0] - 0.2) ** 2,
+            initial_design=np.array([[0.8]]),
+            lower=np.array([0.0]),
+            upper=np.array([1.0]),
+        ),
+        options=BayesianOptions(
+            initial_evaluations=1,
+            max_iterations=3,
+            trial_batch_size=1,
+            objective_threshold=0.1,
+            reevaluate_final_candidate=True,
+            stop_callback=lambda record: True,
+        ),
+        sampling_function=lambda bounds, count, generator, phase: np.full((count, 1), 0.4),
+        acquisition_optimizer=lambda objective, start, bounds, constraints: start,
+    )
+    assert result.status is OptimizationStatus.STOPPED
+    assert result.solver_status is OptimizationStatus.STOPPED
+    assert not result.success
+    assert result.n_iterations == 1
+    assert result.objective_value == pytest.approx(0.04)
 
 
 @pytest.mark.parametrize("constraint_residual,expected", [(-1.0, True), (5e-7, False)])
@@ -881,7 +954,7 @@ def test_training_window_fits_the_newest_observations_with_a_structural_model() 
     [
         (1.0, -1.0, None, OptimizationStatus.OBJECTIVE_THRESHOLD, True),
         (2.0, -1.0, None, OptimizationStatus.FINAL_OBJECTIVE_THRESHOLD_FAILED, True),
-        (1.0, 1.0, None, OptimizationStatus.INFEASIBLE, False),
+        (1.0, 1.0, None, OptimizationStatus.FINAL_FEASIBILITY_FAILED, False),
         (1.0, -1.0, 2, OptimizationStatus.MAX_EVALUATIONS, None),
     ],
 )
@@ -896,8 +969,9 @@ def test_fresh_final_observation_confirms_or_withdraws_threshold_success(
 
     The first observation (objective 1, feasible) reaches the threshold 1.5. The fresh noisy
     observation confirms success, withdraws it with FINAL_OBJECTIVE_THRESHOLD_FAILED (objective
-    above the threshold), or withdraws it with INFEASIBLE (violated constraint). A budget that
-    denies the fresh observation keeps the selected observation with unavailable feasibility.
+    above the threshold), or withdraws it with FINAL_FEASIBILITY_FAILED (violated constraint).
+    A budget that denies the fresh observation keeps the
+    selected observation with unavailable feasibility.
     """
     problem = OptimizationProblem(
         _observation_stream([1.0, fresh_objective], 100.0),

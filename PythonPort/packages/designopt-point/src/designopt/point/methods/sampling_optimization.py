@@ -34,6 +34,15 @@ reports EVALUATIONS_COMPLETED. Both have success False; ``feasible``
 True then marks a usable incumbent. Success does not certify stationarity or a global optimum.
 Stationarity requires no first-order objective decrease in a feasible direction.
 
+The result records the row of the returned design in ``selected_observation_index``. The
+accounting boundary qualifies the returned design from that observed row, so final qualification
+spends no extra constraint row and pairs the reported objective with the constraint residuals of
+the same observation, which is the observed verdict of the incumbent row. When the
+problem ``evaluation_budget`` denies a batch, the run stops with MAX_EVALUATIONS and the
+incumbent of the completed batches, and the message names the denied callback kind. A denied
+first batch leaves no observation: the result holds the first planned row with a NaN objective,
+empty evaluated arrays, ``selected_observation_index=None``, and ``n_iterations=0``.
+
 The feasible lattice is the set of integer-coordinate combinations allowed by the bounds.
 An incumbent is the best candidate found so far.
 
@@ -79,10 +88,11 @@ from designopt.point.problem import (
     as_points,
 )
 from designopt.point.results import (
+    EvaluationBudgetExceededError,
     EvaluationCounts,
     IterationRecord,
-    OptimizationResult,
     OptimizationStatus,
+    SamplingResult,
     StopCallback,
     _retain_history,
 )
@@ -182,28 +192,6 @@ class SamplingOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
-class SamplingResult(OptimizationResult):
-    """Return all processed samples with aligned scalar objectives and constraint residuals.
-
-    These arrays include the final completed batch before threshold or callback stopping. Batch
-    history separately records the best candidate observed so far.
-
-    Attributes
-    ----------
-    evaluated_points : FloatArray
-        Evaluated sweep or sampled designs, shape (n_evaluated, n_variables).
-    evaluated_objectives : FloatArray
-        Evaluator scalar at each evaluated design, shape (n_evaluated,).
-    evaluated_constraints : ConstraintValues
-        Constraint residual rows aligned with evaluated_points.
-    """
-
-    evaluated_points: FloatArray
-    evaluated_objectives: FloatArray
-    evaluated_constraints: ConstraintValues
-
-
 type SamplingFunction = Callable[
     [OptimizationProblem, int, Generator, Mapping[str, object]], object
 ]
@@ -253,7 +241,10 @@ def sampling_optimization(
         ``success`` is True only for OBJECTIVE_THRESHOLD. Processing ``max_evaluations`` rows
         reports MAX_EVALUATIONS; processing every supplied point, fewer than the cap, reports
         EVALUATIONS_COMPLETED. Both have ``success`` False; ``feasible`` tells whether the
-        design is usable.
+        design is usable. ``selected_observation_index`` identifies the evaluated row of the
+        returned design. A batch that ``problem.evaluation_budget`` denies also ends the run
+        with MAX_EVALUATIONS and the incumbent of the completed batches; a denied first batch
+        returns the first planned row with a NaN objective and no observation.
     """
 
     # Apply the configured domain policy to supplied points before model evaluation.
@@ -334,10 +325,21 @@ def sampling_optimization(
         if sample_count == options.max_evaluations
         else OptimizationStatus.EVALUATIONS_COMPLETED
     )
+    budget_message = ""
     # Step 2: One batch loop over the planned rows.
     for iteration, start in enumerate(range(0, sample_count, batch_size), start=1):
         end = min(start + batch_size, sample_count)
-        values, records = evaluator.evaluate(points[start:end])
+        # A batch that the problem evaluation budget denies adds no observation. The run then
+        # stops with the incumbent of the completed batches, as every other point solver does.
+        try:
+            values, records = evaluator.evaluate(points[start:end])
+        except EvaluationBudgetExceededError as error:
+            status = OptimizationStatus.MAX_EVALUATIONS
+            budget_message = (
+                f"The evaluation budget denied the next {error.channel} batch of "
+                f"{error.requested_rows} rows."
+            )
+            break
         objectives[start:end] = values
         batch_constraints = records[0].constraints
         if batch_constraints is None:
@@ -401,6 +403,29 @@ def sampling_optimization(
         ):
             status = OptimizationStatus.OBJECTIVE_THRESHOLD
             break
+    if evaluated_count == 0:
+        # The budget denied the first batch, so no observation exists. Return the first planned
+        # row with an unavailable (NaN) objective; the accounting boundary reports feasible=None.
+        return SamplingResult(
+            problem=problem,
+            point=points[0].copy(),
+            objective_value=float("nan"),
+            status=status,
+            success=False,
+            message=budget_message,
+            n_iterations=0,
+            counts=EvaluationCounts(
+                objective=evaluator.objective_evaluations,
+                constraints=evaluator.constraint_evaluations,
+            ),
+            initial_point=points[0].copy(),
+            initial_objective_value=float("nan"),
+            evaluated_points=np.empty((0, problem.bounds.dimension)),
+            evaluated_objectives=np.empty(0),
+            evaluated_constraints=ConstraintValues.empty(0),
+            selected_observation_index=None,
+            initial_rng_state=initial_rng_state,
+        )
     evaluated_points = points[:evaluated_count].copy()
     evaluated_objectives = objectives[:evaluated_count].copy()
     evaluated_constraints = ConstraintValues(
@@ -423,7 +448,8 @@ def sampling_optimization(
                 "Objective threshold reached by a feasible point."
             ),
             OptimizationStatus.STOPPED: "Stopped by callback.",
-            OptimizationStatus.MAX_EVALUATIONS: "Evaluation budget max_evaluations exhausted.",
+            OptimizationStatus.MAX_EVALUATIONS: budget_message
+            or "Evaluation budget max_evaluations exhausted.",
             OptimizationStatus.EVALUATIONS_COMPLETED: "All supplied points were evaluated.",
         }[status],
         n_iterations=history[-1].iteration if history else 0,
@@ -437,5 +463,6 @@ def sampling_optimization(
         evaluated_points=evaluated_points,
         evaluated_objectives=evaluated_objectives,
         evaluated_constraints=evaluated_constraints,
+        selected_observation_index=best_index,
         initial_rng_state=initial_rng_state,
     )

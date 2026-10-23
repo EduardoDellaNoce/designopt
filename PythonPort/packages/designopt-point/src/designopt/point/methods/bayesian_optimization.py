@@ -27,6 +27,12 @@ The algorithm has four steps:
    stop, or a denied callback batch. Optionally evaluate the selected design once more
    (``reevaluate_final_candidate``) and return that fresh observation.
 
+An iteration whose acquisition search returns only known designs did real work: trial sampling
+and acquisition optimization. It counts in ``n_iterations`` and keeps a record with its trial
+points, candidates, and scores and empty evaluated arrays, and the run stops with
+NO_FEASIBLE_STEP. The stop callback receives this record too, as it receives every completed
+iteration. A true result then gives STOPPED.
+
 The default GP is the Bayesian-optimization standard: one isotropic
 squared-exponential kernel with a constant prior mean, fitted by maximum marginal likelihood on
 standardized inputs and responses. The fit chooses the length scale, the signal variance, and the
@@ -34,7 +40,12 @@ noise variance; the constant mean is the generalized least-squares (GLS) coeffic
 covariance trial (a profile likelihood). The noise standard deviation has the lower bound
 ``max(1e-3, 0.01 * std(y))`` in response units. The length scale and
 the signal standard deviation are at least ``1e-6``, which keeps the
-squared-exponential kernel finite; no setting has an upper bound. The inputs follow the
+squared-exponential kernel finite; no setting has an upper bound. The search starts at the
+data-based values: length scale 1 on standardized designs, and signal and noise
+standard deviations ``std(y) / sqrt(2)``. The likelihood can have several local maxima, so the
+start decides which one the local search finds. Tradeoff: this start gives half of the response
+variance to noise, so on small data sets the fit can stop at a smoother, noisier model than a
+near-interpolating start, and acquisition choices change. The inputs follow the
 standardization rule: each design coordinate is centered by its mean and
 divided by its sample standard deviation, but a coordinate whose deviation is below ``sqrt(eps)``
 (about 1.49e-8) stays in design units. Standardized inputs make the length scale independent of
@@ -126,6 +137,9 @@ from designopt.point.results import (
 # signal standard deviation in response units. A zero length scale or signal would make the
 # kernel undefined or singular.
 _KERNEL_SCALE_FLOOR = 1e-6
+# Floor of the data-based start values, and the offset of a fitted noise start: a fitted noise
+# standard deviation starts at least this far above its lower bound, not on the bound.
+_START_FLOOR = 1e-3
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -146,11 +160,12 @@ class BayesianOptions(ImmutableArrayRecord):
     coordinate whose deviation is below ``sqrt(eps)`` (about 1.49e-8)
     stays in design units. kernel_length_scale, signal_variance, and noise are therefore in
     standardized units. By default (fit_hyperparameters=True) they are the starting values of a
-    maximum-marginal-likelihood fit after every batch; otherwise they are fixed. The same policy
-    fits the objective GP and each surrogate constraint GP. Standardization makes predictions
-    independent of the design and response units: rescaling the coordinates or the responses
-    rescales the predictions and changes nothing else, provided every coordinate deviation stays
-    at least ``sqrt(eps)``.
+    maximum-marginal-likelihood fit after every batch; otherwise they are fixed. The default None
+    of each one selects the data-based value of the training data (see
+    :meth:`GaussianProcess.fit`). The same policy fits the objective GP and each surrogate
+    constraint GP. Standardization makes predictions independent of the design and response
+    units: rescaling the coordinates or the responses rescales the predictions and changes
+    nothing else, provided every coordinate deviation stays at least ``sqrt(eps)``.
 
     Attributes
     ----------
@@ -193,16 +208,25 @@ class BayesianOptions(ImmutableArrayRecord):
     rng : Generator | int | None
         Random generator of the initial and trial design samples: a NumPy Generator, a
         nonnegative integer seed, or None for fresh operating-system entropy.
-    kernel_length_scale : float
+    kernel_length_scale : float | None
         Starting (or fixed) length scale of the squared-exponential kernel in standardized
-        design units, default 1. Finite and positive.
-    signal_variance : float
+        design units. Finite and positive when supplied. None (default) uses the
+        data-based value ``max(1e-3, mean column standard deviation of the standardized
+        designs)``, which is 1 unless a coordinate is near-constant.
+    signal_variance : float | None
         Starting (or fixed) prior signal variance of the GP in standardized response units, a
-        multiple of the response variance, default 1. Finite and positive.
-    noise : float
-        Starting (or fixed) observation-noise variance in standardized response units, default
-        1e-8. Finite and nonnegative. A fit raises a smaller start to the noise lower bound. The
-        noise is added to the kernel diagonal and to the response predictive variance.
+        multiple of the response variance. Finite and positive when supplied. None (default)
+        uses the data-based signal standard deviation ``max(1e-3, std(y) / sqrt(2))``, which is
+        the variance 0.5 for a response spread above about 0.0014.
+    noise : float | None
+        Starting (or fixed) observation-noise variance in standardized response units. Finite
+        and nonnegative when supplied; a fit raises a smaller start to the noise lower bound.
+        None (default) uses the data-based noise standard deviation ``max(1e-3, std(y) /
+        sqrt(2))``, raised to the noise lower bound plus ``1e-3`` for a fitted noise and to the
+        lower bound for a fixed noise. The noise is added to the kernel diagonal and to the
+        response predictive variance. Tradeoff: the data-based start gives half of the response
+        variance to noise, so on small data sets a fit can stop at a smoother, noisier model
+        than a near-interpolating start, and acquisition choices change.
     use_surrogate_constraints : bool
         If true, constrain acquisition with predicted constraint means.
         Otherwise, evaluate constraints directly. Actual residuals determine final
@@ -238,13 +262,17 @@ class BayesianOptions(ImmutableArrayRecord):
         Default False reuses the objective and constraints of the selected observation. True
         evaluates the objective and all constraints once more at the selected design after the
         loop, appends this fresh observation, and returns it. A fresh infeasible observation
-        withdraws an earlier threshold success with status INFEASIBLE; a fresh objective above
-        the threshold withdraws it with status FINAL_OBJECTIVE_THRESHOLD_FAILED. If the budget
+        withdraws an earlier threshold success with status FINAL_FEASIBILITY_FAILED. A fresh
+        ``FinalFeasibilityFailed``); a fresh objective above the threshold withdraws it with
+        status FINAL_OBJECTIVE_THRESHOLD_FAILED. If the budget
         denies the fresh observation, the result keeps the selected observation, ``feasible`` is
         None, and the status is MAX_EVALUATIONS. The fresh rows count toward the evaluation
         counts. This evidence matters for noisy or stateful objectives.
     stop_callback : StopCallback | None
-        Optional callback called after each iteration. Return true to request termination.
+        Optional callback called after each completed acquisition iteration, also after the
+        iteration that finds no unevaluated candidate. Return true to request termination. The
+        status is then STOPPED with ``success=False``, also when the incumbent or a fresh final
+        final observation reaches ``objective_threshold``.
     """
 
     allow_repeated_evaluations: bool = False
@@ -260,9 +288,9 @@ class BayesianOptions(ImmutableArrayRecord):
     objective_threshold: float = -np.inf
     constraint_tolerance: float | None = None
     rng: Generator | int | None = None
-    kernel_length_scale: float = 1.0
-    signal_variance: float = 1.0
-    noise: float = 1e-8
+    kernel_length_scale: float | None = None
+    signal_variance: float | None = None
+    noise: float | None = None
     use_surrogate_constraints: bool = False
     fit_hyperparameters: bool = True
     noise_standard_deviation_lower_bound: float | None = None
@@ -319,11 +347,15 @@ class BayesianOptions(ImmutableArrayRecord):
         ):
             raise ValueError("constraint_tolerance must be finite and nonnegative.")
         _validate_rng(self.rng)
-        if self.kernel_length_scale <= 0.0 or not np.isfinite(self.kernel_length_scale):
+        if self.kernel_length_scale is not None and (
+            self.kernel_length_scale <= 0.0 or not np.isfinite(self.kernel_length_scale)
+        ):
             raise ValueError("kernel_length_scale must be finite and positive.")
-        if self.signal_variance <= 0.0 or not np.isfinite(self.signal_variance):
+        if self.signal_variance is not None and (
+            self.signal_variance <= 0.0 or not np.isfinite(self.signal_variance)
+        ):
             raise ValueError("signal_variance must be finite and positive.")
-        if self.noise < 0.0 or not np.isfinite(self.noise):
+        if self.noise is not None and (self.noise < 0.0 or not np.isfinite(self.noise)):
             raise ValueError("noise must be finite and nonnegative.")
         if self.noise_standard_deviation_lower_bound is not None and (
             self.noise_standard_deviation_lower_bound < 0.0
@@ -362,11 +394,14 @@ class BayesianIteration(IterationRecord):
         Acquisition scores at candidate_points, evaluated with the pre-evaluation model.
     evaluated_points : FloatArray
         Selected rows actually evaluated in this cycle; repeats are allowed when configured.
+        Zero rows, shape (0, n_variables), when the acquisition returned no new design and the
+        run stopped with NO_FEASIBLE_STEP.
     evaluated_objectives : FloatArray
         Observed scalar objectives at this cycle's evaluated_points.
     surrogate : object | None
         Objective surrogate refitted after this iteration's evaluations, kept so
-        the per-iteration progress view can be reconstructed from the trace.
+        the per-iteration progress view can be reconstructed from the trace. Without new
+        evaluations it is the unchanged current model, equal to ``previous_surrogate``.
     previous_surrogate, previous_best_value : object | None, float | None
         Pre-evaluation model and incumbent (best candidate so far) used for this acquisition.
         Missing evidence is unavailable and acquisition plotting requires it.
@@ -379,6 +414,8 @@ class BayesianIteration(IterationRecord):
         Number of newest observations used by the objective refit after this iteration's
         evaluations, at most ``max_training_samples``. None means that no refit followed this
         iteration, because no later acquisition needed it and ``retain_surrogates`` is False.
+        An iteration without new evaluations reports the count of the unchanged current model
+        when ``retain_surrogates`` is True.
     """
 
     exploration: float
@@ -575,6 +612,12 @@ def bayesian_optimization(
     status = OptimizationStatus.MAX_ITERATIONS
     budget_message = ""
     acquisition: AcquisitionFunction = acquisition_function or expected_improvement
+    # The built-in acquisitions declare latent uncertainty; a custom policy declares none.
+    acquisition_uncertainty_kind: Literal["latent", "response"] | None = (
+        "latent"
+        if acquisition is expected_improvement or acquisition is probability_of_improvement
+        else None
+    )
     exploration = options.initial_exploration
     # Step 3: Acquisition iterations.
     for iteration in range(1, options.max_iterations + 1):
@@ -722,7 +765,38 @@ def bayesian_optimization(
             if len(selected_points) == options.evaluate_from_batch:
                 break
         if not selected_points:
-            status = OptimizationStatus.NO_FEASIBLE_STEP
+            # The acquisition search ran, but every candidate is already evaluated. Count and
+            # record this iteration: its trial points,
+            # candidates, and scores explain the stop. The incumbent and the model stay.
+            completed_iterations = iteration
+            current_record = BayesianIteration(
+                iteration=iteration,
+                point=best_point.copy(),
+                objective_value=best_objective_value,
+                exploration=exploration,
+                trial_points=trial_points
+                if options.retain_trial_points
+                else np.empty((0, problem.bounds.dimension)),
+                candidate_points=candidate_points
+                if options.retain_trial_points
+                else np.empty((0, problem.bounds.dimension)),
+                predicted_improvement=improvements,
+                evaluated_points=np.empty((0, problem.bounds.dimension)),
+                evaluated_objectives=np.empty(0),
+                surrogate=model if options.retain_surrogates else None,
+                previous_surrogate=model if options.retain_surrogates else None,
+                previous_best_value=best_objective_value,
+                evaluation_offset=points.shape[0],
+                acquisition_uncertainty_kind=acquisition_uncertainty_kind,
+                training_sample_count=training_sample_count if options.retain_surrogates else None,
+            )
+            history.append(current_record)
+            _retain_history(history, options.history_stride, options.history_limit)
+            # A stop request of the completed iteration takes priority.
+            if options.stop_callback is not None and options.stop_callback(current_record):
+                status = OptimizationStatus.STOPPED
+            else:
+                status = OptimizationStatus.NO_FEASIBLE_STEP
             break
         evaluate_points = np.asarray(selected_points)
         previous_model = model
@@ -777,9 +851,7 @@ def bayesian_optimization(
             previous_surrogate=previous_model if options.retain_surrogates else None,
             previous_best_value=previous_best_value,
             evaluation_offset=evaluation_offset,
-            acquisition_uncertainty_kind="latent"
-            if acquisition is expected_improvement or acquisition is probability_of_improvement
-            else None,
+            acquisition_uncertainty_kind=acquisition_uncertainty_kind,
             training_sample_count=record_training_count,
         )
         completed_iterations = iteration
@@ -835,12 +907,13 @@ def bayesian_optimization(
                 feasible_exists and best_objective_value <= options.objective_threshold
             )
             if solver_status is OptimizationStatus.OBJECTIVE_THRESHOLD and not feasible_exists:
-                status = OptimizationStatus.INFEASIBLE
+                status = OptimizationStatus.FINAL_FEASIBILITY_FAILED
             elif solver_status is OptimizationStatus.OBJECTIVE_THRESHOLD and (
                 not fresh_threshold_reached
             ):
                 status = OptimizationStatus.FINAL_OBJECTIVE_THRESHOLD_FAILED
-            elif fresh_threshold_reached:
+            elif fresh_threshold_reached and solver_status is not OptimizationStatus.STOPPED:
+                # A stop_callback stop keeps STOPPED and claims no success.
                 status = OptimizationStatus.OBJECTIVE_THRESHOLD
             solver_status = status
 
@@ -850,7 +923,7 @@ def bayesian_optimization(
         OptimizationStatus.NO_FEASIBLE_STEP: "Acquisition returned no unevaluated design.",
         OptimizationStatus.MAX_ITERATIONS: "Maximum iterations reached.",
         OptimizationStatus.MAX_EVALUATIONS: budget_message,
-        OptimizationStatus.INFEASIBLE: (
+        OptimizationStatus.FINAL_FEASIBILITY_FAILED: (
             "The fresh final observation violates the constraints, so it withdraws the earlier "
             "objective-threshold success."
         ),
@@ -995,6 +1068,8 @@ class GaussianProcess(ImmutableArrayRecord):
     noise : float
         Nonnegative observation-noise variance in standardized response units, default 1e-8.
         It is added to the training kernel diagonal and to the response predictive variance.
+        These three defaults apply only to direct construction. :meth:`fit` and
+        :class:`BayesianOptions` start from the data-based values instead.
     signal_standard_deviation, noise_standard_deviation : float
         Read-only square roots of ``signal_variance`` and ``noise`` converted to response units
         (multiplied by ``std_y``).
@@ -1181,30 +1256,39 @@ class GaussianProcess(ImmutableArrayRecord):
         training_points: ArrayLike,
         training_values: ArrayLike,
         *,
-        length_scale: float = 1.0,
-        signal_variance: float = 1.0,
-        noise: float = 1e-8,
+        length_scale: float | None = None,
+        signal_variance: float | None = None,
+        noise: float | None = None,
         optimize_hyperparameters: bool = True,
         noise_standard_deviation_lower_bound: float | None = None,
         max_iterations: int = 100,
     ) -> GaussianProcess:
         """Construct a Gaussian process (GP) and optionally fit its covariance settings.
 
-        Behavior. If optimize_hyperparameters is False, return the model with the supplied
-        settings. Otherwise maximize the profile log marginal likelihood over the length scale,
-        the signal variance, and the noise variance (type-II maximum likelihood):
+        Behavior. A setting left at None starts at the data-based value of
+        the training data (step 2). If optimize_hyperparameters is False, return the model with
+        these settings. Otherwise maximize the profile log marginal likelihood over the length
+        scale, the signal variance, and the noise variance (type-II maximum likelihood):
 
-        1. Convert the lower limits from response units to standardized variances: the noise
+        1. Standardize the responses and find the noise lower bound in response units.
+        2. Choose the start of each setting that is None, with the data-based rule:
+           length scale ``max(1e-3, mean column standard deviation of the standardized
+           designs)``, which is 1 unless a coordinate is near-constant; signal standard
+           deviation ``max(1e-3, std(y) / sqrt(2))``; noise standard deviation
+           ``max(1e-3, std(y) / sqrt(2))``, raised to the noise lower bound plus ``1e-3`` for a
+           fitted noise and to the lower bound for a fixed noise. Convert both deviations to
+           standardized variances, ``(deviation / std_y)**2``.
+        3. Convert the lower limits from response units to standardized variances: the noise
            lower bound to ``(bound / std_y)**2`` and the signal standard deviation floor
            ``1e-6`` to ``(1e-6 / std_y)**2``. The length-scale floor is ``1e-6`` in
            standardized design units.
-        2. Raise starting values below these floors to the floors and construct the starting
+        4. Raise starting values below these floors to the floors and construct the starting
            model.
-        3. Minimize the negative profile log marginal likelihood over the logarithms of the
+        5. Minimize the negative profile log marginal likelihood over the logarithms of the
            three settings with bounded limited-memory Broyden-Fletcher-Goldfarb-Shanno
            (L-BFGS-B), a quasi-Newton method that approximates curvature from gradient changes.
            The search has the floors as lower bounds and no upper bounds.
-        4. Return the fitted model only when its likelihood is not worse than the starting
+        6. Return the fitted model only when its likelihood is not worse than the starting
            model; otherwise return the starting model.
 
         Theory. The marginal likelihood calibrates the predictive variance that expected and
@@ -1215,12 +1299,16 @@ class GaussianProcess(ImmutableArrayRecord):
         nearly duplicate
         designs. ``std(y)`` uses the n - 1 denominator and is zero for one row. The fitted noise
         has no upper bound. The starting values only set where the search
-        begins; they do not constrain the fitted settings. The acceptance rule guards against
-        an optimizer that stops at a worse point. A local optimizer can stop in a local maximum
-        of the likelihood. Without upper bounds, a likelihood that keeps rising toward a very
-        long length scale or a very large signal variance can move the search far; a setting
-        whose covariance cannot be factored scores the largest float64 value, so the search
-        retreats from it.
+        begins; they do not constrain the fitted settings. The marginal likelihood can have
+        several local maxima, for example a noise-dominated smooth fit and a near-interpolating
+        fit, and a local search finds the one near its start. The data-based start gives half
+        of the response variance to the signal and half to the noise. Without a fit, these
+        start values are the fixed default. The ``1e-3`` offset of a fitted noise start keeps
+        the search from beginning on its lower bound. The
+        acceptance rule guards against an optimizer that stops at a worse point. Without upper
+        bounds, a likelihood that keeps rising toward a very long length scale or a very large
+        signal variance can move the search far; a setting whose covariance cannot be factored
+        scores the largest float64 value, so the search retreats from it.
 
         Parameters
         ----------
@@ -1228,18 +1316,20 @@ class GaussianProcess(ImmutableArrayRecord):
             Training designs with one sample per row with shape ``(n_samples, n_variables)``.
         training_values : array_like
             Scalar response for each training design; flattened to ``(n_samples,)``.
-        length_scale : float
-            Positive starting (or fixed) length scale in standardized design units. The fit
-            raises a smaller start to ``1e-6``.
-        signal_variance : float
-            Positive starting (or fixed) signal variance in standardized response units. The
-            fit raises a smaller start to ``(1e-6 / std_y)**2``.
-        noise : float
-            Nonnegative starting (or fixed) noise variance in standardized response units. The
-            fit raises a smaller start to the noise lower bound.
+        length_scale : float | None
+            Positive starting (or fixed) length scale in standardized design units, or None for
+            the data-based start. The fit raises a smaller start to ``1e-6``.
+        signal_variance : float | None
+            Positive starting (or fixed) signal variance in standardized response units, or None
+            for the data-based start. The fit raises a smaller start to ``(1e-6 / std_y)**2``.
+        noise : float | None
+            Nonnegative starting (or fixed) noise variance in standardized response units, or
+            None for the data-based start. The fit raises a smaller start to the noise lower
+            bound.
         optimize_hyperparameters : bool
             Whether to fit the three settings by maximum marginal likelihood. If False, the
-            supplied values are used unchanged, without the floors or the noise lower bound.
+            supplied values are used unchanged, without the floors or the noise lower bound; a
+            None setting uses its data-based start.
         noise_standard_deviation_lower_bound : float | None
             Finite nonnegative lower bound of the fitted noise standard deviation in response
             units, or None for ``max(1e-3, 0.01 * std(y))``.
@@ -1260,18 +1350,7 @@ class GaussianProcess(ImmutableArrayRecord):
         """
 
         points, values = _training_data(training_points, training_values)
-        if not optimize_hyperparameters:
-            return cls(
-                points,
-                values,
-                length_scale=length_scale,
-                signal_variance=signal_variance,
-                noise=noise,
-            )
-        if max_iterations < 1:
-            raise ValueError("max_iterations must be positive.")
-        # Step 1: Standardize the responses and convert the response-unit floors (signal standard
-        # deviation and noise standard deviation) to standardized variances.
+        # Step 1: Standardize the responses and find the noise lower bound in response units.
         response_mean, response_scale, response_spread = _response_standardization(values)
         if noise_standard_deviation_lower_bound is None:
             noise_floor = max(1e-3, 0.01 * response_spread)
@@ -1283,9 +1362,32 @@ class GaussianProcess(ImmutableArrayRecord):
                 raise ValueError(
                     "noise_standard_deviation_lower_bound must be finite and nonnegative."
                 )
+        # Step 2: The data-based start of each setting that the caller left at None.
+        data_length_scale, data_signal_variance, data_noise = _hyperparameter_start_values(
+            points,
+            response_spread,
+            response_scale,
+            noise_floor,
+            fitted_noise=optimize_hyperparameters,
+        )
+        length_scale = data_length_scale if length_scale is None else length_scale
+        signal_variance = data_signal_variance if signal_variance is None else signal_variance
+        noise = data_noise if noise is None else noise
+        if not optimize_hyperparameters:
+            return cls(
+                points,
+                values,
+                length_scale=length_scale,
+                signal_variance=signal_variance,
+                noise=noise,
+            )
+        if max_iterations < 1:
+            raise ValueError("max_iterations must be positive.")
+        # Step 3: Convert the response-unit floors (signal standard deviation and noise standard
+        # deviation) to standardized variances.
         noise_variance_floor = (noise_floor / response_scale) ** 2
         signal_variance_floor = (_KERNEL_SCALE_FLOOR / response_scale) ** 2
-        # Step 2: Raise starting values below the floors and build the starting model.
+        # Step 4: Raise starting values below the floors and build the starting model.
         start = cls(
             points,
             values,
@@ -1293,7 +1395,7 @@ class GaussianProcess(ImmutableArrayRecord):
             signal_variance=max(signal_variance, signal_variance_floor),
             noise=max(noise, noise_variance_floor),
         )
-        # Step 3: Maximize the likelihood in logarithmic coordinates over this domain:
+        # Step 5: Maximize the likelihood in logarithmic coordinates over this domain:
         # lower bounds only. A floor that is zero, or that underflows to zero, has no finite
         # logarithm, so that setting then has no lower bound in these coordinates.
         log_bounds = tuple(
@@ -1332,7 +1434,7 @@ class GaussianProcess(ImmutableArrayRecord):
             )
         except (np.linalg.LinAlgError, ValueError):
             return start
-        # Step 4: Keep the fitted model only when it is not worse than the start.
+        # Step 6: Keep the fitted model only when it is not worse than the start.
         return (
             fitted if fitted.log_marginal_likelihood() >= start.log_marginal_likelihood() else start
         )
@@ -1457,6 +1559,70 @@ def _response_standardization(values: FloatArray) -> tuple[float, float, float]:
         )
     response_scale = response_spread if response_spread > 0.0 else 1.0
     return response_mean, response_scale, response_spread
+
+
+def _hyperparameter_start_values(
+    points: FloatArray,
+    response_spread: float,
+    response_scale: float,
+    noise_floor: float,
+    *,
+    fitted_noise: bool,
+) -> tuple[float, float, float]:
+    """Return the data-based start of the three covariance settings.
+
+    Behavior. The length scale is ``max(1e-3, mean(std(u_j)))`` over the columns ``u_j`` of the
+    standardized designs: 1 when every coordinate is rescaled, smaller when a near-constant
+    coordinate stays in design units, and ``1e-3`` for one row. The signal and noise standard
+    deviations are ``max(1e-3, std(y) / sqrt(2))`` in response units. A fitted noise starts at
+    least ``noise_floor + 1e-3``, a fixed noise at least ``noise_floor``. The two deviations are
+    returned as standardized variances ``(deviation / response_scale)**2``, the units of
+    :class:`GaussianProcess`.
+
+    Theory. The length scale matches the typical spread of the standardized coordinates, so
+    the start correlation of neighboring designs neither vanishes nor stays near 1. The signal
+    and noise values split the response variance equally, a neutral start between a smooth
+    noisy model and an interpolating one. The noise offset ``1e-3`` keeps a fitted noise from
+    starting on its lower bound. ``designopt-surrogate`` uses the same rule
+    (resolution SR04); designopt-point does not depend on that package, so this module states
+    the rule itself.
+
+    Parameters
+    ----------
+    points : FloatArray
+        Validated finite training designs, shape (n_samples, n_variables).
+    response_spread : float
+        Sample standard deviation of the training responses, zero for one row.
+    response_scale : float
+        Positive response scale of :func:`_response_standardization`.
+    noise_floor : float
+        Noise standard deviation lower bound in response units.
+    fitted_noise : bool
+        True when the fit optimizes the noise; then the start keeps the ``1e-3`` offset above
+        ``noise_floor``.
+
+    Returns
+    -------
+    length_scale, signal_variance, noise : float
+        Length scale in standardized design units, and signal and noise variances in
+        standardized response units.
+    """
+    center, scale = _input_standardization(points)
+    standardized = (points - center) / scale
+    column_spread = (
+        np.std(standardized, axis=0, ddof=1) if points.shape[0] > 1 else np.zeros(points.shape[1])
+    )
+    length_scale = max(_START_FLOOR, float(np.mean(column_spread)))
+    signal_deviation = max(_START_FLOOR, response_spread / np.sqrt(2.0))
+    noise_deviation = max(_START_FLOOR, response_spread / np.sqrt(2.0))
+    noise_deviation = max(
+        noise_deviation, noise_floor + _START_FLOOR if fitted_noise else noise_floor
+    )
+    return (
+        length_scale,
+        float((signal_deviation / response_scale) ** 2),
+        float((noise_deviation / response_scale) ** 2),
+    )
 
 
 def _squared_exponential(left: FloatArray, right: FloatArray, length_scale: float) -> FloatArray:

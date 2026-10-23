@@ -18,6 +18,12 @@ no evaluated design; the result then holds the first planned population row with
 and ``feasible=None``. Every objective batch also evaluates the constraints, so under a finite
 budget the final check reuses the constraint rows observed with the returned design (its
 constraint witness) and needs no new callback row. These methods keep no witness of their own, so
+the accounting boundary compares every verified observation of the returned design and uses
+their verdict only when they all agree. For a deterministic callback, every observation of one
+design is the same evidence.
+For a noisy or stateful callback, repeated members can have conflicting verdicts; then the
+boundary queries the constraints again, and a denied query gives MAX_EVALUATIONS with
+``feasible=None``.
 
 ``PopulationState`` and the built-in criteria ``population_objective_range`` and
 ``best_objective_change`` are public. Differential evolution, the genetic algorithm, and particle

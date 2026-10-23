@@ -479,8 +479,10 @@ def genetic_algorithm(
 
     Use valid initial rows, sample only missing population rows, and project designs to the problem
     domain. Run fitness, parent selection, crossover, mutation, and age/objective survivor
-    comparisons each generation. Call mutation_function with the selected matrix even when no row is
-    selected. Return the best observed design, initial/final populations, counts, status, and
+    comparisons each generation. Call mutation_function only when at least one row is selected for
+    mutation, as crossover_function is called only for selected pairs; the default operators draw
+    no random values for an empty selection, so this guard leaves their random stream unchanged.
+    Return the best observed design, initial/final populations, counts, status, and
     generation history. Population-spread convergence measures agreement among current observations
     rather than global optimality.
 
@@ -506,6 +508,7 @@ def genetic_algorithm(
     mutation_function : MutationFunction
         Callback that receives selected offspring, the variable bounds, the
         run's random generator ``rng``, and ``mutation_options`` and returns mutated designs.
+        It receives at least one row; a generation without selected rows does not call it.
     fitness_options : Mapping[str, object] | None
         Dictionary-like named arguments forwarded to ``fitness_function``; omitted means no
         extra arguments.
@@ -662,21 +665,24 @@ def genetic_algorithm(
         mutation_factors = generator.random((options.population_size,))
         mutate = mutation_factors < options.mutation_rate
         mutated = offspring.copy()
-        mutation = as_float_array(
-            mutation_function(
-                offspring[mutate],
-                problem.bounds.lower,
-                problem.bounds.upper,
-                generator,
-                **mutation_arguments,
-            ),
-            name="mutation_function",
-        )
-        if mutation.shape != offspring[mutate].shape or not np.all(np.isfinite(mutation)):
-            raise ValueError(
-                "mutation_function must return a finite matrix matching selected rows."
+        # Call the mutation operator only for selected rows, as for crossover, so a custom
+        # operator never receives an empty matrix.
+        if np.any(mutate):
+            mutation = as_float_array(
+                mutation_function(
+                    offspring[mutate],
+                    problem.bounds.lower,
+                    problem.bounds.upper,
+                    generator,
+                    **mutation_arguments,
+                ),
+                name="mutation_function",
             )
-        mutated[mutate] = mutation
+            if mutation.shape != offspring[mutate].shape or not np.all(np.isfinite(mutation)):
+                raise ValueError(
+                    "mutation_function must return a finite matrix matching selected rows."
+                )
+            mutated[mutate] = mutation
         mutated = problem.project(mutated)
         changed |= mutate
 

@@ -223,7 +223,8 @@ def plot_bayesian_progress_1d(
     """Plot saved one-variable Bayesian models before and after selected iterations.
 
     Draw objective values, prediction means, and one-standard-deviation limits.
-    Show previous and newly evaluated points separately.
+    Show previous and newly evaluated points separately. The record of an iteration that found
+    no new candidate has no newly evaluated point, so its frame omits that series.
     Each iteration also shows the previous model's expected improvement.
     The initial figure shows the initial data and its model.
 
@@ -362,14 +363,16 @@ def plot_bayesian_progress_1d(
             markersize=20.0,
             label="Previous Points",
         )
-        axis.plot(
-            record.evaluated_points[:, 0],
-            np.asarray(record.evaluated_objectives, dtype=np.float64).reshape(-1),
-            ".",
-            color=_tol_color("cyan"),
-            markersize=20.0,
-            label="Newly Evaluated Points",
-        )
+        # The last record of a run that found no new candidate holds no evaluated point.
+        if record.evaluated_points.shape[0]:
+            axis.plot(
+                record.evaluated_points[:, 0],
+                np.asarray(record.evaluated_objectives, dtype=np.float64).reshape(-1),
+                ".",
+                color=_tol_color("cyan"),
+                markersize=20.0,
+                label="Newly Evaluated Points",
+            )
         acquisition_axis = axis.twinx()
         acquisition_axis.set_ylabel("Expected improvement")
         acquisition_axis.plot(

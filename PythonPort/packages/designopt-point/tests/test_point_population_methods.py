@@ -1154,6 +1154,55 @@ def test_particle_swarm_bound_absorbs_only_the_crossed_coordinate() -> None:
     assert second.population[0, 0] == -2.0
 
 
+def test_particle_swarm_velocity_sampler_sets_the_initial_velocities() -> None:
+    """A custom velocity sampler replaces the uniform initial draw of the velocities.
+
+    The ``velocity_sampling_function`` option supplies the sampler. The sampler returns zero
+    velocities. With inertia one and no attraction, the velocity keeps its initial value, so no
+    particle moves in the first update. The sampler receives the velocity box ``[lower; upper]``
+    in design units (the width 4 times the fraction 0.2), the particle count, and its options.
+    A sampled velocity outside the limits raises ValueError.
+    """
+    received: list[tuple[FloatArray, int, Mapping[str, object]]] = []
+
+    def zero_velocities(
+        box: FloatArray, count: int, rng: Generator, options: Mapping[str, object]
+    ) -> FloatArray:
+        """Record the request and return zero initial velocities."""
+        received.append((box.copy(), count, dict(options)))
+        return np.zeros((count, box.shape[1]))
+
+    problem = OptimizationProblem.from_bounds(
+        lambda points: np.sum(points**2, axis=1),
+        np.array([[0.8, 0.7], [0.5, 0.4], [-0.5, -0.4]]),
+        np.full(2, -2.0),
+        np.full(2, 2.0),
+    )
+    options = ParticleSwarmOptions(
+        population_size=3, max_iterations=1, inertia=1.0, cognitive=0.0, social=0.0, rng=4
+    )
+    result = particle_swarm(
+        problem,
+        options=options,
+        velocity_sampling_function=zero_velocities,
+        velocity_sampling_options={"label": "zero"},
+    )
+    (box, count, payload) = received[0]
+    assert_allclose(box, [[-0.8, -0.8], [0.8, 0.8]], atol=1e-12)
+    assert count == 3
+    assert payload == {"label": "zero"}
+    first = result.history[0]
+    assert isinstance(first, ParticleSwarmIteration)
+    assert_allclose(first.velocities, np.zeros((3, 2)), atol=0.0)
+    assert_allclose(first.population, problem.initial_design, atol=0.0)
+    with pytest.raises(ValueError, match="velocity limits"):
+        particle_swarm(
+            problem,
+            options=options,
+            velocity_sampling_function=lambda box, count, rng, options: np.ones((count, 2)),
+        )
+
+
 def test_one_member_population_converges_on_best_objective_change() -> None:
     """A one-member population has no objective spread, so its default test is the best change.
 

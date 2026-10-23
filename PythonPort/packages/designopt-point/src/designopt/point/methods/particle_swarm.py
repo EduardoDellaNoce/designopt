@@ -7,7 +7,9 @@ convergence test measures the current population objective range (one particle: 
 best objective).
 
 Each particle i has a position x_i, a velocity v_i, and its best observed position p_i. The swarm
-best position g is the best p_i. Each iteration applies the canonical inertia-weight update:
+best position g is the best p_i. The initial velocities are uniform inside the velocity limits by
+default; ``velocity_sampling_function`` replaces that draw.
+Each iteration applies the canonical inertia-weight update:
 
 1. Velocity: v_i = w*v_i + c1*R1*(p_i - x_i) + c2*R2*(g - x_i), where R1 and R2 hold independent
    uniform draws in [0, 1), one per particle and coordinate, and w, c1, c2 are the inertia,
@@ -66,10 +68,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import copy
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.random import Generator
 
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.point._accounting import account_evaluations
@@ -120,7 +123,8 @@ class ParticleSwarmOptions(PopulationOptions):
         ``|v_j| <= r_j * (upper_j - lower_j)``. A matrix of shape (2, n_variables) with rows
         [lower; upper], lower <= upper, gives the limits
         ``lower_j * (upper_j - lower_j) <= v_j <= upper_j * (upper_j - lower_j)``; its entries can
-        have either sign. Initial velocities are uniform inside these limits.
+        have either sign. Initial velocities are uniform inside these limits unless
+        :func:`particle_swarm` receives a ``velocity_sampling_function``.
     """
 
     population_size: int = 10
@@ -199,6 +203,11 @@ class ParticleSwarmIteration(PopulationIteration):
     improved: BoolArray
 
 
+# Initial-velocity sampler called as (velocity_box, count, rng, options) -> velocity rows.
+# velocity_box is the (2, n_variables) matrix [lower; upper] of the velocity limits.
+VelocitySampler = Callable[[FloatArray, int, Generator, Mapping[str, object]], FloatArray]
+
+
 @account_evaluations
 def particle_swarm(
     problem: OptimizationProblem,
@@ -206,6 +215,8 @@ def particle_swarm(
     options: ParticleSwarmOptions | None = None,
     sampling_function: PopulationSampler | None = None,
     sampling_options: Mapping[str, object] | None = None,
+    velocity_sampling_function: VelocitySampler | None = None,
+    velocity_sampling_options: Mapping[str, object] | None = None,
     convergence_function: PopulationConvergence | None = None,
     convergence_options: Mapping[str, object] | None = None,
 ) -> PopulationOptimizationResult:
@@ -237,6 +248,20 @@ def particle_swarm(
         If no rows are missing, the sampler is not called.
     sampling_options : Mapping[str, object] | None
         Dictionary-like option names and values passed as one argument to the sampling callback.
+    velocity_sampling_function : VelocitySampler | None
+        Optional ``(velocity_box, population_size, rng, velocity_sampling_options) ->
+        velocities`` callback that sets the initial particle velocities. ``velocity_box`` is the
+        matrix ``[lower; upper]`` of
+        shape (2, n_variables) with the velocity limits in design units. Return finite rows of
+        shape (population_size, n_variables) inside those limits, for example zero velocities
+        or a Latin-hypercube sample. None (default) draws uniform velocities inside the limits.
+        Position and velocity sampling are independent. The callback runs only when
+        ``max_iterations`` is positive, because no update uses the velocities
+        otherwise.
+    velocity_sampling_options : Mapping[str, object] | None
+        Dictionary-like option names and values passed as the fourth argument of
+        ``velocity_sampling_function``; omitted means an
+        empty mapping.
     convergence_function : PopulationConvergence | None
         Optional criterion called after each generation as
         ``convergence_function(state, **convergence_options) -> bool``. ``state`` is a
@@ -262,9 +287,25 @@ def particle_swarm(
         ``problem.evaluation_budget`` denies a position batch, the run stops with status
         MAX_EVALUATIONS and keeps the last evaluated swarm; the denied update has no record. A
         denied initial population returns the first planned row with a NaN objective.
+
+    Raises
+    ------
+    TypeError
+        ``velocity_sampling_function`` is not callable, or ``velocity_sampling_options`` is not
+        a mapping with string keys.
+    ValueError
+        An option or a sampler output is invalid, for example initial velocities outside the
+        velocity limits.
     """
 
     options = ParticleSwarmOptions() if options is None else options
+    if velocity_sampling_function is not None and not callable(velocity_sampling_function):
+        raise TypeError("velocity_sampling_function must be callable when supplied.")
+    if velocity_sampling_options is not None and (
+        not isinstance(velocity_sampling_options, Mapping)
+        or any(not isinstance(key, str) for key in velocity_sampling_options)
+    ):
+        raise TypeError("velocity_sampling_options must be a mapping with string keys.")
     # Convert the rng control once and keep the state before the first draw for replay.
     generator = np.random.default_rng(options.rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
@@ -295,7 +336,32 @@ def particle_swarm(
         float(personal_values[best_index]),
     )
     initial_point, initial_objective_value = best_point.copy(), best_objective_value
-    velocities = generator.uniform(velocity_lower, velocity_upper, size=population.shape)
+    # Initial velocities inside the velocity limits: uniform by default, or the supplied
+    # sampler. They are drawn only when an update follows.
+    velocities = np.zeros(population.shape)
+    if options.max_iterations > 0:
+        if velocity_sampling_function is None:
+            velocities = generator.uniform(velocity_lower, velocity_upper, size=population.shape)
+        else:
+            velocities = as_float_array(
+                velocity_sampling_function(
+                    np.vstack((velocity_lower, velocity_upper)),
+                    population.shape[0],
+                    generator,
+                    {} if velocity_sampling_options is None else velocity_sampling_options,
+                ),
+                name="velocity_sampling_function",
+            )
+            if (
+                velocities.shape != population.shape
+                or not np.all(np.isfinite(velocities))
+                or np.any(velocities < velocity_lower)
+                or np.any(velocities > velocity_upper)
+            ):
+                raise ValueError(
+                    "velocity_sampling_function must return one finite row per particle inside "
+                    "the velocity limits."
+                )
     history: list[ParticleSwarmIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     lower, upper = problem.bounds.lower, problem.bounds.upper
