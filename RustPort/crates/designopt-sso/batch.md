@@ -1,0 +1,192 @@
+# Native batch analysis
+
+`designopt_sso::batch` runs typed comparison cases and summarizes their numerical evidence.
+All execution remains in Rust.
+It does not invoke Python or another external runtime.
+
+## Typed cases and validation
+
+`BatchCase<O>` contains a unique case identifier, an optional reference identifier, and typed effective options.
+For example, `BatchCase<BoxSsoOptions>` selects the native box options type.
+Construct typed options directly, or resolve table configurations with the preparation functions below.
+Execution uses typed options after preparation.
+
+`validate_batch_cases` checks every identifier, reference target, and options record before any runner call.
+An empty batch is valid.
+A nonempty reference must identify a case in the same batch.
+Option failures preserve their numerical error category and include the source case identifier.
+
+`iter_batch` receives the cases, a baseline random generator, an options validator, and a mutable runner closure.
+The runner receives one case and a mutable clone of the baseline generator.
+It can capture a shared evaluator or create a fresh evaluator for each case.
+The iterator retains no completed result collection.
+Each advancement runs one case and yields `BatchRun<O,T>`.
+
+A runner failure yields `BatchFailure` and ends the stream.
+The failure retains its case identifier and original `DesignOptError` source.
+Already yielded results remain with the caller.
+`run_batch` instead collects all completed results and returns the first failure.
+Use streaming when partial completed records or bounded result retention matter.
+
+## Common random numbers
+
+Every case starts from the same complete baseline generator state.
+This method is called common random numbers.
+Matched starts reduce uncontrolled initial sampling differences in algorithm comparisons.
+Algorithms that consume different numbers of draws can diverge later.
+
+The generator's `Clone` implementation must copy independent state.
+The standard `ChaCha8Rng` implementation satisfies this requirement.
+Custom generators with shared mutable clone state do not satisfy the batch contract.
+The caller's independently cloned baseline does not advance.
+Pass a seeded generator to reproduce native starts across invocations.
+Native seeds do not reproduce NumPy's generator sequences.
+
+Shared evaluator state can still affect later cases.
+Create isolated evaluators inside the generic runner when comparisons require evaluator-state independence.
+The generic runner places no universal thread-safety requirement on evaluators or callbacks.
+
+## Native SSO streams
+
+`iter_batch_box` runs native box solution space optimization (SSO) cases.
+It validates every `BoxSsoOptions` record before model work.
+It also checks the shared initial box against the domain before the first run.
+`iter_batch_components` runs `ComponentSsoOptions` cases with one native component layout and initial region collection.
+It validates every options record first.
+The component optimizer checks the common geometry before sampling.
+
+Both streams retain final owned geometry and scientific metrics.
+`retain_optimization_results=true` also retains the complete native result.
+Explicit false releases that result after metrics are calculated.
+This option changes evidence storage only.
+It does not change optimizer options, random draws, work budgets, or search thoroughness.
+
+The generic `iter_batch` can run custom native workflows or create an evaluator for each case.
+Collect either SSO stream when all results are needed together.
+Process and release each yielded record when only summaries are needed.
+
+## Scientific metrics
+
+`postprocess_box` preserves actual evaluator rows, evaluator calls, completed iterations, and the optimizer's termination reason.
+These scalar totals remain available when optimizer history was disabled.
+Optional retained iteration metrics preserve pre-trim sampled purity, counts, configured measures, and cumulative recorded time.
+Pre-trim sampled purity is not a final-box feasibility certificate.
+
+The final configured measure remains separate from ambient geometric box volume.
+Only geometric volume is normalized by domain volume.
+A zero-volume domain gives an unavailable normalized volume.
+Fixed coordinates can produce a true zero volume.
+Positive-volume underflow and volume overflow return numerical errors.
+They do not become false zero measurements.
+Missing history is `None`, not a fabricated empty scientific trace or numerical zero.
+
+`postprocess_components` preserves final component measurement diagnostics.
+These include the original exactness and statistical uncertainty fields.
+An estimated measure remains an estimate.
+The summary also preserves unavailable-geometry status, sampler proposal counts, and actual model work.
+Optional iteration metrics retain per-component pre-trim and post-trim measurements.
+Its `final_measure` is `Some(value)` after successful measurement and `None` when measurement was unavailable.
+An initial measurement work limit preserves the initial regions, reports `WorkLimit`, and evaluates no model rows.
+Batch metrics preserve its unavailable measure and empty component-measure list in both result-retention modes.
+Unavailable measure is not numeric zero. The original termination and geometry status remain available for interpretation.
+
+## Frozen dynamic regions and metadata
+
+Component batch solutions retain owned `Region` clones.
+Dynamic clones share a frozen snapshot; mutable provider operations run on detached working copies.
+Releasing a full optimization trace therefore does not turn the retained final geometry into a live callback alias.
+Missing capabilities, failed snapshots, and callback failures retain their numerical error signals.
+
+`component_solution_metadata` exports retained regions as data only.
+`BatchComponentRun::solution_metadata` applies it to one run's retained solution.
+Dynamic descriptors preserve their `MetadataOnly` or `RequiresRegistry { key, version }` restoration declaration.
+The export explicitly sets `executable_in_export=false` and `portable_restore=false`.
+Registry dependence does not promise that the geometry can be restored.
+Batch decoding does not fabricate executable providers or invoke callback names from metadata.
+An explicit region registry controls restoration and can reject insufficient or unavailable geometry data.
+
+## Descriptive and paired statistics
+
+`descriptive_statistics` accepts optional finite scalar observations.
+`None` represents unavailable evidence and increments the missing count.
+NaN or infinity returns an input error.
+The function never silently discards invalid numerical values.
+
+The mean uses all available observations.
+The sample variance centers observations at the first finite observation before applying Welford's online recurrence.
+This preserves small spreads around a large constant offset, even when the returned absolute mean needs rounding.
+The recurrence accumulates the central sum of squared deviations divided by a shared squared scale.
+Increasing that scale rescales the stored sum.
+The final calculation divides by `n-1` before restoring the squared scale.
+An overflowing unnormalized central sum therefore does not prevent a representable sample variance.
+Its standard error is `sqrt(sample_variance)/sqrt(n)`.
+Taking the square root before division avoids prematurely underflowing a small positive variance divided by `n`.
+No observations give unavailable mean, minimum, maximum, variance, and standard error.
+One observation gives a mean but no sample variance or standard error.
+Unrepresentable centered differences, means, or sample variance return a numerical error.
+A positive variance that underflows to zero also returns a numerical error.
+Constant observations still return a true zero sample variance when at least two observations exist.
+
+`paired_difference_statistics` accepts matched `(case, reference)` observations.
+It summarizes `case-reference` for each available pair.
+A missing member makes the pair unavailable.
+Keeping pairs intact preserves covariance reduction from common random numbers.
+The reported standard error describes repeated independent pairs.
+The function does not claim that different option cases are independent replicates.
+It does not infer confidence coverage from finite SSO evidence.
+
+## Native configuration tables
+
+`read_batch_cases` accepts CSV, XLSX, and XLSM paths with explicit `BatchTableOptions` limits.
+It uses the native `designopt-io` readers and shared bounded spreadsheet literal parser.
+It never evaluates expressions, workbook formulas, or function names.
+The exact `ID` and `ReferenceID` headers are required and must be unique.
+IDs are trimmed. Blank IDs, duplicate IDs, and unknown reference targets reject.
+Workbook selection uses an exact optional sheet name, or the first sheet in workbook order.
+CSV row widths must match the header. Missing workbook tail cells are blank.
+
+`BatchOptionValue` retains numbers, Booleans, text, numeric matrix shape, and nested rectangular cell arrays.
+Raw blank cells and whitespace-only CSV text become `Blank`.
+They inherit the fixed option. A quoted empty string remains actual empty text.
+Examples of data literals include `true`, `0.25`, `[2 4; 6 8]`, and `{'Full',[1 2]}`.
+Text, nesting, and scalar-element work obey the shared `LiteralLimits`.
+Table byte, row, column, worksheet, and cell limits remain separately configurable in the native IO options.
+
+`prepare_box_batch_cases` and `prepare_component_batch_cases` apply case values over caller-supplied fixed options.
+Start from `BoxSsoOptions::default()` or `ComponentSsoOptions::default()`, then set fixed policies before preparation.
+Blank cells preserve these fixed values; numeric zero remains an explicit value.
+Text `none` explicitly clears an optional field.
+All completed option records are checked before the functions return run-ready cases.
+Configuration errors identify the source case.
+
+Option headers use canonical Rust field names.
+Nested controls use dotted paths, such as `trimming.slack` or `trimming.measure.maximum_evaluations`.
+Policy strings use existing Serde names, such as `Omega2`, `Full`, `Never`, or component ranking `sample-counts`.
+Component sample and padding schedules accept scalar counts or row/column count vectors.
+Their last entry repeats under the component workflow's normal schedule rules.
+
+For example, this CSV sets case-specific sample counts and retains a fixed growth rate in the reference case:
+
+```csv
+ID,ReferenceID,number_samples,growth_rate,trimming.slack
+reference,,100,,0.25
+comparison,reference,200,0.05,
+```
+
+`prepare_batch_cases` supplies the same inheritance and validation behavior for caller-owned option types.
+Its `apply` callback can resolve a known function registry or bind typed solver settings.
+Configured executable functions remain caller-owned Rust values; table text does not execute them.
+
+`write_batch_cases` exports literal configurations through native CSV or XLSX writers.
+Input identifiers must already be trimmed.
+It writes the union of canonical option names in sorted order and uses blanks for absent options.
+Its literal formatter checks shared depth, scalar, and byte limits before opening an output destination.
+This export preserves configuration meanings. It does not preserve workbook formatting or formulas.
+
+## Current limits
+
+The module does not resolve executable callbacks from arbitrary text.
+Plotting and measured-result workbook export use their respective native components.
+It does not create independent repeated-run seeds automatically.
+Supply each replicate's explicit baseline generator and retain its pairing when comparing repeated runs.
+The behavior fixtures are in `tests/batch_behavior.rs` and `tests/batch_tables.rs`.
