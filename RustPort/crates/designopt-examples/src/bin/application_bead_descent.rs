@@ -1,0 +1,138 @@
+//! Optimize functional nodal heights for frictionless bead descent and compare with a refined cycloid reference.
+//! From `RustPort`: `cargo run -p designopt-examples --bin application_bead_descent -- --diagnostics`.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use designopt_core::{
+    BottomUpMapping, ContinuousVariableMapping, DesignBox, FunctionalVariable, InterpolationCurve,
+    InterpolationMethod, MappingResponse, Result,
+};
+use designopt_examples::{
+    LessonOptions,
+    bead::{bead_curve_time, bead_polyline_time, solve_cycloid},
+};
+use designopt_plotting::{PlotOptions, scatter_svg};
+use designopt_point::{PatternSearchOptions, pattern_search};
+use ndarray::{Array1, Array2, ArrayView1, array};
+
+/// Optimize five nodal heights, in metres, between a one-metre-high launch and a lower endpoint.
+/// Horizontal distance is one metre and gravity is 9.80 m/s^2. Return printed travel times in seconds.
+/// Linear interpolation defines the exact polyline evaluated by the physical time model.
+/// A finite nodal search is constrained by its support locations and need not recover the smooth global cycloid optimum.
+fn main() -> Result<()> {
+    let command = LessonOptions::from_env()?;
+    let gravity = 9.80;
+    let reference = solve_cycloid(1.0, 1.0)?;
+    let exact = reference.travel_time(gravity)?;
+    let straight = bead_polyline_time(array![0.0, 1.0].view(), array![1.0, 0.0].view(), gravity)?;
+    println!("Analytic straight descent time: {straight:.10} seconds");
+    println!(
+        "Cycloid radius {:.10} m; angle {:.10} rad; analytic time {exact:.10} seconds",
+        reference.radius, reference.angle
+    );
+    for count in [9, 33, 129, 513] {
+        let polyline = reference.sample(count)?;
+        let time = bead_polyline_time(polyline.column(0), polyline.column(1), gravity)?;
+        println!(
+            "Cycloid refinement: {count} nodes, time {time:.10} seconds, absolute error {:.3e}",
+            (time - exact).abs()
+        );
+    }
+    let locations = Array1::from_iter((1..6).map(|index| (index as f64 / 6.0).powi(2)));
+    let variable = FunctionalVariable::new(locations.clone(), array![0.0, 1.0], array![1.0, 0.0])?;
+    let mut mapping = ContinuousVariableMapping::new(
+        |functions: &[Vec<InterpolationCurve>]| {
+            let mut times = Array2::zeros((functions.len(), 1));
+            for (row, curves) in functions.iter().enumerate() {
+                times[(row, 0)] = bead_curve_time(&curves[0], 16, gravity)?;
+            }
+            MappingResponse::new(times, Array2::zeros((functions.len(), 0)))
+        },
+        vec![variable],
+    )?;
+    mapping.set_method(InterpolationMethod::Linear);
+    // Preserve all knots and query the actual interpolation rule. Cubic alternatives need a separate refinement study.
+    mapping.set_extrapolate(false);
+    let initial = locations.mapv(|x| 1.0 - x);
+    // Keep every adjustable height below launch. This prevents an unreachable rest-to-flat launch segment.
+    let bounds = DesignBox::new(Array1::zeros(5), Array1::from_elem(5, 1.0 - 1e-6))?;
+    let result = {
+        let mut objective = |heights: ArrayView1<'_, f64>| {
+            Ok(mapping
+                .map(heights.insert_axis(ndarray::Axis(0)))?
+                .performance_measure()[(0, 0)])
+        };
+        pattern_search(
+            &mut objective,
+            initial.view(),
+            &bounds,
+            &PatternSearchOptions {
+                max_iterations: 200,
+                max_evaluations: Some(3000),
+                complete_poll: true,
+                retain_history: command.diagnostics,
+                ..Default::default()
+            },
+            None,
+        )?
+    };
+    println!(
+        "Nodal search status {}; feasible box {}; calls {}; time {:?} seconds",
+        result.status.as_str(),
+        result.feasible,
+        result.counts.objective,
+        result.objective_value
+    );
+    println!("Selected nodal heights [m]: {}", result.point);
+    let functions = mapping.build_functions(result.point.view().insert_axis(ndarray::Axis(0)))?;
+    let curve = &functions[0][0];
+    let maximum_energy_error = curve
+        .values()
+        .iter()
+        .map(|height| {
+            let speed = (2.0 * gravity * (1.0 - height)).sqrt();
+            (0.5 * speed * speed + gravity * height - gravity).abs()
+        })
+        .fold(0.0_f64, f64::max);
+    println!(
+        "Node energy consistency error: {maximum_energy_error:.3e} J/kg; final speed {:.8} m/s",
+        (2.0 * gravity).sqrt()
+    );
+    println!(
+        "The segment time is exact for each chosen polyline. Smooth-curve interpolation and support refinement are separate errors."
+    );
+    if command.output_directory.is_some() {
+        let query = Array1::linspace(0.0, 1.0, 201);
+        let heights = curve.evaluate(query.view())?;
+        let optimized = Array2::from_shape_fn((query.len(), 2), |(row, column)| {
+            if column == 0 {
+                query[row]
+            } else {
+                heights[row]
+            }
+        });
+        let options = PlotOptions {
+            title: "Optimized linear functional curve".into(),
+            x_label: "Horizontal distance [m]".into(),
+            y_label: "Height [m]".into(),
+            ..Default::default()
+        };
+        command.write_svg(
+            "bead_optimized.svg",
+            &scatter_svg(optimized.view(), None, &options)?,
+        )?;
+        command.write_svg(
+            "bead_cycloid.svg",
+            &scatter_svg(
+                reference.sample(513)?.view(),
+                None,
+                &PlotOptions {
+                    title: "Analytic frictionless cycloid reference".into(),
+                    ..options
+                },
+            )?,
+        )?;
+    }
+    Ok(())
+}

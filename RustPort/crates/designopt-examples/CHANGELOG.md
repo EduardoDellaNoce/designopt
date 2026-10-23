@@ -1,0 +1,22 @@
+# Changelog
+
+## 2026-10-22
+
+- Use explicit optional phase counts in the component tutorial after automatic phase planning was added.
+- Explain the default sequential quadratic programming search in the compensation tutorial.
+- Report unavailable component product measures explicitly when the initial geometry work limit prevents measurement.
+- Add a public mapped beam mass recipe with explicit response selection, fixed residual scales, separate physical work, and optional deterministic response reuse.
+- Plot the point tutorial's retained objective history against actual iteration coordinates, preserving record gaps.
+- The global compensation example explicitly selects physical-violation recovery for initial and final evidence ranking.
+- Add a native Bayesian point workflow with observed feasible incumbents and separate physical, fitting, and acquisition budgets.
+- Retain optional fitting evidence and always report actual likelihood work and reduced-model fallback counts.
+- Add an explicit native differential-evolution compensation adapter with optional local polishing, typed leaf-work limits, and owned witnesses.
+- Package the shipped crash workbook and register its actual native evaluator in a headless default launcher. Keep desktop support optional.
+- Declare the headless no-argument runtime contract in package metadata, including when optional desktop support is available.
+- Add frictionless bead functional design, exact linear-segment time, cycloid endpoint solving, and independent refinement checks.
+
+- Add native Rust tutorials for mapping, requirements, sampling, box and component solution spaces, and point optimization.
+- Add native surrogate validation, multi-fidelity correction, compensation, batch sampling, and sequential boundary learning lessons.
+- Add truss, constant-force crash, product-family, and X-Ray application examples.
+- Add optional diagnostic retention and native SVG exports without a display.
+- Document numerical domains, physical units, work limits, result signals, and known analytic references.

@@ -1,0 +1,281 @@
+# Native Rust learning path
+
+Start with a physical model, define requirements, then choose a point or a design region.
+These lessons run with the Rust compiler and native DesignOpt crates.
+They require no Python, external catalogue, display server, or network service at runtime.
+The workbook application uses the data packaged in this crate.
+
+All designs use `f64` values and one design per matrix row.
+All random lessons create a local seeded generator.
+Native seeds reproduce native draws. They do not reproduce NumPy's random sequence.
+
+Solution space optimization (SSO) searches for regions of acceptable designs.
+A surrogate approximates physical responses from observed input/output pairs.
+The point lesson uses limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS) curvature updates.
+These updates use accepted design and gradient differences to improve later search directions.
+
+## Run the first lesson
+
+Run these PowerShell commands from the repository root.
+Use the existing compiler described in [the porting contract](../../PORTING.md#local-toolchain).
+
+```powershell
+$repo = (Get-Location).Path
+$env:PATH = 'C:\Users\del\.cargo\bin;' + $env:PATH
+$env:CARGO_HOME = Join-Path $repo '.cargo-home'
+$env:CARGO_TARGET_DIR = Join-Path $repo 'artifacts/2026-10-22_rust-port/build'
+cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin tutorial_01_system_mapping
+```
+
+Select another binary with `--bin NAME`.
+Add `-- --diagnostics` to retain optional algorithm evidence and print selected records.
+The solver still reports its termination, actual work, and final result when diagnostic retention is disabled.
+Diagnostics can contain model observations, sampled designs, histories, masks, and timing.
+Retention increases memory use.
+
+Lessons with a plot accept `--output DIRECTORY` after the Cargo argument separator.
+This option saves self-contained scalable vector graphics (SVG) files without opening a window.
+For example:
+
+```powershell
+cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin tutorial_02_box_solution_space -- --diagnostics --output artifacts/2026-10-22_rust-port/examples/my-box
+```
+
+Ordinary SVG lesson files overwrite the same named plot in the chosen output directory.
+The X-Ray bundle requires a new `xray_crash` subdirectory and refuses existing destinations.
+Choose a fresh output directory when rerunning X-Ray exports.
+Unknown command arguments return an error.
+The point tutorial, constrained recipe, and truss application also fail if their known analytic reference check fails.
+The point tutorial deliberately prints a budget-limited pattern-search result after its converged quadratic solve.
+
+## Follow the tutorials
+
+Read each file's module description and `main` documentation before changing its inputs.
+The defining algorithm calls and decisions remain visible in each file.
+
+| Order | Binary and source | What the lesson teaches | Reference and limits |
+| --- | --- | --- | --- |
+| 01 | [tutorial_01_system_mapping](src/bin/tutorial_01_system_mapping.rs) | Map beam dimensions to responses. Convert limits to signed deficits. Fix a coordinate. Draw a Latin hypercube. | A 0.04 m by 0.08 m steel section has mass 25.12 kg for the stated one-metre beam. Linear small-deflection theory applies. |
+| 02 | [tutorial_02_box_solution_space](src/bin/tutorial_02_box_solution_space.rs) | Grow, sample, evaluate, label, and trim a box. Validate with separate random draws. | The largest square inside the unit disk has area two. A sampled candidate need not remain entirely inside the disk. |
+| 03 | [tutorial_03_surrogate_model](src/bin/tutorial_03_surrogate_model.rs) | Fit polynomial and Gaussian-process response models. Compare independent midpoint prediction errors. | A cubic spring law lies exactly in the degree-three polynomial basis, up to floating-point error. |
+| 04 | [tutorial_04_multi_fidelity](src/bin/tutorial_04_multi_fidelity.rs) | Correct approximate responses selected near a requirement boundary. Count actual low and high model rows. | A known bias explains the chosen score band. Unselected rows retain approximate evidence. |
+| 05 | [tutorial_05_compensation](src/bin/tutorial_05_compensation.rs) | Hold A-space choices fixed and search B-space adjustments. Inspect selected evidence and search work. | For `(a+b-1)^2 <= 0.01` and `b` in `[0,1]`, compensation exists exactly for `a` in `[-0.1,1.1]`. A local search miss is inconclusive. |
+| 06 | [tutorial_06_point_optimization](src/bin/tutorial_06_point_optimization.rs) | Minimize a bounded quadratic using projected limited-memory BFGS. Inspect a one-call pattern search. | The exact minimum is `[1,-2]`. A feasible incumbent returned by a work limit does not establish an optimum. |
+| 07 | [tutorial_07_batch_analysis](src/bin/tutorial_07_batch_analysis.rs) | Compare sample counts using the same initial generator state. | The uniform `[0,1)` mean is 0.5. Its sample-mean standard error is `sqrt(1/(12*n))`. One comparison gives no significance claim. |
+| 08 | [tutorial_08_requirement_spaces](src/bin/tutorial_08_requirement_spaces.rs) | Separate performance satisfaction, physical feasibility, acceptance, and usefulness. | Four input rows cover every performance/physical label combination. The selected rule changes labels, not physical evidence. |
+| 09 | [tutorial_09_component_solution_space](src/bin/tutorial_09_component_solution_space.rs) | Search the Cartesian product of separate planar and corner-removal components. Validate sampled combinations. | Exact acceptable component lengths are two and one. Planar measures can be estimates. Finite samples do not certify all combinations. |
+
+The sequence corresponds to the concepts in the PythonPort tutorials.
+These native lessons use current Rust interfaces and explicit native algorithm choices.
+Tutorial 06 uses projected limited-memory BFGS rather than steepest descent.
+Tutorial 07 uses uniform samples rather than normal samples, with its corresponding analytic standard error.
+These choices preserve the learning objective. They do not claim numerical or feature parity.
+
+Tutorial 09 uses fewer model and measure samples to keep the first component study small.
+Its printed workload states these choices.
+It prints the product measure as unavailable if the initial geometry work limit prevents measurement.
+An unavailable measure is distinct from a measured zero. The typed termination remains visible.
+The complete cut-direction and anchor search remains enabled.
+Noisy Monte Carlo measure rankings can select different geometry.
+Increase `options.trimming.measure.number_samples` to study that tradeoff.
+
+## Continue with a bounded workflow
+
+[starting_recipes](src/bin/starting_recipes.rs) minimizes a constrained quadratic using native sequential quadratic programming.
+It separately prints physical feasibility, final independent checks, stationarity, complementarity, and termination.
+The exact optimum is `[0.5,0.5]` with objective 0.5.
+Objective and constraint calls have separate hard budgets.
+
+[learning_response_boundary](src/bin/learning_response_boundary.rs) adds observations near an uncertain response boundary.
+It evaluates `y=x^2` and seeks the acceptable interval for `y <= 0.25`.
+Three initial observations and six one-row updates permit at most nine response rows.
+The learner retains an evaluation ledger and can retain proposal and training histories.
+The exact interval is `[-0.5,0.5]`.
+Acquisition scores and predictive deviations guide sampling; neither proves classification accuracy.
+
+## Integrate expensive models and global adjustments
+
+[bayesian_point_optimization](src/bin/bayesian_point_optimization.rs) packages Gaussian-process fitting and bounded acquisition searches.
+The physical callback returns its objective followed by declared inequality residuals.
+Every residual uses the inclusive convention `residual <= tolerance`.
+Before an actual feasible observation exists, the acquisition seeks modeled feasibility.
+After one exists, expected improvement measures possible objective improvement over that observed feasible incumbent.
+The acquisition multiplies expected improvement by modeled inequality satisfaction.
+The example consistently uses latent predictive deviations for both terms.
+Its joint probability assumes conditionally independent response outputs and does not certify feasibility.
+
+Physical response rows, surrogate fit calls, and acquisition predictor rows have separate hard budgets.
+The acquisition preflight reduces its iteration allowance before it can exceed its query-row budget.
+An acquisition maximizer remains a proposal.
+The returned incumbent is always the best actually observed feasible design.
+A zero or exhausted fit budget preserves earlier physical evidence.
+The result reports covariance likelihood evaluations and fitting fallbacks separately from fit calls.
+Optional diagnostics preserve fitting termination and any primary failure before a successful fallback.
+The dimensionless example forbids `(0.3,0.7)` while minimizing `(x-0.5)^2`.
+Its exact feasible minimum is 0.04, at either interval boundary.
+Read [the workflow contract](src/bayesian.rs) before adapting its finite response and inequality-only interface.
+
+[global_compensation](src/bin/global_compensation.rs) supplies an explicit native differential-evolution adapter to the existing compensation evaluator.
+It can follow the population stage with native local coordinate polishing.
+Tutorial 05 uses the default native sequential quadratic programming compensation search.
+Coordinate polling remains an explicit optimizer choice and supplies this example's optional local polishing.
+Every global and local probe passes through `CompensationObjective`, which owns actual leaf work and witness evidence.
+Typed leaf-row exhaustion propagates without converting it to a generic solver failure.
+Final witnesses use the evaluator's configured verification policy.
+This example explicitly selects `PhysicalViolationThenPerformance` for both initial starts and final evidence.
+Among physically infeasible candidates, it prefers lower physical violation before lower performance scores.
+The default `PerformanceScore` policy remains unchanged for other callers.
+
+The population stage separates satisfaction and physical-feasibility classes with disjoint scalar ranking bands.
+Within a class, an arctangent transform preserves the primary score order except for floating-point ties.
+The adapter separately retains the best complete actual evidence under the full lexicographic ordering.
+Physical-violation ties can share a population rank; final selection still compares their performance scores.
+This is an explicit search policy, not a global convergence claim.
+The demonstration supplies a population spanning two disconnected physical basins.
+It also requests margin improvement after satisfaction, so local polishing spends additional counted work.
+Random populations can miss a basin. Larger populations and more probes change cost and can change solution quality.
+
+Run these workflows from the repository root:
+
+```powershell
+cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin bayesian_point_optimization -- --diagnostics
+cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin global_compensation -- --diagnostics
+```
+
+## Connect the methods to applications
+
+| Binary and source | Model, units, and method | Interpretation |
+| --- | --- | --- |
+| [application_beam_point](src/bin/application_beam_point.rs) | Fix beam width and minimize mass through native sequential quadratic programming. Reuse `BeamParameters::map` for objective and explicit deflection/stress inequalities. | Compare height against the analytic maximum of lower, deflection, and stress bounds. Count actual physical rows separately from solver callbacks. |
+| [application_truss](src/bin/application_truss.rs) | Two pin-jointed steel bars under a 1000 N downward force. Native sparse equilibrium and optional deformed SVG. | Compare signed axial forces with hand statics. Equilibrium checks numerical consistency. Linear elasticity and small displacement remain assumptions. |
+| [application_crash](src/bin/application_crash.rs) | Two constant collapse forces, mass in kg, strokes in m, and speed in m/s. Fix three inputs and search force ranges with box SSO. | Nonpositive energy balance means sufficient available absorption work. Peak acceleration uses the larger force. The model has no crash time history. |
+| [application_xray](src/bin/application_xray.rs) | Five-variable crash model with native force/force and force/mass sections. Optional SVG, CSV, and portable JSON exports. | Hidden coordinates vary within the chosen solution box. A plot location does not certify every unobserved hidden-coordinate combination. |
+| [application_product_family](src/bin/application_product_family.rs) | Share beam-height choices between three variant intervals, in metres. Use exact intersections, verified region witnesses, and exhaustive assignment traversal with native continuous cost search. | The analytic cost reference is 2.0058. Complete discrete traversal does not certify arbitrary continuous subproblems. Numerical search misses remain unresolved. |
+| [application_crash_workbook](src/bin/application_crash_workbook.rs) | Read the packaged shipped workbook and create its actual registered compiled crash evaluator. Run every declared projection headlessly by default. | Workbook configuration stays separate from model code. `Monitor` and plot-row layout values remain explicit display controls. Only `--gui` opens a window. |
+| [application_bead_descent](src/bin/application_bead_descent.rs) | Optimize linear functional nodal heights for a frictionless bead under 9.80 m/s² gravity. Compare with exact segment kinematics and a refined cycloid. | The segment time is exact for the stated polyline. Nodal design, smooth-curve refinement, and optimizer termination are separate approximations. |
+
+The beam and crash equations live in [src/lib.rs](src/lib.rs).
+Their documentation gives input domains, response columns, units, assumptions, and failure behavior.
+Application models are defined in Rust source.
+The crash workbook is copied under [data](data/README.md), with its source license.
+Default commands read no model or data file outside `RustPort` at runtime.
+
+### Bridge beam responses to a point solver
+
+[The public beam recipe](src/beam_point.rs) selects performance response column `0` explicitly for mass.
+The raw response remains `[mass kg, tip deflection m, peak stress Pa]`.
+The objective divides mass by a fixed 30 kg scale. This positive constant preserves the minimizing height.
+The deflection and stress residuals divide by their fixed engineering limits.
+Nonpositive residuals satisfy each inclusive requirement.
+The solver permits a `1e-8` absolute tolerance in each normalized residual and prints that convention.
+Numerical feasibility can therefore include a small positive residual. Inspect the raw final response as well.
+The unconstrained mass residual remains negative infinity. Positive-infinity model rejection overrides inactive limits too.
+The beam model has no additional physical-feasibility channels, so that separate residual group remains empty.
+The native constrained solver retains positive infinity as rejection. No arbitrary finite penalty replaces it.
+
+For width `b`, the analytic minimum height is:
+
+```text
+max(lower_height,
+    (4*F*L^3/(E*b*maximum_deflection))^(1/3),
+    sqrt(6*F*L/(b*maximum_stress)))
+```
+
+This reference assumes positive limits and that the required height fits the upper bound.
+Mass increases with height, so the first height meeting every limit minimizes mass.
+The public recipe returns native termination, optional iteration history, raw final response, and actual physical work.
+It adds no unbudgeted final model call when solver budgets stop.
+
+The last-design cache is an explicit argument. The deterministic beam example enables it.
+Objective and constraint callbacks at the same height then share one physical response.
+Disable reuse when adapting the recipe to stateful or noisy mappings.
+With reuse enabled, the solver's final check means independent callback invocation, not a second physical experiment.
+
+```powershell
+cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin application_beam_point -- --diagnostics
+```
+
+The point tutorial's optional SVG history uses actual retained iteration coordinates and labels its horizontal axis `Iteration`.
+It preserves gaps between retained records rather than assigning equally spaced record indices.
+
+Run the shipped workbook from any current directory by passing the absolute manifest path, or from the repository root:
+
+```powershell
+cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin application_crash_workbook
+cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin application_bead_descent -- --diagnostics
+```
+
+The workbook launcher has its own `--help` flags.
+`--samples N` explicitly overrides the workbook projection sample count.
+`--output NEW_DIRECTORY` saves its headless native export bundle and cannot be combined with `--gui`.
+Desktop use requires both `--features gui` and the explicit `--gui` flag.
+All example binaries remain headless with no arguments. The package's default feature set is empty.
+The package metadata declares this headless runtime contract for automated qualification.
+
+For manual desktop learning, run:
+
+```powershell
+cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --features gui --bin application_crash_workbook -- --gui
+```
+
+The bead model uses `v=sqrt(2*g*drop)` from conservation of energy.
+Each linear segment takes `2*segment_length/(starting_speed+ending_speed)` seconds.
+This formula handles a finite descending launch from rest without adding an artificial speed.
+A flat launch segment has infinite travel time and is explicitly unreachable.
+Curves above the launch height are rejected.
+The cycloid reference solves the endpoint relationship by bracketed bisection.
+Refining its polyline nodes approaches the analytic time `angle*sqrt(radius/gravity)`.
+The model assumes a frictionless bilateral track, constant gravity, and no drag.
+Node energy checks establish arithmetic consistency under those assumptions.
+Functional evaluation queries the actual interpolation curve with sixteen subdivisions per support interval and preserves every support knot.
+Linear interpolation gives exact polyline time up to rounding.
+Changing to cubic interpolation requires a separate refinement study for its smooth-curve integration error.
+
+## Read numerical result signals
+
+A **deficit** is a signed requirement residual.
+A nonpositive deficit satisfies an inclusive requirement.
+A positive deficit violates it.
+Positive infinity can signal model rejection.
+Negative infinity marks an inactive requirement.
+An unavailable optional result remains `None`.
+
+An aggregate score ranks designs; deficit labels determine satisfaction.
+Physical feasibility and performance satisfaction remain separate conditions.
+Requirement-space rules combine those conditions for acceptance and useful geometry.
+
+**Sampled purity** is the accepted fraction among evaluated designs.
+It does not certify an entire continuous design box or component product.
+The SSO lessons use fresh validation draws and state their sample counts.
+A corner outside the circular requirement provides a direct violation even when sampled purity is high.
+
+A solver's termination reason states why computation stopped.
+Successful configuration and execution do not imply convergence.
+Read `success`, feasibility, stationarity, work counts, and unavailable fields together.
+Reducing an evaluation budget, candidate pool, or measure sample count can change solution quality.
+
+## Local verification
+
+Keep behavior tests, static checks, and package qualification separate.
+Store logs and generated output under the ignored `artifacts/2026-10-22_rust-port/examples` directory.
+From the repository root, with the environment above:
+
+```powershell
+cargo test --manifest-path RustPort/Cargo.toml -p designopt-examples --test physical_model_behavior
+cargo test --manifest-path RustPort/Cargo.toml -p designopt-examples --test bayesian_observed_incumbent --test global_compensation_evidence --test crash_workbook_model --test bead_travel_physics
+cargo test --manifest-path RustPort/Cargo.toml -p designopt-examples --test beam_point_evidence
+cargo check --manifest-path RustPort/Cargo.toml -p designopt-examples --all-targets
+cargo clippy --manifest-path RustPort/Cargo.toml -p designopt-examples --all-targets --no-deps
+```
+
+Run a representative analytic path:
+
+```powershell
+cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin tutorial_01_system_mapping
+cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin tutorial_06_point_optimization
+cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin application_truss
+cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin application_xray -- --output artifacts/2026-10-22_rust-port/examples/my-xray
+```
+
+Do not enable the optional X-Ray GUI feature during automated qualification.
+Format only this crate's files while other components are being edited.
