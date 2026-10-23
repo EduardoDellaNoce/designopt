@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import overload
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -31,12 +32,30 @@ from designopt.core.arrays import (
 from designopt.core.evaluation import DeficitScoringPolicy
 
 
+@overload
+def _local_facet_projections(
+    queries: FloatArray,
+    references: FloatArray,
+    normals: FloatArray,
+    hull_extent: None,
+) -> tuple[FloatArray, None]: ...
+
+
+@overload
 def _local_facet_projections(
     queries: FloatArray,
     references: FloatArray,
     normals: FloatArray,
     hull_extent: FloatArray,
-) -> tuple[FloatArray, FloatArray]:
+) -> tuple[FloatArray, FloatArray]: ...
+
+
+def _local_facet_projections(
+    queries: FloatArray,
+    references: FloatArray,
+    normals: FloatArray,
+    hull_extent: FloatArray | None,
+) -> tuple[FloatArray, FloatArray | None]:
     """Project point differences onto facet normals and estimate local floating-point error.
 
     Parameters
@@ -46,20 +65,27 @@ def _local_facet_projections(
     references, normals : numpy.ndarray
         Matrices with shape ``(n_facets, n_dimensions)``. Each reference belongs to its
         facet; each normal defines that facet's projection direction.
-    hull_extent : numpy.ndarray
-        Nonnegative coordinate widths with one value per dimension.
+    hull_extent : numpy.ndarray or None
+        Nonnegative coordinate widths with one value per dimension. An infinite width is
+        accepted; the allowance check then reports it. ``None`` skips the rounding
+        allowances, for a caller that does not use them: an explicit tolerance or a plane
+        placement.
 
     Returns
     -------
-    projections, tolerances : numpy.ndarray
-        Signed projections and local rounding allowances of shape ``(n_queries, n_facets)``.
-        Allowances use ten floating-point spacings at the larger local projected magnitude.
+    projections : numpy.ndarray
+        Signed projections of shape ``(n_queries, n_facets)``.
+    tolerances : numpy.ndarray or None
+        Local rounding allowances of shape ``(n_queries, n_facets)``, or ``None`` when
+        ``hull_extent`` is ``None``. Allowances use ten floating-point spacings at the larger
+        local projected magnitude.
 
     Raises
     ------
     ValueError
-        If a projection or an allowance is not finite. The message names the facet and the
-        query row.
+        If a projection is not finite, or, when ``hull_extent`` is given, a rounding allowance
+        is not finite. The two cases have distinct messages. Each message names the facet and
+        the query row.
 
     Notes
     -----
@@ -83,7 +109,13 @@ def _local_facet_projections(
 
     Supported numeric domain: ordinary engineering magnitudes in double precision. A
     difference ``q - p`` that overflows gives an infinite or NaN projection. The function then
-    raises instead of returning a NaN score and a false label.
+    raises instead of returning a NaN score and a false label. The allowance can be infinite or
+    NaN while the projection is finite: ``|q - p| @ |n|`` can overflow, and an infinite hull
+    width times a zero normal component gives NaN. Only the automatic tolerance uses the
+    allowance. A caller with an explicit tolerance therefore passes ``None``, and its finite
+    deficit gives a correct label.
+    ``is_in_convex_hull_with_facet_normal``, which checks the automatic tolerance only when
+    ``Tolerance`` is empty.
     """
 
     projections = np.empty((queries.shape[0], references.shape[0]), dtype=np.float64)
@@ -97,6 +129,17 @@ def _local_facet_projections(
             for coordinate, component in enumerate(normal):
                 projection += differences[:, coordinate] * component
             projections[:, facet] = projection
+        nonfinite = np.flatnonzero(~np.isfinite(projections[:, facet]))
+        if nonfinite.size:
+            raise ValueError(
+                f"facet {facet} projection of query {int(nonfinite[0])} is not finite, "
+                "outside the supported numeric domain"
+            )
+        if hull_extent is None:
+            # The caller does not use the allowance, so it is not computed or checked.
+            continue
+        # The allowance can overflow, or give 0 * inf = NaN; the check below reports it.
+        with np.errstate(over="ignore", invalid="ignore"):
             projected_magnitude = np.sum(np.abs(differences) * np.abs(normal), axis=1)
             facet_magnitude = float(np.sum(np.abs(normal) * hull_extent))
             local_scale = np.maximum(projected_magnitude, facet_magnitude)
@@ -105,14 +148,15 @@ def _local_facet_projections(
             tolerances[:, facet] = 10.0 * np.abs(
                 np.spacing(np.maximum(local_scale, np.finfo(np.float64).tiny))
             )
-        nonfinite = np.flatnonzero(
-            ~np.isfinite(projections[:, facet]) | ~np.isfinite(tolerances[:, facet])
-        )
+        nonfinite = np.flatnonzero(~np.isfinite(tolerances[:, facet]))
         if nonfinite.size:
             raise ValueError(
-                f"facet {facet} projection of query {int(nonfinite[0])} is not finite, "
-                "outside the supported numeric domain"
+                f"facet {facet} rounding allowance of query {int(nonfinite[0])} is not "
+                "finite, outside the supported numeric domain; rescale the coordinates or "
+                "pass an explicit tolerance"
             )
+    if hull_extent is None:
+        return projections, None
     return projections, tolerances
 
 
@@ -234,7 +278,8 @@ class ConvexPolytope(ImmutableArrayRecord):
             raise ValueError("measure must be nonnegative and finite")
         # Place each classification plane at the stored plane or at the outermost stored point,
         # whichever lies farther out along the normal. Projections start at the first vertex.
-        projections, _ = _local_facet_projections(points, points[facets[:, 0]], normals, extent)
+        # The placement uses only the projections, so no rounding allowance is formed.
+        projections, _ = _local_facet_projections(points, points[facets[:, 0]], normals, None)
         plane_projections = np.maximum(
             np.max(projections, axis=0), -residuals[facets[:, 0], facet_columns]
         )
@@ -304,8 +349,9 @@ class ConvexPolytope(ImmutableArrayRecord):
         ------
         ValueError
             If the samples are not finite, their width differs from :attr:`dimension`,
-            ``tolerance`` is negative or not finite, or a facet projection or its rounding
-            allowance is not finite.
+            ``tolerance`` is negative or not finite, or a facet projection is not finite. With
+            an omitted tolerance, also if the rounding allowance of a facet projection is not
+            finite. An explicit tolerance does not use that allowance.
         """
 
         points = as_samples(samples)
@@ -313,19 +359,21 @@ class ConvexPolytope(ImmutableArrayRecord):
             raise ValueError("sample width must match hull dimension")
         normals = self.equations[:, :-1]
         references = self.points[self.facets[:, 0]]
-        projection, inferred_tolerance = _local_facet_projections(
-            points,
-            references,
-            normals,
-            np.ptp(self.points, axis=0),
-        )
-        projection -= self._plane_projections
         if tolerance is None:
-            facet_tolerance = inferred_tolerance
+            # The automatic tolerance needs the hull extent. An overflow reaches the owned
+            # allowance error instead of a RuntimeWarning.
+            with np.errstate(over="ignore"):
+                extent = np.ptp(self.points, axis=0)
+            projection, facet_tolerance = _local_facet_projections(
+                points, references, normals, extent
+            )
         else:
             if not np.isfinite(tolerance) or tolerance < 0.0:
                 raise ValueError("tolerance must be nonnegative and finite")
+            # An explicit tolerance uses no rounding allowance, so none is formed or checked.
+            projection, _ = _local_facet_projections(points, references, normals, None)
             facet_tolerance = np.full(projection.shape, tolerance)
+        projection -= self._plane_projections
         return projection - facet_tolerance
 
     def classify(
@@ -361,8 +409,9 @@ class ConvexPolytope(ImmutableArrayRecord):
         ------
         ValueError
             If the samples are not finite, their width differs from :attr:`dimension`,
-            ``tolerance`` is negative or not finite, or a facet projection or its rounding
-            allowance is not finite.
+            ``tolerance`` is negative or not finite, or a facet projection is not finite. With
+            an omitted tolerance, also if the rounding allowance of a facet projection is not
+            finite.
         """
 
         # The deficit includes the tolerance, so the score sign agrees with the label.
@@ -670,10 +719,9 @@ def find_convex_hull_facet_normal_inside(
     center = np.sum(samples / samples.shape[0], axis=0)
     outward = np.einsum("ij,ij->i", facet_points - center, normals) > 0
     normals[outward] *= -1
-    # Place each facet plane at the outermost input point along its outward direction.
-    inward_projection, _ = _local_facet_projections(
-        samples, facet_points, normals, np.ptp(facet_points, axis=0)
-    )
+    # Place each facet plane at the outermost input point along its outward direction. The
+    # placement uses only the projections, so no rounding allowance is formed.
+    inward_projection, _ = _local_facet_projections(samples, facet_points, normals, None)
     facet_offsets = np.maximum(0.0, np.max(-inward_projection, axis=0))
     return facet_points, normals, indices, measure, facet_offsets
 
@@ -738,10 +786,12 @@ def is_in_convex_hull_with_facet_normal(
     ValueError
         If the arrays are not finite, the facet matrices differ in shape, the query width
         differs, ``tolerance`` is negative or not finite, ``facet_offset`` is not one
-        nonnegative finite value per facet, or a facet projection or its rounding allowance is
-        not finite. This error replaces a NaN score and a false label for a query-to-facet
-        difference that overflows. The variant policy
-        also raises ``ValueError`` for invalid weights or scorer results.
+        nonnegative finite value per facet, or a facet projection is not finite. With an
+        omitted tolerance, also if the rounding allowance of a facet projection is not finite;
+        an explicit tolerance does not use that allowance. This
+        error replaces a NaN score and a false label for a query-to-facet
+        difference that overflows. The variant policy also raises ``ValueError`` for invalid
+        weights or scorer results.
 
     Notes
     -----
@@ -751,7 +801,10 @@ def is_in_convex_hull_with_facet_normal(
     product. Each facet uses its own projected scale. A point beyond the rounding error of a
     short facet is therefore outside, also when another hull coordinate is much wider. The
     local difference ``q - p_f`` keeps the tolerance independent of a common translation.
-    An explicit ``tolerance`` is absolute and has the units of the projection.
+    An explicit ``tolerance`` is absolute and has the units of the projection. It replaces the
+    inferred tolerance, so the function does not form the inferred tolerance and does not
+    require it to be finite. A finite deficit then gives a correct label also when the
+    reference range or ``|q - p_f| @ |n_f|`` overflows.
 
     A facet offset moves a plane outward. A hull computed in floating point can leave a hull
     point slightly outside its own facet plane; the offset restores that point to the inside.
@@ -774,21 +827,23 @@ def is_in_convex_hull_with_facet_normal(
         offsets = as_vector(facet_offset, name="facet_offset", size=references.shape[0])
         if np.any(offsets < 0.0):
             raise ValueError("facet_offset must be nonnegative")
-    inward_projection, inferred_tolerance = _local_facet_projections(
-        queries,
-        references,
-        normals,
-        np.ptp(references, axis=0),
-    )
-    # Shift each plane outward by its offset before the tolerance applies.
-    raw_deficits = -inward_projection - offsets
+    tolerance_value: FloatArray | float
     if tolerance is None:
-        tolerance_value: FloatArray | float = inferred_tolerance
+        # The automatic tolerance needs the range of the facet references. An overflow
+        # reaches the owned allowance error instead of a RuntimeWarning.
+        with np.errstate(over="ignore"):
+            reference_extent = np.ptp(references, axis=0)
+        inward_projection, tolerance_value = _local_facet_projections(
+            queries, references, normals, reference_extent
+        )
     else:
         if tolerance < 0 or not np.isfinite(tolerance):
             raise ValueError("tolerance must be finite and nonnegative")
+        # An explicit tolerance uses no rounding allowance, so none is formed or checked.
+        inward_projection, _ = _local_facet_projections(queries, references, normals, None)
         tolerance_value = tolerance
-    deficits = raw_deficits - tolerance_value
+    # Shift each plane outward by its offset before the tolerance applies.
+    deficits = -inward_projection - offsets - tolerance_value
     if compute_variant_score:
         policy = DeficitScoringPolicy() if variant_score_policy is None else variant_score_policy
         return policy.score(deficits)

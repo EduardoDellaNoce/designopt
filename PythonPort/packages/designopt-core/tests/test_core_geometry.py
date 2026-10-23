@@ -344,6 +344,23 @@ def test_facet_membership_is_translation_invariant_in_local_units() -> None:
         assert_array_equal(labels, [True, True, False])
 
 
+def test_explicit_facet_tolerance_does_not_need_the_automatic_allowance() -> None:
+    """Facet references 2e308 apart give an infinite reference range.
+
+    Both facets have the normal [0, 1], so the projections of [0, 1] and [0, -1] are 1 and -1.
+    The tolerance 0.1 gives the deficits -1.1 and 0.9. The automatic allowance multiplies the
+    zero normal component by the infinite range and gives NaN, so an omitted tolerance raises.
+    """
+    references = [[-1e308, 0.0], [1e308, 0.0]]
+    normals = [[0.0, 1.0], [0.0, 1.0]]
+    queries = [[0.0, 1.0], [0.0, -1.0]]
+    inside, score = is_in_convex_hull_with_facet_normal(references, normals, queries, tolerance=0.1)
+    assert_array_equal(inside, [True, False])
+    assert_allclose(score, [-1.1, 0.9], atol=1e-12)
+    with pytest.raises(ValueError, match="allowance"):
+        is_in_convex_hull_with_facet_normal(references, normals, queries, tolerance=None)
+
+
 def test_vertex_reference_points_and_unit_facet_normals() -> None:
     vertices = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]])
     facets = np.array([[0, 1], [1, 2]])
