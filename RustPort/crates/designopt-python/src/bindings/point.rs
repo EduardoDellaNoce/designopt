@@ -1,0 +1,310 @@
+//! Bind projected limited-memory BFGS without retaining Python array borrows.
+
+use super::{PyDesignBox, RealArray1, callback_failure, native_error};
+use designopt_point::{
+    Gradient, LimitedMemoryBfgsIteration, LimitedMemoryBfgsOptions, LineSearchResult, Objective,
+    ObjectiveGradient, OptimizationResult, limited_memory_bfgs,
+};
+use ndarray::ArrayView1;
+use numpy::IntoPyArray;
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList};
+use std::cell::RefCell;
+
+/// Read named controls, retaining native defaults for omitted fields.
+pub(super) fn options_from_python(
+    dictionary: Option<&Bound<'_, PyDict>>,
+    mut options: LimitedMemoryBfgsOptions,
+) -> PyResult<LimitedMemoryBfgsOptions> {
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary {
+            let name: String = key.extract()?;
+            match name.as_str() {
+                "memory_size" => options.memory_size = super::scalars::checked_extract(&value)?,
+                "max_iterations" => {
+                    options.max_iterations = super::scalars::checked_extract(&value)?
+                }
+                "max_evaluations" => {
+                    options.max_evaluations = super::scalars::checked_extract(&value)?
+                }
+                "gradient_tolerance" => {
+                    options.gradient_tolerance = super::scalars::checked_extract(&value)?
+                }
+                "gradient_step" => options.gradient_step = super::scalars::checked_extract(&value)?,
+                "curvature_tolerance" => {
+                    options.curvature_tolerance = super::scalars::checked_extract(&value)?
+                }
+                "sufficient_decrease_fraction" => {
+                    options.sufficient_decrease_fraction = super::scalars::checked_extract(&value)?
+                }
+                "step_contraction_factor" => {
+                    options.step_contraction_factor = super::scalars::checked_extract(&value)?
+                }
+                "max_line_search_iterations" => {
+                    options.max_line_search_iterations = super::scalars::checked_extract(&value)?
+                }
+                "retain_history" => {
+                    options.retain_history = super::scalars::checked_extract(&value)?
+                }
+                "history_stride" => {
+                    options.history_stride = super::scalars::checked_extract(&value)?
+                }
+                "history_limit" => options.history_limit = super::scalars::checked_extract(&value)?,
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown point option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Return a new dictionary containing the native point-solver defaults.
+#[pyfunction]
+fn limited_memory_bfgs_defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let options = LimitedMemoryBfgsOptions::default();
+    let dictionary = PyDict::new(py);
+    dictionary.set_item("memory_size", options.memory_size)?;
+    dictionary.set_item("max_iterations", options.max_iterations)?;
+    dictionary.set_item("max_evaluations", options.max_evaluations)?;
+    dictionary.set_item("gradient_tolerance", options.gradient_tolerance)?;
+    dictionary.set_item("gradient_step", options.gradient_step)?;
+    dictionary.set_item("curvature_tolerance", options.curvature_tolerance)?;
+    dictionary.set_item(
+        "sufficient_decrease_fraction",
+        options.sufficient_decrease_fraction,
+    )?;
+    dictionary.set_item("step_contraction_factor", options.step_contraction_factor)?;
+    dictionary.set_item(
+        "max_line_search_iterations",
+        options.max_line_search_iterations,
+    )?;
+    dictionary.set_item("retain_history", options.retain_history)?;
+    dictionary.set_item("history_stride", options.history_stride)?;
+    dictionary.set_item("history_limit", options.history_limit)?;
+    Ok(dictionary)
+}
+
+/// Copy evaluated line-search trials and their acceptance evidence into a dictionary.
+fn line_search_to_python<'py>(
+    py: Python<'py>,
+    search: &LineSearchResult,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dictionary = PyDict::new(py);
+    dictionary.set_item("step_size", search.step_size)?;
+    dictionary.set_item("converged", search.converged)?;
+    dictionary.set_item("n_trials", search.n_trials)?;
+    let iterations = PyList::empty(py);
+    for trial in &search.iterations {
+        let item = PyDict::new(py);
+        item.set_item("iteration", trial.iteration)?;
+        item.set_item("phase", trial.phase.as_str())?;
+        item.set_item("step_size", trial.step_size)?;
+        item.set_item("point", trial.point.to_owned().into_pyarray(py))?;
+        item.set_item("objective_value", trial.objective_value)?;
+        item.set_item("working_interval", trial.working_interval)?;
+        iterations.append(item)?;
+    }
+    dictionary.set_item("iterations", iterations)?;
+    Ok(dictionary)
+}
+
+/// Copy an attempted BFGS step, including optional stationarity and restart evidence.
+fn iteration_to_python<'py>(
+    py: Python<'py>,
+    record: &LimitedMemoryBfgsIteration,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dictionary = PyDict::new(py);
+    dictionary.set_item("iteration", record.iteration)?;
+    dictionary.set_item(
+        "starting_point",
+        record.starting_point.to_owned().into_pyarray(py),
+    )?;
+    dictionary.set_item("point", record.point.to_owned().into_pyarray(py))?;
+    dictionary.set_item("objective_value", record.objective_value)?;
+    dictionary.set_item("gradient", record.gradient.to_owned().into_pyarray(py))?;
+    dictionary.set_item(
+        "search_direction",
+        record.search_direction.to_owned().into_pyarray(py),
+    )?;
+    dictionary.set_item("step_size", record.step_size)?;
+    dictionary.set_item(
+        "line_search",
+        line_search_to_python(py, &record.line_search)?,
+    )?;
+    let memory = PyList::empty(py);
+    for pair in &record.memory {
+        let item = PyDict::new(py);
+        item.set_item("step", pair.step.to_owned().into_pyarray(py))?;
+        item.set_item(
+            "gradient_change",
+            pair.gradient_change.to_owned().into_pyarray(py),
+        )?;
+        memory.append(item)?;
+    }
+    dictionary.set_item("memory", memory)?;
+    dictionary.set_item("initial_inverse_scale", record.initial_inverse_scale)?;
+    dictionary.set_item("memory_reset", record.memory_reset)?;
+    dictionary.set_item(
+        "discarded_search_direction",
+        record
+            .discarded_search_direction
+            .as_ref()
+            .map(|array| array.to_owned().into_pyarray(py)),
+    )?;
+    dictionary.set_item(
+        "discarded_line_search",
+        record
+            .discarded_line_search
+            .as_ref()
+            .map(|search| line_search_to_python(py, search))
+            .transpose()?,
+    )?;
+    dictionary.set_item("curvature", record.curvature)?;
+    dictionary.set_item("update_applied", record.update_applied)?;
+    dictionary.set_item("next_memory_size", record.next_memory_size)?;
+    dictionary.set_item("projected_gradient_norm", record.projected_gradient_norm)?;
+    let counts = super::counts_to_python(py, &record.counts)?;
+    dictionary.set_item("counts", counts)?;
+    dictionary.set_item("elapsed_seconds", record.elapsed_seconds)?;
+    Ok(dictionary)
+}
+
+/// Copy a point result without converting unavailable scalar evidence into zero.
+pub(super) fn result_to_python<'py>(
+    py: Python<'py>,
+    result: &OptimizationResult,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dictionary = PyDict::new(py);
+    dictionary.set_item("point", result.point.to_owned().into_pyarray(py))?;
+    dictionary.set_item("objective_value", result.objective_value)?;
+    dictionary.set_item(
+        "initial_point",
+        result.initial_point.to_owned().into_pyarray(py),
+    )?;
+    dictionary.set_item("initial_objective_value", result.initial_objective_value)?;
+    dictionary.set_item("status", result.status.as_str())?;
+    dictionary.set_item("success", result.success)?;
+    dictionary.set_item("feasible", result.feasible)?;
+    dictionary.set_item("message", &result.message)?;
+    dictionary.set_item("n_iterations", result.n_iterations)?;
+    let counts = super::counts_to_python(py, &result.counts)?;
+    dictionary.set_item("counts", counts)?;
+    dictionary.set_item("projected_gradient_norm", result.projected_gradient_norm)?;
+    dictionary.set_item("elapsed_seconds", result.elapsed_seconds)?;
+    let history = PyList::empty(py);
+    for record in &result.history {
+        history.append(iteration_to_python(py, record)?)?;
+    }
+    dictionary.set_item("history", history)?;
+    Ok(dictionary)
+}
+
+/// Minimize a finite scalar over a finite box with projected limited-memory BFGS.
+///
+/// The objective receives a copied one-dimensional float64 point and returns a
+/// finite scalar. An optional gradient returns one finite derivative per variable,
+/// directly or through a generator yielding bounded points for counted scalar
+/// observations. Rust sends actual objective values and receives the returned array.
+/// Without it, bounded three-point differences consume objective evaluations.
+/// The optional progress callback receives a copied iteration dictionary. True
+/// requests termination. Original Python exceptions propagate unchanged.
+///
+/// Options override native defaults by name. The result retains candidate,
+/// termination, counts, optional stationarity, elapsed seconds, and optional
+/// history. Only status "converged" gives local first-order box stationarity.
+/// Feasibility refers to box bounds. Global optimality is not certified.
+#[pyfunction(name = "limited_memory_bfgs", signature = (objective, initial_point, bounds, *, options=None, gradient=None, progress=None))]
+fn py_limited_memory_bfgs<'py>(
+    py: Python<'py>,
+    objective: Bound<'py, PyAny>,
+    initial_point: RealArray1,
+    bounds: &PyDesignBox,
+    options: Option<&Bound<'py, PyDict>>,
+    gradient: Option<Bound<'py, PyAny>>,
+    progress: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let options = options_from_python(options, LimitedMemoryBfgsOptions::default())?;
+    let copied_initial_point = initial_point.as_array().to_owned();
+    drop(initial_point);
+    let errors = RefCell::new(None);
+    let mut objective_callback = |point: ArrayView1<'_, f64>| {
+        if errors.borrow().is_some() {
+            return Err(designopt_core::DesignOptError::Evaluation(
+                "Python callback already failed".into(),
+            ));
+        }
+        match objective
+            .call1((point.to_owned().into_pyarray(py),))
+            .and_then(|value| super::scalars::checked_extract::<f64>(&value))
+        {
+            Ok(value) => Ok(value),
+            Err(error) => callback_failure(&errors, error),
+        }
+    };
+    let mut gradient_callback = ObjectiveGradient::new(
+        |objective: &mut dyn Objective, point: ArrayView1<'_, f64>| {
+            let value = super::constrained_callbacks::derivative_request(
+                py,
+                gradient
+                    .as_ref()
+                    .expect("gradient adapter is used only when supplied"),
+                objective,
+                point,
+                &bounds.inner,
+                &errors,
+            )?;
+            match value.extract::<RealArray1>() {
+                Ok(value) => Ok(value.0),
+                Err(error) => callback_failure(&errors, error),
+            }
+        },
+    );
+    let mut progress_callback = |record: &LimitedMemoryBfgsIteration| {
+        let observed = iteration_to_python(py, record)
+            .and_then(|item| {
+                progress
+                    .as_ref()
+                    .expect("progress adapter is used only when supplied")
+                    .call1((item,))
+            })
+            .and_then(|value| super::scalars::checked_extract::<bool>(&value));
+        match observed {
+            Ok(stop) => stop,
+            Err(error) => {
+                let _: designopt_core::Result<()> = callback_failure(&errors, error);
+                true
+            }
+        }
+    };
+    let result = limited_memory_bfgs(
+        &mut objective_callback,
+        copied_initial_point.view(),
+        &bounds.inner,
+        &options,
+        if gradient.is_some() {
+            Some(&mut gradient_callback as &mut dyn Gradient)
+        } else {
+            None
+        },
+        if progress.is_some() {
+            Some(&mut progress_callback)
+        } else {
+            None
+        },
+    );
+    if let Some(error) = errors.borrow_mut().take() {
+        return Err(error);
+    }
+    result_to_python(py, &result.map_err(native_error)?)
+}
+
+/// Register point workflows and their native default controls in the extension.
+pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(py_limited_memory_bfgs, module)?)?;
+    module.add_function(wrap_pyfunction!(limited_memory_bfgs_defaults, module)?)?;
+    Ok(())
+}

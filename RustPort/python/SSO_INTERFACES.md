@@ -1,0 +1,1621 @@
+# Native region and solution-space interfaces
+
+This file supplies coordinator integration fragments. The extension owns the numerical work.
+The Python facade supplies names and static types. It must not reimplement numerical algorithms.
+
+All numeric scalar controls use the strict binding helpers. They reject Boolean and complex numeric values.
+Integer counts reject Boolean values. Boolean scalar controls require actual Boolean scalars.
+Real numeric arrays accept Boolean arrays as numeric arrays, with float64 conversion.
+Membership labels and corner directions require Boolean arrays. Numeric truthiness is not a label contract.
+Every callback array and result array owns copied storage. Editing those arrays cannot change native state.
+Callback exceptions preserve the original Python exception object and traceback.
+
+Native enum tags use snake_case. Arbitrary strings retain their exact contents.
+Signed infinity keeps its numerical meaning. Unrequested or unavailable optional evidence stays None.
+No result adds a global success flag. Native termination, geometry status, and search completion remain distinct.
+
+## Region and component signatures
+
+```python
+class CandidateRegion:
+    @staticmethod
+    def box_region(domain: DesignBox, candidate: DesignBox | None = None) -> CandidateRegion: ...
+    @staticmethod
+    def fit_box(domain: DesignBox, samples: ArrayLike, inside: ArrayLike) -> CandidateRegion: ...
+    @staticmethod
+    def fit_hull(domain: DesignBox, samples: ArrayLike, inside: ArrayLike, *, geometry_work: GeometryWorkPolicy | None = None) -> CandidateRegion: ...
+    @staticmethod
+    def planar(domain: DesignBox, cuts: Sequence[tuple[ArrayLike, ArrayLike, ArrayLike]], *, candidate: DesignBox | None = None, variant_score: bool = False) -> CandidateRegion: ...
+    @staticmethod
+    def corner_removal(domain: DesignBox, cuts: Sequence[tuple[ArrayLike, ArrayLike]], *, candidate: DesignBox | None = None, variant_score: bool = False) -> CandidateRegion: ...
+    kind: Literal["bounding_box", "convex_hull", "planar", "corner_removal", "dynamic"]
+    bounds: DesignBox
+    sampling_box: DesignBox
+    membership_box: DesignBox | None
+    definition: RegionDefinition | None
+    def classify(self, samples: ArrayLike) -> RegionClassification: ...
+    def contains(self, samples: ArrayLike) -> BooleanArray: ...
+    def expanded(self, rate: float, *, geometry_work: GeometryWorkPolicy | None = None) -> CandidateRegion: ...
+    def exact_measure(self, *, geometry_work: GeometryWorkPolicy | None = None) -> float | None: ...
+    def geometry_change(self, other: CandidateRegion, *, geometry_work: GeometryWorkPolicy | None = None) -> RegionGeometryEvidence: ...
+    def is_subset(self, container: CandidateRegion, *, geometry_work: GeometryWorkPolicy | None = None) -> bool: ...
+
+class ComponentLayout:
+    def __init__(self, indices: Sequence[Sequence[int]], dimension: int) -> None: ...
+    indices: list[list[int]]
+    dimension: int
+    n_components: int
+    def project_box(self, bounds: DesignBox, component: int) -> DesignBox: ...
+
+def sample_region(region: CandidateRegion, count: int, *, method: Literal["native", "rejection", "hit_and_run"] = "rejection", options: RegionSamplingOptions | HitAndRunOptions | None = None, seed: int = 0) -> RegionSamplingResult: ...
+def estimate_region_measure(region: CandidateRegion, *, options: MeasureOptions | None = None, geometry_work: GeometryWorkPolicy | None = None) -> MeasureEstimate: ...
+def component_sso_defaults() -> ComponentSsoOptions: ...
+def component_phase_iterations(*, options: ComponentSsoOptions | None = None) -> tuple[int, int]: ...
+def initialize_component_regions(initial: DesignBox, domain: DesignBox, layout: ComponentLayout, kinds: Sequence[str] | None = None, *, geometry_work: GeometryWorkPolicy | None = None) -> list[CandidateRegion]: ...
+def optimize_components(evaluator: Callable[[FloatArray], DesignEvaluation], initial_regions: Sequence[CandidateRegion], domain: DesignBox, layout: ComponentLayout, *, options: ComponentSsoOptions | None = None, seed: int = 0, progress: Callable[[ComponentIterationRecord], bool] | None = None, trimmer: ComponentWholeTrimmer | None = None, cut_ranker: ComponentCutRanker | None = None, component_ranker: ComponentCutRanker | None = None, pass_ranker: ComponentPassRanker | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, strategy_limits: ComponentStrategyLimits | None = None) -> ComponentOptimizationResult: ...
+def trim_components(regions: Sequence[CandidateRegion], layout: ComponentLayout, samples: ArrayLike, acceptable: ArrayLike, useful: ArrayLike, scores: ArrayLike, *, options: ComponentTrimmingOptions | None = None, seed: int = 0) -> ComponentTrimResult: ...
+def sample_individual_feasible(regions: Sequence[CandidateRegion], layout: ComponentLayout, count: int, *, options: RegionSamplingOptions | None = None, seed: int = 0) -> RegionSamplingResult: ...
+def sample_component_shapes(regions: Sequence[CandidateRegion], layout: ComponentLayout, *, shape_type: Literal["simple", "advanced"] = "advanced", options: RegionSamplingOptions | None = None, seed: int = 0) -> RegionSamplingResult: ...
+```
+
+Region domains need finite positive widths. Seed boxes may contain fixed coordinates.
+A hull needs full-dimensional inside evidence. Degenerate evidence raises RuntimeError with geometry_status.
+Planar cuts retain `(point - anchor) dot (inward_normal / normalization) >= 0`, with native roundoff allowance.
+Corner cuts remove a point only when every directed anchor inequality is strict.
+
+Rejection sampling returns independent uniform region samples. Hit-and-run uses an exact-chord Markov chain.
+Finite burn-in and thinning do not prove mixing or independence. Work caps return partial rows and truthful termination.
+A zero Monte Carlo measure estimate does not prove an empty region. Its standard error is an estimate.
+
+The native phase planner resolves optional iteration counts. None/None resolves to 20/20 without row budgets.
+The binding calls phase_iterations(). It does not duplicate phase resolution.
+Source phase and growth policies remain defaults. Native alternatives are explicit options.
+Restricted trimming searches can select smaller regions. Count ranking avoids optional trial measure work.
+Shape and padding rows are auxiliary geometric evidence. They do not become model evaluations.
+
+## Exact dictionary fields
+
+Options are partial overrides. Use total=False for their TypedDict declarations.
+Defaults dictionaries contain every option. Results contain every listed field, with explicit None where annotated.
+CountSchedule input also accepts an integer or a repeat-last integer sequence.
+Its effective output is `{"fixed": int}` or `{"values": list[int]}`.
+
+```python
+from typing import Literal, NotRequired, TypedDict
+from collections.abc import Callable, Sequence
+from numpy.typing import ArrayLike, NDArray
+import numpy as np
+
+FloatArray = NDArray[np.float64]
+BooleanArray = NDArray[np.bool_]
+CountSchedule = int | Sequence[int] | dict[Literal["fixed"], int] | dict[Literal["values"], list[int]]
+
+class RegionDefinition(TypedDict):
+    samples: FloatArray
+    is_inside: BooleanArray
+    is_shape: BooleanArray
+
+class RegionClassification(TypedDict):
+    is_inside: BooleanArray
+    score: FloatArray
+
+class GeometryWorkPolicy(TypedDict, total=False):
+    maximum_facets: int | None
+    maximum_cells: int | None
+    maximum_candidates: int | None
+    maximum_linear_programs: int | None
+    maximum_linear_program_iterations: int
+
+class RegionSamplingOptions(TypedDict, total=False):
+    maximum_proposals: int | None
+    maximum_batches: int | None
+    batch_size: int
+    maximum_padding: int
+    retain_history: bool
+
+class HitAndRunOptions(TypedDict, total=False):
+    burn_in: int
+    thinning: int
+    maximum_direction_attempts: int
+    maximum_seed_proposals: int
+    initial_point: FloatArray | None
+    sampling: RegionSamplingOptions
+
+class RegionSamplingRecord(TypedDict):
+    accepted: int
+    proposals: int
+    batches: int
+
+class RegionSamplingResult(TypedDict):
+    samples: FloatArray
+    padding_samples: FloatArray
+    requested: int
+    attempted_count: int
+    batches: int
+    direction_draws: int
+    termination: Literal["complete", "proposal_limit", "batch_limit", "no_seed", "direction_limit"]
+    history: list[RegionSamplingRecord] | None
+    elapsed_seconds: float
+
+class MeasureOptions(TypedDict, total=False):
+    number_samples: int
+    seed: int
+    maximum_evaluations: int | None
+    prefer_exact: bool
+
+class MeasureEstimate(TypedDict):
+    value: float
+    sample_count: int
+    evaluations: int
+    seed: int
+    standard_error: float
+    exact: bool
+    inside_count: int | None
+
+class PlanarTrimmingOptions(TypedDict, total=False):
+    reference_designs: Literal["all", "keep", "boundary", "center"]
+    trimming_slack: float
+    consider_only_keep_in_slack: bool
+    normalize_variables: bool
+    tolerance: float | None
+    maximum_candidates: int | None
+
+class CornerTrimmingOptions(TypedDict, total=False):
+    corners_to_test: Literal["all", "away"]
+    trimming_slack: float
+    consider_only_keep_in_slack: bool
+    normalize_variables: bool
+    maximum_candidates: int | None
+
+class DesignLabels(TypedDict):
+    score: FloatArray
+    is_good_performance: BooleanArray
+    is_physically_feasible: BooleanArray
+    is_acceptable: BooleanArray
+    is_useful: BooleanArray
+
+class RandomProvenance(TypedDict):
+    algorithm: str
+    seed: int
+
+class ComponentTrimmingOptions(TypedDict, total=False):
+    ranking: Literal["sample_counts", "viable_then_measure"]
+    passes: Literal["single", "full", "reduced"]
+    order: Literal["both", "low_to_high", "high_to_low", "random"]
+    maximum_passes: int | None
+    maximum_candidates: int | None
+    planar: PlanarTrimmingOptions
+    corner: CornerTrimmingOptions
+    geometry_work: GeometryWorkPolicy
+    measure: MeasureOptions
+    retain_diagnostics: bool
+
+class ComponentSsoOptions(TypedDict, total=False):
+    phase_policy: Literal["source", "native"]
+    growth_policy: Literal["source", "purity_ratio"]
+    sample_schedule: CountSchedule | None
+    exploration_samples: CountSchedule | None
+    consolidation_samples: CountSchedule | None
+    minimum_padding_schedule: CountSchedule | None
+    maximum_padding_schedule: CountSchedule | None
+    maximum_exploration_evaluations: int | None
+    maximum_consolidation_evaluations: int | None
+    fixed_exploration_iterations: bool
+    fixed_consolidation_iterations: bool
+    consolidation_purity: float
+    exploration_purity: float
+    exploration_geometry_tolerance: float
+    do_not_adapt_on_full_purity: bool
+    minimum_purity_for_adaptation: float
+    maximum_purity_for_adaptation: float
+    minimum_growth_factor: float
+    maximum_growth_factor: float
+    growth_adaptation: Literal["linear", "volume", "volume_conservative"]
+    apply_leanness: Literal["always", "end_only", "never"]
+    use_padding: bool
+    minimum_padding: int
+    maximum_padding: int | None
+    shape_exploration: Literal["simple", "advanced"] | None
+    shape_consolidation: Literal["simple", "advanced"] | None
+    shape_samples_useful_exploration: bool
+    shape_samples_useful_consolidation: bool
+    reuse_previous_samples: bool
+    retain_padding_samples: bool
+    retain_shape_samples: bool
+    retain_trimming_samples: bool
+    requirement_space: Literal["omega0", "omega1", "omega2", "omega3"]
+    number_samples: int
+    maximum_iterations: int | None
+    maximum_exploration_iterations: int | None
+    maximum_consolidation_iterations: int | None
+    maximum_function_evaluations: int | None
+    growth_rate: float
+    adaptive_growth: bool
+    minimum_growth_rate: float
+    maximum_growth_rate: float
+    target_accepted_fraction: float
+    minimum_purity_reset: float
+    stop_on_pure_consolidation: bool
+    sampling: RegionSamplingOptions
+    trimming: ComponentTrimmingOptions
+    retain_iterations: bool
+    retain_samples: bool
+    retain_evaluations: bool
+    retain_regions: bool
+    retain_trimming: bool
+
+class ComponentCutRecord(TypedDict):
+    component: int
+    target: int
+    anchor: int | None
+    retained_viable: int
+    residual_exclusions: int
+    weighted_measure: float | None
+    measure_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"] | None
+
+class ComponentTrimResult(TypedDict):
+    candidate_regions: list[CandidateRegion]
+    is_inside: BooleanArray
+    measure: float | None
+    retained_viable: int
+    residual_exclusions: int
+    passes_completed: int
+    candidates_evaluated: int
+    search_complete: bool
+    status: Literal["complete", "work_limit", "geometry_unavailable", "no_viable_evidence", "completion_unavailable"]
+    geometry_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"] | None
+    diagnostics: list[ComponentCutRecord] | None
+
+class ComponentTrimData(TypedDict):
+    samples: FloatArray
+    acceptable: BooleanArray
+    useful: BooleanArray
+    score: FloatArray
+    is_auxiliary: BooleanArray
+
+class ComponentLeannessResult(TypedDict):
+    candidate_regions: list[CandidateRegion]
+    is_inside: BooleanArray
+    protected_rows: int
+    residual_removals: int
+    candidates_evaluated: int
+    cuts_applied: int
+    search_complete: bool
+    status: Literal["complete", "work_limit", "geometry_unavailable", "no_viable_evidence", "completion_unavailable"]
+    geometry_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"] | None
+    measure: float | None
+    diagnostics: list[ComponentCutRecord] | None
+    elapsed_seconds: float
+
+class ComponentGeometryEvidence(TypedDict):
+    change: float | None
+    complete: bool
+    status: Literal["complete", "work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"]
+    metric: Literal["box_endpoints", "convex_hausdorff", "corner_exposed_faces", "empty_set_convention", "provider_defined"]
+    planned_linear_programs: int
+    linear_programs: int
+    linear_program_iterations: int
+    geometry_cells: int
+    numerical_tolerance: float | None
+    native_work_applicable: bool
+    provider_metric: str | None
+    provider_work: DynamicWorkEvidence | None
+
+class ComponentIterationTimings(TypedDict):
+    adapt_growth: float
+    convergence: float
+    prepare: float
+    leanness: float
+    grow: float
+    sample: float
+    evaluate: float
+    label: float
+    trim: float
+    total: float
+
+class ComponentIterationRecord(TypedDict):
+    trimming_strategy_work: ComponentStrategyWork | None
+    phase_converged: bool
+    geometry_evidence: list[ComponentGeometryEvidence]
+    generated_padding: int
+    used_padding: int
+    shape_samples_count: int
+    reused_samples: int
+    padding_samples: FloatArray | None
+    shape_samples: FloatArray | None
+    trimming_data: ComponentTrimData | None
+    leanness_search_complete: bool | None
+    leanness_candidates: int
+    leanness_cuts: int
+    leanness: ComponentLeannessResult | None
+    iteration: int
+    phase: Literal["exploration", "consolidation"]
+    number_samples: int
+    number_acceptable: int
+    number_useful: int
+    number_joint: int
+    purity: float
+    growth_rate: float | None
+    rolled_back: bool
+    measures_before: list[MeasureEstimate]
+    measures_after: list[MeasureEstimate]
+    regions_before: list[CandidateRegion] | None
+    regions_after: list[CandidateRegion] | None
+    samples: FloatArray | None
+    evaluation: DesignEvaluation | None
+    labels: DesignLabels | None
+    trimming: ComponentTrimResult | None
+    trimming_status: Literal["complete", "work_limit", "geometry_unavailable", "no_viable_evidence", "completion_unavailable"] | None
+    trimming_search_complete: bool | None
+    residual_exclusions: int | None
+    trimming_passes: int
+    trimming_candidates: int
+    sampler_proposals: int
+    timings: ComponentIterationTimings
+
+class ComponentOptimizationResult(TypedDict):
+    trimming_strategy_work: list[ComponentStrategyWork]
+    final_leanness_status: Literal["complete", "work_limit", "geometry_unavailable", "no_viable_evidence", "completion_unavailable"] | None
+    final_leanness: ComponentLeannessResult | None
+    geometry_linear_programs: int
+    geometry_linear_program_iterations: int
+    geometry_cells: int
+    leanness_candidates: int
+    leanness_cuts: int
+    initial_regions: list[CandidateRegion]
+    design_space: DesignBox
+    component_layout: ComponentLayout
+    candidate_regions: list[CandidateRegion]
+    options: ComponentSsoOptions
+    iterations: list[ComponentIterationRecord]
+    n_iterations: int
+    evaluated_rows: int
+    evaluation_batches: int
+    sampler_proposals: int
+    termination_reason: Literal["iteration_limit", "evaluation_limit", "converged", "not_run", "work_limit", "geometry_unavailable", "invalid_consolidation_sample", "stopped"]
+    geometry_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"] | None
+    final_measure: float | None
+    final_component_measures: list[MeasureEstimate]
+    elapsed_seconds: float
+    random_provenance: RandomProvenance | None
+
+```
+
+## Integration release note
+
+Added checked native candidate-region construction, classification, expansion, sampling, and measure interfaces.
+Added ordered component layouts, native phase planning, component sampling, trimming, and optimization interfaces.
+Results retain native work counts, elapsed times, geometry failures, optional diagnostics, and original callback exceptions.
+Evidence conversion preserves signed infinity, Boolean and integer dtypes, zero axes, and None.
+These additions do not establish complete PythonPort parity.
+
+## Stateful composite and actual-model-work interfaces
+
+```python
+class NativeEvaluator:
+    @staticmethod
+    def prediction(performance: Callable[[FloatArray], ArrayLike] | None = None, physical: Callable[[FloatArray], ArrayLike] | None = None, *, performance_default: ArrayLike | None = None, physical_default: ArrayLike | None = None, performance_conversion: DeficitConversionOptions | None = None, physical_conversion: DeficitConversionOptions | None = None, performance_range: PredictionRange | DesignBox | Literal["unrestricted", "reject_all"] | None = None, physical_range: PredictionRange | DesignBox | Literal["unrestricted", "reject_all"] | None = None, retain_diagnostics: bool = False) -> NativeEvaluator: ...
+    @staticmethod
+    def leaf(callback: Callable[[FloatArray], DesignEvaluation]) -> NativeEvaluator: ...
+    @staticmethod
+    def multi_fidelity(low: NativeEvaluator, high: NativeEvaluator, decision: Callable[[FloatArray, DesignEvaluation], ArrayLike], *, physical_policy: Literal["verify_all", "trust_low_fidelity"] = "verify_all", model_work: ModelWorkPolicy | None = None, retain_evaluations: bool = False) -> NativeEvaluator: ...
+    @staticmethod
+    def compensation(base: NativeEvaluator, a_mask: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, options: CompensationOptions | None = None, optimizer: Literal["sequential", "coordinate"] = "sequential", precomputed_designs: ArrayLike | None = None, distance: Callable[[FloatArray, FloatArray], float] | None = None, scorers: ScorerCallbacks | None = None) -> NativeEvaluator: ...
+    def evaluate(self, samples: ArrayLike, *, model_work: ModelWorkPolicy | None = None) -> ModelWorkEvaluation: ...
+    def __call__(self, samples: ArrayLike) -> DesignEvaluation: ...
+    diagnostics: MultiFidelityDiagnostics | CompensationDiagnostics | FastForwardDiagnostics | None
+
+def compensation_defaults() -> CompensationOptions: ...
+
+# Existing positional arguments and keywords retain their current meaning.
+def optimize_box(evaluator: Callable[[FloatArray], DesignEvaluation] | NativeEvaluator, initial: DesignBox, domain: DesignBox, *, options: BoxSsoOptions | None = None, seed: int = 0, progress: Callable[[BoxIteration], bool] | None = None, measure: Callable[[DesignBox, float], float] | None = None, sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None, trimmer: Callable[[FloatArray, BooleanArray, list[list[int]], DesignBox, TrimOptions], TrimResult] | None = None, growth_adaptation: Callable[[float, float, int, float], float] | None = None, scorers: ScorerCallbacks | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, model_work: ModelWorkPolicy | None = None) -> BoxOptimizationResult: ...
+
+class BoxOptimizationResult(TypedDict):
+    initial_design: DesignBox
+    design_space: DesignBox
+    candidate_box: DesignBox
+    options: BoxSsoOptions
+    iterations: list[BoxIteration]
+    n_iterations: int
+    evaluated_rows: int
+    evaluation_batches: int
+    termination_reason: Literal["iteration_limit", "evaluation_limit", "converged", "not_run", "work_limit", "invalid_consolidation_sample", "stopped"]
+    model_work: ModelWorkSummary | None
+    partial_evaluation: list[PartialEvaluation]
+    final_measure: float
+    elapsed_seconds: float
+    random_provenance: RandomProvenance | None
+```
+
+NativeEvaluator keeps native state on its creating Python thread. Shared children keep their state across composite calls.
+Compensation retains its configured warm-start cache. It does not rebuild the evaluator for each call.
+Only leaf batches charge actual model rows. Composite dispatch never adds logical rows to actual-model counters.
+Each cap applies before a whole leaf batch. Rejected work increments no counter and invokes no callback.
+Nested caps apply simultaneously. All admitted rows remain counted when a callback fails.
+
+`evaluate()` returns ordinary work-limit termination with explicit partial evidence. Missing rows have no fabricated deficits.
+`__call__()` returns a DesignEvaluation. A work limit raises RuntimeError with work_limit, model_work, and partial_evaluation attributes.
+Both paths raise the original Python callback exception unchanged when a callback fails.
+`optimize_box()` uses native contextual accounting for NativeEvaluator or an explicit model_work keyword.
+An ordinary evaluator with no model_work argument retains model_work=None in its box result.
+Box results now also contain `partial_evaluation: list[PartialEvaluation]`.
+
+The default multi-fidelity physical policy verifies every physical row using high fidelity.
+Trusting low-fidelity physical evidence reduces work and can change physical labels.
+A low-model positive-infinity rejection forces high-fidelity replacement.
+Selection callbacks return Boolean arrays. Numeric truthiness is invalid.
+
+The compensation default uses native sequential quadratic optimization. SciPy SLSQP trajectories can differ.
+Coordinate search is an explicit alternative. The selected point is examined evidence, not a certified optimum.
+The satisfying initial-start shortcut saves work and can change the selected margin.
+PhysicalViolationThenPerformance selection can sacrifice performance to reduce physical violation.
+Pooled statistical distances prepare parameters from complete participating populations once per operation.
+Pseudoinverse covariance drops unresolved directions. Its resulting distance is a seminorm.
+
+Custom sampler signature is `(bounds, count, seed)`. Each call receives a new u64 from the native run generator.
+The custom sampler can use this seed for independent reproducible work. It must return exactly the requested finite contained rows.
+Custom trimmers receive owned arrays, immutable candidate geometry, and effective native trimming options.
+They must return every TrimResult field. Native code checks containment, pass limits, measure, and residual exclusions.
+The custom trimmer can capture a custom measure callable if needed; it receives no borrowed native closure.
+Growth callbacks return a multiplier from `(clipped_purity, target, dimension, added_volume_fraction)`.
+An unavailable added-volume fraction is nonfinite. Native rate and factor bounds still apply.
+Scorers receive selected deficit rows and expanded weights. They never change native satisfaction labels.
+Good-score rows use NaN for inactive requirements. Infinite rejection rows bypass custom scorers.
+Ordering returns complete local zero-based permutations of selected exclusion rows.
+
+```python
+class ScorerCallbacks(TypedDict, total=False):
+    performance_good: Callable[[FloatArray, FloatArray], ArrayLike] | None
+    performance_bad: Callable[[FloatArray, FloatArray], ArrayLike] | None
+    physical_good: Callable[[FloatArray, FloatArray], ArrayLike] | None
+    physical_bad: Callable[[FloatArray, FloatArray], ArrayLike] | None
+
+class MinkowskiParameters(TypedDict):
+    power: float
+
+class MinkowskiMetric(TypedDict):
+    minkowski: MinkowskiParameters
+
+class StandardizedParameters(TypedDict):
+    variance: FloatArray
+
+class StandardizedMetric(TypedDict):
+    standardized_euclidean: StandardizedParameters
+
+class MahalanobisParameters(TypedDict):
+    inverse_covariance: FloatArray
+
+class MahalanobisMetric(TypedDict):
+    mahalanobis: MahalanobisParameters
+
+DistanceMetric = Literal["euclidean", "squared_euclidean", "manhattan", "chebyshev", "cosine", "correlation"] | MinkowskiMetric | StandardizedMetric | MahalanobisMetric
+
+class SuppliedDistance(TypedDict):
+    supplied: DistanceMetric
+
+class PooledDistanceParameters(TypedDict, total=False):
+    metric: Literal["standardized_euclidean", "mahalanobis"]
+    degenerate_policy: Literal["error", "euclidean", "pseudoinverse"]
+
+class PooledDistance(TypedDict):
+    pooled: PooledDistanceParameters
+
+CompensationDistancePolicy = SuppliedDistance | PooledDistance
+
+class NearestNeighborParameters(TypedDict, total=False):
+    starts: int | None
+    maximum_starts: int
+    normalize: bool
+
+class NearestNeighborPath(TypedDict):
+    nearest_neighbor: NearestNeighborParameters
+
+CompensationPathPolicy = Literal["input_order"] | NearestNeighborPath
+
+class ModelWorkPolicy(TypedDict, total=False):
+    maximum_rows: int | None
+
+class ModelWorkSummary(TypedDict):
+    total_rows: int
+    low_rows: int
+    high_rows: int
+    base_rows: int
+
+class ModelWorkLimitError(TypedDict):
+    summary: ModelWorkSummary
+    maximum_rows: int
+    requested_rows: int
+    operation_depth: int
+
+class PartialEvaluation(TypedDict):
+    adapter: str
+    sample_indices: list[int]
+    evaluation: DesignEvaluation
+    finalized: list[bool]
+
+class CompensationScoring(TypedDict, total=False):
+    performance_weights: FloatArray | None
+    physical_weights: FloatArray | None
+    performance_policy: DeficitScoringOptions
+    physical_policy: DeficitScoringOptions
+
+class CompensationSearchOptions(TypedDict, total=False):
+    initial_step_fraction: float
+    contraction: float
+    minimum_step_fraction: float
+    maximum_sweeps: int
+    stop_when_satisfied: bool
+
+class CompensationRetention(TypedDict, total=False):
+    path: bool
+    designs: bool
+    scores: bool
+    initial_counts: bool
+    searches: bool
+    evaluations: bool
+
+class CompensationOptions(TypedDict, total=False):
+    initial_design: FloatArray | None
+    additional_starts: list[FloatArray]
+    use_closest: bool
+    use_current: bool
+    use_given_initial: bool
+    use_center: bool
+    use_additional: bool
+    skip_optimization_if_satisfied: bool
+    maximum_optimizations: int | None
+    maximum_closest: int | None
+    append_new_closest: bool
+    include_bad_in_closest: bool
+    maximum_cached_designs: int | None
+    noisy_repeats: bool
+    accept_full_space_samples: bool
+    requirement_widths: tuple[int, int] | None
+    model_work: ModelWorkPolicy
+    scoring: CompensationScoring
+    selection_policy: Literal["performance_score", "physical_violation_then_performance"]
+    search: CompensationSearchOptions
+    path: CompensationPathPolicy
+    distance: CompensationDistancePolicy
+    component_index: list[list[int]] | None
+    retention: CompensationRetention
+
+class MultiFidelityDiagnostics(TypedDict):
+    model_work: ModelWorkSummary
+    elapsed_seconds: float
+    completed: bool
+    physical_policy: Literal["verify_all", "trust_low_fidelity"]
+    performance_selected: BooleanArray | None
+    high_evaluated: BooleanArray | None
+    low_evaluation: DesignEvaluation | None
+    high_evaluation: DesignEvaluation | None
+
+class CompensationSearchResult(TypedDict):
+    design: FloatArray
+    termination: Literal["satisfied", "mesh_tolerance", "sweep_limit", "fixed_coordinates", "custom_returned", "native_constrained"]
+    iterations: int
+
+class CompensationSolverEvidence(TypedDict):
+    status: str
+    converged: bool
+    feasible: bool
+    final_checked: bool
+    objective_calls: int
+    constraint_calls: int
+    iterations: int
+    stationarity: float | None
+    complementarity: float | None
+    message: str
+    options: str
+
+class CompensationSampleDiagnostics(TypedDict):
+    number_of_evaluations: int
+    status: Literal["not_processed", "complete", "incomplete"]
+    final_evaluation_source: Literal["owned_model_evaluation", "fresh_final_verification"] | None
+    b_space_selected: FloatArray | None
+    performance_score: float | None
+    number_initial_evaluations: int | None
+    search_outputs: list[CompensationSearchResult] | None
+    solver_evidence: list[CompensationSolverEvidence | None] | None
+    selected_evaluation: DesignEvaluation | None
+
+class CompensationDiagnostics(TypedDict):
+    model_work: ModelWorkSummary
+    elapsed_seconds: float
+    completed: bool
+    search_policy: CompensationSearchOptions
+    selection_policy: Literal["performance_score", "physical_violation_then_performance"]
+    distance_policy: CompensationDistancePolicy
+    path_metric: DistanceMetric | None
+    closest_metric: DistanceMetric | None
+    custom_distance: bool
+    optimizer: str
+    samples: list[CompensationSampleDiagnostics]
+    a_space_path_order: list[int] | None
+    a_space_path_distance: list[float] | None
+
+class ModelWorkEvaluation(TypedDict):
+    evaluation: DesignEvaluation | None
+    model_work: ModelWorkSummary
+    termination: Literal["complete", "work_limit"]
+    work_limit: ModelWorkLimitError | None
+    partial_evaluation: list[PartialEvaluation]
+    diagnostics: MultiFidelityDiagnostics | CompensationDiagnostics | FastForwardDiagnostics | None
+```
+
+## Prediction, region proposals, and component leanness additions
+
+Training-derived PredictionRange retains both design dimension and response width.
+When no training row satisfies the requirements, explicit reject-all policy retains None bounds and the complete training schema.
+Native prediction evaluation checks that schema. An empty trusted subset does not disable response-width validation.
+
+```python
+class PredictionRange:
+    kind: Literal["unrestricted", "training_box", "training_data", "reject_all"]
+    bounds: DesignBox | None
+    design_dimension: int | None
+    response_width: int | None
+```
+
+```python
+def prediction_range_from_training(samples: ArrayLike, measures: ArrayLike, *, conversion: DeficitConversionOptions | None = None, empty_policy: Literal["error", "reject_all"] = "error") -> PredictionRange: ...
+def score_threshold_decision(samples: ArrayLike, low_evaluation: DesignEvaluation, *, performance: ScoreThreshold | None = None, physical: ScoreThreshold | None = None) -> BooleanArray: ...
+
+class ScoreThreshold(TypedDict, total=False):
+    interval: tuple[float, float] | None
+    weights: FloatArray | None
+    scoring: DeficitScoringOptions
+    calibration: Literal["unspecified", "observed_errors", "no_errors_conservative", "no_errors_empirical", "insufficient_evidence"]
+
+class FastForwardDiagnostics(TypedDict):
+    raw_performance_deficit: FloatArray
+    raw_physical_feasibility_deficit: FloatArray
+    performance_prediction_range_valid: BooleanArray
+    physical_prediction_range_valid: BooleanArray
+    elapsed_seconds: float
+
+def region_trimming_candidates(samples: ArrayLike, target: int, keep: ArrayLike, *, kind: Literal["planar", "corner_removal"] = "planar", options: PlanarTrimmingOptions | CornerTrimmingOptions | None = None, geometry_work: GeometryWorkPolicy | None = None) -> list[TrimmingProposal]: ...
+def make_components_lean(regions: Sequence[CandidateRegion], layout: ComponentLayout, samples: ArrayLike, acceptable: ArrayLike, useful: ArrayLike, scores: ArrayLike, is_auxiliary: ArrayLike, *, options: ComponentTrimmingOptions | None = None) -> ComponentLeannessResult: ...
+
+class DynamicWorkEvidence(TypedDict):
+    geometry_cells: int | None
+    candidates: int | None
+    membership_evaluations: int | None
+    callback_calls: int | None
+    elapsed_seconds: float | None
+
+class RegionGeometryEvidence(TypedDict):
+    change: float | None
+    complete: bool
+    status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"] | None
+    metric: Literal["box_endpoints", "convex_hausdorff", "corner_exposed_faces", "empty_set_convention", "provider_defined"]
+    planned_linear_programs: int
+    linear_programs: int
+    linear_program_iterations: int
+    geometry_cells: int
+    numerical_tolerance: float | None
+    native_work_applicable: bool
+    provider_metric: str | None
+    provider_work: DynamicWorkEvidence | None
+
+class PlanarCutData(TypedDict):
+    anchor: FloatArray
+    inward_normal: FloatArray
+    normalization: FloatArray
+
+class CornerCutData(TypedDict):
+    anchor: FloatArray
+    direction: BooleanArray
+
+class PlanarCutTag(TypedDict):
+    planar: PlanarCutData
+
+class CornerCutTag(TypedDict):
+    corner: CornerCutData
+
+class TrimmingProposal(TypedDict):
+    removal: BooleanArray
+    cut: PlanarCutTag | CornerCutTag
+```
+
+Prediction callbacks return sample-major raw response measures. Native conversion supplies deficits.
+Omitted prediction groups repeat explicit deficit defaults. Omitted defaults declare zero requirements.
+A predictor and a default cannot both define one group. Conversion/range options require a predictor.
+Batch-dependent normalization is invalid for prediction evaluators because changing batches must not redefine requirement scales.
+Training boxes are empirical trust regions. They do not certify prediction accuracy.
+Outside-range rows retain positive-infinity rejection and trigger detailed replacement in native multi-fidelity adapters.
+
+Geometry comparisons preserve actual reconstruction, linear-program, and pivot counts.
+They return unavailable change as None. Corner exposed-face comparison is a representation surrogate, not a Hausdorff metric.
+Planar and corner proposals retain actual sample removal masks. Preferred labels do not guarantee preferred-row preservation.
+Component leanness protects only supplied evaluated acceptable/useful evidence, independent of auxiliary rows.
+
+## Family and batch signatures
+
+```python
+class AssignmentScheme:
+    def __init__(self, groups: Sequence[int]) -> None: ...
+    @staticmethod
+    def canonicalize(labels: Sequence[int]) -> AssignmentScheme: ...
+    groups: list[int]
+    number_of_groups: int
+    memberships: list[list[int]]
+
+class AssignmentIterator:
+    def __iter__(self) -> AssignmentIterator: ...
+    def __next__(self) -> AssignmentScheme: ...
+
+def iter_assignment_schemes(n_variants: int, *, order: Literal["by_groups", "restricted_growth"] = "by_groups", allowed_patterns: Sequence[Sequence[bool]] | None = None) -> AssignmentIterator: ...
+def assignment_schemes(n_variants: int, *, order: Literal["by_groups", "restricted_growth"] = "by_groups", maximum_schemes: int | None = None) -> list[AssignmentScheme]: ...
+def group_intervals(intervals: Sequence[Sequence[float]]) -> BoxGrouping: ...
+def group_boxes(boxes: Sequence[DesignBox], component_indices: Sequence[Sequence[int]] | None = None) -> list[BoxGrouping]: ...
+def find_common_design(regions: Sequence[CandidateRegion], *, options: CommonDesignOptions | None = None, seed: int = 0, constraint: Callable[[FloatArray], tuple[ArrayLike, ArrayLike]] | None = None, cancellation: Callable[[], bool] | None = None, optimizer: FamilyOptimizer | None = None) -> CommonDesignResult: ...
+def group_regions(regions: Sequence[CandidateRegion], *, method: Literal["exhaustive", "worst_incompatible_removal", "clique_auto", "clique_repeat_search", "clique_depth_level", "clique_pure_backtracking", "random"] = "exhaustive", common_options: CommonDesignOptions | None = None, options: GroupingOptions | RandomGroupingOptions | None = None, seed: int = 0, constraint: Callable[[FloatArray], tuple[ArrayLike, ArrayLike]] | None = None, cancellation: Callable[[], bool] | None = None) -> GroupingResult: ...
+def validate_component_commonality(regions: Sequence[CandidateRegion], patterns: Sequence[Sequence[bool]] | None = None, *, common_options: CommonDesignOptions | None = None, options: GroupingOptions | None = None, seed: int = 0, constraint: Callable[[FloatArray], tuple[ArrayLike, ArrayLike]] | None = None, cancellation: Callable[[], bool] | None = None) -> CommonalityValidationResult: ...
+def optimize_product_family(cost: Callable[[FloatArray, AssignmentScheme], float], *, boxes: Sequence[DesignBox] | None = None, coordinates: Sequence[int] | None = None, regions: Sequence[CandidateRegion] | None = None, assignments: Sequence[AssignmentScheme | Sequence[int]] | None = None, options: FamilyOptimizationOptions | None = None, seed: int = 0, constraint: Callable[[FloatArray], tuple[ArrayLike, ArrayLike]] | None = None, cancellation: Callable[[], bool] | None = None, prepared_assignments: Sequence[PreparedFamilyAssignment] | None = None, optimizer: FamilyOptimizer | None = None, common_optimizer: FamilyOptimizer | None = None, cache: FamilySearchCache | None = None, problem_revision: str = "", complete_geometry_revision: str | None = None) -> FamilyOptimizationResult: ...
+
+def run_box_batch(evaluator: Callable[[FloatArray], DesignEvaluation], initial: DesignBox, domain: DesignBox, cases: Sequence[BoxBatchCase], *, seed: int = 0, retain_optimization_results: bool = True) -> list[BoxBatchRun]: ...
+def run_component_batch(evaluator: Callable[[FloatArray], DesignEvaluation], initial_regions: Sequence[CandidateRegion], domain: DesignBox, layout: ComponentLayout, cases: Sequence[ComponentBatchCase], *, seed: int = 0, retain_optimization_results: bool = True) -> list[ComponentBatchRun]: ...
+def descriptive_statistics(values: Sequence[float | None]) -> DescriptiveStatistics: ...
+def paired_difference_statistics(pairs: Sequence[tuple[float | None, float | None]]) -> DescriptiveStatistics: ...
+def read_box_batch_cases(path: str | PathLike[str], *, fixed_options: BoxSsoOptions | None = None, sheet: str | None = None) -> list[BoxBatchCase]: ...
+def read_component_batch_cases(path: str | PathLike[str], *, fixed_options: ComponentSsoOptions | None = None, sheet: str | None = None) -> list[ComponentBatchCase]: ...
+def write_batch_cases(path: str | PathLike[str], cases: Sequence[LiteralBatchCase], *, sheet: str | None = None) -> None: ...
+```
+
+Family assignments use canonical restricted-growth labels. Native lazy traversal avoids collecting a Bell-sized search space.
+The empty variant set has one empty partition. Explicit collection checks integer overflow and its optional storage cap first.
+One-dimensional interval grouping certifies minimum group count. Multidimensional greedy grouping does not.
+Only exact empty outer-box intersections certify infeasibility. A finite witness-search miss stays unresolved.
+Complete assignment traversal does not certify the global optimum of heuristic continuous searches.
+Exhaustive assignment/subset search and differential evolution remain defaults. Genetic, clique, random, and poll policies are explicit choices.
+Cheaper policies can miss better assignments or produce more groups. Random grouping does not accept user constraints.
+Family cost accepts finite scalars or positive infinity. Native code rejects NaN and negative infinity.
+Each retained witness passes native geometry and constraint qualification at its actual evaluated coordinates.
+
+Batches clone one native generator start for each case. Different algorithms may consume later draws differently.
+The same mutable evaluator serves each case. Stateful evaluators can deliberately carry model state between cases.
+Every case and reference is validated before model work. Reference IDs identify comparisons; they do not alter search algorithms.
+Metrics-only retention removes stored traces after native postprocessing. It does not reduce search work.
+These batch entry points use the native ordinary-evaluator contract. Contextual work-limited composites should use standalone optimize_box.
+Batch callback failures raise their original Python errors. Other native case failures retain a case_id attribute.
+Sample variance uses n-1. Missing observations count separately. One observation cannot identify variance or standard error.
+
+Case tables use native bounded CSV/XLSX IO. Blank literal cells inherit fixed options.
+Writers accept literal text values. They delegate parsing and formatting to the native batch crate.
+Canonical dotted table names match native option paths. Native table enum literals use their native spelling, such as `Omega2`.
+Readers return run-ready Python options using binding enum tags such as `omega2`.
+
+```python
+from os import PathLike
+
+FamilyTermination = Literal["complete", "assignment_limit", "pattern_limit", "common_design_limit", "classification_limit", "evaluation_limit", "cancelled", "search_miss", "witness_found"]
+SearchOutcome = Literal["feasible", "certified_infeasible", "search_miss"]
+
+class GeneticAssignmentSearch(TypedDict):
+    genetic: AssignmentGeneticOptions
+
+FamilyAssignmentSearch = Literal["exhaustive"] | GeneticAssignmentSearch
+
+class ContinuousSearchOptions(TypedDict, total=False):
+    method: Literal["differential_evolution", "coordinate_poll"]
+    maximum_iterations: int
+    maximum_evaluations: int | None
+    population_per_dimension: int
+    mutation_factor: float
+    crossover_probability: float
+    initial_step: float
+    minimum_step: float
+    step_contraction: float
+    stop_when_feasible: bool
+    retain_history: bool
+
+class CommonDesignOptions(TypedDict, total=False):
+    known_designs: list[FloatArray]
+    check_existing_samples: bool
+    use_variant_score: bool
+    equality_tolerance: float
+    maximum_classification_cells: int | None
+    search: ContinuousSearchOptions
+
+class GroupingOptions(TypedDict, total=False):
+    maximum_pattern_checks: int | None
+    maximum_common_design_searches: int | None
+    maximum_classification_cells: int | None
+    retain_history: bool
+
+class RandomGroupingOptions(TypedDict, total=False):
+    number_samples: int
+    maximum_sampling_attempts: int
+    work: GroupingOptions
+
+class AssignmentGeneticOptions(TypedDict, total=False):
+    population_size: int
+    maximum_generations: int
+    mutation_probability: float
+    tournament_size: int
+
+class FamilyOptimizationOptions(TypedDict, total=False):
+    assignment_search: FamilyAssignmentSearch
+    maximum_assignments: int | None
+    maximum_objective_evaluations: int | None
+    maximum_classification_cells: int | None
+    continuous: ContinuousSearchOptions
+    common_design: CommonDesignOptions
+    inequality_tolerance: float
+    equality_tolerance: float
+    retain_candidates: bool
+
+class FamilyDiagnostics(TypedDict):
+    assignment_evaluations: int
+    pattern_checks: int
+    common_design_searches: int
+    classification_cells: int
+    scored_rows: int
+    objective_evaluations: int
+    constraint_evaluations: int
+    cache_hits: int
+    elapsed_seconds: float
+
+class FamilyTrial(TypedDict):
+    design: FloatArray
+    objective: float
+    feasible: bool
+    violation: float
+
+class ContinuousSearchResult(TypedDict):
+    best: FamilyTrial | None
+    best_proposal: FamilyTrial | None
+    evaluations: int
+    iterations: int
+    termination: FamilyTermination
+    history: list[FamilyTrial] | None
+
+class ContinuousOptimizerOutput(TypedDict):
+    proposal: FloatArray | None
+    reported_iterations: int | None
+    detail: str | None
+
+class CommonDesignResult(TypedDict):
+    outcome: SearchOutcome
+    design: FloatArray | None
+    score: float | None
+    bounds: DesignBox | None
+    termination: FamilyTermination
+    diagnostics: FamilyDiagnostics
+    search: ContinuousSearchResult | None
+    adapter_output: ContinuousOptimizerOutput | None
+
+class BoxGrouping(TypedDict):
+    assignment: AssignmentScheme
+    shared_boxes: list[DesignBox]
+    minimum_group_count_certified: bool
+
+class GroupingResult(TypedDict):
+    assignment: AssignmentScheme
+    variant_indices: list[int]
+    unresolved_variants: list[int]
+    designs: list[FloatArray]
+    bounds: list[DesignBox | None]
+    proposal_support_complete: bool | None
+    termination: FamilyTermination
+    diagnostics: FamilyDiagnostics
+    history: list[CommonDesignResult] | None
+
+class CommonalityEntry(TypedDict):
+    pattern: list[bool]
+    evidence: CommonDesignResult
+
+class CommonalityValidationResult(TypedDict):
+    entries: list[CommonalityEntry]
+    termination: FamilyTermination
+    diagnostics: FamilyDiagnostics
+
+class FamilyOptimizationCandidate(TypedDict):
+    assignment: AssignmentScheme
+    outcome: SearchOutcome
+    design: FloatArray | None
+    cost: float | None
+    bounds: DesignBox | None
+    termination: FamilyTermination
+    continuous: ContinuousSearchResult | None
+    adapter_output: ContinuousOptimizerOutput | None
+    cached_solve_diagnostics: FamilyDiagnostics | None
+    diagnostics: FamilyDiagnostics
+
+class FamilyOptimizationResult(TypedDict):
+    best: FamilyOptimizationCandidate | None
+    candidates: list[FamilyOptimizationCandidate] | None
+    traversal_complete: bool
+    assignment_search: FamilyAssignmentSearch
+    termination: FamilyTermination
+    diagnostics: FamilyDiagnostics
+
+class BoxIterationMetrics(TypedDict):
+    phase: Literal["exploration", "consolidation"]
+    iteration: int
+    evaluations: int
+    cumulative_evaluations: int
+    purity_before_trim: float
+    joint_count: int
+    measure_before_trim: float
+    measure_after_trim: float
+    cumulative_seconds: float
+    rolled_back: bool
+
+class BoxRunMetrics(TypedDict):
+    iterations: int
+    evaluated_rows: int
+    evaluation_batches: int
+    termination_reason: Literal["iteration_limit", "evaluation_limit", "converged", "not_run", "work_limit", "invalid_consolidation_sample", "stopped"]
+    final_measure: float
+    final_box_volume: float
+    normalized_box_volume: float | None
+    elapsed_seconds: float
+    history: list[BoxIterationMetrics] | None
+
+class ComponentIterationMetrics(TypedDict):
+    phase: Literal["exploration", "consolidation"]
+    iteration: int
+    evaluations: int
+    purity_before_trim: float
+    measures_before: list[MeasureEstimate]
+    measures_after: list[MeasureEstimate]
+    sampler_proposals: int
+    elapsed_seconds: float
+    rolled_back: bool
+
+class ComponentRunMetrics(TypedDict):
+    iterations: int
+    evaluated_rows: int
+    evaluation_batches: int
+    sampler_proposals: int
+    termination_reason: Literal["iteration_limit", "evaluation_limit", "converged", "not_run", "work_limit", "geometry_unavailable", "invalid_consolidation_sample", "stopped"]
+    geometry_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"] | None
+    final_measure: float | None
+    final_component_measures: list[MeasureEstimate]
+    elapsed_seconds: float
+    history: list[ComponentIterationMetrics] | None
+
+class DescriptiveStatistics(TypedDict):
+    count: int
+    missing: int
+    mean: float | None
+    sample_variance: float | None
+    standard_error: float | None
+    minimum: float | None
+    maximum: float | None
+
+class BoxBatchCase(TypedDict):
+    id: str
+    reference_id: NotRequired[str | None]
+    options: NotRequired[BoxSsoOptions]
+
+class ComponentBatchCase(TypedDict):
+    id: str
+    reference_id: NotRequired[str | None]
+    options: NotRequired[ComponentSsoOptions]
+
+class LiteralBatchCase(TypedDict):
+    id: str
+    reference_id: NotRequired[str | None]
+    options: NotRequired[dict[str, str]]
+
+class BoxBatchOutput(TypedDict):
+    solution_space: DesignBox
+    metrics: BoxRunMetrics
+    optimization_result: BoxOptimizationResult | None
+
+class ComponentBatchOutput(TypedDict):
+    solution_space: list[CandidateRegion]
+    metrics: ComponentRunMetrics
+    optimization_result: ComponentOptimizationResult | None
+
+class BoxBatchRun(TypedDict):
+    case: BoxBatchCase
+    result: BoxBatchOutput
+
+class ComponentBatchRun(TypedDict):
+    case: ComponentBatchCase
+    result: ComponentBatchOutput
+```
+
+## Parametric truss batch interfaces
+
+```python
+class TrussApplicationDefinition:
+    def __init__(self, node_positions: ArrayLike, prescribed_displacements: ArrayLike, node_forces: ArrayLike, connectivity: ArrayLike) -> None: ...
+    node_positions: FloatArray
+    prescribed_displacements: FloatArray
+    node_forces: FloatArray
+    connectivity: NDArray[np.uintp]
+
+def two_bar_definition(load: float) -> TrussApplicationDefinition: ...
+def truss_performance_names(definition: TrussApplicationDefinition, *, normalized_stress: bool = True) -> list[str]: ...
+def evaluate_truss_bar_properties(designs: ArrayLike, definition: TrussApplicationDefinition, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, keep_diagnostics: bool = False) -> TrussMappingResult: ...
+def evaluate_truss_bar_properties_fixed_material(designs: ArrayLike, definition: TrussApplicationDefinition, density: ArrayLike, yield_strength: ArrayLike, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, keep_diagnostics: bool = False) -> TrussMappingResult: ...
+def evaluate_movable_node_truss(designs: ArrayLike, definition: TrussApplicationDefinition, cross_section_areas: ArrayLike, young_moduli: ArrayLike, *, density: ArrayLike | None = None, moments_of_inertia: ArrayLike | None = None, keep_diagnostics: bool = False) -> TrussMappingResult: ...
+
+class TrussEvaluationDiagnostics(TypedDict):
+    elapsed_seconds: float
+    responses: list[TrussResult | None]
+    rejection_reasons: list[str | None]
+
+class TrussMappingResult(TypedDict):
+    performance: FloatArray
+    physical_feasibility: FloatArray
+    performance_names: list[str]
+    diagnostics: TrussEvaluationDiagnostics | None
+```
+
+TrussApplicationDefinition owns matching nonempty node-position, prescribed-displacement, and nodal-force matrices.
+Connectivity contains at least one zero-based endpoint pair with distinct in-range nodes.
+Connectivity accepts integer sequences or integer NumPy arrays. Boolean, fractional, and complex endpoints are invalid.
+Position NaNs mark movable coordinates. Support NaNs mark free displacement coordinates.
+Other coordinates and loads are finite. Use one consistent system of engineering units.
+Every exposed array is copied. Editing it cannot change the checked application definition.
+
+Tube designs use one consecutive property block per element.
+The full block is `[radius, thickness, Young_modulus, density, yield_strength]`.
+The fixed-material block is `[radius, thickness, Young_modulus]`.
+All five properties are positive and finite. Fixed density/yield inputs accept scalar, per-element vector, or sample-by-element matrix.
+The native tube model computes area, second moment, stiffness, loads, and engineering response measures.
+Bindings do not repeat those numerical calculations.
+
+Tube performance columns are load-direction displacement, mass, absolute stress/yield ratios, then compression/Euler-load ratios.
+performance_names provides exact aligned zero-based element column labels.
+Physical columns are thickness-radius, optional element material deficits, then structural rejection.
+The optional material estimator receives owned modulus and density vectors and returns finite element-aligned deficits.
+Its original Python exceptions preserve their identity and traceback.
+
+Movable-node designs replace position NaNs in node-row order. Fixed material inputs are scalar or per-element vectors.
+Their performance columns are displacement, optional mass, absolute stresses, and optional buckling ratios.
+Density enables mass. Moments of inertia enable buckling ratios. Missing optional properties omit those columns.
+Euler ratios assume straight elastic bars with pinned ends. They do not describe post-buckling response.
+
+Accepted structural-rejection entries are negative infinity. Rejected rows have positive-infinity performance and structural deficits.
+A rejected row has no mechanical response in diagnostics. Disabled diagnostics remain None.
+Shared invalid input, shared geometry rejection, and numerical range failures remain distinct from individual rejected designs.
+Shared geometry rejection raises TrussDesignRejected. Numerical range failures raise RuntimeError.
+The native small-displacement model assumes pin joints and axial linear elasticity.
+
+## Additional integration release notes
+
+Added native stateful prediction, multi-fidelity, compensation, and actual-model-row work interfaces.
+Added custom box strategy callbacks with native validation and unchanged original callback exceptions.
+Added native family assignment/grouping/commonality/optimization and matched comparison batches with table IO and scientific statistics.
+Added checked native parametric tube and movable-node truss batches with optional row evidence and truthful structural rejection.
+
+## Frozen dynamic geometry integration
+
+CandidateRegion is immutable and unsendable. Native dynamic snapshots can contain single-threaded callback providers.
+The wrapper does not add Send or Sync guarantees to those providers.
+A membership_box is a certified whole-set outer bound. None means no finite containment certificate was supplied.
+The sampling_box is a proposal envelope. It can differ from whole-set membership bounds.
+A proposal envelope alone cannot certify empty intersections, whole-set containment, or full-support sampling.
+
+Geometry evidence can use the provider_defined metric. provider_metric retains the provider's exact metric name.
+Provider-defined geometry does not imply a Hausdorff comparison or a native linear-program solve.
+When native_work_applicable is False, native zero counters describe no native solver work.
+Optional provider_work retains only reported actual work. Missing provider counts remain None.
+Numerical tolerance remains None when the provider supplied no applicable numerical tolerance.
+Missing comparison capability retains capability_unavailable; it does not become zero change.
+
+Grouping bounds contains one optional certified box per accepted group.
+A None entry means an absent finite certificate, not an empty or unverified group.
+Random grouping reports proposal_support_complete only when that method provides proposal-envelope provenance.
+Other methods leave proposal_support_complete as None.
+Every retained shared design still passes authoritative region membership and constraints.
+
+Release note: Region wrappers retain frozen dynamic geometry without thread-safety claims.
+Geometry and grouping results now retain optional containment certificates and provider work evidence directly.
+
+## Frozen Python region providers
+
+These factories return the existing immutable, unsendable CandidateRegion wrapper.
+
+```python
+from typing import Protocol
+
+RegionJson = None | bool | int | float | str | list["RegionJson"] | dict[str, "RegionJson"]
+
+class RegionMetadataOnly(TypedDict):
+    kind: Literal["metadata-only"]
+
+class RegionRegistryRestore(TypedDict):
+    kind: Literal["requires-registry"]
+    key: str
+    version: int
+
+class RegionDescriptor(TypedDict):
+    implementation: str
+    schema_version: int
+    configuration: RegionJson
+    restore: NotRequired[RegionMetadataOnly | RegionRegistryRestore]
+
+class RegionCapabilities(TypedDict, total=False):
+    sampling: bool
+    rejection_sampling: bool
+    exact_measure: bool
+    measure: bool
+    initialize: bool
+    growth: bool
+    trimming: bool
+    geometry_change: bool
+    containment: bool
+    exact_proposal_masks: bool
+
+class DynamicRegionSnapshot(TypedDict):
+    descriptor: RegionDescriptor
+    bounds: DesignBox
+    sampling_box: DesignBox
+    membership_box: DesignBox | None
+    definition: NotRequired[RegionDefinition | None]
+    capabilities: RegionCapabilities
+    complete_dependency_key: NotRequired[str | None]
+
+class DynamicProviderProposal(TypedDict):
+    removal: ArrayLike
+    metadata: RegionJson
+    payload: RegionJson
+
+class DynamicGeometryEvidence(TypedDict):
+    change: float | None
+    complete: bool
+    status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"] | None
+    metric: str
+    work: DynamicWorkEvidence | None
+    numerical_tolerance: float | None
+
+class DynamicSubsetEvidence(TypedDict):
+    is_subset: bool | None
+    complete: bool
+    status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"] | None
+    method: str
+    work: DynamicWorkEvidence | None
+
+class DynamicRegionProvider(Protocol):
+    def config_snapshot(self) -> DynamicRegionSnapshot: ...
+    def classify(self, samples: FloatArray) -> RegionClassification: ...
+
+class SnapshotRegionProvider(DynamicRegionProvider, Protocol):
+    def clone_region_snapshot(self) -> DynamicRegionProvider: ...
+
+class DynamicRegionOperations(DynamicRegionProvider, Protocol):
+    def sample(self, count: int, seed: int, options: RegionSamplingOptions) -> RegionSamplingResult: ...
+    def exact_measure(self, geometry_work: GeometryWorkPolicy) -> float | None: ...
+    def measure(self, options: MeasureOptions, geometry_work: GeometryWorkPolicy) -> MeasureEstimate: ...
+    def initialize_from_box(self, initial: DesignBox, geometry_work: GeometryWorkPolicy) -> DynamicRegionProvider: ...
+    def expanded(self, rate: float, geometry_work: GeometryWorkPolicy) -> DynamicRegionProvider: ...
+    def propose_trimming(self, samples: FloatArray, target: int, keep: BooleanArray, geometry_work: GeometryWorkPolicy) -> Sequence[DynamicProviderProposal]: ...
+    def apply_trimmings(self, samples: FloatArray, retained: BooleanArray, payloads: list[RegionJson], trial: bool, geometry_work: GeometryWorkPolicy) -> DynamicRegionProvider: ...
+    def geometry_change(self, current: CandidateRegion, geometry_work: GeometryWorkPolicy) -> DynamicGeometryEvidence: ...
+    def geometry_subset_evidence(self, container: CandidateRegion, geometry_work: GeometryWorkPolicy) -> DynamicSubsetEvidence: ...
+
+RegionSnapshotCallback = Callable[[DynamicRegionProvider], DynamicRegionProvider]
+AnalyticalScore = Callable[[FloatArray], ArrayLike]
+AnalyticalSnapshotCallback = Callable[[AnalyticalScore], AnalyticalScore]
+
+def dynamic_region(provider: DynamicRegionProvider, *, snapshot: RegionSnapshotCallback | None = None) -> CandidateRegion: ...
+def analytical_region(domain: DesignBox, *, score: AnalyticalScore | None = None, sampling_bounds: DesignBox | None = None, consider_sampling_box: bool = True, descriptor: RegionDescriptor | None = None, snapshot: AnalyticalSnapshotCallback | None = None) -> CandidateRegion: ...
+
+class RegionMetadataData(TypedDict):
+    format_version: int
+    source_snapshot: int
+    snapshot: DynamicRegionSnapshot
+    executable_in_export: bool
+    portable_restore: bool
+
+class RegionMetadata:
+    @staticmethod
+    def from_json(metadata: str) -> RegionMetadata: ...
+    def to_json(self) -> str: ...
+    snapshot: DynamicRegionSnapshot
+    data: RegionMetadataData
+
+class RegionRegistry:
+    def __init__(self) -> None: ...
+    def register(self, key: str, version: int, restore: Callable[[DynamicRegionSnapshot], DynamicRegionProvider], *, snapshot: RegionSnapshotCallback | None = None) -> None: ...
+    def restore(self, metadata: RegionMetadata) -> CandidateRegion: ...
+
+class DynamicRegionCut:
+    metadata: RegionJson
+    source_snapshot: int
+    descriptor: RegionDescriptor
+
+class DynamicTrimmingProposal(TypedDict):
+    removal: BooleanArray
+    cut: DynamicRegionCut
+
+def region_metadata(region: CandidateRegion) -> RegionMetadata: ...
+def dynamic_trimming_candidates(region: CandidateRegion, samples: ArrayLike, target: int, keep: ArrayLike, *, geometry_work: GeometryWorkPolicy | None = None) -> list[DynamicTrimmingProposal]: ...
+def apply_dynamic_trimmings(region: CandidateRegion, samples: ArrayLike, retained: ArrayLike, cuts: Sequence[DynamicRegionCut], *, trial: bool = False, geometry_work: GeometryWorkPolicy | None = None) -> CandidateRegion: ...
+def dynamic_subset_evidence(region: CandidateRegion, container: CandidateRegion, *, geometry_work: GeometryWorkPolicy | None = None) -> DynamicSubsetEvidence: ...
+def initialize_dynamic_region(region: CandidateRegion, initial: DesignBox, *, geometry_work: GeometryWorkPolicy | None = None) -> CandidateRegion: ...
+def dynamic_region_with_evidence(region: CandidateRegion, samples: ArrayLike) -> CandidateRegion: ...
+```
+
+Each provider must implement config_snapshot and classify.
+It must also implement clone_region_snapshot, or the factory must receive snapshot(provider).
+The explicit snapshot operation must detach every mutable semantic parameter, model, closure capture, and external dependency.
+It must return a separate provider holder. Sharing immutable code is allowed.
+The binding rejects the same returned holder, but cannot prove that nested mutable captures were detached.
+Provider authors own that explicit contract. The binding never substitutes generic deepcopy or a shallow Python clone.
+
+Native construction compares original and detached configuration snapshots.
+Every later operation starts from another detached working copy.
+The retained provider never executes geometry operations or changes its logical rule.
+Provider outputs from growth, initialization, and trimming are frozen through the same protocol.
+Returned rules keep their declared domain and pass native consistency validation.
+
+Capabilities are independent and default to False. A capability requires its matching method.
+The operations protocol lists available method signatures; providers implement only their declared optional operations.
+Direct sampling returns a complete native report with actual work and termination.
+The native wrapper independently verifies accepted and padding rows and adds its actual validation membership count.
+The seed comes from the workflow's explicit native random stream. No borrowed native generator escapes to Python.
+sample_region(method="native") selects native direct-provider sampling when declared, then native rejection when permitted.
+The existing rejection default remains unchanged. Direct provider distributions need not be uniform or independent.
+Exact measures and complete proof evidence undergo native numerical validation.
+Incomplete comparison or containment evidence retains its explicit status and absent result.
+
+Descriptors, cut metadata, and cut payloads contain finite JSON-compatible data only.
+No executable Python payload or opaque object is retained inside a cut.
+Each cut keeps its exact process-local frozen source identity. Stale or foreign cuts are rejected.
+Every selected cut is applied together to a detached provider.
+The trial flag requests separate trial geometry; it does not authorize changes to retained geometry.
+
+Analytical score providers use the same explicit snapshot operation.
+The score callback receives owned sample rows and returns one non-NaN real score per row.
+Nonpositive scores define membership. An omitted score accepts every point before optional box intersection.
+Native code clips sampling_bounds to the declared domain.
+With consider_sampling_box=True, the analytical rule intersects score membership with that box.
+With consider_sampling_box=False, accepted rows may lie outside the declared domain and membership_box is None.
+The proposal box still limits rejection-sampling proposals. It does not certify whole-set support.
+Native analytical regions expose query and declared proposal-restricted rejection capabilities.
+They do not invent growth, exact measure, or whole-set proof capabilities.
+
+Numerical result arrays and proof evidence use the direct Python serializer.
+They retain signed infinity, actual dtypes, zero axes, and None.
+Only finite data-only descriptor/cut metadata and metadata export use JSON.
+Every callback array owns copied storage. Callback changes cannot alter retained native evidence.
+Original Python callback errors preserve exception identity and traceback through direct and high-level workflows.
+
+Metadata contains no executable callback and claims neither executable_in_export nor portable_restore.
+from_json validates metadata without running provider code or importing a descriptor-named module.
+An explicit matching registry key and version are required for restoration.
+The restore callback receives copied configuration and returns an actual snapshot-capable provider.
+Native restoration requires exact snapshot agreement. Matching metadata alone cannot prove semantic callback equivalence.
+Registry authors own reconstruction of the declared mathematical rule and dependencies.
+A complete_dependency_key is an explicit claim covering all opaque geometry and external model revisions.
+Omit it when that completeness cannot be guaranteed; dependent native caches then avoid callback answer reuse.
+
+Release note: Added frozen Python Dynamic and native Analytical region rules with explicit detached snapshots, declared capabilities, original callback errors, detached data-only cuts, and explicit metadata registry restoration.
+
+## Prepared and custom family execution
+
+
+```python
+from collections.abc import Generator
+
+class FamilySearchCache:
+    def __init__(self) -> None: ...
+    def __len__(self) -> int: ...
+    diagnostics: FamilyDiagnostics
+    invalidations: int
+    def reset(self) -> None: ...
+
+class FamilyOptimizerRequest(TypedDict):
+    bounds: DesignBox
+    initial_designs: list[FloatArray]
+    options: ContinuousSearchOptions
+
+class FamilyOptimizerReport(TypedDict, total=False):
+    proposal: ArrayLike | None
+    reported_iterations: int | None
+    detail: str | None
+
+FamilyOptimizer = Callable[[FamilyOptimizerRequest, int], FamilyOptimizerReport | None | Generator[ArrayLike, list[FamilyTrial], FamilyOptimizerReport | None]]
+
+class PreparedFamilyAssignment(TypedDict):
+    assignment: AssignmentScheme | Sequence[int]
+    bounds: NotRequired[DesignBox | None]
+    initial_design: NotRequired[ArrayLike | None]
+
+
+```
+
+A family optimizer factory receives an immutable copied search box, copied start vectors, native effective controls, and a fresh unsigned 64-bit seed.
+The seed comes from the workflow's explicit native random stream. Custom algorithms can change later random draws.
+The factory returns a report directly, returns None, or returns a generator.
+A generator yields a nonempty two-dimensional real numeric matrix with one proposed design per row.
+Native code validates finite in-box coordinates and evaluates rows in order under its actual remaining work limits.
+The generator receives copied FamilyTrial dictionaries for every admitted row in a completed query.
+The trial contains design, objective, feasible, and violation. Native feasibility remains authoritative.
+Editing feedback or requests cannot change retained native evidence.
+The generator returns a report through its return statement. All report fields are optional.
+A final proposal is evaluated again. The report cannot supply an authoritative objective or feasibility value.
+Reported iterations are adapter evidence; native completed iterations remain separate.
+
+If native evaluation returns its stop signal, the binding closes the generator immediately.
+It does not evaluate remaining query rows or send feedback for the interrupted query.
+The native incumbent and real counts survive. Adapter output contains absent proposal, iterations, and detail.
+The generator must support close(). Its finally blocks run before the binding returns.
+Original callback exceptions and their tracebacks survive adapter translation.
+Native algorithms remain defaults when optimizer and common_optimizer are None.
+
+Prepared inputs use unique canonical assignments. A supplied box bypasses component witness preparation.
+Native code still checks every proposed design against actual geometry and user constraints.
+An omitted prepared box derives bounds through native geometry. An omitted start uses native witnesses or the midpoint.
+Native code validates matching assignment lengths, finite start coordinates, and in-box starts.
+
+Persistent cache reuse requires a nonblank problem_revision identifying opaque callbacks, captured state, and adapter settings.
+Change that revision after any opaque problem change or to request an independent stochastic restart.
+The optional complete_geometry_revision argument defaults to None.
+It is a separate explicit assertion covering every supplied region and all external geometry dependencies.
+A problem_revision, display descriptor, finite bound, or function identity does not imply this completeness claim.
+Without complete native region dependency keys or this complete revision, native code avoids dynamic answer reuse.
+Use a nonblank complete revision only when its value identifies all geometry state and dependencies.
+Change it whenever any such state or dependency changes. Native code rejects a blank explicit revision.
+The binding passes None directly and never invents a geometry proof from other inputs.
+
+Native visible geometry and option changes invalidate cached answers. Prepared input changes invalidate the matching assignment.
+Only verified feasible answers and certified infeasibility persist. Search misses do not persist.
+A cache hit skips original objective work and random draws. It reuses an earlier heuristic answer, with no global-optimum guarantee.
+Invocation diagnostics count new work. cached_solve_diagnostics retains the original solve counts on a hit.
+Cache diagnostics accumulate actual work across invocations. Reset removes answers and their binding, retaining cumulative diagnostics.
+Automatic invalidations are counted separately. Explicit reset does not increment that count.
+The Python cache wrapper is unsendable and rejects simultaneous mutable access during callbacks.
+
+Release note: Added native prepared family solves, controlled custom optimizer generators, and explicit persistent family answer caches.
+
+## Learning example: detached analytical state
+
+This example defines one real coordinate and the membership rule `x <= threshold`.
+The snapshot method copies the only mutable model parameter into a separate holder.
+Models with mutable arrays or nested models must also detach those values explicitly.
+
+```pycon
+>>> import numpy as np
+>>> from numpy.typing import NDArray
+>>> from designopt_rust import DesignBox, analytical_region
+>>> class ThresholdScore:
+...     def __init__(self, threshold: float) -> None:
+...         """Store the finite scalar threshold for one-dimensional real query rows."""
+...         self.threshold = threshold
+...     def clone_region_snapshot(self) -> "ThresholdScore":
+...         """Copy numerical model state into a separate score provider."""
+...         return ThresholdScore(self.threshold)
+...     def __call__(self, samples: NDArray[np.float64]) -> NDArray[np.float64]:
+...         """Return one real score per row; nonpositive values define membership."""
+...         return samples[:, 0] - self.threshold
+>>> model = ThresholdScore(0.5)
+>>> region = analytical_region(DesignBox([0.0], [1.0]), score=model,
+...                            consider_sampling_box=False)
+>>> model.threshold = 0.1
+>>> region.contains([[-2.0], [0.4], [0.8]]).tolist()
+[True, True, False]
+>>> region.membership_box is None
+True
+```
+
+The retained region uses its frozen threshold of 0.5.
+The negative query lies outside the declared domain, but the analytical rule accepts it.
+The finite proposal box therefore cannot certify the whole membership set or its total measure.
+Native total-measure estimation requires a finite certified membership box or an explicit measure provider.
+Set consider_sampling_box=True when the intended mathematical set also includes that box intersection.
+
+
+
+## Component trimming strategies and observed work
+
+```python
+from collections.abc import Generator
+
+class ComponentStrategyLimits(TypedDict, total=False):
+    maximum_geometry_queries: int | None
+    maximum_membership_evaluations: int | None
+
+class ComponentExternalWork(TypedDict, total=False):
+    passes_completed: int | None
+    candidates_evaluated: int | None
+    search_complete: bool | None
+    provider_work: DynamicWorkEvidence | None
+
+class ComponentMembershipAdmission(TypedDict):
+    operation: Literal["classification", "evidence_attachment", "cut_application", "measure"]
+    rows_admitted: int
+    classification_calls_admitted: int
+    completed_rows: int | None
+    completed_classification_calls: int | None
+
+class ComponentStrategyWork(TypedDict):
+    passes_completed: int
+    proposals_generated: int
+    proposals_considered: int
+    trial_regions: int
+    final_regions: int
+    geometry_queries: int
+    classification_calls: int
+    membership_evaluations: int
+    membership_rows_reserved: int
+    membership_admissions: list[ComponentMembershipAdmission]
+    measure_requests: int
+    trial_measure_requests: int
+    containment_queries: int
+    ranking_calls: int
+    callback_internal_work: DynamicWorkEvidence | None
+    provider_operations: list[DynamicWorkEvidence | None]
+    external: ComponentExternalWork | None
+    unavailable: list[Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"]]
+
+class ComponentStrategyOutcome(TypedDict):
+    trimming: ComponentTrimResult | None
+    component_measures: list[MeasureEstimate] | None
+    work: ComponentStrategyWork
+
+class DynamicCutMetadata(TypedDict):
+    source_snapshot: int
+    descriptor: RegionDescriptor
+    metadata: RegionJson
+    executable_in_export: bool
+    portable_restore: bool
+
+class DynamicCutTag(TypedDict):
+    dynamic: DynamicCutMetadata
+
+ComponentCutDescription = PlanarCutTag | CornerCutTag | DynamicCutTag
+
+class ComponentStrategyCut:
+    kind: Literal["planar", "corner", "dynamic"]
+    description: ComponentCutDescription
+
+class ComponentCutDiagnostic(TypedDict):
+    component: int
+    target: int
+    anchor: int | None
+    cut: ComponentStrategyCut
+    viable_inside: int
+    excluded_inside: int
+    excluded_removed: int
+    nonexcluded_inside: int
+    component_viable_inside: int
+    component_excluded_removed: int
+    component_nonexcluded_inside: int
+
+class ComponentPassCut(TypedDict):
+    component: int
+    target: int
+    anchor: int | None
+    cut: ComponentStrategyCut
+
+class ComponentPassDiagnostic(TypedDict):
+    pass_index: int
+    anchor: int | None
+    viable_inside: int
+    excluded_inside: int
+    nonexcluded_inside: int
+    is_inside: BooleanArray
+    regions: list[CandidateRegion]
+    cuts: list[ComponentPassCut]
+
+class ComponentMeasureReply(TypedDict):
+    value: float | None
+    status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"] | None
+
+ComponentCutMeasureQuery = Literal["component_measure", "total_measure", "weighted_measure"]
+ComponentCutRanker = Callable[[ComponentCutDiagnostic], ArrayLike | Generator[ComponentCutMeasureQuery, ComponentMeasureReply, ArrayLike]]
+ComponentPassRanker = Callable[[ComponentPassDiagnostic], ArrayLike | Generator[Literal["total_measure"], ComponentMeasureReply, ArrayLike]]
+
+class ComponentTrimmerRequest(TypedDict):
+    regions: list[CandidateRegion]
+    layout: ComponentLayout
+    samples: FloatArray
+    acceptable: BooleanArray
+    useful: BooleanArray
+    scores: FloatArray
+    protected: BooleanArray | None
+    orders: list[list[int]]
+
+class ComponentTrimmingControls(TypedDict):
+    options: ComponentTrimmingOptions
+    limits: ComponentStrategyLimits
+
+class ComponentTrimmerOutput(TypedDict):
+    candidate_regions: Sequence[CandidateRegion]
+    work: NotRequired[ComponentExternalWork]
+
+ComponentWholeTrimmer = Callable[[ComponentTrimmerRequest, ComponentTrimmingControls, int], ComponentTrimmerOutput | Generator[Literal["run_builtin"], ComponentTrimmerOutput, ComponentTrimmerOutput]]
+
+def trim_components_with_strategies(regions: Sequence[CandidateRegion], layout: ComponentLayout, samples: ArrayLike, acceptable: ArrayLike, useful: ArrayLike, scores: ArrayLike, *, protected: ArrayLike | None = None, options: ComponentTrimmingOptions | None = None, seed: int = 0, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, trimmer: ComponentWholeTrimmer | None = None, cut_ranker: ComponentCutRanker | None = None, component_ranker: ComponentCutRanker | None = None, pass_ranker: ComponentPassRanker | None = None, limits: ComponentStrategyLimits | None = None) -> ComponentStrategyOutcome: ...
+```
+
+The input contains finite full-design rows and aligned actual Boolean masks.
+Scores may contain positive infinity. NaN and negative infinity are invalid.
+An explicit protected row must initially belong to the source product.
+Native code preserves protected rows and at least one viable row after an accepted change.
+Viable means acceptable and useful. Viable rows guide ranking; they are not all protected automatically.
+
+Cut and component callbacks receive copied counts and an immutable owning ComponentStrategyCut.
+The cut wrapper has no public constructor. Its kind and copied description getters execute no geometry operations.
+The wrapper is frozen and unsendable. Its description contains owned arrays and data-only Dynamic metadata.
+Pass callbacks receive copied counts, copied observed labels, frozen candidate regions, and accepted cut records.
+These regions describe the actual current pass, even when detailed cut diagnostics are not retained.
+Each cut record keeps the selected component, target row, optional anchor, and owning immutable cut.
+Snapshots remain valid after callback return. Editing copied dictionaries, lists, arrays, or descriptions cannot alter native evidence.
+Creating snapshots executes no membership query, measure query, or provider callback.
+Explicit Python queries on retained region snapshots are external collaborator work outside the controlled strategy ledger.
+For example, calling snapshot_region.contains(...) does not consume a native strategy query admission.
+Callbacks must honor and report their own opaque work. Native counters do not imply zero external work.
+Lazy measure requests and built-in delegation requests remain inside the native controlled ledger and its original caps.
+No callback receives a callable native measure handle, borrowed diagnostic, or borrowed control.
+A callback can return a one-dimensional numeric rank directly.
+Alternatively, it returns a generator that yields an allowed measure-name string.
+Only that request invokes the corresponding native lazy method.
+The reply contains a finite value and status=None, or value=None and the exact unavailable status.
+Repeated reads use the native diagnostic's current-trial cache.
+No binding cache survives a different diagnostic or invocation.
+An unavailable observation keeps the native candidate unavailable, even if the generator returns a favorable rank.
+An original callback error propagates with its original identity and traceback. It does not become missing geometry.
+
+Native code requires nonempty finite rank vectors and compares them lexicographically.
+Larger vectors win. Exact ties keep the earlier candidate.
+Replacing a ranker changes selection and can change solution quality.
+The default count policy performs no trial measures. Selected output measurements remain required.
+Numeric rank arrays use the separate numeric-array contract, including Boolean arrays converted to real values.
+Integer and Boolean controls and scalar evidence use strict scalar extraction.
+
+A whole trimmer receives copied prepared input, copied options and limits, and a native-derived unsigned 64-bit seed.
+Its output supplies geometry and separate optional work facts. It cannot supply authoritative labels or counts.
+The whole trimmer may return directly, or yield "run_builtin" from a generator.
+Delegation uses the original synchronous native request, controls, rankers, random stream, and cumulative ledger.
+Editing request copies or reply arrays cannot change those inputs.
+The delegation reply owns candidate wrappers and actual optional work facts.
+Repeated delegation cannot reset the native work caps.
+Unavailable built-in geometry retains the native source product and false completion evidence in the delegation reply.
+Its exact unavailable status remains in the shared native work ledger.
+Delegation errors propagate from the native Result boundary. The binding never infers statuses from error text.
+Generators close on protocol or native failure. A later close error cannot replace the original failure.
+
+Every candidate undergoes native whole-set containment checks, original-row classification, and protected-row checks.
+No design model is evaluated during this validation.
+Externally reported passes, constructions, completion, and provider work remain None when omitted.
+Applicable native pass and construction caps require their explicit external evidence.
+The work ledger records native observed operations separately from the callback's opaque work.
+membership_admissions records each admitted known native row and classification-call cost.
+Its operation is classification, evidence_attachment, cut_application, or measure.
+Successful wrappers report completed_rows and completed_classification_calls, including actual zeros.
+A failed wrapper may conceal internal completion. Both completion fields then remain None.
+The admitted unresolved rows remain in membership_rows_reserved and still consume the native row budget.
+membership_evaluations counts successfully returned rows and reported measurement rows.
+It is not an exact total of executed internal rows while reservations remain.
+classification_calls counts direct calls entered and internal calls confirmed after a successful wrapper.
+An unobserved internal call count remains None in its admission record.
+A rejected admission creates no record and performs no associated query or construction.
+Successful exact measurement releases its fallback-row reservation and records zero completed classification rows and calls.
+Failed measurement retains that reservation when fallback classification could have occurred.
+This conservative admission can stop later work earlier after unavailable geometry. It protects the work cap.
+Provider-internal work remains in the separate optional provider observations.
+The binding copies every native field directly. It does not derive completed counts or replace None with zero.
+Unknown or false external completion produces completion_unavailable, never search_complete=True.
+If query caps prevent initial validation, trimming and component_measures remain None.
+These fields do not describe an empty or verified result.
+
+ComponentIterationRecord.trimming_strategy_work retains the current invocation or None for ordinary dispatch.
+ComponentOptimizationResult.trimming_strategy_work retains every strategy invocation, even when iteration history is disabled.
+CompletionUnavailable remains completion_unavailable in every component trimming status field.
+
+optimize_components accepts the same whole trimmer and independent rankers.
+Its strategy_limits keyword selects additional native query and membership caps.
+The standalone interface calls that keyword limits.
+The ordering callback returns complete local exclusion permutations. Native code validates those orders.
+Omitting these callbacks preserves the native built-in workflow.
+Native strategy work is independent of completed model rows and retained history.
+Unknown external completion can preserve accepted geometry, but cannot certify convergence.
+The callback receives observation copies of options and limits. Editing them cannot change native controls.
+Native options() and limits() accessors expose immutable original controls to the bridge.
+No report or delegated reply can replace those controls.
+
+Release note: Added checked component trimming strategies with independent rankings, owned pass geometry and cut snapshots, explicit lazy measures, whole-trimmer delegation, native admission and optional completion evidence, and separate opaque work.
+
+The actual new native exports are ComponentStrategyCut and trim_components_with_strategies.
+All other new names in this section describe dictionaries or callback types.

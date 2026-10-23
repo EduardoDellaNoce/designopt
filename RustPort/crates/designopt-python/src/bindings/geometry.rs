@@ -1,0 +1,288 @@
+//! Bind checked native geometry, prepared distances, and functional reconstruction.
+
+use super::{RealArray1, RealArray2, native_error};
+use designopt_core::{
+    ContinuousVariableMapping, DistanceMetric, Ellipsoid, FunctionalVariable, InterpolationCurve,
+    InterpolationMethod, PreparedDistanceMetric, pairwise_distances,
+};
+use numpy::{IntoPyArray, PyArray1, PyArray2};
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+
+/// Validate the named native curve rule without silently changing interpolation policy.
+pub(super) fn interpolation_method(method: &str) -> PyResult<InterpolationMethod> {
+    match method {
+        "pchip" => Ok(InterpolationMethod::Pchip),
+        "linear" => Ok(InterpolationMethod::Linear),
+        _ => Err(PyValueError::new_err("method must be pchip or linear")),
+    }
+}
+
+/// Own finite scalar support data and native linear or shape-preserving cubic interpolation.
+#[pyclass(name = "InterpolationCurve", frozen, module = "designopt_rust")]
+pub(super) struct PyInterpolationCurve {
+    pub(super) inner: InterpolationCurve,
+}
+
+#[pymethods]
+impl PyInterpolationCurve {
+    /// Copy nonempty finite aligned support vectors with increasing locations and explicit extrapolation policy.
+    #[new]
+    #[pyo3(signature=(locations, values, *, method="pchip", extrapolate=true))]
+    fn new(
+        locations: RealArray1,
+        values: RealArray1,
+        method: &str,
+        #[pyo3(from_py_with = super::scalars::checked_extract)] extrapolate: bool,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            inner: InterpolationCurve::new(
+                locations.0,
+                values.0,
+                interpolation_method(method)?,
+                extrapolate,
+            )
+            .map_err(native_error)?,
+        })
+    }
+    /// Return copied strictly increasing support locations.
+    #[getter]
+    fn locations<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner.locations().to_owned().into_pyarray(py)
+    }
+    /// Return copied finite support values in location order.
+    #[getter]
+    fn values<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner.values().to_owned().into_pyarray(py)
+    }
+    /// Evaluate finite query coordinates; disabled extrapolation rejects queries outside multi-point support.
+    /// Single-point support defines a constant everywhere. Return one finite value per query.
+    fn __call__<'py>(
+        &self,
+        py: Python<'py>,
+        queries: RealArray1,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        Ok(self
+            .inner
+            .evaluate(queries.as_array())
+            .map_err(native_error)?
+            .into_pyarray(py))
+    }
+}
+
+/// Own free support locations and prescribed fixed function values.
+#[pyclass(name = "FunctionalVariable", frozen, module = "designopt_rust")]
+pub(super) struct PyFunctionalVariable {
+    pub(super) inner: FunctionalVariable,
+}
+
+#[pymethods]
+impl PyFunctionalVariable {
+    /// Copy finite nodes; fixed locations replace coincident free nodes and reject contradictory fixed values.
+    /// At least one support point is required. Missing fixed arrays are empty.
+    #[new]
+    #[pyo3(signature=(free_locations, *, fixed_locations=None, fixed_values=None))]
+    fn new(
+        free_locations: RealArray1,
+        fixed_locations: Option<RealArray1>,
+        fixed_values: Option<RealArray1>,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            inner: FunctionalVariable::new(
+                free_locations.0,
+                fixed_locations.map(|array| array.0).unwrap_or_default(),
+                fixed_values.map(|array| array.0).unwrap_or_default(),
+            )
+            .map_err(native_error)?,
+        })
+    }
+    /// Return copied remaining free node locations after fixed-node replacement.
+    #[getter]
+    fn free_locations<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner.free_locations().to_owned().into_pyarray(py)
+    }
+    /// Return copied sorted unique fixed locations.
+    #[getter]
+    fn fixed_locations<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner.fixed_locations().to_owned().into_pyarray(py)
+    }
+    /// Return copied prescribed values aligned with fixed locations.
+    #[getter]
+    fn fixed_values<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner.fixed_values().to_owned().into_pyarray(py)
+    }
+}
+
+/// Build native functional-variable curves from finite nodal design rows.
+/// Coordinates concatenate each variable's remaining free values in variable order.
+/// Return one curve list per row. Fixed-only variables consume zero columns.
+#[pyfunction(signature=(samples, variables, *, method="pchip", extrapolate=true))]
+fn build_functional_samples(
+    samples: RealArray2,
+    variables: Vec<PyRef<'_, PyFunctionalVariable>>,
+    method: &str,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] extrapolate: bool,
+) -> PyResult<Vec<Vec<PyInterpolationCurve>>> {
+    let mut mapping = ContinuousVariableMapping::new(
+        (),
+        variables
+            .iter()
+            .map(|variable| variable.inner.clone())
+            .collect(),
+    )
+    .map_err(native_error)?;
+    mapping.set_method(interpolation_method(method)?);
+    mapping.set_extrapolate(extrapolate);
+    Ok(mapping
+        .build_functions(samples.as_array())
+        .map_err(native_error)?
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|inner| PyInterpolationCurve { inner })
+                .collect()
+        })
+        .collect())
+}
+
+/// Own checked center, positive semi-axes, and an orthonormal local-to-global rotation.
+#[pyclass(name = "Ellipsoid", frozen, module = "designopt_rust")]
+struct PyEllipsoid {
+    inner: Ellipsoid,
+}
+
+#[pymethods]
+impl PyEllipsoid {
+    /// Copy finite dimension-matching geometry; absent rotation uses identity.
+    #[new]
+    #[pyo3(signature=(center, semi_axes, rotation=None))]
+    fn new(
+        center: RealArray1,
+        semi_axes: RealArray1,
+        rotation: Option<RealArray2>,
+    ) -> PyResult<Self> {
+        let dimension = center.0.len();
+        Ok(Self {
+            inner: Ellipsoid::new(
+                center.0,
+                semi_axes.0,
+                rotation
+                    .map(|array| array.0)
+                    .unwrap_or_else(|| ndarray::Array2::eye(dimension)),
+            )
+            .map_err(native_error)?,
+        })
+    }
+    /// Return copied finite center coordinates.
+    #[getter]
+    fn center<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner.center().to_owned().into_pyarray(py)
+    }
+    /// Return copied positive semi-axis lengths.
+    #[getter]
+    fn semi_axes<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner.semi_axes().to_owned().into_pyarray(py)
+    }
+    /// Return copied orthonormal rotation columns.
+    #[getter]
+    fn rotation<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
+        self.inner.rotation().to_owned().into_pyarray(py)
+    }
+    /// Return the native positive volume; unrepresentable results raise a numerical error.
+    #[getter]
+    fn volume(&self) -> PyResult<f64> {
+        self.inner.volume().map_err(native_error)
+    }
+    /// Return finite sample membership and squared-radius-minus-one scores; tolerance changes labels only.
+    #[pyo3(signature=(samples, tolerance=0.0))]
+    #[allow(
+        clippy::type_complexity,
+        reason = "Python returns aligned label and score arrays."
+    )]
+    fn classify<'py>(
+        &self,
+        py: Python<'py>,
+        samples: RealArray2,
+        #[pyo3(from_py_with = super::scalars::checked_extract)] tolerance: f64,
+    ) -> PyResult<(Bound<'py, PyArray1<bool>>, Bound<'py, PyArray1<f64>>)> {
+        let (labels, scores) = self
+            .inner
+            .classify(samples.as_array(), tolerance)
+            .map_err(native_error)?;
+        Ok((labels.into_pyarray(py), scores.into_pyarray(py)))
+    }
+    /// Return the native positive-definite inverse-square geometry matrix when numerically representable.
+    fn quadratic_form<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        Ok(self
+            .inner
+            .quadratic_form()
+            .map_err(native_error)?
+            .into_pyarray(py))
+    }
+}
+
+/// Calculate native pairwise distances between finite sample-major point matrices.
+/// Coordinate widths must match. Supplied variance/inverse covariance remains fixed.
+/// Cosine zero vectors and correlation constant vectors are undefined and raise errors.
+/// Singular covariance is rejected; no estimated statistics or pseudoinverse is substituted.
+#[pyfunction(name="pairwise_distances", signature=(first, second, *, metric="euclidean", power=None, variance=None, inverse_covariance=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Python selects a metric and its independent native parameter family explicitly."
+)]
+fn py_pairwise_distances<'py>(
+    py: Python<'py>,
+    first: RealArray2,
+    second: RealArray2,
+    metric: &str,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] power: Option<f64>,
+    variance: Option<RealArray1>,
+    inverse_covariance: Option<RealArray2>,
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    if (power.is_some() && metric != "minkowski")
+        || (variance.is_some() && metric != "standardized_euclidean")
+        || (inverse_covariance.is_some() && metric != "mahalanobis")
+    {
+        return Err(PyValueError::new_err(
+            "metric parameters must belong to the selected metric",
+        ));
+    }
+    let metric = match metric {
+        "euclidean" => DistanceMetric::Euclidean,
+        "squared_euclidean" => DistanceMetric::SquaredEuclidean,
+        "manhattan" => DistanceMetric::Manhattan,
+        "chebyshev" => DistanceMetric::Chebyshev,
+        "cosine" => DistanceMetric::Cosine,
+        "correlation" => DistanceMetric::Correlation,
+        "minkowski" => DistanceMetric::Minkowski {
+            power: power.ok_or_else(|| PyValueError::new_err("minkowski requires power"))?,
+        },
+        "standardized_euclidean" => DistanceMetric::StandardizedEuclidean {
+            variance: variance
+                .ok_or_else(|| PyValueError::new_err("standardized_euclidean requires variance"))?
+                .0,
+        },
+        "mahalanobis" => DistanceMetric::Mahalanobis {
+            inverse_covariance: inverse_covariance
+                .ok_or_else(|| PyValueError::new_err("mahalanobis requires inverse_covariance"))?
+                .0,
+        },
+        _ => return Err(PyValueError::new_err("unsupported native distance metric")),
+    };
+    let prepared = PreparedDistanceMetric::new(metric, first.0.ncols()).map_err(native_error)?;
+    Ok(
+        pairwise_distances(first.as_array(), second.as_array(), &prepared)
+            .map_err(native_error)?
+            .into_pyarray(py),
+    )
+}
+
+/// Register checked native geometry, interpolation records, functional reconstruction, and distances.
+pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<PyInterpolationCurve>()?;
+    module.add_class::<PyFunctionalVariable>()?;
+    module.add_class::<PyEllipsoid>()?;
+    module.add_function(wrap_pyfunction!(build_functional_samples, module)?)?;
+    module.add_function(wrap_pyfunction!(py_pairwise_distances, module)?)?;
+    Ok(())
+}

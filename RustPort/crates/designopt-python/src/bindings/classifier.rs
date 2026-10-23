@@ -1,0 +1,239 @@
+//! Expose native Boolean classifiers without treating margins as calibrated probabilities.
+//! Support-vector machines (SVM) return signed margins. Two-class logistic fits return log-odds.
+
+use super::scalars::checked_extract;
+use super::{BooleanArray1, RealArray1, RealArray2, native_error};
+use designopt_surrogate::{
+    ClassifierModel, LogisticClassifier, LogisticOptions, RegressionKernel, SvmClassifier,
+    SvmClassifierOptions,
+};
+use numpy::{IntoPyArray, PyArray2};
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+
+/// Keep concrete classifier families so their different fit evidence remains available.
+#[derive(Clone)]
+pub(super) enum NativeClassifier {
+    Svm(Box<SvmClassifier>),
+    Logistic(Box<LogisticClassifier>),
+}
+
+/// Native support-vector or logistic classification with copied Boolean training labels.
+///
+/// Both families preserve their own defaults. SVM margins have no calibrated
+/// probabilities. A one-label SVM fit learns the occupied design region; a
+/// one-label logistic fit is explicitly constant. Failed fitting preserves the
+/// last successful native state. Numerical convergence is not predictive accuracy.
+#[pyclass(name = "Classifier", module = "designopt_rust")]
+pub(super) struct PyClassifier {
+    pub(super) inner: NativeClassifier,
+}
+
+#[pymethods]
+impl PyClassifier {
+    /// Construct an unfitted svm or logistic family with checked named native options.
+    #[new]
+    #[pyo3(signature=(kind="svm", *, options=None))]
+    fn new(kind: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let inner = match kind {
+            "svm" => {
+                let mut settings = SvmClassifierOptions::default();
+                if let Some(options) = options {
+                    for (key, value) in options {
+                        let name: String = key.extract()?;
+                        match name.as_str() {
+                            "kernel" => {
+                                settings.kernel = match value.extract::<String>()?.as_str() {
+                                    "linear" => RegressionKernel::Linear,
+                                    "radial_basis" => RegressionKernel::RadialBasis,
+                                    "polynomial" => RegressionKernel::Polynomial,
+                                    _ => {
+                                        return Err(PyValueError::new_err(
+                                            "SVM kernel must be linear, radial_basis, or polynomial",
+                                        ));
+                                    }
+                                }
+                            }
+                            "c" => settings.c = checked_extract(&value)?,
+                            "gamma" => settings.gamma = checked_extract(&value)?,
+                            "degree" => settings.degree = checked_extract(&value)?,
+                            "coefficient" => settings.coefficient = checked_extract(&value)?,
+                            "standardize" => settings.standardize = checked_extract(&value)?,
+                            "balance_classes" => {
+                                settings.balance_classes = checked_extract(&value)?
+                            }
+                            "nu" => settings.nu = checked_extract(&value)?,
+                            "tolerance" => settings.tolerance = checked_extract(&value)?,
+                            "maximum_iterations" => {
+                                settings.maximum_iterations = checked_extract(&value)?
+                            }
+                            "allow_nonconvergence" => {
+                                settings.allow_nonconvergence = checked_extract(&value)?
+                            }
+                            "retain_history" => settings.retain_history = checked_extract(&value)?,
+                            _ => {
+                                return Err(PyValueError::new_err(format!(
+                                    "unknown SVM classifier option: {name}"
+                                )));
+                            }
+                        }
+                    }
+                }
+                NativeClassifier::Svm(Box::new(SvmClassifier::new(settings)))
+            }
+            "logistic" => {
+                let mut settings = LogisticOptions::default();
+                if let Some(options) = options {
+                    for (key, value) in options {
+                        let name: String = key.extract()?;
+                        match name.as_str() {
+                            "ridge" => settings.ridge = checked_extract(&value)?,
+                            "maximum_iterations" => {
+                                settings.maximum_iterations = checked_extract(&value)?
+                            }
+                            "gradient_tolerance" => {
+                                settings.gradient_tolerance = checked_extract(&value)?
+                            }
+                            "standardize" => settings.standardize = checked_extract(&value)?,
+                            "balance_classes" => {
+                                settings.balance_classes = checked_extract(&value)?
+                            }
+                            "retain_history" => settings.retain_history = checked_extract(&value)?,
+                            _ => {
+                                return Err(PyValueError::new_err(format!(
+                                    "unknown logistic classifier option: {name}"
+                                )));
+                            }
+                        }
+                    }
+                }
+                NativeClassifier::Logistic(Box::new(LogisticClassifier::new(settings)))
+            }
+            _ => {
+                return Err(PyValueError::new_err(
+                    "classifier kind must be svm or logistic",
+                ));
+            }
+        };
+        Ok(Self { inner })
+    }
+
+    /// Fit finite sample-major designs against actual Boolean labels and optional nonnegative row weights.
+    /// Native fitting filters nonfinite design rows with the same label/weight mask and commits only accepted fits.
+    #[pyo3(signature=(samples, labels, *, weights=None))]
+    fn fit(
+        &mut self,
+        samples: RealArray2,
+        labels: BooleanArray1,
+        weights: Option<RealArray1>,
+    ) -> PyResult<()> {
+        let weights = weights.as_ref().map(|array| array.as_array());
+        match &mut self.inner {
+            NativeClassifier::Svm(model) => model.fit(samples.as_array(), labels.0.view(), weights),
+            NativeClassifier::Logistic(model) => {
+                model.fit(samples.as_array(), labels.0.view(), weights)
+            }
+        }
+        .map_err(native_error)
+    }
+
+    /// Classify finite query rows with copied labels, positive-for-true scores, and optional model probabilities.
+    /// Missing SVM probabilities remain None. Logistic probabilities are model values, not accuracy guarantees.
+    fn classify<'py>(&self, py: Python<'py>, samples: RealArray2) -> PyResult<Bound<'py, PyDict>> {
+        let prediction = match &self.inner {
+            NativeClassifier::Svm(model) => model.classify(samples.as_array()),
+            NativeClassifier::Logistic(model) => model.classify(samples.as_array()),
+        }
+        .map_err(native_error)?;
+        let result = PyDict::new(py);
+        result.set_item("labels", prediction.labels.into_pyarray(py))?;
+        result.set_item("decision", prediction.decision.into_pyarray(py))?;
+        result.set_item(
+            "probability_true",
+            prediction
+                .probability_true
+                .map(|array| array.into_pyarray(py)),
+        )?;
+        Ok(result)
+    }
+
+    /// Return copied family-specific numerical fit evidence, or None before successful fitting.
+    #[getter]
+    fn diagnostics<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let result = PyDict::new(py);
+        match &self.inner {
+            NativeClassifier::Svm(model) => {
+                let Some(record) = &model.diagnostics else {
+                    return Ok(None);
+                };
+                result.set_item("kind", "svm")?;
+                result.set_item("converged", record.converged)?;
+                result.set_item("iterations", record.iterations)?;
+                result.set_item("kkt_gap", record.kkt_gap)?;
+                result.set_item("dual_objective", record.dual_objective)?;
+                result.set_item("equality_residual", record.equality_residual)?;
+                result.set_item("one_class_label", record.one_class_label)?;
+                result.set_item("gap_history", record.gap_history.clone())?;
+                result.set_item("support_vectors", record.support_vectors)?;
+            }
+            NativeClassifier::Logistic(model) => {
+                let Some(record) = &model.diagnostics else {
+                    return Ok(None);
+                };
+                result.set_item("kind", "logistic")?;
+                result.set_item("converged", record.converged)?;
+                result.set_item("iterations", record.iterations)?;
+                result.set_item("gradient_norm", record.gradient_norm)?;
+                result.set_item("objective_history", record.objective_history.clone())?;
+                result.set_item("constant_class", record.constant_class)?;
+            }
+        }
+        Ok(Some(result))
+    }
+
+    /// Return copied original-coordinate SVM support vectors, or None before fitting or for logistic models.
+    #[getter]
+    fn support_vectors<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray2<f64>>> {
+        match &self.inner {
+            NativeClassifier::Svm(model) => model
+                .support_vectors()
+                .map(|array| array.to_owned().into_pyarray(py)),
+            NativeClassifier::Logistic(_) => None,
+        }
+    }
+}
+
+impl ClassifierModel for NativeClassifier {
+    /// Classify finite sample-major designs through the selected native family.
+    fn classify(
+        &self,
+        samples: ndarray::ArrayView2<'_, f64>,
+    ) -> designopt_core::Result<designopt_surrogate::ClassificationPrediction> {
+        match self {
+            Self::Svm(model) => model.classify(samples),
+            Self::Logistic(model) => model.classify(samples),
+        }
+    }
+}
+
+impl designopt_surrogate::TrainableClassifier for NativeClassifier {
+    /// Fit Boolean labels and explicit weights without changing their native numerical semantics.
+    fn fit_labels(
+        &mut self,
+        samples: ndarray::ArrayView2<'_, f64>,
+        labels: ndarray::ArrayView1<'_, bool>,
+        weights: Option<ndarray::ArrayView1<'_, f64>>,
+    ) -> designopt_core::Result<()> {
+        match self {
+            Self::Svm(model) => model.fit(samples, labels, weights),
+            Self::Logistic(model) => model.fit(samples, labels, weights),
+        }
+    }
+}
+
+/// Register the selected native SVM and logistic classification families.
+pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<PyClassifier>()?;
+    Ok(())
+}

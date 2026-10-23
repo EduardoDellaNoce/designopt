@@ -1,0 +1,716 @@
+//! Full native Latin designs, criterion-based hit-and-run chains, and complete-batch region-filtered box sampling.
+
+use super::distance::metric_from_python;
+use super::scalars::checked_extract;
+use super::{BooleanArray1, PyDesignBox, RealArray1, RealArray2, callback_failure, native_error};
+use designopt_core::{
+    BoxRegionSamplingOptions, BoxSamplingMethod, HitAndRunOptions, HitAndRunProposal,
+    HitAndRunTermination, HitAndRunThinning, LatinHypercubeCriterion, LatinHypercubeOptions,
+    LatinHypercubeResult, LatinHypercubeStrength, LatinOptimization, LloydGeometryDiagnostics,
+    LloydOptions, LloydResult, LloydVoronoiMode, LloydWork, RaySearchStrategy, SamplingResult,
+    SamplingTermination,
+};
+use numpy::IntoPyArray;
+use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList};
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+use std::cell::RefCell;
+
+/// Parse every native modified Lloyd geometry, stopping, resource, and retention control through strict scalar helpers.
+fn lloyd_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LloydOptions> {
+    let mut options = LloydOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary {
+            let name: String = key.extract()?;
+            match name.as_str() {
+                "maximum_iterations" => options.maximum_iterations = checked_extract(&value)?,
+                "tolerance" => options.tolerance = checked_extract(&value)?,
+                "maximum_geometry_work" => options.maximum_geometry_work = checked_extract(&value)?,
+                "maximum_vertices" => options.maximum_vertices = checked_extract(&value)?,
+                "geometry_tolerance" => options.geometry_tolerance = checked_extract(&value)?,
+                "minimum_reciprocal_condition" => {
+                    options.minimum_reciprocal_condition = checked_extract(&value)?
+                }
+                "retain_history" => options.retain_history = checked_extract(&value)?,
+                "history_stride" => options.history_stride = checked_extract(&value)?,
+                "history_limit" => options.history_limit = checked_extract(&value)?,
+                "retain_geometry" => options.retain_geometry = checked_extract(&value)?,
+                "voronoi_mode" => {
+                    options.voronoi_mode = match value.extract::<String>()?.as_str() {
+                        "scipy_mean_site" => LloydVoronoiMode::ScipyMeanSite,
+                        "input_sites" => LloydVoronoiMode::InputSites,
+                        _ => {
+                            return Err(PyValueError::new_err(
+                                "voronoi_mode must be scipy_mean_site or input_sites",
+                            ));
+                        }
+                    }
+                }
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown Lloyd option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Copy applied native Lloyd controls, preserving explicit zero resource limits and an absent history limit.
+fn lloyd_options_result<'py>(
+    py: Python<'py>,
+    options: &LloydOptions,
+) -> PyResult<Bound<'py, PyDict>> {
+    let result = PyDict::new(py);
+    result.set_item("maximum_iterations", options.maximum_iterations)?;
+    result.set_item("tolerance", options.tolerance)?;
+    result.set_item("maximum_geometry_work", options.maximum_geometry_work)?;
+    result.set_item("maximum_vertices", options.maximum_vertices)?;
+    result.set_item("geometry_tolerance", options.geometry_tolerance)?;
+    result.set_item(
+        "minimum_reciprocal_condition",
+        options.minimum_reciprocal_condition,
+    )?;
+    result.set_item(
+        "voronoi_mode",
+        match options.voronoi_mode {
+            LloydVoronoiMode::ScipyMeanSite => "scipy_mean_site",
+            LloydVoronoiMode::InputSites => "input_sites",
+        },
+    )?;
+    result.set_item("retain_history", options.retain_history)?;
+    result.set_item("history_stride", options.history_stride)?;
+    result.set_item("history_limit", options.history_limit)?;
+    result.set_item("retain_geometry", options.retain_geometry)?;
+    Ok(result)
+}
+
+/// Copy actual charged geometry work and separate build/vertex counters, including discarded partial attempts.
+fn lloyd_work_result<'py>(py: Python<'py>, record: &LloydWork) -> PyResult<Bound<'py, PyDict>> {
+    let result = PyDict::new(py);
+    result.set_item("total", record.total)?;
+    result.set_item("triangulation_tests", record.triangulation_tests)?;
+    result.set_item("simplex_tests", record.simplex_tests)?;
+    result.set_item("site_tests", record.site_tests)?;
+    result.set_item("vertex_comparisons", record.vertex_comparisons)?;
+    result.set_item("separation_pairs", record.separation_pairs)?;
+    result.set_item("singular_simplices", record.singular_simplices)?;
+    result.set_item("vertices", record.vertices)?;
+    result.set_item("attempted_builds", record.attempted_builds)?;
+    result.set_item("completed_builds", record.completed_builds)?;
+    Ok(result)
+}
+
+/// Copy actual Voronoi geometry without clipping vertices or replacing unavailable cell proposals with numeric substitutes.
+fn lloyd_geometry_result<'py>(
+    py: Python<'py>,
+    record: LloydGeometryDiagnostics,
+) -> PyResult<Bound<'py, PyDict>> {
+    let result = PyDict::new(py);
+    result.set_item("sites", record.sites.into_pyarray(py))?;
+    result.set_item("vertices", record.vertices.into_pyarray(py))?;
+    result.set_item("cell_vertices", record.cell_vertices)?;
+    result.set_item(
+        "vertex_means",
+        record
+            .vertex_means
+            .into_iter()
+            .map(|value| value.map(|value| value.into_pyarray(py)))
+            .collect::<Vec<_>>(),
+    )?;
+    result.set_item(
+        "proposals",
+        record
+            .proposals
+            .into_iter()
+            .map(|value| value.map(|value| value.into_pyarray(py)))
+            .collect::<Vec<_>>(),
+    )?;
+    result.set_item("accepted", record.accepted)?;
+    result.set_item("complete", record.complete)?;
+    result.set_item("committed", record.committed)?;
+    Ok(result)
+}
+
+/// Copy the last complete unit design, exact native termination, optional separation evidence, and requested geometry/history.
+fn lloyd_result<'py>(py: Python<'py>, record: LloydResult) -> PyResult<Bound<'py, PyDict>> {
+    let result = PyDict::new(py);
+    result.set_item("samples", record.samples.into_pyarray(py))?;
+    result.set_item("termination", record.termination.as_str())?;
+    result.set_item("converged", record.converged)?;
+    result.set_item("detail", record.detail)?;
+    result.set_item("iterations", record.iterations)?;
+    result.set_item("initial_minimum_l1", record.initial_minimum_l1)?;
+    result.set_item("final_minimum_l1", record.final_minimum_l1)?;
+    result.set_item("work", lloyd_work_result(py, &record.work)?)?;
+    result.set_item("options", lloyd_options_result(py, &record.options)?)?;
+    let history = record
+        .history
+        .map(|records| {
+            let result = PyList::empty(py);
+            for record in records {
+                let item = PyDict::new(py);
+                item.set_item("iteration", record.iteration)?;
+                item.set_item("relaxation", record.relaxation)?;
+                item.set_item("minimum_l1_before", record.minimum_l1_before)?;
+                item.set_item("minimum_l1_after", record.minimum_l1_after)?;
+                item.set_item("separation_change", record.separation_change)?;
+                item.set_item("maximum_displacement", record.maximum_displacement)?;
+                item.set_item("moved_sites", record.moved_sites)?;
+                item.set_item("boundary_rejections", record.boundary_rejections)?;
+                item.set_item("empty_cells", record.empty_cells)?;
+                item.set_item("work", lloyd_work_result(py, &record.work)?)?;
+                item.set_item("samples", record.samples.into_pyarray(py))?;
+                item.set_item(
+                    "geometry",
+                    record
+                        .geometry
+                        .map(|value| lloyd_geometry_result(py, value))
+                        .transpose()?,
+                )?;
+                item.set_item("elapsed_seconds", record.elapsed_seconds)?;
+                result.append(item)?;
+            }
+            PyResult::Ok(result)
+        })
+        .transpose()?;
+    result.set_item("history", history)?;
+    result.set_item(
+        "last_geometry",
+        record
+            .last_geometry
+            .map(|value| lloyd_geometry_result(py, value))
+            .transpose()?,
+    )?;
+    result.set_item("elapsed_seconds", record.elapsed_seconds)?;
+    Ok(result)
+}
+
+/// Relax finite unit-cube rows using native modified Lloyd finite-vertex means and rejection of outside proposals.
+/// Positive batches require at least two coordinates. Resource caps retain the last complete design with explicit nonconvergence.
+/// Planar Delaunay geometry and higher-dimensional enumeration remain native. Output arrays are owned copies.
+#[pyfunction]
+#[pyo3(signature=(samples, *, options=None))]
+fn relax_lloyd_unit<'py>(
+    py: Python<'py>,
+    samples: RealArray2,
+    options: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let options = lloyd_options(options)?;
+    lloyd_result(
+        py,
+        designopt_core::relax_lloyd_unit(samples.as_array(), &options).map_err(native_error)?,
+    )
+}
+
+/// Parse native Latin controls, preserving automatic quality-based optimization when optimization is None.
+fn latin_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LatinHypercubeOptions> {
+    let mut options = LatinHypercubeOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary {
+            let name: String = key.extract()?;
+            match name.as_str() {
+                "scramble" => options.scramble = checked_extract(&value)?,
+                "iterations" => options.iterations = checked_extract(&value)?,
+                "retain_history" => options.retain_history = checked_extract(&value)?,
+                "strength" => {
+                    options.strength = match checked_extract::<usize>(&value)? {
+                        1 => LatinHypercubeStrength::One,
+                        2 => LatinHypercubeStrength::Two,
+                        _ => return Err(PyValueError::new_err("Latin strength must be 1 or 2")),
+                    }
+                }
+                "criterion" => {
+                    options.criterion = match value.extract::<String>()?.as_str() {
+                        "none" => LatinHypercubeCriterion::None,
+                        "maximin" => LatinHypercubeCriterion::Maximin,
+                        "correlation" => LatinHypercubeCriterion::Correlation,
+                        _ => {
+                            return Err(PyValueError::new_err(
+                                "Latin criterion must be none, maximin, or correlation",
+                            ));
+                        }
+                    }
+                }
+                "optimization" => {
+                    options.optimization = if value.is_none() {
+                        None
+                    } else if let Ok(choice) = value.extract::<String>() {
+                        if choice != "none" {
+                            return Err(PyValueError::new_err(
+                                "Latin optimization string must be none; use a budget dictionary for coordinate descent",
+                            ));
+                        }
+                        Some(LatinOptimization::None)
+                    } else {
+                        let dictionary = value.cast::<PyDict>()?;
+                        if let Some(method) = dictionary.get_item("method")? {
+                            if method.extract::<String>()? != "lloyd" {
+                                return Err(PyValueError::new_err(
+                                    "optimization method must be lloyd; use a swap-budget dictionary for coordinate descent",
+                                ));
+                            }
+                            for (key, _) in dictionary {
+                                let name: String = key.extract()?;
+                                if !matches!(name.as_str(), "method" | "options") {
+                                    return Err(PyValueError::new_err(format!(
+                                        "unknown Lloyd optimization field: {name}"
+                                    )));
+                                }
+                            }
+                            let nested = dictionary.get_item("options")?;
+                            let nested = nested
+                                .as_ref()
+                                .filter(|value| !value.is_none())
+                                .map(|value| value.cast::<PyDict>())
+                                .transpose()?;
+                            options.optimization =
+                                Some(LatinOptimization::Lloyd(lloyd_options(nested)?));
+                            continue;
+                        }
+                        let mut maximum_swaps = 10_000;
+                        let mut maximum_stall = 100;
+                        for (key, value) in dictionary {
+                            let name: String = key.extract()?;
+                            match name.as_str() {
+                                "maximum_swaps" => maximum_swaps = checked_extract(&value)?,
+                                "maximum_stall" => maximum_stall = checked_extract(&value)?,
+                                _ => {
+                                    return Err(PyValueError::new_err(format!(
+                                        "unknown Latin coordinate-descent option: {name}"
+                                    )));
+                                }
+                            }
+                        }
+                        Some(LatinOptimization::CoordinateDescent {
+                            maximum_swaps,
+                            maximum_stall,
+                        })
+                    }
+                }
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown Latin option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Copy native Latin samples and optional quality-search evidence without deriving work from history length.
+fn latin_result<'py>(
+    py: Python<'py>,
+    record: LatinHypercubeResult,
+) -> PyResult<Bound<'py, PyDict>> {
+    let result = PyDict::new(py);
+    result.set_item("samples", record.samples.into_pyarray(py))?;
+    result.set_item("quality", record.quality)?;
+    result.set_item("candidates", record.candidates)?;
+    result.set_item("proposed_swaps", record.proposed_swaps)?;
+    result.set_item("accepted_swaps", record.accepted_swaps)?;
+    result.set_item("elapsed_seconds", record.elapsed_seconds)?;
+    result.set_item(
+        "lloyd",
+        record
+            .lloyd
+            .map(|value| lloyd_result(py, value))
+            .transpose()?,
+    )?;
+    result.set_item(
+        "lloyd_work",
+        record
+            .lloyd_work
+            .map(|value| lloyd_work_result(py, &value))
+            .transpose()?,
+    )?;
+    result.set_item(
+        "lloyd_terminations",
+        record.lloyd_terminations.map(|records| {
+            records
+                .into_iter()
+                .map(|value| value.as_str())
+                .collect::<Vec<_>>()
+        }),
+    )?;
+    result.set_item("lloyd_free_coordinates", record.lloyd_free_coordinates)?;
+    let history = record
+        .history
+        .map(|records| {
+            let history = PyList::empty(py);
+            for record in records {
+                let item = PyDict::new(py);
+                item.set_item("iteration", record.iteration)?;
+                item.set_item("quality", record.quality)?;
+                item.set_item("discrepancy", record.discrepancy)?;
+                item.set_item("proposed_swaps", record.proposed_swaps)?;
+                item.set_item("accepted_swaps", record.accepted_swaps)?;
+                item.set_item("samples", record.samples.into_pyarray(py))?;
+                item.set_item(
+                    "lloyd",
+                    record
+                        .lloyd
+                        .map(|value| lloyd_result(py, value))
+                        .transpose()?,
+                )?;
+                history.append(item)?;
+            }
+            PyResult::Ok(history)
+        })
+        .transpose()?;
+    result.set_item("history", history)?;
+    Ok(result)
+}
+
+/// Draw native Latin hypercube samples with explicit scrambling, strength, quality search, and coordinate-descent budgets.
+/// Fixed coordinates stay exact. More candidates or swaps cost work and can change design quality.
+/// Strength-two pair balance can change under coordinate descent, although Latin strata remain valid.
+/// Explicit modified Lloyd relaxation can change both marginal strata and strength-two pair balance.
+#[pyfunction]
+#[pyo3(signature=(bounds, count, *, options=None, seed=0))]
+fn sample_latin_hypercube_with_options<'py>(
+    py: Python<'py>,
+    bounds: &PyDesignBox,
+    #[pyo3(from_py_with=checked_extract)] count: usize,
+    options: Option<&Bound<'py, PyDict>>,
+    #[pyo3(from_py_with=checked_extract)] seed: u64,
+) -> PyResult<Bound<'py, PyDict>> {
+    let options = latin_options(options)?;
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    latin_result(
+        py,
+        designopt_core::sample_latin_hypercube_with_options(
+            &bounds.inner,
+            count,
+            &mut rng,
+            &options,
+        )
+        .map_err(native_error)?,
+    )
+}
+
+/// Parse every native hit-and-run initialization, movement, thinning, budget, and history control.
+fn hit_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HitAndRunOptions> {
+    let mut options = HitAndRunOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary {
+            let name: String = key.extract()?;
+            match name.as_str() {
+                "initial_random_draws" => options.initial_random_draws = checked_extract(&value)?,
+                "initial_line_scans" => options.initial_line_scans = checked_extract(&value)?,
+                "initial_line_scan_grid_points" => {
+                    options.initial_line_scan_grid_points = checked_extract(&value)?
+                }
+                "burn_in_steps" => options.burn_in_steps = checked_extract(&value)?,
+                "thinning_steps" => options.thinning_steps = checked_extract(&value)?,
+                "ball_walk_probability" => options.ball_walk_probability = checked_extract(&value)?,
+                "ball_walk_initial_radius_factor" => {
+                    options.ball_walk_initial_radius_factor = checked_extract(&value)?
+                }
+                "ball_walk_minimum_radius_factor" => {
+                    options.ball_walk_minimum_radius_factor = checked_extract(&value)?
+                }
+                "ball_walk_maximum_radius_factor" => {
+                    options.ball_walk_maximum_radius_factor = checked_extract(&value)?
+                }
+                "ball_walk_update_frequency" => {
+                    options.ball_walk_update_frequency = checked_extract(&value)?
+                }
+                "ball_walk_minimum_acceptance_ratio" => {
+                    options.ball_walk_minimum_acceptance_ratio = checked_extract(&value)?
+                }
+                "ball_walk_maximum_acceptance_ratio" => {
+                    options.ball_walk_maximum_acceptance_ratio = checked_extract(&value)?
+                }
+                "ball_walk_target_acceptance_ratio" => {
+                    options.ball_walk_target_acceptance_ratio = checked_extract(&value)?
+                }
+                "ball_walk_radius_update_factor" => {
+                    options.ball_walk_radius_update_factor = checked_extract(&value)?
+                }
+                "ball_walk_ensure_in_box" => {
+                    options.ball_walk_ensure_in_box = checked_extract(&value)?
+                }
+                "line_search_iterations" => {
+                    options.line_search_iterations = checked_extract(&value)?
+                }
+                "line_search_tolerance" => options.line_search_tolerance = checked_extract(&value)?,
+                "thinning_normalize_dimensions" => {
+                    options.thinning_normalize_dimensions = checked_extract(&value)?
+                }
+                "max_evaluations" => options.max_evaluations = checked_extract(&value)?,
+                "retain_history" => options.retain_history = checked_extract(&value)?,
+                "initial_point" => {
+                    options.initial_point = if value.is_none() {
+                        None
+                    } else {
+                        Some(value.extract::<RealArray1>()?.0)
+                    }
+                }
+                "thinning_criterion" => {
+                    options.thinning_criterion = match value.extract::<String>()?.as_str() {
+                        "last" => HitAndRunThinning::Last,
+                        "max_distance" => HitAndRunThinning::MaxDistance,
+                        _ => {
+                            return Err(PyValueError::new_err(
+                                "thinning_criterion must be last or max_distance",
+                            ));
+                        }
+                    }
+                }
+                "line_search_first_search" => {
+                    options.line_search_first_search = match value.extract::<String>()?.as_str() {
+                        "bracketing" => RaySearchStrategy::Bracketing,
+                        "linear" => RaySearchStrategy::Linear,
+                        "none" => RaySearchStrategy::None,
+                        _ => {
+                            return Err(PyValueError::new_err(
+                                "line_search_first_search must be bracketing, linear, or none",
+                            ));
+                        }
+                    }
+                }
+                "thinning_distance_metric" => {
+                    options.thinning_distance_metric =
+                        metric_from_python(Some(value.cast::<PyDict>()?))?
+                }
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown core hit-and-run option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Sample a finite box region using native bounded rays and adaptive shell moves with actual predicate work limits.
+/// The criterion receives copied rows and returns actual Boolean labels. Partial initialization/budget outcomes retain explicit status.
+/// Adaptive moves and distance thinning do not establish independent or uniformly distributed output rows.
+#[pyfunction]
+#[pyo3(signature=(bounds, count, criterion, *, options=None, seed=0))]
+fn sample_hit_and_run<'py>(
+    py: Python<'py>,
+    bounds: &PyDesignBox,
+    #[pyo3(from_py_with=checked_extract)] count: usize,
+    criterion: Py<PyAny>,
+    options: Option<&Bound<'py, PyDict>>,
+    #[pyo3(from_py_with=checked_extract)] seed: u64,
+) -> PyResult<Bound<'py, PyDict>> {
+    if !criterion.bind(py).is_callable() {
+        return Err(PyTypeError::new_err("criterion must be callable"));
+    }
+    let options = hit_options(options)?;
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let errors = RefCell::new(None);
+    let mut callback = |samples: ndarray::ArrayView2<'_, f64>| match criterion
+        .call1(py, (samples.to_owned().into_pyarray(py),))
+        .and_then(|value| value.extract::<BooleanArray1>(py))
+    {
+        Ok(value) => Ok(value.0),
+        Err(error) => callback_failure(&errors, error),
+    };
+    let record =
+        designopt_core::sample_hit_and_run(&bounds.inner, count, &mut rng, &mut callback, &options);
+    if let Some(error) = errors.borrow_mut().take() {
+        return Err(error);
+    }
+    let record = record.map_err(native_error)?;
+    let result = PyDict::new(py);
+    result.set_item("samples", record.samples.into_pyarray(py))?;
+    result.set_item(
+        "current_point",
+        record.current_point.map(|value| value.into_pyarray(py)),
+    )?;
+    result.set_item(
+        "termination",
+        match record.termination {
+            HitAndRunTermination::SampleCountReached => "sample_count_reached",
+            HitAndRunTermination::EvaluationBudgetExhausted => "evaluation_budget_exhausted",
+            HitAndRunTermination::InitializationFailed => "initialization_failed",
+        },
+    )?;
+    result.set_item("evaluations", record.evaluations)?;
+    result.set_item("calls", record.calls)?;
+    result.set_item("transitions", record.transitions)?;
+    result.set_item("accepted_transitions", record.accepted_transitions)?;
+    result.set_item("moved_transitions", record.moved_transitions)?;
+    result.set_item("ball_radius_factor", record.ball_radius_factor)?;
+    result.set_item("elapsed_seconds", record.elapsed_seconds)?;
+    let history = record
+        .history
+        .map(|record| {
+            let result = PyDict::new(py);
+            result.set_item("evaluated_points", record.evaluated_points.into_pyarray(py))?;
+            result.set_item("labels", record.labels.into_pyarray(py))?;
+            let transitions = PyList::empty(py);
+            for record in record.transitions {
+                let item = PyDict::new(py);
+                item.set_item("transition", record.transition)?;
+                item.set_item("burn_in", record.burn_in)?;
+                item.set_item(
+                    "proposal",
+                    match record.proposal {
+                        HitAndRunProposal::Directional => "directional",
+                        HitAndRunProposal::BallWalkShell => "ball_walk_shell",
+                    },
+                )?;
+                item.set_item("accepted", record.accepted)?;
+                item.set_item("moved", record.moved)?;
+                item.set_item("point", record.point.into_pyarray(py))?;
+                item.set_item("ball_radius_factor", record.ball_radius_factor)?;
+                transitions.append(item)?;
+            }
+            result.set_item("transitions", transitions)?;
+            PyResult::Ok(result)
+        })
+        .transpose()?;
+    result.set_item("history", history)?;
+    Ok(result)
+}
+
+/// Copy complete-batch accepted samples and independent proposal work/status evidence.
+fn sampling_result<'py>(py: Python<'py>, record: SamplingResult) -> PyResult<Bound<'py, PyDict>> {
+    let result = PyDict::new(py);
+    result.set_item("samples", record.samples.into_pyarray(py))?;
+    result.set_item("proposals", record.proposals)?;
+    result.set_item("batches", record.batches)?;
+    result.set_item(
+        "termination",
+        match record.termination {
+            SamplingTermination::SampleCountReached => "sample_count_reached",
+            SamplingTermination::ProposalBudgetExhausted => "proposal_budget_exhausted",
+        },
+    )?;
+    result.set_item("elapsed_seconds", record.elapsed_seconds)?;
+    let history = record
+        .history
+        .map(|record| {
+            let result = PyDict::new(py);
+            result.set_item("proposals", record.proposals.into_pyarray(py))?;
+            result.set_item("accepted", record.accepted.into_pyarray(py))?;
+            PyResult::Ok(result)
+        })
+        .transpose()?;
+    result.set_item("history", history)?;
+    Ok(result)
+}
+
+/// Draw full-count native uniform or Latin proposal batches and retain the accepted prefix under an optional Boolean criterion.
+/// Rejection, truncation, and combined batches can remove final Latin balance. Exhausted iteration budgets return partial native results.
+#[pyfunction]
+#[pyo3(signature=(bounds, count, *, criterion=None, method="uniform", latin_options=None, options=None, seed=0))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep proposal construction and the independent rejection budget explicit."
+)]
+fn sample_box_region<'py>(
+    py: Python<'py>,
+    bounds: &PyDesignBox,
+    #[pyo3(from_py_with=checked_extract)] count: usize,
+    criterion: Option<Py<PyAny>>,
+    method: &str,
+    latin_options: Option<&Bound<'py, PyDict>>,
+    options: Option<&Bound<'py, PyDict>>,
+    #[pyo3(from_py_with=checked_extract)] seed: u64,
+) -> PyResult<Bound<'py, PyDict>> {
+    if criterion
+        .as_ref()
+        .is_some_and(|callback| !callback.bind(py).is_callable())
+    {
+        return Err(PyTypeError::new_err("criterion must be callable or None"));
+    }
+    let method = match method {
+        "uniform" => {
+            if latin_options.is_some() {
+                return Err(PyValueError::new_err(
+                    "latin_options requires method=latin_hypercube",
+                ));
+            }
+            BoxSamplingMethod::Uniform
+        }
+        "latin_hypercube" => BoxSamplingMethod::LatinHypercube(self::latin_options(latin_options)?),
+        _ => {
+            return Err(PyValueError::new_err(
+                "method must be uniform or latin_hypercube",
+            ));
+        }
+    };
+    let mut settings = BoxRegionSamplingOptions::default();
+    if let Some(options) = options {
+        for (key, value) in options {
+            let name: String = key.extract()?;
+            match name.as_str() {
+                "max_iterations" => settings.max_iterations = checked_extract(&value)?,
+                "retain_history" => settings.retain_history = checked_extract(&value)?,
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown box-region sampling option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    let errors = RefCell::new(None);
+    let mut callback = |samples: ndarray::ArrayView2<'_, f64>| {
+        let callback = criterion
+            .as_ref()
+            .expect("the criterion is installed only when supplied");
+        match callback
+            .call1(py, (samples.to_owned().into_pyarray(py),))
+            .and_then(|value| value.extract::<BooleanArray1>(py))
+        {
+            Ok(value) => Ok(value.0),
+            Err(error) => callback_failure(&errors, error),
+        }
+    };
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let callback = if criterion.is_some() {
+        Some(&mut callback as &mut designopt_core::BoxRegionCriterion<'_>)
+    } else {
+        None
+    };
+    let record = designopt_core::sample_box_region(
+        &bounds.inner,
+        count,
+        &mut rng,
+        callback,
+        &method,
+        &settings,
+    );
+    if let Some(error) = errors.borrow_mut().take() {
+        return Err(error);
+    }
+    let record = record.map_err(native_error)?;
+    let result = PyDict::new(py);
+    result.set_item("sampling", sampling_result(py, record.sampling)?)?;
+    let latin = record
+        .latin_batches
+        .map(|records| {
+            let result = PyList::empty(py);
+            for record in records {
+                result.append(latin_result(py, record)?)?;
+            }
+            PyResult::Ok(result)
+        })
+        .transpose()?;
+    result.set_item("latin_batches", latin)?;
+    Ok(result)
+}
+
+/// Register complete native Latin, criterion hit-and-run, and filtered box batch samplers.
+pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(relax_lloyd_unit, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        sample_latin_hypercube_with_options,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(sample_hit_and_run, module)?)?;
+    module.add_function(wrap_pyfunction!(sample_box_region, module)?)?;
+    Ok(())
+}

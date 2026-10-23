@@ -1,0 +1,392 @@
+//! Copy region-helper inputs and retain native distance, ray, and growth evidence.
+
+use super::distance::{
+    PyPreparedDistance, degeneracy_policy, metric_from_python, metric_to_python,
+};
+use super::dynamic_regions::finish;
+use super::regions::{PyCandidateRegion, to_python};
+use super::scalars::checked_extract;
+use super::{BooleanArray1, PyDesignBox, RealArray2, callback_failure, native_error};
+use designopt_core::{
+    BoundarySelectionOptions, BoundarySelectionResult, DesignBox, DistanceMetric,
+    DistanceMetricSource, PointDistanceOptions, RaySearchStrategy, RegionDistanceOptions,
+    RegionLineSearchOptions, StatisticalDistance,
+};
+use designopt_regions::CandidateRegion;
+use ndarray::ArrayView2;
+use numpy::IntoPyArray;
+use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList};
+use std::cell::RefCell;
+
+/// Parse a supplied canonical metric or an explicitly pooled statistical metric.
+fn metric_source(value: &Bound<'_, PyDict>) -> PyResult<DistanceMetricSource> {
+    let source = value
+        .get_item("source")?
+        .map(|value| value.extract::<String>())
+        .transpose()?
+        .unwrap_or_else(|| "supplied".into());
+    let parameters = PyDict::new(value.py());
+    for (key, item) in value {
+        if key.extract::<String>()? != "source" {
+            parameters.set_item(key, item)?;
+        }
+    }
+    match source.as_str() {
+        "supplied" => Ok(DistanceMetricSource::Supplied(metric_from_python(Some(
+            &parameters,
+        ))?)),
+        "pooled" => {
+            if parameters.len() != 1 || !parameters.contains("metric")? {
+                return Err(PyValueError::new_err(
+                    "pooled metrics require only source and metric; supplied parameters remain authoritative",
+                ));
+            }
+            let name: String = parameters.get_item("metric")?.unwrap().extract()?;
+            Ok(DistanceMetricSource::Pooled(match name.as_str() {
+                "standardized_euclidean" => StatisticalDistance::StandardizedEuclidean,
+                "mahalanobis" => StatisticalDistance::Mahalanobis,
+                _ => {
+                    return Err(PyValueError::new_err(
+                        "pooled metric must be standardized_euclidean or mahalanobis",
+                    ));
+                }
+            }))
+        }
+        _ => Err(PyValueError::new_err(
+            "metric source must be supplied or pooled",
+        )),
+    }
+}
+
+/// Keep metric preparation fixed for one operation, with explicit degeneracy handling.
+fn distance_options(value: Option<&Bound<'_, PyDict>>) -> PyResult<RegionDistanceOptions> {
+    let mut options = RegionDistanceOptions::default();
+    if let Some(value) = value {
+        for (key, item) in value {
+            match key.extract::<String>()?.as_str() {
+                "metric" => options.metric = metric_source(item.cast::<PyDict>()?)?,
+                "degenerate_policy" => {
+                    options.degenerate_distance_policy =
+                        degeneracy_policy(&item.extract::<String>()?)?;
+                }
+                name => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown region distance option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Parse normalization separately from the fixed supplied or pooled metric.
+fn point_options(value: Option<&Bound<'_, PyDict>>) -> PyResult<PointDistanceOptions> {
+    let mut options = PointDistanceOptions::default();
+    if let Some(value) = value {
+        for (key, item) in value {
+            match key.extract::<String>()?.as_str() {
+                "normalize_dimensions" => options.normalize_dimensions = checked_extract(&item)?,
+                "distance" => options.distance = distance_options(Some(item.cast::<PyDict>()?))?,
+                name => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown point distance option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Copy a native serializable record directly, retaining nonfinite values and typed empty arrays.
+fn record<'py, T: serde::Serialize>(py: Python<'py>, value: &T) -> PyResult<Bound<'py, PyDict>> {
+    Ok(to_python(py, value)?.into_bound(py).cast_into::<PyDict>()?)
+}
+
+/// Replace serialized geometry with the existing immutable box and canonical metric wrappers.
+fn point_geometry(
+    py: Python<'_>,
+    output: &Bound<'_, PyDict>,
+    metric: Option<&DistanceMetric>,
+    normalization: Option<&DesignBox>,
+) -> PyResult<()> {
+    output.set_item(
+        "effective_metric",
+        metric
+            .map(|value| metric_to_python(py, value))
+            .transpose()?,
+    )?;
+    output.set_item(
+        "normalization",
+        normalization.map(|inner| PyDesignBox {
+            inner: inner.clone(),
+        }),
+    )?;
+    Ok(())
+}
+
+/// Copy every boundary-selection count and each effective metric without estimating work from history.
+fn boundary_record<'py>(
+    py: Python<'py>,
+    result: &BoundarySelectionResult,
+) -> PyResult<Bound<'py, PyDict>> {
+    let output = record(py, result)?;
+    let metrics = PyList::empty(py);
+    for metric in &result.effective_metrics {
+        metrics.append(metric_to_python(py, metric)?)?;
+    }
+    output.set_item("effective_metrics", metrics)?;
+    Ok(output)
+}
+
+/// Prepare one native metric from finite sample rows; supplied parameters are never estimated again.
+#[pyfunction(name="prepare_distance_metric",signature=(population,*,options=None))]
+fn py_prepare_distance(
+    population: RealArray2,
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PyPreparedDistance> {
+    Ok(PyPreparedDistance {
+        inner: designopt_core::prepare_distance_metric(
+            population.as_array(),
+            &distance_options(options)?,
+        )
+        .map_err(native_error)?,
+    })
+}
+
+/// Select nearest opposite-label rows using one fixed metric and a positive optional matrix-entry cap.
+#[pyfunction(
+    name = "closest_points_with_different_labels",
+    signature=(samples,labels,*,distance=None,maximum_pairwise_distances=Some(1_000_000)),
+    text_signature = "(samples, labels, *, distance=None, maximum_pairwise_distances=1000000)"
+)]
+fn py_closest<'py>(
+    py: Python<'py>,
+    samples: RealArray2,
+    labels: BooleanArray1,
+    distance: Option<&Bound<'_, PyDict>>,
+    #[pyo3(from_py_with=checked_extract)] maximum_pairwise_distances: Option<usize>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let result = designopt_core::closest_points_with_different_labels(
+        samples.as_array(),
+        labels.0.view(),
+        &distance_options(distance)?,
+        maximum_pairwise_distances,
+    )
+    .map_err(native_error)?;
+    boundary_record(py, &result)
+}
+
+/// Combine native nearest-opposite-label masks; the default five metrics can reject degenerate statistics.
+#[pyfunction(name="boundary_samples",signature=(samples,labels,*,options=None))]
+fn py_boundary<'py>(
+    py: Python<'py>,
+    samples: RealArray2,
+    labels: BooleanArray1,
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let mut parsed = BoundarySelectionOptions::default();
+    if let Some(options) = options {
+        for (key, value) in options {
+            match key.extract::<String>()?.as_str() {
+                "metrics" => {
+                    parsed.metrics = value
+                        .try_iter()?
+                        .map(|item| {
+                            let item = item?;
+                            metric_source(item.cast::<PyDict>()?)
+                        })
+                        .collect::<PyResult<_>>()?;
+                }
+                "degenerate_policy" => {
+                    parsed.degenerate_distance_policy =
+                        degeneracy_policy(&value.extract::<String>()?)?
+                }
+                "maximum_pairwise_distances" => {
+                    parsed.maximum_pairwise_distances = checked_extract(&value)?
+                }
+                name => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown boundary selection option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    let result = designopt_core::boundary_samples(samples.as_array(), labels.0.view(), &parsed)
+        .map_err(native_error)?;
+    boundary_record(py, &result)
+}
+
+/// Select distinct farthest-first query indices, with native distances, normalization, and comparison counts.
+#[pyfunction(name="select_max_distance",signature=(reference,query,count=None,*,options=None))]
+fn py_select<'py>(
+    py: Python<'py>,
+    reference: RealArray2,
+    query: RealArray2,
+    #[pyo3(from_py_with=checked_extract)] count: Option<usize>,
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let result = designopt_core::select_max_distance(
+        reference.as_array(),
+        query.as_array(),
+        count,
+        &point_options(options)?,
+    )
+    .map_err(native_error)?;
+    let output = record(py, &result)?;
+    point_geometry(
+        py,
+        &output,
+        result.effective_metric.as_ref(),
+        result.normalization.as_ref(),
+    )?;
+    Ok(output)
+}
+
+/// Test native nearest-neighbor paths; signed initial starts are clipped to at least one before native extraction.
+#[pyfunction(name="sort_min_distance",signature=(query,initial_starts=None,*,options=None))]
+fn py_sort<'py>(
+    py: Python<'py>,
+    query: RealArray2,
+    #[pyo3(from_py_with=checked_extract)] initial_starts: Option<i64>,
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let starts = initial_starts.map(|value| value.max(1) as usize);
+    let result =
+        designopt_core::sort_min_distance(query.as_array(), starts, &point_options(options)?)
+            .map_err(native_error)?;
+    let output = record(py, &result)?;
+    point_geometry(
+        py,
+        &output,
+        result.effective_metric.as_ref(),
+        result.normalization.as_ref(),
+    )?;
+    Ok(output)
+}
+
+/// Grow finite in-box rows about the positive centroid using native L1 moves and fixed-metric relabeling.
+#[pyfunction(name="grow_positive_label_region",signature=(samples,labels,bounds,growth_rate,*,distance=None))]
+fn py_grow<'py>(
+    py: Python<'py>,
+    samples: RealArray2,
+    labels: BooleanArray1,
+    bounds: &PyDesignBox,
+    #[pyo3(from_py_with=checked_extract)] growth_rate: f64,
+    distance: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let result = designopt_core::grow_positive_label_region(
+        samples.as_array(),
+        labels.0.view(),
+        &bounds.inner,
+        growth_rate,
+        &distance_options(distance)?,
+    )
+    .map_err(native_error)?;
+    let output = record(py, &result)?;
+    output.set_item(
+        "effective_metric",
+        metric_to_python(py, &result.effective_metric)?,
+    )?;
+    Ok(output)
+}
+
+/// Parse initial probing, refinement, tolerance, and retained evidence without changing native defaults.
+fn line_options(value: Option<&Bound<'_, PyDict>>) -> PyResult<RegionLineSearchOptions> {
+    let mut options = RegionLineSearchOptions::default();
+    if let Some(value) = value {
+        for (key, item) in value {
+            match key.extract::<String>()?.as_str() {
+                "max_iterations" => options.max_iterations = checked_extract(&item)?,
+                "tolerance" => options.tolerance = checked_extract(&item)?,
+                "retain_history" => options.retain_history = checked_extract(&item)?,
+                "first_search" => {
+                    options.first_search = match item.extract::<String>()?.as_str() {
+                        "bracketing" => RaySearchStrategy::Bracketing,
+                        "linear" => RaySearchStrategy::Linear,
+                        "none" => RaySearchStrategy::None,
+                        _ => {
+                            return Err(PyValueError::new_err(
+                                "first_search must be bracketing, linear, or none",
+                            ));
+                        }
+                    }
+                }
+                name => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown region line-search option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Probe bounded rays through an optional Boolean callback or frozen region; retain actual observed states and work.
+#[pyfunction(name="region_limit_line_search",signature=(initial,directions,bounds,*,criterion=None,options=None))]
+fn py_line<'py>(
+    py: Python<'py>,
+    initial: RealArray2,
+    directions: RealArray2,
+    bounds: &PyDesignBox,
+    criterion: Option<&Bound<'py, PyAny>>,
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let options = line_options(options)?;
+    let region = criterion
+        .and_then(|value| value.extract::<PyRef<'_, PyCandidateRegion>>().ok())
+        .map(|value| value.inner.clone());
+    if criterion.is_some_and(|value| region.is_none() && !value.is_callable()) {
+        return Err(PyTypeError::new_err(
+            "criterion must be a Boolean callback, CandidateRegion, or None",
+        ));
+    }
+    let errors = RefCell::new(None);
+    let mut callback = |samples: ArrayView2<'_, f64>| {
+        let result = if let Some(region) = &region {
+            finish(region.classify(samples), &[region]).map(|value| value.is_inside)
+        } else {
+            criterion
+                .unwrap()
+                .call1((samples.to_owned().into_pyarray(py),))
+                .and_then(|value| value.extract::<BooleanArray1>().map(|value| value.0))
+        };
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => callback_failure(&errors, error),
+        }
+    };
+    let criterion = if criterion.is_some() {
+        Some(&mut callback as &mut designopt_core::BoxRegionCriterion<'_>)
+    } else {
+        None
+    };
+    let result = designopt_core::region_limit_line_search(
+        criterion,
+        initial.as_array(),
+        directions.as_array(),
+        &bounds.inner,
+        &options,
+    );
+    if let Some(error) = errors.into_inner() {
+        return Err(error);
+    }
+    record(py, &result.map_err(native_error)?)
+}
+
+/// Register complete native region helpers; each result keeps algorithm work independent of retained history.
+pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(py_prepare_distance, module)?)?;
+    module.add_function(wrap_pyfunction!(py_closest, module)?)?;
+    module.add_function(wrap_pyfunction!(py_boundary, module)?)?;
+    module.add_function(wrap_pyfunction!(py_select, module)?)?;
+    module.add_function(wrap_pyfunction!(py_sort, module)?)?;
+    module.add_function(wrap_pyfunction!(py_grow, module)?)?;
+    module.add_function(wrap_pyfunction!(py_line, module)?)?;
+    Ok(())
+}
