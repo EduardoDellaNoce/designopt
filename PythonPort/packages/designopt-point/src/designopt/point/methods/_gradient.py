@@ -4,11 +4,21 @@ These helpers validate callback outputs and keep accepted steps inside the feasi
 They project outward direction components to zero at active bounds. If projection removes descent,
 they use the projected negative gradient and report this replacement, so each iteration record can
 show it. The constrained local methods (SLP, SQP, MMA, penalty) use the same line-search callback,
-the same gradient callback, and the same single-start check as the unconstrained methods. The
-default stop rule compares successive scalar objective values rather than proving stationarity.
-Stationarity requires no first-order decrease along directions permitted by the bounds. Each solver
-therefore checks the projected gradient after this rule fires and reports STALLED when that check
-fails.
+the same gradient callback, and the same single-start check as the unconstrained methods.
+
+Steepest descent, conjugate gradient, quasi-Newton, modified Newton, limited-memory BFGS, and
+trust region share one stationarity measure: the infinity norm of the projected gradient, the
+gradient with each blocked component set to zero. They test it after every gradient evaluation,
+before the next step, against ``gradient_tolerance * max(1, ||pg_0||_inf)``. The default stop
+rule of the first four methods compares successive scalar objective values rather than proving
+stationarity. When it fires, the next pass evaluates the
+gradient at the accepted design: the stationarity test then reports CONVERGED, otherwise STALLED.
+
+A line search accepts a step only with evidence of decrease. A rejected search keeps the current
+design, and the four methods stop with NO_FEASIBLE_STEP. A trial that the search evaluated at
+exactly the accepted design is reused, so the committed value is the value that selected the step.
+After a positive step, a coordinate that lands within rounding of the bound ahead of it is placed
+on that bound, so the next stationarity test finds it blocked.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -21,13 +31,16 @@ from dataclasses import replace
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, as_float_array
+from designopt.core.arrays import BoolArray, FloatArray, as_float_array
 from designopt.point.differentiation import (
     finite_difference_gradient,
 )
+from designopt.point.evaluation import ObjectiveEvaluator
 from designopt.point.problem import Bounds, OptimizationProblem, _as_real_scalar
 from designopt.point.results import (
+    EvaluationBudgetExceededError,
     LineSearchResult,
+    ObjectiveEvaluation,
 )
 
 LineSearch = Callable[
@@ -36,6 +49,11 @@ LineSearch = Callable[
 """Line-search callback ``(scalar, point, direction, maximum_step) -> LineSearchResult``.
 
 Every local point method with a line search, unconstrained or constrained, uses this contract.
+Return a finite ``step_size`` in ``[0, maximum_step]``; ``maximum_step`` can be infinite on a ray
+without a restricting bound. ``converged=True`` accepts the step. ``converged=False`` rejects
+it: steepest descent, conjugate gradient, quasi-Newton, and modified Newton then keep the current
+design and stop with NO_FEASIBLE_STEP, whatever ``step_size`` holds. Evaluate trials through the
+supplied ``scalar``; the solver reuses the last trial when it lies exactly at the accepted design.
 """
 
 
@@ -53,21 +71,25 @@ ConvergenceFunction = Callable[[float, float, int], bool]
 
 
 def _validated_line_search(result: LineSearchResult, maximum_step: float) -> LineSearchResult:
-    """Require an accepted finite multiplier in the admissible line segment.
+    """Require a finite multiplier in the admissible line segment.
 
     Validate the result type and step_size, then clip rounding-scale excursions to the feasible
-    interval. Validation uses the returned accepted multiplier even if the search itself did not
-    converge. Rejected trials in the trace do not change this multiplier.
+    interval. Validation checks the returned multiplier also when the search rejected it
+    (``converged=False``); the calling solver decides whether to use it. Rejected trials in the
+    trace do not change this multiplier.
 
-    The rounding allowance is ``32 * eps * max(1, maximum_step)``, where eps is the float64
-    machine epsilon (the gap between 1 and the next larger float64 value).
+    The rounding allowance is ``32 * eps * max(1, maximum_step)`` for a finite maximum and
+    ``32 * eps * max(1, |step|)`` for an infinite maximum, where eps is the float64 machine
+    epsilon (the gap between 1 and the next larger float64 value). The second form keeps the
+    lower test meaningful on a ray, so a negative step is still rejected.
 
     Parameters
     ----------
     result : LineSearchResult
         Result of the line-search callback.
     maximum_step : float
-        Largest feasible multiplier along the search direction, finite and nonnegative.
+        Largest feasible multiplier along the search direction, nonnegative; infinite on a ray
+        without a restricting bound.
 
     Returns
     -------
@@ -84,7 +106,8 @@ def _validated_line_search(result: LineSearchResult, maximum_step: float) -> Lin
     if not isinstance(result, LineSearchResult):
         raise TypeError("line_search must return LineSearchResult.")
     step = _as_real_scalar(result.step_size, name="line_search step_size")
-    allowance = 32.0 * np.finfo(np.float64).eps * max(1.0, maximum_step)
+    scale = maximum_step if np.isfinite(maximum_step) else abs(step)
+    allowance = 32.0 * np.finfo(np.float64).eps * max(1.0, scale)
     if not np.isfinite(step) or step < -allowance or step > maximum_step + allowance:
         raise ValueError("line_search step_size must lie in [0, maximum_step].")
     return replace(result, step_size=float(np.clip(step, 0.0, maximum_step)))
@@ -93,14 +116,17 @@ def _validated_line_search(result: LineSearchResult, maximum_step: float) -> Lin
 def _single_initial_point(problem: OptimizationProblem) -> FloatArray:
     """Return the sole initial point and reject population-shaped starts.
 
-    Require one continuous design and finite lower and upper bounds, then return a copy of the
-    design. A finite box gives local solvers a finite maximum step along each projected search
-    direction. Unconstrained and constrained local methods share this check.
+    Require one continuous design, then return a copy of the design. Unconstrained and
+    constrained local methods share this check. Outward infinite bounds are allowed here:
+    steepest descent, conjugate gradient, quasi-Newton, modified Newton, and limited-memory BFGS
+    search rays without a restricting bound from a finite first trial, and trust region limits
+    its steps by the trust radius. Methods that need a finite box also call
+    :func:`_require_finite_bounds`.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Problem with one initial design, finite bounds, and no integer variables.
+        Problem with one initial design and no integer variables.
 
     Returns
     -------
@@ -110,17 +136,35 @@ def _single_initial_point(problem: OptimizationProblem) -> FloatArray:
     Raises
     ------
     ValueError
-        The problem declares integer variables, has an infinite bound, or has more than one
-        initial design.
+        The problem declares integer variables or has more than one initial design.
     """
     problem.require_continuous("local optimization")
+    if problem.initial_design.shape[0] != 1:
+        raise ValueError("local optimization requires exactly one initial point.")
+    return np.asarray(problem.initial_design[0].copy(), dtype=np.float64)
+
+
+def _require_finite_bounds(problem: OptimizationProblem) -> None:
+    """Reject an infinite bound for a local method that needs a finite box.
+
+    SLP, SQP, MMA, the penalty method, and the augmented Lagrangian method use finite move
+    limits, box-scaled subproblems, or box-limited steps. They keep this requirement; the
+    unconstrained line-search methods, limited-memory BFGS, and trust region do not need it.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem whose bounds the method uses.
+
+    Raises
+    ------
+    ValueError
+        A lower or upper bound is infinite.
+    """
     if not np.all(np.isfinite(problem.bounds.lower)) or not np.all(
         np.isfinite(problem.bounds.upper)
     ):
         raise ValueError("local optimization requires finite bounds.")
-    if problem.initial_design.shape[0] != 1:
-        raise ValueError("local optimization requires exactly one initial point.")
-    return np.asarray(problem.initial_design[0].copy(), dtype=np.float64)
 
 
 def _normalize_if_requested(direction: FloatArray, normalize: bool) -> FloatArray:
@@ -192,14 +236,56 @@ def _is_descent_direction(direction: FloatArray, gradient: FloatArray) -> bool:
     return float((direction / direction_scale) @ (gradient / gradient_scale)) < 0.0
 
 
+def _projected_gradient(
+    gradient: FloatArray, point: FloatArray, bounds: Bounds
+) -> tuple[FloatArray, BoolArray]:
+    """Return the gradient with blocked components set to zero, and the blocked set.
+
+    Component i is blocked when ``point[i]`` lies at its lower bound and ``g_i > 0``, or at its
+    upper bound and ``g_i < 0``. The negative gradient then points out of the box, so the bounds
+    permit no first-order decrease along that coordinate. A fixed coordinate (equal bounds) with
+    a nonzero gradient is always blocked.
+
+    The remaining vector is the projected gradient: minus the projection of the negative
+    gradient onto the tangent cone of the box, the set of feasible first-order directions. Its
+    infinity norm is zero exactly at a first-order stationary point of the box problem. Unlike
+    the mapping ``x - clip(x - g)``, it keeps gradient units and does not shrink with the box
+    width, so one tolerance has the same meaning in every box.
+    gives the same vector.
+
+    Parameters
+    ----------
+    gradient : FloatArray
+        Finite gradient at ``point``, shape ``(n_variables,)``.
+    point : FloatArray
+        Design inside ``bounds``.
+    bounds : Bounds
+        Design box; infinite bounds never block a component.
+
+    Returns
+    -------
+    projected : FloatArray
+        Copy of ``gradient`` with blocked components zero.
+    blocked : BoolArray
+        True for each blocked component.
+    """
+    blocked = ((point <= bounds.lower) & (gradient > 0.0)) | (
+        (point >= bounds.upper) & (gradient < 0.0)
+    )
+    projected = np.array(gradient, dtype=np.float64, copy=True)
+    projected[blocked] = 0.0
+    return projected, np.asarray(blocked, dtype=bool)
+
+
 def _gradient(
     objective: Callable[[FloatArray], float],
     point: FloatArray,
-    relative_step: float,
+    relative_step: float | FloatArray,
     gradient_function: GradientFunction | None,
     bounds: Bounds,
     *,
     value_at_point: float | None = None,
+    typical_x: float | FloatArray = 1.0,
 ) -> FloatArray:
     """Evaluate and validate a caller-supplied or finite-difference gradient.
 
@@ -218,8 +304,9 @@ def _gradient(
         Scalar function of one design vector.
     point : FloatArray
         Design vector inside ``bounds``, shape ``(n_variables,)``.
-    relative_step : float
-        Finite positive relative step of the built-in finite differences.
+    relative_step : float | FloatArray
+        Finite positive relative step of the built-in finite differences, one scalar or one
+        value per variable.
     gradient_function : GradientFunction | None
         Optional ``(scalar, point) -> gradient`` callback that replaces finite differences.
     bounds : Bounds
@@ -227,6 +314,9 @@ def _gradient(
     value_at_point : float | None
         ``objective(point)`` when the caller already has it. It must equal that value. None
         evaluates the objective at ``point``.
+    typical_x : float | FloatArray
+        Positive typical coordinate magnitude of the finite-difference step scale
+        ``max(|x_i|, typical_x_i)``; default ``1.0``.
 
     Returns
     -------
@@ -245,6 +335,7 @@ def _gradient(
             objective,
             point,
             relative_step=relative_step,
+            typical_x=typical_x,
             bounds=bounds,
             value_at_point=value_at_point,
         )
@@ -269,8 +360,8 @@ def _has_converged(
     If a callback is supplied, return its Boolean decision for the previous value, next value, and
     iteration. Otherwise compare absolute objective change with the tolerance. This default measures
     progress without testing whether any bound-feasible first-order descent remains.
-    A True result requests a stop. The calling solver then checks the projected gradient and
-    reports CONVERGED or STALLED.
+    A True result requests a stop. The calling solver then evaluates the gradient at the accepted
+    design in one more pass and reports CONVERGED or STALLED from the stationarity test.
 
     Parameters
     ----------
@@ -339,3 +430,193 @@ def _project_direction(
         | ((point >= bounds.upper) & (projected > 0.0))
     ] = 0.0
     return projected, True
+
+
+def _bounded_step_point(
+    point: FloatArray, step_size: float, direction: FloatArray, bounds: Bounds
+) -> FloatArray:
+    """Return the step endpoint inside the box, with reached bounds placed exactly.
+
+    Clip ``point + step_size * direction`` to the box. After a positive step, place each
+    coordinate that moved toward a finite bound and ends within ``4 * eps * max(|x_i|, |b_i|)``
+    of it exactly on that bound, where ``x_i`` is the coordinate before the step and ``b_i`` the
+    bound. A zero step returns the clipped start unchanged.
+
+    The step to the step limit ``t = |b - x| / |d|`` reaches the bound b exactly in exact
+    arithmetic. The rounded subtraction, division, product, and sum of ``x + t * d`` each add at
+    most ``eps / 2`` relative error, so the landing error is at most ``3.5 * eps * max(|x|,
+    |b|)`` to first order. Without the placement, a coordinate one unit in the last place
+    inside the bound is not blocked: it keeps its outward gradient component, so the
+    stationarity test cannot pass there, and its step limit of about ``1e-16`` makes the line
+    search reject the next step.
+
+    Parameters
+    ----------
+    point : FloatArray
+        Design before the step, inside ``bounds``, shape ``(n_variables,)``.
+    step_size : float
+        Accepted nonnegative multiplier; zero after a rejected search.
+    direction : FloatArray
+        Line-search direction, shape ``(n_variables,)``.
+    bounds : Bounds
+        Design box.
+
+    Returns
+    -------
+    FloatArray
+        Endpoint inside ``bounds``, shape ``(n_variables,)``.
+    """
+    endpoint = np.array(bounds.clip(point + step_size * direction)[0], dtype=np.float64)
+    if step_size > 0.0:
+        eps = np.finfo(np.float64).eps
+        lower_tolerance = 4.0 * eps * np.maximum(np.abs(point), np.abs(bounds.lower))
+        upper_tolerance = 4.0 * eps * np.maximum(np.abs(point), np.abs(bounds.upper))
+        reached_lower = (
+            (direction < 0.0)
+            & np.isfinite(bounds.lower)
+            & (endpoint - bounds.lower <= lower_tolerance)
+        )
+        reached_upper = (
+            (direction > 0.0)
+            & np.isfinite(bounds.upper)
+            & (bounds.upper - endpoint <= upper_tolerance)
+        )
+        endpoint[reached_lower] = bounds.lower[reached_lower]
+        endpoint[reached_upper] = bounds.upper[reached_upper]
+    return endpoint
+
+
+def _evaluate_design(
+    evaluator: ObjectiveEvaluator, point: FloatArray, retain_record: bool
+) -> tuple[float, ObjectiveEvaluation | None]:
+    """Evaluate one design and return its scalar and, when retained, its decomposition.
+
+    Both branches make the same callback calls. The record branch also builds the read-only
+    decomposition of the merit, which iteration records keep.
+
+    Parameters
+    ----------
+    evaluator : ObjectiveEvaluator
+        Evaluator of the solver scalar.
+    point : FloatArray
+        One design vector.
+    retain_record : bool
+        True builds the decomposition record.
+
+    Returns
+    -------
+    tuple[float, ObjectiveEvaluation | None]
+        The scalar merit and the record, or None when it is not retained.
+    """
+    if retain_record:
+        values, records = evaluator.evaluate(point)
+        return float(values[0]), records[0]
+    return evaluator.scalar(point), None
+
+
+class _TrialRecorder:
+    """Evaluate line-search trials and keep the last trial for reuse at the accepted design.
+
+    The four line-search methods pass an instance as the scalar of the line search. It
+    evaluates each trial through the solver evaluator and keeps the last design, value, and
+    record. Golden-section search evaluates its returned step last, so an accepted golden step
+    is usually that last trial. :meth:`value_at` returns the kept trial when its design equals
+    the accepted design exactly, and evaluates the design otherwise. Reuse of exactly equal
+    designs only keeps deterministic results unchanged. It saves one callback row per accepted
+    step, and for a stateful or noisy objective the committed value is the value that selected
+    the step.
+
+    Parameters
+    ----------
+    evaluator : ObjectiveEvaluator
+        Evaluator of the solver scalar.
+    retain_record : bool
+        True keeps the decomposition record of each trial.
+    """
+
+    __slots__ = ("_evaluator", "_last", "_retain_record")
+
+    def __init__(self, evaluator: ObjectiveEvaluator, retain_record: bool) -> None:
+        self._evaluator = evaluator
+        self._retain_record = retain_record
+        self._last: tuple[FloatArray, float, ObjectiveEvaluation | None] | None = None
+
+    def __call__(self, point: FloatArray) -> float:
+        """Evaluate one trial design, keep it, and return its scalar.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Trial design vector.
+
+        Returns
+        -------
+        float
+            Scalar merit at ``point``.
+        """
+        design = np.array(point, dtype=np.float64, copy=True).reshape(-1)
+        value, record = _evaluate_design(self._evaluator, design, self._retain_record)
+        self._last = (design, value, record)
+        return value
+
+    def value_at(self, point: FloatArray) -> tuple[float, ObjectiveEvaluation | None]:
+        """Return the kept trial at exactly ``point``, or evaluate ``point``.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Accepted design vector.
+
+        Returns
+        -------
+        tuple[float, ObjectiveEvaluation | None]
+            Scalar merit and record at ``point``.
+        """
+        if self._last is not None and np.array_equal(self._last[0], point):
+            return self._last[1], self._last[2]
+        return _evaluate_design(self._evaluator, point, self._retain_record)
+
+
+def _rejection_message(search: LineSearchResult) -> str:
+    """Name the kind of line-search rejection for the NO_FEASIBLE_STEP message.
+
+    A rejected trial with step zero shows that no evaluated step lowers the objective. A
+    positive rejected trial shows only that this search failed. It does not show that no lower
+    value exists near the design.
+
+    Parameters
+    ----------
+    search : LineSearchResult
+        Validated rejected search.
+
+    Returns
+    -------
+    str
+        Termination message.
+    """
+    trial = search.last_rejected_trial
+    if trial is not None and trial.step_size == 0.0:
+        return "Line search found no descent: no evaluated step lowers the objective."
+    return (
+        "Line search rejected its selected step: the objective there is not lower than at the "
+        "current design."
+    )
+
+
+def _budget_message(error: EvaluationBudgetExceededError) -> str:
+    """Describe a budget stop of a local method.
+
+    Parameters
+    ----------
+    error : EvaluationBudgetExceededError
+        Denied callback batch.
+
+    Returns
+    -------
+    str
+        Termination message that names the denied callback kind and its rows.
+    """
+    return (
+        f"Evaluation budget denied a {error.channel} batch of {error.requested_rows} rows; "
+        "the result keeps the last accepted design."
+    )

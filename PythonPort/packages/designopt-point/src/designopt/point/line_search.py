@@ -2,7 +2,17 @@
 
 Golden-section search brackets and refines a local minimum. Armijo backtracking requires sufficient
 objective decrease. Both methods inspect objective values along one line; they do not certify a
-global minimum.
+global minimum. Both accept a step only with evidence of decrease at the returned step itself:
+golden-section search requires a strictly lower value than the start, and backtracking requires
+the Armijo decrease. A rejected search returns step zero with ``converged=False``, so the caller
+keeps its current design.
+
+Both searches start at the absolute first trial ``initial_step``, default ``1``. Newton and
+quasi-Newton directions reach the minimum of their quadratic model at step one, so a unit first
+trial keeps their fast local convergence (Nocedal and Wright, Numerical Optimization, section
+3.5). An infinite ``maximum_step`` is allowed: it describes a ray without a restricting bound.
+Both searches accept optional ``bounds``: they then limit the step by the box and clip each trial
+design to it, so no evaluated design leaves the callback domain.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -17,7 +27,7 @@ import numpy as np
 
 from designopt.core.arrays import FloatArray, as_float_array
 from designopt.point.differentiation import finite_difference_gradient
-from designopt.point.problem import _as_real_scalar, _normalize_real_fields
+from designopt.point.problem import Bounds, _as_real_scalar, _normalize_real_fields
 from designopt.point.results import LineSearchIteration, LineSearchResult
 
 
@@ -28,6 +38,8 @@ class GoldenSectionOptions:
     A sampled bracket has a middle value no higher than its endpoint values.
     Expansion can also reach the admissible upper endpoint while values still decrease.
     Sectioning refines either interval by comparing interior objective samples.
+    The search always evaluates its returned step and accepts it only for a strictly lower value
+    than the start.
 
     Attributes
     ----------
@@ -35,16 +47,18 @@ class GoldenSectionOptions:
         Separate positive iteration cap for bracketing and for sectioning.
         The two phases can each use this many iterations. This is not an
         objective-evaluation cap: initial and sectioning setup probes also evaluate
-        the objective, as does the optional final interpolated step.
+        the objective, as does the final evaluation of the returned step.
     sectioning_relative_tolerance : float
         Sectioning stops when the interval width is at most this fraction of the interval width
-        at the start of sectioning. Default 0.1.
-    evaluate_final_step : bool
-        Whether the objective is evaluated once more at the accepted
-        interpolated step before returning.
+        at the start of sectioning; a value in ``(0, 1]``, default 0.1. One stops sectioning at
+        once, so a larger value has no other meaning.
+    initial_step : float
+        Positive finite first trial step; default ``1``. Bracketing starts here when
+        ``initial_step <= maximum_step``. A unit step is the natural trial of Newton and
+        quasi-Newton directions.
     initial_step_relative_factor : float
-        Initial trial step, as a fraction of ``maximum_step``, used to start
-        bracketing.
+        Fraction of ``maximum_step`` used as the first trial step when ``initial_step`` exceeds
+        a finite ``maximum_step``; default ``0.01``.
     bracketing_update_factor : float
         Factor by which the trial step is expanded or contracted while
         searching for a bracket. Finite and greater than one.
@@ -52,12 +66,12 @@ class GoldenSectionOptions:
 
     max_iterations: int = 20
     sectioning_relative_tolerance: float = 1e-1
-    evaluate_final_step: bool = True
+    initial_step: float = 1.0
     initial_step_relative_factor: float = 1e-2
     bracketing_update_factor: float = 2.0
 
     def __post_init__(self) -> None:
-        """Validate bracketing, sectioning, final-evaluation, and iteration controls.
+        """Validate bracketing, sectioning, first-trial, and iteration controls.
 
         Require positive finite step scales and an expansion factor greater than one.
         These controls bracket and refine a line interval without changing its admissible endpoint.
@@ -69,12 +83,14 @@ class GoldenSectionOptions:
             raise TypeError("max_iterations must be an integer.")
         if self.max_iterations < 1:
             raise ValueError("max_iterations must be positive.")
-        if self.sectioning_relative_tolerance <= 0.0 or not np.isfinite(
-            self.sectioning_relative_tolerance
+        if (
+            self.sectioning_relative_tolerance <= 0.0
+            or self.sectioning_relative_tolerance > 1.0
+            or not np.isfinite(self.sectioning_relative_tolerance)
         ):
-            raise ValueError("sectioning_relative_tolerance must be finite and positive.")
-        if not isinstance(self.evaluate_final_step, bool):
-            raise TypeError("evaluate_final_step must be a boolean.")
+            raise ValueError("sectioning_relative_tolerance must lie in (0, 1].")
+        if self.initial_step <= 0.0 or not np.isfinite(self.initial_step):
+            raise ValueError("initial_step must be finite and positive.")
         if (
             self.initial_step_relative_factor <= 0.0
             or self.initial_step_relative_factor > 1.0
@@ -103,16 +119,21 @@ class BacktrackingOptions:
         trial. Strictly between zero and one.
     max_iterations : int
         Maximum number of algorithm iterations. A positive integer.
+    initial_step : float
+        Positive finite first trial step; default ``1``. The first trial is
+        ``min(initial_step, maximum_step)``. Backtracking can only shorten its first trial, so
+        a unit step keeps the Newton step available.
     """
 
     sufficient_decrease_fraction: float = 0.3
     step_contraction_factor: float = 0.707
     max_iterations: int = 30
+    initial_step: float = 1.0
 
     def __post_init__(self) -> None:
-        """Validate decrease fractions, step contraction, and the trial iteration limit.
+        """Validate decrease fractions, step contraction, the first trial, and the trial limit.
 
-        Require both fractions strictly between zero and one.
+        Require both fractions strictly between zero and one and a positive finite first trial.
         Contraction shortens rejected steps, while the decrease fraction sets Armijo acceptance.
         """
         _normalize_real_fields(self)
@@ -126,6 +147,8 @@ class BacktrackingOptions:
             raise TypeError("max_iterations must be an integer.")
         if self.max_iterations < 1:
             raise ValueError("max_iterations must be positive.")
+        if self.initial_step <= 0.0 or not np.isfinite(self.initial_step):
+            raise ValueError("initial_step must be finite and positive.")
 
 
 def golden_section_search(
@@ -136,19 +159,26 @@ def golden_section_search(
     *,
     options: GoldenSectionOptions | None = None,
     starting_value: float | None = None,
+    bounds: Bounds | None = None,
 ) -> LineSearchResult:
     """Minimize a scalar objective along a bounded nonnegative line.
 
     Return a nonnegative line step and its evaluation trace.
-    Expand or shorten the initial step to find a sampled bracket or reach the admissible
-    upper endpoint. Refine that interval with golden-section comparisons.
-    Then try guarded quadratic interpolation.
+    Start at the first trial ``initial_step``, or at ``initial_step_relative_factor *
+    maximum_step`` when ``initial_step`` exceeds a finite ``maximum_step``. Expand or shorten the
+    trial to find a sampled bracket or reach the admissible upper endpoint. Refine that interval
+    with golden-section comparisons. Then try guarded quadratic interpolation.
     Bracketing and sectioning have separate max_iterations caps.
     Refinement still runs if bracketing exhausts its cap.
+    Finally evaluate the selected step. Accept it only when its value is strictly lower than the
+    value at the start; otherwise return step zero with ``converged=False``.
     The trace retains every objective value that the search uses and labels all three phases.
     The first record is the start of the line (step zero). With ``starting_value`` that record
-    reuses the supplied value, so the search makes one objective call fewer.
-    If final evaluation is disabled, the interpolation record has an unavailable objective value.
+    reuses the supplied value, so the search makes one objective call fewer. The last record is
+    the evaluated selected step, also when the search rejects it.
+    With ``bounds``, the search limits ``maximum_step`` by the box and clips each trial design to
+    it. The rounded product and sum of ``x + t * d`` at the step limit can land one unit in the
+    last place outside a bound; clipping keeps every evaluated design inside the callback domain.
 
     A sampled bracket has a middle value no higher than its endpoint values.
     If values keep decreasing at maximum_step, the interval can contain an endpoint minimum instead.
@@ -156,7 +186,9 @@ def golden_section_search(
     This property is unimodality. It lets each interior comparison discard one interval section.
     Noisy or multimodal values can violate this assumption and discard a better region.
     Quadratic interpolation fits a parabola through three values and proposes its minimum.
-    The fitted proposal is guarded and clipped to the retained interval.
+    The fitted proposal is guarded and clipped to the retained interval. The fit can propose a
+    point with a higher value than the start, for example on a flat or rounding-dominated line;
+    the final decrease test then rejects it, so a caller never moves uphill.
 
     Parameters
     ----------
@@ -168,23 +200,34 @@ def golden_section_search(
     direction : object
         Search direction applied to the starting point.
     maximum_step : float
-        Largest admissible scalar step along the direction, finite and nonnegative.
+        Largest admissible scalar step along the direction, nonnegative. ``inf`` describes a
+        ray without a restricting bound; the search then expands from ``initial_step``.
     options : GoldenSectionOptions | None
-        Bracketing, sectioning tolerance, iteration, and final-evaluation controls;
+        First-trial, bracketing, sectioning tolerance, and iteration controls;
         :class:`GoldenSectionOptions` defaults are used when omitted.
     starting_value : float | None
         ``objective(starting_point)`` when the caller already has it, for example the current
-        scalar of a solver. It must equal that value; a different value can change the bracket.
-        None evaluates the objective at the start. For a deterministic objective the selected
-        step is the same either way.
+        scalar of a solver. It must equal that value; a different value can change the bracket
+        and the acceptance. None evaluates the objective at the start. For a deterministic
+        objective the selected step is the same either way.
+    bounds : Bounds | None
+        Optional callback domain that contains ``starting_point``. The search limits
+        ``maximum_step`` by ``bounds.maximum_step`` and clips each trial design to the box; each
+        record keeps the evaluated, clipped design. None leaves the trials unclipped.
 
     Returns
     -------
     LineSearchResult
-        Selected scalar step and ordered search records. converged requires a
-        sampled bracket or reached upper endpoint, and a final interval width
-        within the relative sectioning tolerance. A zero-length line also converges.
-        This flag describes interval completion, not an optimality certificate.
+        Selected scalar step and ordered search records. ``converged`` is True when the
+        returned step lowers the objective strictly below its value at the start. A rejected
+        search returns ``step_size=0.0`` and keeps the rejected trial as the last record. A
+        zero-length line, with ``maximum_step=0`` or a zero direction, returns step zero with
+        ``converged=False``. Acceptance is evidence of decrease, not an optimality certificate.
+
+    Raises
+    ------
+    ValueError
+        The start, direction, maximum step, or bounds are invalid, before any objective call.
     """
 
     options = GoldenSectionOptions() if options is None else options
@@ -197,10 +240,21 @@ def golden_section_search(
     if isinstance(maximum_step, (bool, np.bool_)):
         raise TypeError("maximum_step must be a real scalar.")
     maximum = _as_real_scalar(maximum_step, name="maximum_step")
-    if maximum < 0.0 or not np.isfinite(maximum):
-        raise ValueError("maximum_step must be finite and nonnegative.")
+    if maximum < 0.0 or np.isnan(maximum):
+        raise ValueError("maximum_step must be nonnegative.")
+    if bounds is not None:
+        if bounds.dimension != start.size or not bool(bounds.contains(start)[0]):
+            raise ValueError("bounds must match the dimension of starting_point and contain it.")
+        # The box limits the line, so no trial leaves the callback domain.
+        maximum = min(maximum, float(bounds.maximum_step(start, search_direction)[0]))
     if starting_value is not None:
         starting_value = _as_real_scalar(starting_value, name="starting_value")
+
+    def trial_point(step: float) -> FloatArray:
+        """Return the design at ``step``; clipping removes a last-bit rounding past a bound."""
+        trial = start + step * search_direction
+        return trial if bounds is None else bounds.clip(trial)[0]
+
     if maximum == 0.0 or not np.any(search_direction):
         value = (
             _as_real_scalar(objective(start), name="objective")
@@ -215,20 +269,27 @@ def golden_section_search(
             objective=value,
             working_interval=(0.0, 0.0),
         )
-        return LineSearchResult(step_size=0.0, iterations=(record,), converged=True)
+        # No positive step exists, so the line holds no evidence of decrease.
+        return LineSearchResult(step_size=0.0, iterations=(record,), converged=False)
 
     sectioning_ratio = 2.0 - (1.0 + np.sqrt(5.0)) / 2.0
     left = 0.0
-    right = options.initial_step_relative_factor * maximum
+    # Start at the natural unit step when it fits; otherwise at a fraction of the line length.
+    right = (
+        options.initial_step
+        if options.initial_step <= maximum
+        else options.initial_step_relative_factor * maximum
+    )
     f_left = (
         _as_real_scalar(objective(start), name="objective")
         if starting_value is None
         else starting_value
     )
-    f_right = _as_real_scalar(objective(start + right * search_direction), name="objective")
+    start_value = f_left
+    f_right = _as_real_scalar(objective(trial_point(right)), name="objective")
     records = [
-        _line_search_record(0, "bracketing", left, start, search_direction, f_left, left, right),
-        _line_search_record(0, "bracketing", right, start, search_direction, f_right, left, right),
+        _line_search_record(0, "bracketing", left, trial_point(left), f_left, left, right),
+        _line_search_record(0, "bracketing", right, trial_point(right), f_right, left, right),
     ]
 
     initial_step_too_large = f_left <= f_right
@@ -239,18 +300,21 @@ def golden_section_search(
         middle = left
         f_middle = f_left
 
-    bracketed = False
+    # Bracketing ends at a sampled bracket, at the admissible endpoint, or at the iteration cap.
     for iteration in range(1, options.max_iterations + 1):
         if initial_step_too_large:
             right = middle
             f_right = f_middle
             evaluated_step = middle / options.bracketing_update_factor
             evaluated_value = _as_real_scalar(
-                objective(start + evaluated_step * search_direction), name="objective"
+                objective(trial_point(evaluated_step)), name="objective"
             )
             middle = evaluated_step
             f_middle = evaluated_value
         else:
+            # A decrease at the maximum step already closes the interval [0, maximum_step].
+            if right >= maximum:
+                break
             left = middle
             f_left = f_middle
             middle = right
@@ -260,7 +324,7 @@ def golden_section_search(
                 maximum,
             )
             evaluated_value = _as_real_scalar(
-                objective(start + evaluated_step * search_direction), name="objective"
+                objective(trial_point(evaluated_step)), name="objective"
             )
             right = evaluated_step
             f_right = evaluated_value
@@ -269,27 +333,24 @@ def golden_section_search(
                 iteration,
                 "bracketing",
                 evaluated_step,
-                start,
-                search_direction,
+                trial_point(evaluated_step),
                 evaluated_value,
                 left,
                 right,
             )
         )
         if f_left >= f_middle and f_middle <= f_right:
-            bracketed = True
             break
         if not initial_step_too_large and right >= maximum:
-            bracketed = True
             break
 
     intermediary_left = left + sectioning_ratio * (right - left)
     intermediary_right = right - sectioning_ratio * (right - left)
     f_intermediary_left = _as_real_scalar(
-        objective(start + intermediary_left * search_direction), name="objective"
+        objective(trial_point(intermediary_left)), name="objective"
     )
     f_intermediary_right = _as_real_scalar(
-        objective(start + intermediary_right * search_direction), name="objective"
+        objective(trial_point(intermediary_right)), name="objective"
     )
     records.extend(
         (
@@ -297,8 +358,7 @@ def golden_section_search(
                 0,
                 "sectioning",
                 intermediary_left,
-                start,
-                search_direction,
+                trial_point(intermediary_left),
                 f_intermediary_left,
                 left,
                 right,
@@ -307,8 +367,7 @@ def golden_section_search(
                 0,
                 "sectioning",
                 intermediary_right,
-                start,
-                search_direction,
+                trial_point(intermediary_right),
                 f_intermediary_right,
                 left,
                 right,
@@ -329,7 +388,7 @@ def golden_section_search(
             f_intermediary_right = f_intermediary_left
             evaluated_step = left + sectioning_ratio * (right - left)
             evaluated_value = _as_real_scalar(
-                objective(start + evaluated_step * search_direction), name="objective"
+                objective(trial_point(evaluated_step)), name="objective"
             )
             intermediary_left = evaluated_step
             f_intermediary_left = evaluated_value
@@ -340,7 +399,7 @@ def golden_section_search(
             f_intermediary_left = f_intermediary_right
             evaluated_step = right - sectioning_ratio * (right - left)
             evaluated_value = _as_real_scalar(
-                objective(start + evaluated_step * search_direction), name="objective"
+                objective(trial_point(evaluated_step)), name="objective"
             )
             intermediary_right = evaluated_step
             f_intermediary_right = evaluated_value
@@ -349,8 +408,7 @@ def golden_section_search(
                 iteration,
                 "sectioning",
                 evaluated_step,
-                start,
-                search_direction,
+                trial_point(evaluated_step),
                 evaluated_value,
                 left,
                 right,
@@ -370,32 +428,26 @@ def golden_section_search(
 
     candidates = np.asarray([left, middle, right], dtype=np.float64)
     candidate_values = np.asarray([f_left, f_middle, f_right], dtype=np.float64)
-    step = _quadratic_interpolation_step(candidates, candidate_values, middle)
-    if not np.isfinite(step):
-        step = float(middle)
-    step = float(np.clip(step, left, right))
-    final_value = (
-        _as_real_scalar(objective(start + step * search_direction), name="objective")
-        if options.evaluate_final_step
-        else None
-    )
+    step = float(np.clip(_quadratic_interpolation_step(candidates, candidate_values), left, right))
+    # Evaluate the selected step. Its record lets a solver reuse this evaluation.
+    final_value = _as_real_scalar(objective(trial_point(step)), name="objective")
     records.append(
         _line_search_record(
             0,
             "quadratic_interpolation",
             step,
-            start,
-            search_direction,
+            trial_point(step),
             final_value,
             left,
             right,
         )
     )
-    sectioned = right - left <= sectioning_tolerance
+    # Accept only the returned step, and only when it lowers the objective below its start value.
+    accepted = final_value < start_value
     return LineSearchResult(
-        step_size=step,
+        step_size=step if accepted else 0.0,
         iterations=tuple(records),
-        converged=bracketed and sectioned,
+        converged=accepted,
     )
 
 
@@ -403,8 +455,7 @@ def _line_search_record(
     iteration: int,
     search_type: str,
     step: float,
-    start: FloatArray,
-    direction: FloatArray,
+    point: FloatArray,
     objective: float | None,
     left: float,
     right: float,
@@ -413,13 +464,15 @@ def _line_search_record(
 
     Copy one evaluated design and its search interval into a trace record.
     Independent storage prevents later changes from altering previous search evidence.
+    ``point`` is the evaluated design at ``step``, clipped to the bounds when the search has
+    them.
     """
 
     return LineSearchIteration(
         iteration=iteration,
         search_type=search_type,
         step_size=float(step),
-        point=(start + step * direction).copy(),
+        point=np.array(point, dtype=np.float64, copy=True),
         objective=objective,
         working_interval=(float(left), float(right)),
     )
@@ -428,7 +481,6 @@ def _line_search_record(
 def _quadratic_interpolation_step(
     steps: FloatArray,
     objectives: FloatArray,
-    fallback: float,
 ) -> float:
     """Return a guarded three-point quadratic minimizer.
 
@@ -438,9 +490,17 @@ def _quadratic_interpolation_step(
     while avoiding overflow from squaring very large line multipliers.
 
     The safeguards return the sampled step with the lowest objective when the steps coincide,
-    an objective is not finite, the fit matrix is ill-conditioned (condition number of at least
-    1e12), or the fitted curvature is not resolved as positive. The caller clips the returned
-    step to its search interval.
+    an objective is not finite, the fit matrix is ill-conditioned, the fitted curvature is not
+    resolved as positive, or the mapped vertex overflows. Ill-conditioned means a 1-norm
+    condition number of at least 1e12, that is, a reciprocal condition number below ``1e-12``.
+    Every safeguard keeps the best sample.
+    The caller clips the returned step to its search interval.
+
+    The centered coordinate ``c = (t - origin) / width`` lies in ``[-1, 1]`` at every bracket
+    position. The fit conditioning therefore does not depend on where the bracket lies on the
+    line or on the units of the multiplier. A raw ``[1, t, t**2]`` fit at ``t`` near ``1e7`` is
+    singular to working precision, while the centered fit still interpolates. The curvature test
+    compares the scaled coefficients, so it measures curvature against the objective magnitude.
 
     Parameters
     ----------
@@ -448,32 +508,34 @@ def _quadratic_interpolation_step(
         Three line multipliers, shape (3,); the middle entry is the fit origin.
     objectives : FloatArray
         Objective values at ``steps``, shape (3,).
-    fallback : float
-        Step returned when the fitted vertex is not finite.
 
     Returns
     -------
     float
-        Vertex of the fitted parabola, a sampled step, or ``fallback``. The vertex can lie
-        outside the sampled interval.
+        Vertex of the fitted parabola or the sampled step with the lowest objective. The vertex
+        can lie outside the sampled interval.
     """
 
+    best_sample = float(steps[int(np.argmin(objectives))])
     origin = float(steps[1])
     width = float(np.max(np.abs(steps - origin)))
     if width == 0.0 or not np.all(np.isfinite(objectives)):
-        return float(steps[int(np.argmin(objectives))])
+        return best_sample
     coordinates = (steps - origin) / width
     matrix = np.column_stack((np.ones(3), coordinates, coordinates**2))
-    if np.linalg.cond(matrix) >= 1e12:
-        return float(steps[int(np.argmin(objectives))])
+    if np.linalg.cond(matrix, 1) >= 1e12:
+        return best_sample
     coefficients = np.linalg.solve(matrix, objectives)
     quadratic = float(coefficients[2])
     scale = float(np.max(np.abs(coefficients)))
     coefficient_tolerance = 10.0 * abs(float(np.spacing(scale)))
     if not np.isfinite(quadratic) or quadratic <= 0.0 or abs(quadratic) <= coefficient_tolerance:
-        return float(steps[int(np.argmin(objectives))])
-    step = float(origin + width * (-coefficients[1] / (2.0 * quadratic)))
-    return step if np.isfinite(step) else float(fallback)
+        return best_sample
+    # Map the vertex -b / (2a) of the scaled parabola back to the line multiplier.
+    with np.errstate(over="ignore", invalid="ignore"):
+        step = float(origin + width * (-coefficients[1] / (2.0 * quadratic)))
+    # An overflowed vertex keeps the best sample, like the other safeguards.
+    return step if np.isfinite(step) else best_sample
 
 
 def backtracking_search(
@@ -482,17 +544,25 @@ def backtracking_search(
     direction: object,
     maximum_step: float,
     *,
-    gradient: FloatArray | None = None,
+    directional_derivative: float | None = None,
+    starting_value: float | None = None,
+    bounds: Bounds | None = None,
     options: BacktrackingOptions | None = None,
 ) -> LineSearchResult:
     """Perform an Armijo sufficient-decrease line search.
 
-    Start at maximum_step and shorten the step after each rejected objective value.
-    Accept values at or below the Armijo sufficient decrease threshold.
+    Start at ``min(initial_step, maximum_step)`` and shorten the step after each rejected
+    objective value. Accept values at or below the Armijo sufficient decrease threshold.
     If no step is accepted, return zero while retaining the last rejected trial separately.
+    With ``bounds``, the search keeps every line trial and every derivative probe inside the box:
+    it limits ``maximum_step`` by the box and clips each trial to it.
 
-    The Armijo threshold uses the starting objective plus a fraction of the gradient-predicted
-    change. This local test does not prove that the selected step minimizes the entire line.
+    The Armijo threshold is ``f(x) + c * t * g_d``, where c is ``sufficient_decrease_fraction``,
+    t the trial step, and ``g_d`` the directional derivative ``gradient @ direction`` at the
+    start. The decrease predicted by the linear model is ``-t * g_d``. A scalar directional
+    derivative is the only derivative quantity that this test uses. When it is omitted, the
+    search estimates the gradient by bound-aware finite differences. This local test does not
+    prove that the selected step minimizes the entire line.
 
     Parameters
     ----------
@@ -500,26 +570,38 @@ def backtracking_search(
         Callback taking one design vector of shape (n_variables,) and returning one scalar.
         Use ObjectiveEvaluator.scalar to adapt a problem objective that takes batches.
     starting_point : object
-        Point from which the line search begins.
+        Point from which the line search begins, inside ``bounds`` when they are supplied.
     direction : object
         Search direction applied to the starting point.
     maximum_step : float
-        Largest admissible scalar step along the direction, finite and nonnegative.
-    gradient : FloatArray | None
-        Optional finite real objective gradient at starting_point, with shape
-        ``(n_variables,)``. If omitted, use finite differences without domain bounds.
-        These surrounding probes can leave the admissible line segment; maximum_step
-        restricts line trials only. Supply a gradient for callbacks with a restricted
-        domain. Derivative probes are not retained as line-search trial records.
+        Largest admissible scalar step along the direction, nonnegative. ``inf`` describes a
+        ray without a restricting bound.
+    directional_derivative : float | None
+        Finite ``gradient @ direction`` at ``starting_point`` when the caller already has it.
+        None estimates the gradient by finite differences inside ``bounds``, reusing
+        ``starting_value``. Derivative probes are not retained as line-search trial records.
+    starting_value : float | None
+        ``objective(starting_point)`` when the caller already has it. It must equal that value.
+        None evaluates the objective at the start.
+    bounds : Bounds | None
+        Optional callback domain. The search limits ``maximum_step`` by
+        ``bounds.maximum_step``, clips each trial design to the box, and keeps the
+        finite-difference probes inside it. None leaves line trials and probes unrestricted.
     options : BacktrackingOptions | None
-            Armijo decrease fraction, contraction factor, and iteration limit;
+        Armijo decrease fraction, contraction factor, first trial, and iteration limit;
         :class:`BacktrackingOptions` defaults are used when omitted.
 
     Returns
     -------
     LineSearchResult
-        Accepted scalar step, convergence flag, and every rejected or accepted
-        trial evaluation in order.
+        Accepted scalar step, acceptance flag ``converged``, and every rejected or accepted
+        trial evaluation in order. A non-descent direction (``directional_derivative >= 0``)
+        or a zero admissible step returns step zero with ``converged=False``.
+
+    Raises
+    ------
+    ValueError
+        The start, direction, bounds, or derivative are invalid, before any objective call.
     """
 
     options = BacktrackingOptions() if options is None else options
@@ -532,22 +614,29 @@ def backtracking_search(
         or not np.all(np.isfinite(search_direction))
     ):
         raise ValueError("starting_point and direction must have equal finite dimensions.")
-    supplied_gradient = (
-        None if gradient is None else as_float_array(gradient, name="gradient").reshape(-1)
+    if maximum_step < 0.0 or np.isnan(maximum_step):
+        raise ValueError("maximum_step must be nonnegative.")
+    if bounds is not None:
+        if bounds.dimension != start.size or not bool(bounds.contains(start)[0]):
+            raise ValueError("bounds must match the dimension of starting_point and contain it.")
+        # The box limits the line, so no trial leaves the callback domain.
+        maximum_step = min(maximum_step, float(bounds.maximum_step(start, search_direction)[0]))
+    if directional_derivative is not None:
+        directional_derivative = _as_real_scalar(
+            directional_derivative, name="directional_derivative"
+        )
+        if not np.isfinite(directional_derivative):
+            raise ValueError("directional_derivative must be finite.")
+    initial = (
+        _as_real_scalar(objective(start), name="objective")
+        if starting_value is None
+        else _as_real_scalar(starting_value, name="starting_value")
     )
-    if supplied_gradient is not None and (
-        supplied_gradient.shape != start.shape or not np.all(np.isfinite(supplied_gradient))
-    ):
-        raise ValueError("gradient must have the same finite dimension as starting_point.")
-    if maximum_step < 0.0 or not np.isfinite(maximum_step):
-        raise ValueError("maximum_step must be finite and nonnegative.")
-    initial = _as_real_scalar(objective(start), name="objective")
-    derivative = (
-        finite_difference_gradient(objective, start)
-        if supplied_gradient is None
-        else supplied_gradient
-    )
-    directional_derivative = float(derivative @ search_direction)
+    if directional_derivative is None:
+        gradient = finite_difference_gradient(
+            objective, start, bounds=bounds, value_at_point=initial
+        )
+        directional_derivative = float(gradient @ search_direction)
     initial_record = LineSearchIteration(
         iteration=0,
         search_type="backtracking",
@@ -559,10 +648,14 @@ def backtracking_search(
     if maximum_step == 0.0 or directional_derivative >= 0.0:
         return LineSearchResult(step_size=0.0, iterations=(initial_record,), converged=False)
     records = [initial_record]
-    step = _as_real_scalar(maximum_step, name="maximum_step")
+    # Start at the natural step, limited by the maximum step and the design bounds.
+    step = min(options.initial_step, maximum_step)
     converged = False
     for iteration in range(1, options.max_iterations + 1):
         point = start + step * search_direction
+        if bounds is not None:
+            # Clipping removes a last-bit rounding of x + t * d past a bound.
+            point = bounds.clip(point)[0]
         value = _as_real_scalar(objective(point), name="objective")
         records.append(
             LineSearchIteration(

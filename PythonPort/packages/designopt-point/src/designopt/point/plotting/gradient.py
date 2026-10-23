@@ -153,7 +153,8 @@ def plot_line_search(
         ],
         marker="o",
     )
-    axis.axvline(step.line_search.step_size, linestyle="--", color="tab:red")
+    # The record step is the design update; it is zero after a rejected search.
+    axis.axvline(step.step_size, linestyle="--", color="tab:red")
     axis.set_xlabel("Step size")
     axis.set_ylabel("Objective")
     axis.grid(True)
@@ -561,10 +562,11 @@ def plot_point_line_search_progress(
     Draw saved bracketing, sectioning, and backtracking phases separately. Armijo records use the
     backtracking category because they test sufficient decrease. Other saved phase names remain
     distinct instead of being classified as sectioning. Highlight the selected design-update step
-    separately from its trial phase. Failed backtracking retains the accepted zero step, displayed
-    as a no-motion fallback. Its criterion was not satisfied; the rejected trial evidence remains
-    visible. Missing objective values become ``NaN`` so they are not drawn as numeric samples. The
-    optional background evaluates the saved scalar policy along the recorded search direction.
+    separately from its trial phase. A rejected search, failed backtracking or a golden-section
+    step without decrease, returns step zero, displayed as a no-motion fallback. Its criterion was
+    not satisfied; the rejected trial evidence remains visible. Missing objective values become
+    ``NaN`` so they are not drawn as numeric samples. The optional background evaluates the saved
+    scalar policy along the recorded search direction.
     Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
     objective. A merit value combines objectives into one scalar and applies the saved constraint
     penalty policy. See :class:`~designopt.point.results.OptimizationResult` for the
@@ -616,7 +618,12 @@ def plot_point_line_search_progress(
                 styles.line_search_curve,
             ),
         )
-    no_motion_fallback = not line_search.converged and line_search.step_size == 0.0
+    # A rejected search leaves the design unchanged. The four line-search methods then record
+    # step zero, also when a custom search returned a positive rejected step.
+    no_motion_fallback = not line_search.converged and (
+        line_search.step_size == 0.0 or step.step_size == 0.0
+    )
+    selected_step = 0.0 if no_motion_fallback else float(line_search.step_size)
     accepted = np.zeros(len(trace), dtype=bool)
     if no_motion_fallback:
         # Zero identifies the unchanged design. A near-zero rejected trial is different evidence.
@@ -681,7 +688,7 @@ def plot_point_line_search_progress(
         selection_label = "Accepted"
         reference_label = "Accepted step"
     accepted_artist = axis.scatter(
-        step_sizes[accepted] if np.any(accepted) else [line_search.step_size],
+        step_sizes[accepted] if np.any(accepted) else [selected_step],
         objectives[accepted] if np.any(accepted) else [step.objective_value],
         label=selection_label,
         **_artist_options(
@@ -698,7 +705,7 @@ def plot_point_line_search_progress(
         axis.axvline(value, color="black", linestyle="--", linewidth=0.8) for value in step_sizes
     ]
     accepted_line = axis.axvline(
-        line_search.step_size,
+        selected_step,
         color="tab:red" if line_search.converged else "0.5",
         linestyle="--",
         linewidth=2.0,
@@ -752,7 +759,7 @@ def plot_point_line_search_progress(
         accepted_artist.set_offsets(
             np.column_stack((step_sizes[accepted & visible], objectives[accepted & visible]))
             if np.any(accepted) or frame != len(trace) - 1
-            else np.array([[line_search.step_size, step.objective_value]])
+            else np.array([[selected_step, step.objective_value]])
         )
         for index, line in enumerate(evaluation_lines):
             line.set_visible(index <= frame)
