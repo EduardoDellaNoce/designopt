@@ -1,0 +1,711 @@
+# Native population optimization
+
+The `designopt_point::population` module provides six independent Rust algorithms.
+The numerical code calls no Python or other external runtime.
+All design matrices store one design per row and use `ndarray` 0.17 with `f64` coordinates.
+The `benchmarks` module supplies sample-major mathematical and engineering response functions.
+
+## Start a scalar solve
+
+Scalar methods use the existing mutable `Objective` callback.
+The callback returns one scalar for one design vector.
+A callback can store counters, caches, or other local state.
+No `Send` or `Sync` bound is required.
+Numerical interpretation assumes repeated calls describe the same objective function.
+
+```rust
+use designopt_core::{DesignBox, Result};
+use designopt_point::population::{differential_evolution, DifferentialEvolutionOptions};
+use ndarray::{array, ArrayView1};
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+
+let bounds = DesignBox::new(array![-2.0, -2.0], array![2.0, 2.0])?;
+let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> {
+    Ok((x[0] - 0.3).powi(2) + (x[1] + 0.5).powi(2))
+};
+let mut rng = ChaCha8Rng::seed_from_u64(7);
+let options = DifferentialEvolutionOptions::default();
+let result = differential_evolution(
+    &mut objective, &bounds, None, &mut rng, &options, None,
+)?;
+if let (Some(point), Some(value)) = (result.point, result.objective_value) {
+    println!("best observed design: {point}; scalar: {value}");
+}
+println!("stopped because: {}", result.status.as_str());
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
+`None` requests a generated initial population.
+`Some(initial.view())` preserves supplied rows and samples only the missing rows.
+Initial rows must already be finite and inside the inclusive box.
+An empty initial matrix must still have the box's coordinate count.
+Initial rows cannot exceed the configured population size.
+CMA-ES instead accepts exactly one initial mean through `initial_mean`.
+
+All methods accept a caller-owned mutable random number generator, abbreviated RNG.
+Create a new generator with the same seed to replay a solve with the same code and options.
+Clone the generator before a solve to preserve its exact starting state.
+Reusing one mutable generator continues its stream.
+The native generator and draw order do not reproduce NumPy trajectories.
+Results do not embed generic RNG state; the caller retains that state.
+
+## Bounds, observations, and budgets
+
+Bounds must be finite and have finite coordinate widths.
+Rescale coordinates if subtracting their bounds overflows.
+Fixed coordinates are valid and stay fixed.
+The original scalar and Pareto entry points use continuous boxes without general residual constraints.
+Their `feasible` flag therefore certifies only a finite observation inside the supplied box.
+The additive domain entry points below support physical constraints and integer coordinates for differential evolution and direct sampling.
+
+The default `InvalidObjectivePolicy::Error` rejects NaN and either infinity as an evaluation error.
+`InvalidObjectivePolicy::Reject` counts the call and stores an explicit invalid marker.
+The public population observation is then `None`, not zero or an unevaluated sentinel.
+Invalid observations rank after every finite observation.
+They cannot establish scalar population-spread convergence.
+Callback errors always propagate, including under `Reject`.
+
+`max_evaluations` is a hard limit on callback invocations.
+Initialization and invalid observations consume that budget.
+A short initialization returns only evaluated rows and performs no generation.
+A zero budget returns no finite incumbent and zero evaluations.
+Generation-based methods reserve their complete next evaluation batch before invoking the callback.
+They can leave unused budget when a complete generation does not fit.
+Differential evolution and genetic search reserve only selected trials.
+Swarm, CMA-ES, and Pareto search reserve every offspring or moved population row.
+An incomplete generation never appears as a completed history record.
+
+## Differential evolution
+
+Call `differential_evolution` with `DifferentialEvolutionOptions`.
+The default population has 40 members and permits 100 generations.
+Three distinct random population rows define each donor as `a + F*(b-c)`.
+These source rows may include the target, as in the Python method.
+The default mutation factor is 0.8.
+Shorten that factor when necessary to keep the complete donor ray within the box.
+The default crossover probability is 0.5.
+
+`DifferentialCrossover::WholeVector` preserves the Python default.
+A single random decision chooses the complete donor or target.
+Only chosen donors require new objective evaluations.
+`DifferentialCrossover::Binomial` selects coordinates independently and forces one donor coordinate.
+That alternative changes the search policy and can change solution quality.
+Strict scalar improvement decides each target replacement.
+Each target's finite objective therefore never increases through selection.
+
+Optional records retain source indices, starting population, shortened donors, crossover choices,
+trials, and accepted-replacement masks.
+These choices remain visible even when donor and target coordinates happen to be equal.
+
+## Particle swarm
+
+Call `particle_swarm` with `ParticleSwarmOptions`.
+The default swarm has ten members and permits 100 generations.
+Default inertia, cognitive, and social weights are all 0.5.
+Default velocity magnitude is 0.3 in physical coordinate units.
+
+Each velocity combines its preceding displacement with two memory displacements.
+Personal memory contains the particle's best finite observation.
+Global memory contains the best finite observation across the complete solve.
+Each personal memory changes only after strict improvement.
+Invalid memories contribute no cognitive or social pull.
+
+`SwarmCoefficients::Fixed` preserves the Python default.
+`SignedUniform` draws each particle's cognitive and social weights from signed uniform intervals.
+Negative weights repel the particle from its memories.
+`PositiveUniform` instead draws nonnegative weights, as in a common textbook formulation.
+Each weight is shared across that particle's coordinates.
+Optional coefficient normalization uses a stable Euclidean norm.
+
+`VelocityBounds` accepts a common magnitude, per-coordinate magnitudes, or explicit ordered vectors.
+Fixed coordinates override velocity limits with zero velocity.
+Clip the proposed velocity, then shorten its complete ray to remain inside the box.
+Store the actual displacement as the next velocity.
+The reported global incumbent can be absent from the final current swarm.
+Optional records retain starting memories, moved positions, displacements, updated memories, and improvements.
+
+## Genetic algorithm
+
+Call `genetic_algorithm` with `GeneticAlgorithmOptions`.
+Defaults preserve normalized fitness, roulette-wheel selection, heuristic crossover, and uniform-coordinate mutation.
+The default population has 40 members and permits 100 generations.
+Default crossover rate is one; mutation selects each individual with probability 0.5.
+
+Fitness converts lower scalar objectives to larger nonnegative parent-selection weights.
+Normalized fitness maps the finite best to one and worst to zero.
+A positive exponent controls selection pressure.
+Constant finite observations receive equal positive weights.
+Invalid observations receive zero weight when any finite observations exist.
+All-invalid populations use uniform weights to continue exploration.
+Rank fitness is a named alternative and uses stable source order to break ties.
+
+Roulette-wheel selection samples according to fitness and excludes the first parent from the second draw.
+If the remaining weights are zero, the second draw is uniform over other members.
+Tournament selection is a named alternative with a positive candidate count.
+Different pairs can repeat the same members.
+
+Heuristic crossover copies the fitter parent and extrapolates another child away from the worse parent.
+Equal fitness selects the second parent as the fitter parent.
+Arithmetic crossover uses complementary convex averages.
+Variable-exchange crossover selects coordinate sources independently.
+Project offspring to the box after crossover.
+Form `floor(population_size/2)` pairs; an odd final slot remains available for mutation.
+
+Uniform-coordinate mutation resamples one coordinate of each selected individual.
+Gaussian mutation instead perturbs every free coordinate using a width-scaled normal draw.
+Project mutated candidates to the box.
+These named alternatives change exploration and can change solution quality.
+
+Evaluate only rows selected for crossover or mutation.
+Increment each member's age, then replace it after strict improvement or excessive age.
+The default maximum age is ten; replacement occurs when the incremented age exceeds ten.
+New members have age one.
+An invalid trial never replaces a finite member through the age rule.
+Retain the best finite observation separately, so age replacements cannot erase the incumbent.
+Optional records retain parents, weights, variation stages, replacement decisions, and ages.
+
+## Covariance matrix adaptation
+
+Call `covariance_matrix_adaptation` with `CovarianceMatrixAdaptationOptions`.
+This implements the covariance matrix adaptation evolution strategy, abbreviated CMA-ES.
+Defaults permit 300 generations, 100000 objective calls, and normalized initial step size 0.2.
+An unspecified offspring count uses `4 + floor(3*ln(free_dimension))`.
+An explicit count must be at least four.
+
+Normalize free coordinates to `[0,1]` and remove fixed coordinates from the distribution.
+The initial result population contains only the evaluated initial mean.
+Sample `mean + sigma*C^(1/2)*z`, where `z` contains independent standard normal values.
+`C` is the full covariance matrix; its off-diagonal terms represent coordinate correlations.
+The default boundary repair repeatedly mirrors coordinates at both faces.
+Clipping is a named alternative and can accumulate observations on a face.
+Both repairs change the unrestricted Gaussian sampling distribution near the bounds.
+
+Rank finite offspring and recombine the best half using positive logarithmic weights.
+Whitening applies the inverse covariance square root to a mean displacement.
+It removes the distribution's current directional scaling from that displacement.
+Accumulate whitened displacements in the step-size path.
+Compare its norm with the expected normal-vector norm to adapt sigma.
+A second accumulated path supplies the rank-one covariance update.
+Weighted repaired parent displacements supply the rank-mu update.
+Here, mu is the number of selected parents.
+Floor covariance eigenvalues relative to the largest eigenvalue to keep whitening defined.
+
+This variant has no active negative parent weights, automatic restarts, or elitist parent selection.
+Retain the best observed design separately from the distribution and current offspring.
+Under `Reject`, fewer finite offspring than the parent count causes `InsufficientValidOffspring`.
+The result can still contain an earlier finite incumbent, with `success = false`.
+Internal arithmetic failure returns `NumericalError` with the last evaluated observations.
+Stable Euclidean path norms avoid intermediate square overflow.
+Sampling-scale underflow cannot establish successful spread convergence.
+Optional records retain free indices, means, covariances, evolution paths, scales, parents, and weights.
+
+## Pareto search
+
+Call `pareto_search` with `ParetoSearchOptions` and a `MultiObjective` callback.
+The callback returns at least two objective values for one design.
+Its vector length must remain constant throughout the solve.
+All objectives are minimized directly, without scalarization.
+
+```rust
+use designopt_core::{DesignBox, Result};
+use designopt_point::population::{pareto_search, ParetoSearchOptions};
+use ndarray::{array, Array1, ArrayView1};
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+
+let bounds = DesignBox::new(array![0.0], array![1.0])?;
+let mut objectives = |x: ArrayView1<'_, f64>| -> Result<Array1<f64>> {
+    Ok(array![x[0].powi(2), (1.0 - x[0]).powi(2)])
+};
+let options = ParetoSearchOptions { max_iterations: 10, ..Default::default() };
+let result = pareto_search(
+    &mut objectives, &bounds, None, &mut ChaCha8Rng::seed_from_u64(9), &options, None,
+)?;
+println!("observed tradeoffs: {}", result.pareto_designs.nrows());
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
+Default population size is 100, with 100 generations and matching offspring count.
+Default crossover rate is 0.8; per-coordinate mutation rate is 0.2.
+Default Gaussian mutation scale is 0.1 of each coordinate width.
+
+A design dominates another when every objective is no worse and one improves beyond `front_tolerance`.
+Exact weak comparisons preserve an acyclic dominance relation.
+The default tolerance is 1e-6 in raw objective units.
+Rank observations by nondominance fronts.
+Within each front, crowding distance sums normalized neighboring objective gaps.
+Boundary observations receive infinite crowding distance.
+Larger distance favors less crowded tradeoffs.
+
+Binary tournaments select parents by rank and then crowding.
+Convex crossover and Gaussian mutation produce feasible clipped offspring.
+Rank combined parents and offspring to choose survivors.
+Keep a separate finite nondominated archive of observed design/objective pairs.
+Remove exact duplicate pairs.
+An optional archive-size limit retains crowding-selected representatives.
+The cap reduces memory and comparison work, but it can discard useful tradeoffs.
+The default archive has no cap.
+
+Archive stall uses the larger maximum nearest-neighbor distance in both directions.
+This is the Hausdorff distance in raw objective coordinates.
+Different archive sizes and an empty prior archive count as changed.
+The default stall window is ten generations.
+Changing an objective's units changes the dominance margin and stall threshold.
+Use coherent objective scales when selecting this shared tolerance.
+Optional records retain the archive, survivor population, work, front change, and stall count.
+Selection diagnostics retain the combined-population ranks and crowding distances used for each surviving row.
+Signed zeros compare equally when ordering objective values, consistent with weak dominance.
+
+## Brute-force sampling
+
+Call `brute_force_sampling` with `BruteForceOptions`.
+This method compares samples directly and uses no variation or motion model.
+The default generated sample count is 1000.
+`PopulationSampling` selects uniform or randomized Latin-hypercube generation.
+Latin-hypercube generation uses random permutations and jitter, without maximin refinement.
+Alternatively, pass explicit finite box-feasible sample rows through `points`.
+Explicit rows replace generation, but they do not override the hard evaluation budget.
+
+Check the optional finite objective threshold after each completed batch.
+An unspecified batch size uses all samples without a threshold.
+With a threshold, it uses `ceil(sqrt(sample_count))` rows.
+A batch can include observations after its first threshold hit.
+The final population contains all evaluated rows when retention is requested.
+The initial population contains only the first evaluated row.
+Optional batch history contains the best finite observation so far.
+
+## Constrained and integer population methods
+
+Use the additive `_with_domain` entry points for differential evolution, swarm, genetic search, covariance adaptation, and direct sampling.
+These are additive entry points. Existing solver signatures, defaults, and result types remain available.
+
+`PopulationProblem` binds the existing `Objective`, box, optional `NonlinearConstraints`, and integer-coordinate indices.
+The constraint callback and tolerance vectors come from the existing `constrained` component.
+Inequalities satisfy `c_i(x) <= inequality_tolerance_i`.
+Equalities satisfy `abs(h_i(x)) <= equality_tolerance_i`.
+The solvers evaluate the original scalar and residuals directly. They do not replace them with a penalty objective.
+Physical labels qualify the recorded residual observations.
+They do not quantify model uncertainty or establish repeatability of a stochastic callback.
+
+```rust
+use designopt_core::{DesignBox, Result};
+use designopt_point::constrained::{ConstraintResiduals, ConstraintTolerances, NonlinearConstraints};
+use designopt_point::population::{
+    differential_evolution_with_domain, DifferentialEvolutionOptions,
+    PopulationFeasibilityOptions, PopulationOptions, PopulationProblem,
+};
+use ndarray::{array, ArrayView1};
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+
+let bounds = DesignBox::new(array![0.0], array![4.0])?;
+let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0].powi(2)) };
+let mut residual = |x: ArrayView1<'_, f64>| {
+    ConstraintResiduals::new(array![2.0 - x[0]], array![])
+};
+let mut constraints = NonlinearConstraints::new(
+    &mut residual, ConstraintTolerances::uniform(1, 0, 0.0)?,
+)?;
+let mut problem = PopulationProblem::new(&mut objective, &bounds);
+problem.constraints = Some(&mut constraints);
+problem.integer_variables = vec![0];
+let initial = array![[0.0], [1.0], [2.0], [4.0]];
+let options = DifferentialEvolutionOptions {
+    population: PopulationOptions { population_size: 4, ..Default::default() },
+    ..Default::default()
+};
+let result = differential_evolution_with_domain(
+    &mut problem, Some(initial.view()), &mut ChaCha8Rng::seed_from_u64(7),
+    &options, &PopulationFeasibilityOptions::default(), None,
+)?;
+let incumbent = result.best_feasible.expect("the supplied population includes a feasible design");
+assert_eq!(incumbent.point[0], 2.0);
+assert_eq!(incumbent.objective_value, Some(4.0));
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
+The unconstrained integer optimum of this quadratic is zero.
+The physical inequality requires `x >= 2`.
+The feasible integer optimum is therefore two, with scalar value four.
+The result also retains the lower infeasible objective, so the feasibility decision remains inspectable.
+
+### Integer projection
+
+Integer indices are distinct, zero-based coordinate indices.
+Validate `ceil(lower) <= floor(upper)` for every declared integer coordinate.
+Reject empty integer intervals before drawing samples or invoking callbacks.
+An integer coordinate fixed at a noninteger value is therefore invalid.
+
+Project every initial and trial design before either original callback.
+First clip to the original box.
+Then round declared integer coordinates and clip them to `ceil(lower)` through `floor(upper)`.
+`IntegerProjection::TiesToEven` matches the nearest-integer rule used by NumPy `rint`.
+`TiesAwayFromZero` is an explicit alternative for exact half ties.
+This choice can change the explored integer designs and solution quality.
+Only represented `f64` integers belong to this numerical domain.
+Very large integer intervals do not imply exact representation of every mathematical integer.
+
+Default initialization still samples a continuous box, then rounds integer coordinates.
+This preserves the existing sampler choice, including optional Latin-hypercube initialization.
+Rounded samples are not generally uniform over the integer lattice.
+Duplicate projected designs remain separate population rows and consume actual callback calls.
+Differential evolution does not enumerate the integer lattice or certify its global optimum.
+
+### Feasible-first comparison
+
+A physically feasible trial replaces an infeasible target, regardless of their scalar ordering.
+Two physically feasible observations compare finite original objectives.
+A finite objective ranks before an invalid objective marker.
+Two infeasible observations compare their declared residual violation first.
+An exact violation tie then compares finite original objectives.
+This rule does not require arbitrary penalty weights or objective/constraint unit conversion.
+The violation norm still uses the supplied residual units after applying tolerances.
+Rescaling one residual changes infeasible ranking. Scale its tolerance consistently.
+
+For an inequality, the excess is `max(c_i - tolerance_i, 0)`.
+For an equality, the excess is `max(abs(h_i) - tolerance_i, 0)`.
+`PopulationViolationMeasure::MaximumExcess` uses the largest excess by default.
+`EuclideanExcess` uses their Euclidean norm.
+`SumExcess` sums the excesses and matches Python's `ConstraintValues::violation` aggregation.
+Select that policy when reproducing Python Pareto violation rankings.
+The existing native default remains `MaximumExcess`.
+Each candidate retains the original residuals and the largest untoleranced raw violation.
+A tolerated positive residual can therefore be physically feasible while its raw violation remains positive.
+
+Positive-infinite inequalities and either infinite equality reject a design.
+Negative-infinite inequalities are inactive.
+NaN residuals and wrong callback dimensions remain callback errors.
+The objective's `Reject` policy does not hide constraint errors.
+
+Violation comparisons use a largest-excess scale and a normalized norm.
+This avoids intermediate square overflow.
+The public `violation` product can be infinite when a Euclidean norm exceeds `f64` range.
+The retained `violation_scale` and `scaled_violation` still distinguish finite overflowing norms from explicit infinite rejection.
+Comparisons rescale both candidates to a common magnitude before comparing them.
+They do not treat every overflowing norm as an equal violation.
+
+### Independent callback budgets
+
+The existing solver's `max_evaluations` remains the hard original-objective cap.
+`PopulationFeasibilityOptions::max_constraint_evaluations` is a separate hard residual-callback cap.
+The default constraint cap is 100000. It is ignored when no constraint callback is declared.
+`counts.objective` and `counts.constraints` count actual callback invocations separately.
+Other `EvaluationCounts` fields remain zero.
+
+Reserve both callback slots before evaluating a design.
+Call physical constraints first, then the original objective at that same projected design.
+Both callbacks run even for physically infeasible observations.
+This preserves original objective evidence for diagnostics and exact violation-tie comparisons.
+If either callback fails, propagate its error unchanged.
+No partially evaluated design enters the population or the retained best records.
+A zero constraint cap with declared constraints returns no fabricated feasibility and invokes neither callback.
+
+Differential evolution and genetic search reserve every selected trial in their complete generation.
+Swarm reserves the complete moved population. Covariance adaptation reserves the complete offspring generation.
+It can leave unused objective or constraint budget when that batch cannot fit.
+Direct sampling with automatic batching evaluates its available final budget batch.
+An explicit batch size preserves complete-batch stopping and can leave unused budget.
+Finishing the supplied sample set can shorten the final batch.
+Explicit points do not override either callback cap.
+
+When both callbacks use one expensive physical model, the caller can memoize one proposal across the callback pair.
+The callbacks remain separate native invocations and are counted separately.
+The physical model can maintain its own leaf-work ledger.
+Callback errors, including work-exhaustion wrappers, are never converted to invalid scalar observations.
+An adapter can preserve a richer typed failure in its own side channel before returning the callback error.
+
+### Physical feasibility and numerical stopping
+
+`population_spread_satisfied` measures only the finite original-objective range.
+`all_physical_feasible` independently checks the current designs and original residual tolerances.
+The default `InfeasibleSpreadPolicy::ContinueSearch` stops on spread only after both checks pass.
+`StopWithEvidence` permits earlier objective-spread termination with separate physical evidence.
+That shortcut can miss feasible regions or better feasible designs.
+An infeasible-spread stop always has `success = false`, even when an earlier feasible incumbent exists.
+
+`FixedDomain` means every coordinate has one admissible represented value and that value was evaluated.
+It does not imply that the physical constraints are satisfied.
+`ObjectiveThreshold` requires a physically feasible finite direct-sampling incumbent.
+Budget, callback, and sample-exhaustion stops remain unsuccessful even with a usable feasible observation.
+None of these criteria proves continuous stationarity or general global optimality.
+
+### Original-model result evidence
+
+`FeasiblePopulationResult` returns four distinct retained observations:
+
+- `best_feasible` minimizes the original scalar among physically feasible observations.
+  It can retain an invalid objective marker when every physically feasible scalar was nonfinite.
+- `best_violation` minimizes declared violation across all observations, including zero-violation feasible ones.
+- `best_infeasible` preserves the best physically infeasible observation after feasibility is found.
+- `best_objective` minimizes finite original objectives without imposing physical feasibility.
+
+`point` selects `best_feasible` when available, otherwise `best_violation`.
+Its `objective_value` is optional because physical feasibility and objective validity are independent.
+`feasible` qualifies the selected observation against its original physical constraints and declared domain policy.
+The explicit continuous sampling sweep described below exempts original box membership.
+`success` additionally requires a finite scalar and a qualified numerical stopping criterion.
+No available complete observation means `point = None` and `feasible = false`.
+
+Every candidate retains its projected point, original residual vectors, physical label, original scalar marker,
+raw violation, declared violation, and scaled norm evidence.
+The result also retains the box, integer indices, tolerances, norm policy, rounding policy, exact counts, and elapsed time.
+Optional populations and histories use the existing retention controls.
+`FeasiblePopulationProgressCallback` observes every completed generation or batch regardless of retention.
+Differential records retain donors before integer repair and trials after integer projection.
+Their acceptance masks describe feasible-first selection.
+
+### Swarm, genetic search, and covariance adaptation
+
+`particle_swarm_with_domain` compares personal and global memories by physical feasibility first.
+It projects moved positions before both callbacks.
+Its next velocity is the actual displacement after integer projection.
+Singleton integer coordinates have zero velocity, like fixed continuous coordinates.
+This avoids a latent fractional velocity being reported as an observed displacement.
+Velocity clipping precedes integer projection. Rounding can increase the recorded displacement beyond that clip value.
+Small proposed steps can also round away completely.
+The preserved default velocity magnitude `0.3` can therefore freeze integer coordinates.
+Select velocity limits that suit the integer step size when movement is required.
+
+`genetic_algorithm_with_domain` projects crossover outputs and mutation outputs before evaluation.
+Its default parent fitness preserves original scalar fitness when every member is physically feasible.
+Otherwise, stable feasible-first ranks supply positive selection weights without penalty-unit mixing.
+Age replacement can accept a worse finite trial within the current physical class.
+It cannot replace a feasible member with an infeasible trial.
+The global original-model incumbent survives age replacement.
+These rules preserve exploration without losing an observed feasible solution.
+
+`covariance_matrix_adaptation_with_domain` keeps full covariance, both evolution paths, and positive logarithmic recombination weights.
+It ranks finite parents by physical feasibility first.
+It computes adaptation steps from projected, evaluated designs.
+It excludes singleton integer intervals from the adaptive coordinates.
+Gaussian sampling, boundary repair, and rounding can produce repeated lattice designs.
+A contracted distribution can therefore miss other integer designs.
+`SamplingSpread` does not prove local discrete optimality or global optimality.
+Python currently rejects general constraints in its CMA implementation; this native entry point adds that capability.
+
+### Native initialization and convergence callbacks
+
+`differential_evolution_with_callbacks`, `particle_swarm_with_callbacks`, and `genetic_algorithm_with_callbacks`
+accept `PopulationCallbacks` in addition to their domain arguments.
+The optional `sampling` callback receives `(bounds, missing_count, rng)` and returns a finite design matrix.
+The solver keeps supplied initial rows and requests only missing rows.
+It projects returned rows before model callbacks. No sampling call occurs when the initial population is complete.
+Closure captures supply callback options and state. The same explicit random generator serves the whole run.
+
+The optional `convergence` callback reads `PopulationConvergenceState` after a completed generation.
+This immutable record contains current and preceding candidates, current and preceding incumbents, iteration, and counts.
+It cannot mutate the solver's population through those references.
+`population_objective_range` and `best_objective_change` provide checked reusable native predicates.
+The latter returns false when a preceding finite incumbent is unavailable.
+Custom convergence produces `CustomConvergence`, independently of progress-requested `Stopped`.
+Success still requires a physically feasible current population and a finite selected scalar.
+A callback decision never certifies global optimality.
+
+`covariance_matrix_adaptation_with_callbacks` accepts the same convergence callback.
+It rejects initialization sampling callbacks because its defining distribution is Gaussian.
+Pareto and direct sampling reject scalar convergence callbacks.
+They retain archive-stall and objective-threshold/exhaustion criteria, respectively.
+Callback errors propagate unchanged. No callback requires `Send` or `Sync`.
+
+### Native genetic operators
+
+`genetic_algorithm_with_callbacks` also accepts `GeneticOperators`.
+Optional `fitness`, `selection`, `crossover`, and `mutation` callbacks replace their corresponding stages.
+The fitness callback reads optional original scalars and returns one finite weight per member.
+The selection callback returns zero-based parent pairs. It can return a different pair count or no pairs.
+The crossover callback receives paired parent matrices, aligned fitness vectors, and the explicit generator.
+It returns two finite matrices of the same shape.
+Only selected pairs call crossover. Child slots beyond the population size are ignored.
+The mutation callback receives the selected matrix, box, and generator.
+It must preserve shape, including when the selected matrix has zero rows.
+It is called for that empty selection, matching Python's extension contract.
+The solver validates all operator output before invoking trial models.
+Original feasible-first survivor and incumbent comparisons remain active with custom operators.
+
+Standalone `normalized_fitness`, `inverse_fitness`, `roulette_wheel_selection`, `heuristic_crossover`,
+`arithmetic_crossover`, `variable_exchange_crossover`, `uniform_mutation`, and `boundary_mutation` support direct native reuse.
+Inverse fitness deliberately preserves signed infinities at zero objectives.
+Native roulette selection separately requires finite nonnegative weights with positive mass.
+Its second parent is distinct from the first.
+If excluding the first removes all positive mass, it draws the second uniformly from remaining members.
+This fallback preserves selection capability for a single positive weight.
+
+### Explicit direct-sampling sweeps
+
+`brute_force_sampling_with_callbacks` accepts `DirectSamplingOptions` and optional initialization sampling.
+Generated mode retains `initial_designs`, samples missing rows, and projects every row.
+Explicit points replace the initial set and bypass the custom sampler.
+Both objective and constraint caps remain hard in either mode.
+
+`SamplingOutsidePolicy::Reject` preserves the existing default.
+`Sweep` preserves explicit continuous outside points without clipping, matching Python's explicit sweep contract.
+Its physical labels apply original residual tolerances while exempting the original box.
+The candidate's `domain_feasible` still reports actual box membership.
+The result's `outside_points` records this deliberate change of domain policy.
+Consumers requiring the original box must inspect that label or use `Reject`.
+When any integer coordinate is declared, `Sweep` projects every coordinate to the bounded lattice instead.
+This follows Python's whole-domain integer projection rather than leaving continuous coordinates outside.
+Generated samples always use bounded projection, regardless of the explicit-point policy.
+
+### Constrained and integer Pareto search
+
+`ParetoProblem` binds `MultiObjective`, the original finite box, optional physical residuals, and integer indices.
+`pareto_search_with_domain` returns `FeasibleParetoResult`.
+`pareto_search_with_callbacks` additionally accepts missing-row initialization sampling.
+Both retain original vector objectives without scalarization.
+Every proposal is projected before the original residual and objective callbacks.
+Independent objective and residual budgets apply to complete offspring generations.
+
+Physically feasible members rank before physically infeasible members.
+Feasible finite members use nondominated fronts and crowding distance.
+Invalid vectors remain explicit and rank after valid vectors within the feasible class.
+Infeasible members use the declared tolerance-adjusted violation, with scaled overflow-safe comparisons.
+`ParetoProblem::violation_ties` defaults to Python's approximate adjacent-violation grouping.
+Its relative tolerance is `1e-5`; its absolute tolerance is `1e-8`.
+`ParetoViolationTies::Exact` is an explicit alternative.
+Rank grouping changes selection pressure, not the original physical feasibility tolerances.
+Scaled comparisons preserve grouping when a finite norm product overflows.
+Tournament selection, coordinatewise convex crossover, Gaussian mutation, and combined survival remain distinct Pareto steps.
+Only finite physically feasible observations enter the archive.
+The optional crowding cap retains its existing quality-versus-storage tradeoff; the default remains uncapped.
+
+After search, the solver independently re-evaluates archive residuals without additional objective probes.
+Those actual calls count against the same residual cap.
+It reserves the complete archive verification batch before those calls.
+Insufficient residual budget leaves `archive_verification_complete = false` and returns no unverified rows in `archive`.
+`observed_archive` retains the earlier original-model evidence for inspection.
+`search_status` retains the earlier search termination; `status` reports final residual-budget exhaustion when applicable.
+Rows failing the final physical check are removed.
+`verification_rejections` retains those rows with their final original residuals.
+`feasible` requires a nonempty independently qualified archive.
+`success` additionally requires archive stall or a fixed domain.
+An archive miss does not prove infeasibility. An archive stall does not prove a complete Pareto front.
+
+## Interpret result signals
+
+`point` and `objective_value` are optional because no finite observation may exist.
+Every returned scalar incumbent comes from an invoked callback at that exact design.
+The population observation vectors distinguish finite observations from rejected nonfinite observations.
+No result assigns a successful objective to an unevaluated candidate.
+
+`PopulationSpread` requires every current observation to be finite and within the configured absolute range.
+It describes population agreement, not stationarity or global optimality.
+Disable this test with `population_tolerance = None` when agreement is insufficient evidence.
+`SamplingSpread` requires both CMA-ES scale and finite offspring objective spread to pass their limits.
+The default limits are 1e-7 for normalized scale and 1e-10 for objective range.
+It describes a contracted search distribution, not a first-order stationarity test.
+`FixedBounds` requires a finite observation in a box with no free coordinate.
+`ObjectiveThreshold` means direct sampling reached the requested finite target.
+`ArchiveStall` means a nonempty finite Pareto archive remained within its requested change tolerance.
+These are the only successful scalar/Pareto stopping reasons for their respective methods.
+
+`MaxIterations`, `MaxEvaluations`, `SamplesExhausted`, and `Stopped` are unsuccessful termination.
+They can still return useful finite designs or tradeoffs through `feasible`.
+`NoValidObjective`, `InsufficientValidOffspring`, and `NumericalError` also remain unsuccessful.
+Read the exact status instead of interpreting a nonempty result as convergence.
+
+## Retain diagnostics without changing the search
+
+Every result includes evaluation counts, completed-iteration count, invalid counts, and elapsed seconds.
+Population and history retention are optional.
+`retain_populations` controls initial/final population storage in the result.
+`history.retain` controls iteration records.
+`history.populations` controls population snapshots inside those records.
+`history.algorithm_details` controls scalar algorithm-specific evidence and Pareto survivor-selection ranks and crowding.
+Progress callbacks observe every completed generation or batch, even when history retention is disabled.
+Return `true` from a progress callback to request `Stopped`.
+The selected diagnostic fields also apply to callback records.
+
+Positive history stride retains the first, stride-aligned, and latest records.
+An optional positive history limit keeps only the newest retained records.
+The limit can remove the first record.
+Changing these retention controls does not change numerical decisions or RNG draws.
+Large populations and unrestricted archives can require substantial diagnostic memory.
+
+## Benchmark domains and reference values
+
+Scalar benchmark functions accept `ArrayView2<f64>` and return one value per row.
+Composite functions return one objective per column.
+Each function documents its coordinate domain, formula, output, and exact or approximate minimum information.
+Known bounded-domain references do not describe unrestricted versions of the formulas.
+Approximate minima are reference observations, not certificates from the population solvers.
+
+Hartman-4 retains `(1.1 - exponential_sum)/0.839`.
+Hartman-6 retains the unscaled negative exponential sum.
+Shekel retains five wells.
+Langermann retains the positive damped-cosine sum, including its sign.
+Its value near `(2.00299219,1.00609698)` is positive 5.162126159945923.
+A native numerical probe found -4.155809291847726 near `(2.79340224,1.59723249)`.
+The same probe found normalized Hartman-4 value -3.134494141222394 near
+`(0.18739527,0.19415151,0.55791779,0.26477962)`.
+These attained values carry no global certificate.
+The [SFU Langermann definition](https://www.sfu.ca/~ssurjano/langer.html) describes the positive-sum convention.
+The [SFU Hartman-4 definition](https://www.sfu.ca/~ssurjano/hart4.html) describes the normalization.
+
+Benchmark outputs must be finite, or the call returns a numerical error.
+The micro-actuator model additionally requires strictly positive physical inputs and outputs.
+Its voltage uses logarithms to avoid unnecessary intermediate overflow.
+Michalewicz uses an explicit positive integer steepness to keep its powered sine real.
+The conventional default corresponds to `michalewicz(points, 10)`.
+`michalewicz_with_steepness` also accepts finite real steepness, including zero and negative values.
+Non-real powers or unrepresentable outputs return a numerical error.
+Perm functions take explicit finite beta values.
+Power-sum targets are optional; defaults require four coordinates.
+Custom Langermann terms use `langermann_with_terms` with finite aligned coefficient and center arrays.
+
+`BENCHMARK_REGISTRY` retains the exact case-sensitive collection keys of the Python package.
+`get_benchmark` returns shared immutable `BenchmarkDefinition` metadata.
+It includes the display label, native callback, search bounds, desired response limits, and compensation-coordinate flags.
+Desired response limits define the study task. They are not known minimum values.
+`BenchmarkFunction::evaluate` returns sample-major matrices for scalar and vector responses.
+Metadata does not clip function inputs. Each callback retains its documented mathematical input domain.
+Clone a definition to edit a local copy, then call `validate` to check aligned metadata.
+
+## Scope relative to Python
+
+All six requested numerical algorithms are callable directly from Rust.
+They are distinct implementations with visible defining steps.
+This component does not claim complete Python interface parity.
+Physical residual constraints and integer projection are available for every population family through additive domain entry points.
+Native callbacks expose initialization, scalar population convergence, and all four genetic operator stages.
+Explicit direct-sampling sweep policies and benchmark study metadata are implemented.
+Python keyword mappings become captured native closure state, rather than a dynamically typed dictionary.
+This provides corresponding native functionality without promising NumPy random trajectories.
+Named native strategies expose the implemented operator choices.
+The parent integration owns Python bindings and shared release notes.
+
+## Local qualification
+
+Run the owned component suites with the installed compiler:
+
+```powershell
+$env:PATH = 'C:\Users\del\.cargo\bin;' + $env:PATH
+$env:CARGO_HOME = Join-Path (Get-Location) '.cargo-home'
+$env:CARGO_TARGET_DIR = Join-Path (Get-Location) 'artifacts/2026-10-22_rust-port/build'
+cargo test --offline --manifest-path RustPort/Cargo.toml -p designopt-point --test population_behavior --test population_domain_behavior --test population_remaining_domain_behavior --test benchmark_behavior
+```
+
+These tests check behavior, budgets, replay, boundary handling, diagnostics, and selected mathematical reference values.
+They do not establish exhaustive cross-language parity or global convergence.
+
+## Component change notes
+
+### 2026-10-22
+
+- Add native differential evolution, particle swarm, genetic search, full-covariance CMA-ES, Pareto search, and brute-force sampling.
+- Preserve Python's defining default population-update policies and expose named native alternatives.
+- Add caller-owned RNGs, hard objective budgets, optional diagnostics, and explicit finite/invalid observations.
+- Distinguish convergence criteria, budget stops, callback stops, insufficient finite evidence, and internal numerical failure.
+- Add mathematical/composite benchmarks and the positive-domain micro-actuator response model.
+- Preserve Hartman normalization, five-well Shekel, and the positive-sum Langermann convention.
+- Preserve numerical signed-zero equality in Pareto ranking and retain optional survivor-selection evidence.
+- Add constrained/integer differential-evolution and direct-sampling entry points without changing existing signatures or defaults.
+- Add feasible-first physical comparisons, separate hard callback caps, explicit integer rounding, and infeasible-spread policies.
+- Retain best-feasible, best-violation, best-infeasible, and unconstrained-objective evidence with original physical residuals.
+- Preserve violation ordering when a reported Euclidean norm overflows by retaining scaled norm evidence.
+- Extend original physical constraints and integer projection to swarm, genetic search, full-covariance adaptation, and Pareto search.
+- Add native initialization/convergence callbacks and genetic operator replacement with shape validation.
+- Add standalone genetic operators, direct-sampling initial rows, and explicit continuous outside-box sweeps.
+- Add independently budgeted final Pareto residual verification and separate observed/qualified archives.
+- Add benchmark registry metadata and real-valued Michalewicz steepness with explicit non-real-output errors.
