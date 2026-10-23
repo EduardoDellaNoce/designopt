@@ -5,6 +5,7 @@ Rotated quadratics have known minima and test movement across correlated coordin
 Fixed dimensions and box faces restrict every evaluated design.
 Complete polls rank qualified candidates. Incomplete polls cannot claim mesh convergence.
 Evaluation budgets and retention limits must keep the actual work and termination cause.
+The final feasibility verdict uses the constraint values observed with the accepted objective value.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -350,19 +351,133 @@ def test_scalarization_and_zero_iteration_result(method: Callable[..., Optimizat
 
 
 @pytest.mark.parametrize("method", [nelder_mead, covariance_matrix_adaptation])
-def test_derivative_free_methods_reject_unsupported_constraints(
+def test_penalty_merit_reaches_the_constrained_minimum_with_one_constraint_row_per_design(
     method: Callable[..., OptimizationResult],
 ) -> None:
-    """Reject constraint types that the selected derivative-free solver does not support."""
+    """Minimize x**2 subject to 0.5 - x <= 0 with the exact penalty 10 * max(0.5 - x, 0).
+
+    The constrained minimizer is x = 0.5 with multiplier 2 * 0.5 = 1. A merit weight above the
+    multiplier makes x = 0.5 the exact minimizer of the merit. Each design sends one objective
+    row and one constraint row, and the final check reuses the observed constraint row, so the
+    constraint rows equal the objective rows.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 2,
-        initial_design=[0.0],
+        initial_design=[0.9],
         lower=[-1.0],
         upper=[1.0],
-        constraints=NonlinearConstraints(inequality=lambda points: points[:, 0] + 0.5),
+        constraints=NonlinearConstraints(inequality=lambda points: 0.5 - points[:, 0]),
     )
-    with pytest.raises(ValueError, match="constraints"):
-        method(problem)
+    evaluation = EvaluationOptions(inequality_merit_weight=10.0)
+    options = (
+        CovarianceMatrixAdaptationOptions(evaluation=evaluation, rng=np.random.default_rng(3))
+        if method is covariance_matrix_adaptation
+        else NelderMeadOptions(evaluation=evaluation)
+    )
+    result = method(problem, options=options)
+    assert result.feasible is True
+    assert_allclose(result.point, [0.5], atol=1e-5)
+    assert result.counts.constraints == result.counts.objective
+
+
+@pytest.mark.parametrize("method", [nelder_mead, covariance_matrix_adaptation])
+@pytest.mark.parametrize("columns", [1, 2], ids=["scalar_objective", "vector_objective"])
+def test_fixed_design_qualifies_within_a_two_row_cap(
+    method: Callable[..., OptimizationResult], columns: int
+) -> None:
+    """A fixed design costs one objective row and one constraint row, the whole cap of two.
+
+    The final feasibility check reuses the constraint row observed with the objective, so it
+    needs no third row and the run converges at its only design. A two-column objective, which
+    the default linear scalarization sums, keeps the same witness: the witness does not depend
+    on the number of objective columns.
+    """
+    traffic = {"objective": 0, "constraints": 0}
+
+    def objective(points: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Count objective rows and return x**2, or the columns x**2 and x."""
+        traffic["objective"] += points.shape[0]
+        values = np.column_stack((points[:, 0] ** 2, points[:, 0]))
+        return values[:, :columns]
+
+    def inequality(points: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Count constraint rows and return 0.5 - x."""
+        traffic["constraints"] += points.shape[0]
+        return 0.5 - points[:, 0]
+
+    problem = OptimizationProblem.from_bounds(
+        objective=objective,
+        initial_design=[0.7],
+        lower=[0.7],
+        upper=[0.7],
+        constraints=NonlinearConstraints(inequality=inequality),
+    )
+    options = (
+        CovarianceMatrixAdaptationOptions(max_evaluations=2, rng=np.random.default_rng(3))
+        if method is covariance_matrix_adaptation
+        else NelderMeadOptions(max_evaluations=2)
+    )
+    result = method(problem, options=options)
+    assert traffic == {"objective": 1, "constraints": 1}
+    assert (result.counts.objective, result.counts.constraints) == (1, 1)
+    assert result.objective_value == pytest.approx(0.49 if columns == 1 else 0.49 + 0.7)
+    assert result.status is OptimizationStatus.CONVERGED
+    assert result.feasible is True
+    assert result.success
+
+
+def test_nelder_mead_qualifies_a_repeated_vertex_by_its_accepted_observation() -> None:
+    """A repeated design keeps the constraint witness of its accepted observation.
+
+    The one-dimensional simplex starts at x = 0 and x = 0.25. The reflection of 0.25 through
+    the centroid 0 mirrors back to 0.25, so the same coordinates are observed twice. The
+    stateful callbacks first return the objective values (1, 2) with the residuals (1, -1), and
+    then the objective 0 with the residual 1 for the repeated design. The reflection improves
+    the merit, so its observation replaces the vertex and is the accepted observation of the
+    returned design. That observation violates the constraint. The earlier feasible
+    observation at the same coordinates must not qualify it. The cap of six rows admits the two
+    batches and no final query.
+    """
+    observations: list[tuple[str, list[float], list[float]]] = []
+
+    def objective(points: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Return (1, 2) at the first call and 0 afterwards, and record each output."""
+        first = not any(kind == "objective" for kind, _, _ in observations)
+        values = np.array([1.0, 2.0]) if first else np.zeros(len(points))
+        observations.append(("objective", points[:, 0].tolist(), values.tolist()))
+        return values
+
+    def inequality(points: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Return (1, -1) at the first call and 1 afterwards, and record each output."""
+        first = not any(kind == "constraint" for kind, _, _ in observations)
+        values = np.array([1.0, -1.0]) if first else np.ones(len(points))
+        observations.append(("constraint", points[:, 0].tolist(), values.tolist()))
+        return values
+
+    problem = OptimizationProblem.from_bounds(
+        objective=objective,
+        initial_design=[0.0],
+        lower=[0.0],
+        upper=[1.0],
+        constraints=NonlinearConstraints(inequality=inequality),
+    )
+    result = nelder_mead(
+        problem,
+        options=NelderMeadOptions(max_evaluations=6, max_iterations=1, initial_step=0.25),
+    )
+    assert observations == [
+        ("objective", [0.0, 0.25], [1.0, 2.0]),
+        ("constraint", [0.0, 0.25], [1.0, -1.0]),
+        ("objective", [0.25], [0.0]),
+        ("constraint", [0.25], [1.0]),
+    ]
+    assert_allclose(result.point, [0.25])
+    assert result.objective_value == 0.0
+    assert result.final_constraints is not None
+    assert_allclose(result.final_constraints.inequality, [[1.0]])
+    assert result.feasible is False
+    assert not result.success
+    assert (result.counts.objective, result.counts.constraints) == (3, 3)
 
 
 @pytest.mark.parametrize(

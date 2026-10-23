@@ -1,15 +1,29 @@
 """Minimize a bounded scalar objective with Nelder-Mead simplex updates.
 
-Accept one continuous starting design, finite bounds, and no general constraints. Return the best
-retained vertex, actual counts, and simplex/trial history. Normalize free coordinates to [0, 1] and
-exclude fixed coordinates. Mirror trial coordinates repeatedly into the box. If the initial simplex
-cannot fit the evaluation budget, return its best evaluated vertex and MAX_EVALUATIONS. A batch that
-the problem ``evaluation_budget`` denies also stops the run with MAX_EVALUATIONS instead of raising:
-a denied initial simplex returns the initial design with a NaN objective, and a later denial keeps
-the retained vertices. A reflection that beats the best vertex replaces the worst vertex before
-the expansion trial, so a denied expansion still returns that reflection. Require both small
+Accept one continuous starting design, finite bounds, and optional linear and nonlinear
+constraints. Return the best retained vertex, actual counts, and simplex/trial history. Normalize
+free coordinates to [0, 1] and exclude fixed coordinates. Mirror trial coordinates repeatedly into
+the box. ``max_evaluations`` caps the objective rows plus the nonlinear constraint callback rows
+of the run. Each design costs ``1 + callback_count`` rows, so the solver
+plans every batch in whole designs: ``floor(remaining_rows / rows_per_design)``. If the initial
+simplex cannot fit, return its best evaluated vertex and MAX_EVALUATIONS. A batch that the problem
+``evaluation_budget`` denies also stops the run with MAX_EVALUATIONS instead of raising: a denied
+initial simplex returns the initial design with a NaN objective, and a later denial keeps the
+retained vertices. A reflection that beats the best vertex replaces the worst vertex before the
+expansion trial, so a denied expansion still returns that reflection. Require both small
 normalized simplex diameter and small objective spread for convergence. This convergence check
 does not certify stationarity.
+
+Constraints enter the simplex comparisons only through the merit of ``options.evaluation``: its
+penalty, barrier, merit-weight, and multiplier terms. The default ``penalty_constant=0`` adds no
+term, so the search itself is unconstrained. Each retained vertex keeps the constraint values
+observed in the same callback batch as its accepted objective value (its constraint witness). The
+result returns the witness of the best vertex in ``final_constraints``, and the accounting
+boundary classifies the vertex with it. Thus the final check needs no new callback row and stays
+inside ``max_evaluations``. A noisy or stateful constraint callback can give another value for a
+repeated design, so the verdict never comes from another observation with equal coordinates.
+A converged infeasible vertex reports INFEASIBLE. A penalty merit with an independent final
+verdict is a constraint treatment for derivative-free search; it gives no feasibility guarantee.
 
 A simplex has d+1 vertices for d free coordinates. Reflect its worst vertex through the centroid of
 the other vertices. Expand a good reflection, contract an unsuccessful reflection, and shrink after
@@ -39,20 +53,20 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.core.validation import validate_integer
-from designopt.point._accounting import account_evaluations
+from designopt.point._accounting import account_evaluations, with_row_cap
 from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
-from designopt.point.problem import OptimizationProblem, _normalize_real_fields
+from designopt.point.problem import ConstraintValues, OptimizationProblem, _normalize_real_fields
 from designopt.point.results import (
+    ConstrainedOptimizationResult,
     EvaluationBudgetExceededError,
     EvaluationCounts,
     IterationRecord,
-    OptimizationResult,
     OptimizationStatus,
     StopCallback,
     _retain_history,
@@ -63,16 +77,20 @@ from designopt.point.results import (
 class NelderMeadOptions(ImmutableArrayRecord):
     """Configure bounded Nelder-Mead geometry, budgets, and retained trial records.
 
-    Default to 500 iterations, 10000 objective rows, and initial_step=0.05 of each free bound width.
+    Default to 500 iterations, 10000 callback rows, and initial_step=0.05 of each free bound width.
     point_tolerance=1e-7 bounds normalized distance from the best vertex; objective_tolerance=1e-10
-    bounds objective spread. Require both convergence checks. max_evaluations includes simplex
-    initialization. Default reflection, expansion, contraction, and shrink are 1, 2, 0.5, and 0.5.
+    bounds objective spread. Require both convergence checks. max_evaluations counts the objective
+    rows plus the nonlinear constraint callback rows, including simplex initialization and the
+    final feasibility check; linear constraint rows cost no callback row. A design costs
+    ``1 + problem.constraints.callback_count`` rows. Default reflection, expansion, contraction,
+    and shrink are 1, 2, 0.5, and 0.5.
     Require positive reflection, expansion greater than one and reflection, and contraction/shrink
     strictly between zero and one. history_stride retains the first, latest, and stride-aligned
     updates; callbacks receive every completed update. history_limit (None or positive) keeps only
     the most recent retained updates; counts and n_iterations still include every update. evaluation
-    configures scalarization. These controls change geometric exploration and stopping without
-    requiring derivatives.
+    configures scalarization and the constraint merit terms; its default ``penalty_constant=0``
+    leaves the search unconstrained. These controls change geometric exploration and stopping
+    without requiring derivatives.
     """
 
     max_iterations: int = 500
@@ -148,48 +166,88 @@ class NelderMeadIteration(IterationRecord):
     simplex_diameter: float
 
 
-@account_evaluations
 def nelder_mead(
     problem: OptimizationProblem, *, options: NelderMeadOptions | None = None
-) -> OptimizationResult:
+) -> ConstrainedOptimizationResult:
     """Minimize a scalarized objective with a bounded, mirrored Nelder-Mead simplex.
 
-    Use one continuous starting point and finite bounds without general constraints. Return the best
-    retained vertex, exact objective counts, and geometric/trial records. Mirror proposals into
-    normalized free coordinates and rebuild a rank-deficient simplex when needed. Require both small
-    vertex spread and small objective spread for convergence. These derivative-free stopping checks
-    do not establish first-order stationarity.
+    Use one continuous starting point and finite bounds, with optional linear and nonlinear
+    constraints. Return the best retained vertex, exact callback counts, and geometric/trial
+    records. Mirror proposals into normalized free coordinates and rebuild a rank-deficient
+    simplex when needed. Require both small vertex spread and small objective spread for
+    convergence. These derivative-free stopping checks do not establish first-order stationarity.
 
     A geometric simplex has one more vertex than free coordinates.
     Its centroid is the mean of the selected vertices.
     Rank loss means vertex differences no longer span all free directions; rebuilding restores
     coordinate exploration.
 
+    Constraints act on the search only through the merit terms of ``options.evaluation``; the
+    default ``penalty_constant=0`` leaves the search unconstrained. Each retained vertex keeps
+    the constraint values observed with its accepted objective value (its constraint witness).
+    The accounting boundary classifies the returned vertex with that witness, not with another
+    observation of equal coordinates. ``max_evaluations`` caps the objective rows plus the
+    nonlinear constraint callback rows, the final feasibility check included. The solver therefore
+    ``MaxFunctionEvaluations``). The solver therefore runs on a copy of ``problem`` whose
+    ``evaluation_budget`` holds the smaller of ``max_evaluations`` and the problem budget
+    (:func:`~designopt.point._accounting.with_row_cap`); the result returns the caller's
+    ``problem``.
+
     Parameters
     ----------
     problem : OptimizationProblem
-        One starting point in a finite continuous box, without constraints.
+        One continuous starting point in a finite box, with optional ``constraints`` and
+        ``linear_constraints``.
     options : NelderMeadOptions | None
         Simplex controls; omitted values use the documented defaults.
 
     Returns
     -------
-    OptimizationResult
+    ConstrainedOptimizationResult
         Best evaluated design, exact evaluation counts, and simplex trace.
+        ``final_constraints`` holds the constraint witness of the returned vertex, one row
+        (zero columns without constraints).
         An incomplete initialization returns its best evaluated vertex with
-        MAX_EVALUATIONS and zero completed iterations. When the problem
-        ``evaluation_budget`` denies the initial simplex, the result holds the
-        initial design, NaN objective values, and MAX_EVALUATIONS. A later
-        denial returns the best retained vertex with MAX_EVALUATIONS and the
-        completed updates; the denied update is not recorded. A denied
-        expansion keeps its evaluated reflection, which beat the best vertex.
+        MAX_EVALUATIONS and zero completed iterations. When ``max_evaluations``
+        admits no complete design, or the problem ``evaluation_budget`` denies the
+        initial simplex, the result holds the initial design, NaN objective values,
+        ``final_constraints=None``, and MAX_EVALUATIONS. A later denial returns the best
+        retained vertex with MAX_EVALUATIONS and the completed updates; the denied update is
+        not recorded. A denied expansion keeps its evaluated reflection, which beat
+        the best vertex. ``feasible`` is the final verdict of the accounting boundary;
+        a converged infeasible vertex reports INFEASIBLE.
     """
     options = NelderMeadOptions() if options is None else options
+    capped = with_row_cap(problem, options.max_evaluations)
+    result = _bounded_nelder_mead(capped, options=options)
+    # Return the caller's problem, as the accounting boundary does for its own copy.
+    return replace(result, problem=problem) if result.problem is capped else result
+
+
+@account_evaluations
+def _bounded_nelder_mead(
+    problem: OptimizationProblem, *, options: NelderMeadOptions
+) -> ConstrainedOptimizationResult:
+    """Run the bounded Nelder-Mead search inside the accounting boundary.
+
+    :func:`nelder_mead` documents the method. This function holds its steps; the accounting
+    boundary counts its callback rows and qualifies its returned vertex.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem whose ``evaluation_budget`` already includes ``options.max_evaluations``.
+    options : NelderMeadOptions
+        Simplex controls.
+
+    Returns
+    -------
+    ConstrainedOptimizationResult
+        Result described by :func:`nelder_mead`.
+    """
     problem.require_continuous("nelder_mead")
     if problem.initial_design.shape[0] != 1:
         raise ValueError("nelder_mead requires exactly one initial design.")
-    if problem.has_constraints:
-        raise ValueError("nelder_mead does not support constraints.")
     lower, width = problem.bounds.lower, problem.bounds.width
     if not np.all(np.isfinite(lower)) or not np.all(np.isfinite(width)):
         raise ValueError("nelder_mead requires finite bounds and widths.")
@@ -197,42 +255,72 @@ def nelder_mead(
     dimension = len(free)
     initial_point = problem.initial_design[0].copy()
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
+    # One design sends one objective row and one row to each nonlinear constraint callback.
+    rows_per_design = 1 + (0 if problem.constraints is None else problem.constraints.callback_count)
+
+    def remaining_designs() -> int:
+        """Return how many more designs fit in ``max_evaluations``.
+
+        Returns
+        -------
+        int
+            ``floor((max_evaluations - used_rows) / rows_per_design)``, nonnegative, with the
+            objective and constraint rows used so far.
+        """
+        used = evaluator.objective_evaluations + evaluator.constraint_evaluations
+        return (options.max_evaluations - used) // rows_per_design
+
     normalized = (initial_point[free] - lower[free]) / width[free]
     simplex = np.tile(normalized, (dimension + 1, 1))
     for coordinate in range(dimension):
         direction = 1.0 if normalized[coordinate] <= 0.5 else -1.0
         step = min(options.initial_step, max(normalized[coordinate], 1 - normalized[coordinate]))
         simplex[coordinate + 1, coordinate] += direction * step
-    evaluated_count = min(dimension + 1, options.max_evaluations)
+    # Evaluate as many initial vertices as the row cap permits, in one batch.
+    evaluated_count = min(dimension + 1, remaining_designs())
     simplex = simplex[:evaluated_count]
     physical = np.tile(initial_point, (evaluated_count, 1))
     physical[:, free] = lower[free] + simplex * width[free]
-    try:
-        values = evaluator.values(physical)
-    except EvaluationBudgetExceededError as error:
-        # The problem budget denied the initial simplex, so no design has a value.
-        return OptimizationResult(
+    initial_values: FloatArray | None = None
+    # witnesses[i] holds the constraint values observed with the accepted value of vertex i.
+    # Every vertex update below moves the witness together with the vertex and its value.
+    witnesses: list[ConstraintValues] = []
+    unevaluated_message = "max_evaluations admits no complete design evaluation."
+    if evaluated_count:
+        try:
+            initial_values, initial_constraints = evaluator.values_and_constraints(physical)
+            witnesses = [initial_constraints.row(vertex) for vertex in range(evaluated_count)]
+        except EvaluationBudgetExceededError as error:
+            unevaluated_message = f"Evaluation budget denied the initial {error.channel} batch."
+    if initial_values is None:
+        # No design has a value: the row cap admits none, or the problem budget denied them.
+        return ConstrainedOptimizationResult(
             problem=problem,
             point=initial_point,
             objective_value=float("nan"),
             status=OptimizationStatus.MAX_EVALUATIONS,
             success=False,
-            message=f"Evaluation budget denied the initial {error.channel} batch.",
+            message=unevaluated_message,
             n_iterations=0,
-            counts=EvaluationCounts(objective=evaluator.objective_evaluations),
+            counts=EvaluationCounts(
+                objective=evaluator.objective_evaluations,
+                constraints=evaluator.constraint_evaluations,
+            ),
             initial_point=initial_point,
             initial_objective_value=float("nan"),
+            final_constraints=None,
         )
+    values = initial_values
     initial_value = float(values[0])
     history: list[NelderMeadIteration] = []
     trial_points: list[FloatArray] = []
     trial_values: list[float] = []
 
     # This nested function updates the shared trial history and evaluation counts.
-    def evaluate_trial(candidate: FloatArray) -> tuple[FloatArray, float]:
+    def evaluate_trial(candidate: FloatArray) -> tuple[FloatArray, float, ConstraintValues]:
         """Mirror one normalized trial into the box and evaluate its physical design.
 
-        Return the repaired free-coordinate vector and scalar objective.
+        Return the repaired free-coordinate vector, scalar objective, and constraint witness.
         Append the physical design and value to the shared current-trial logs.
         Mirroring preserves finite-box queries while changing the unconstrained trial
         geometry.
@@ -251,14 +339,17 @@ def nelder_mead(
             Mirrored trial in ``[0, 1]``, shape (n_free,).
         objective : float
             Evaluator scalar at the corresponding physical design.
+        witness : ConstraintValues
+            Constraint values observed in the same callback batch, one row.
         """
         candidate = 1.0 - np.abs(np.remainder(candidate, 2.0) - 1.0)
         point = initial_point.copy()
         point[free] = lower[free] + width[free] * candidate
-        objective = evaluator.values(point)
+        # The batch has one row, so its constraint values are the witness of this trial.
+        objective, witness = evaluator.values_and_constraints(point)
         trial_points.append(point)
         trial_values.append(float(objective[0]))
-        return candidate, float(objective[0])
+        return candidate, float(objective[0]), witness
 
     completed = 0
     status = OptimizationStatus.MAX_ITERATIONS
@@ -277,6 +368,7 @@ def nelder_mead(
             for iteration in range(1, options.max_iterations + 1):
                 ordering = np.argsort(values, kind="stable")
                 simplex, values = simplex[ordering], values[ordering]
+                witnesses = [witnesses[index] for index in ordering]
                 diameter = float(np.max(np.linalg.norm(simplex - simplex[0], axis=1)))
                 if (
                     diameter <= options.point_tolerance
@@ -287,10 +379,10 @@ def nelder_mead(
                         "Simplex spread is within tolerance.",
                     )
                     break
-                if evaluator.objective_evaluations >= options.max_evaluations:
+                if remaining_designs() < 1:
                     status, message = (
                         OptimizationStatus.MAX_EVALUATIONS,
-                        "Objective budget reached.",
+                        "max_evaluations admits no further design.",
                     )
                     break
                 starting = np.tile(initial_point, (dimension + 1, 1))
@@ -299,7 +391,7 @@ def nelder_mead(
                 trial_values.clear()
 
                 if np.linalg.matrix_rank(simplex[1:] - simplex[0]) < dimension:
-                    if options.max_evaluations - evaluator.objective_evaluations < dimension:
+                    if remaining_designs() < dimension:
                         status, message = (
                             OptimizationStatus.MAX_EVALUATIONS,
                             "Rebuild budget reached.",
@@ -310,32 +402,38 @@ def nelder_mead(
                         direction = 1.0 if candidate[coordinate] <= 0.5 else -1.0
                         step = min(max(diameter, options.point_tolerance), 0.5)
                         candidate[coordinate] += direction * step
-                        simplex[coordinate + 1], values[coordinate + 1] = evaluate_trial(candidate)
+                        vertex = coordinate + 1
+                        simplex[vertex], values[vertex], witnesses[vertex] = evaluate_trial(
+                            candidate
+                        )
                     operation = "rebuild"
                 else:
                     centroid = np.mean(simplex[:-1], axis=0)
-                    reflected, reflected_value = evaluate_trial(
+                    reflected, reflected_value, reflected_witness = evaluate_trial(
                         centroid + options.reflection * (centroid - simplex[-1])
                     )
                     operation = "reflection"
-                    remaining = options.max_evaluations - evaluator.objective_evaluations
+                    remaining = remaining_designs()
                     if reflected_value < values[0] and remaining:
                         # Keep the reflection before the expansion trial. It beats the best
                         # vertex, so a problem budget that denies the expansion still returns it.
                         simplex[-1], values[-1] = reflected, reflected_value
-                        expanded, expanded_value = evaluate_trial(
+                        witnesses[-1] = reflected_witness
+                        expanded, expanded_value, expanded_witness = evaluate_trial(
                             centroid + options.expansion * (reflected - centroid)
                         )
                         if expanded_value < reflected_value:
                             simplex[-1], values[-1] = expanded, expanded_value
+                            witnesses[-1] = expanded_witness
                             operation = "expansion"
                     elif reflected_value < values[-2] or remaining == 0:
                         if reflected_value < values[-1]:
                             simplex[-1], values[-1] = reflected, reflected_value
+                            witnesses[-1] = reflected_witness
                     else:
                         outside = reflected_value < values[-1]
                         anchor = reflected if outside else simplex[-1]
-                        contracted, contracted_value = evaluate_trial(
+                        contracted, contracted_value, contracted_witness = evaluate_trial(
                             centroid + options.contraction * (anchor - centroid)
                         )
                         threshold = reflected_value if outside else values[-1]
@@ -346,14 +444,15 @@ def nelder_mead(
                         )
                         if contraction_accepted:
                             simplex[-1], values[-1] = contracted, contracted_value
+                            witnesses[-1] = contracted_witness
                             operation = "outside_contraction" if outside else "inside_contraction"
                         else:
                             operation = "shrink"
                             for vertex in range(1, dimension + 1):
-                                if evaluator.objective_evaluations >= options.max_evaluations:
+                                if remaining_designs() < 1:
                                     operation = "partial_shrink"
                                     break
-                                simplex[vertex], values[vertex] = evaluate_trial(
+                                simplex[vertex], values[vertex], witnesses[vertex] = evaluate_trial(
                                     simplex[0] + options.shrink * (simplex[vertex] - simplex[0])
                                 )
                 best = int(np.argmin(values))
@@ -388,10 +487,10 @@ def nelder_mead(
                         "Simplex spread is within tolerance.",
                     )
                     break
-                if evaluator.objective_evaluations >= options.max_evaluations:
+                if remaining_designs() < 1:
                     status, message = (
                         OptimizationStatus.MAX_EVALUATIONS,
-                        "Objective budget reached.",
+                        "max_evaluations admits no further design.",
                     )
                     break
         except EvaluationBudgetExceededError as error:
@@ -400,7 +499,7 @@ def nelder_mead(
     best = int(np.argmin(values))
     point = initial_point.copy()
     point[free] = lower[free] + simplex[best] * width[free]
-    return OptimizationResult(
+    return ConstrainedOptimizationResult(
         problem=problem,
         point=point,
         objective_value=float(values[best]),
@@ -408,8 +507,13 @@ def nelder_mead(
         success=status is OptimizationStatus.CONVERGED,
         message=message,
         n_iterations=completed,
-        counts=EvaluationCounts(objective=evaluator.objective_evaluations),
+        counts=EvaluationCounts(
+            objective=evaluator.objective_evaluations,
+            constraints=evaluator.constraint_evaluations,
+        ),
         initial_point=initial_point,
         initial_objective_value=initial_value,
         history=tuple(history),
+        # The witness of the accepted observation of the returned vertex qualifies it.
+        final_constraints=witnesses[best],
     )

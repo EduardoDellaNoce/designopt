@@ -1,15 +1,27 @@
 """Search a finite box with covariance matrix adaptation evolution strategy (CMA-ES).
 
-Accept one continuous initial design, finite bounds, and no general constraints. Return the best
-evaluated design, actual row counts, and retained population/distribution records. Normalize free
-coordinates to [0, 1] and remove fixed coordinates from the sampling distribution. Mirror each
-proposed coordinate repeatedly at the box faces. Start a generation only when the entire population
-fits the remaining evaluation budget. A batch that the problem ``evaluation_budget`` denies also
-stops the run with MAX_EVALUATIONS instead of raising: a denied initial evaluation returns the
-initial design with a NaN objective, and a denied generation keeps the best evaluated design.
-Require both small normalized sampling scale and small objective spread for convergence. These
-checks do not certify stationarity or a global optimum. Stationarity requires no first-order
-objective decrease in a feasible direction.
+Accept one continuous initial design, finite bounds, and optional linear and nonlinear
+constraints. Return the best evaluated design, actual row counts, and retained
+population/distribution records. Normalize free coordinates to [0, 1] and remove fixed coordinates
+from the sampling distribution. Mirror each proposed coordinate repeatedly at the box faces.
+``max_evaluations`` caps the objective rows plus the nonlinear constraint callback rows; each
+``MaxFunctionEvaluations``); each design costs ``1 + callback_count`` rows. Start a generation only
+when the entire population fits the remaining rows: ``floor(remaining_rows / rows_per_design)``
+designs. A batch that the problem ``evaluation_budget`` denies also stops the run with
+MAX_EVALUATIONS instead of raising: a denied initial evaluation returns the initial design with a
+NaN objective, and a denied generation keeps the best evaluated design. Require both small
+normalized sampling scale and small objective spread for convergence. These checks do not certify
+stationarity or a global optimum. Stationarity requires no first-order objective decrease in a
+feasible direction.
+
+Constraints enter the ranking only through the merit of ``options.evaluation``: its penalty,
+barrier, merit-weight, and multiplier terms. The default ``penalty_constant=0`` adds no term, so the
+search itself is unconstrained. The incumbent keeps the constraint values observed in the same
+callback batch as its accepted objective value (its constraint witness). The result returns this
+witness in ``final_constraints``, and the accounting boundary classifies the incumbent with it.
+Thus the final check needs no new callback row and stays inside ``max_evaluations``, and the
+verdict never comes from another observation with equal coordinates. A converged infeasible
+design reports INFEASIBLE. The penalty merit gives no feasibility guarantee.
 
 Sample m + sigma*C**(1/2)*z from a Gaussian distribution and rank its observed objectives. Recombine
 the best half with positive logarithmic weights. Cumulative step-size adaptation (CSA) uses whitened
@@ -47,17 +59,17 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from numpy.random import Generator
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
 from designopt.core.validation import validate_integer
-from designopt.point._accounting import account_evaluations
+from designopt.point._accounting import account_evaluations, with_row_cap
 from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
 from designopt.point.options import _validate_rng
-from designopt.point.problem import OptimizationProblem, _normalize_real_fields
+from designopt.point.problem import ConstraintValues, OptimizationProblem, _normalize_real_fields
 from designopt.point.results import (
     EvaluationBudgetExceededError,
     EvaluationCounts,
@@ -73,19 +85,23 @@ from designopt.point.results import (
 class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
     """Configure covariance matrix adaptation evolution strategy (CMA-ES) search and retention.
 
-    Default to 300 generations, 100000 objective rows, and initial_step_size=0.2 in normalized
+    Default to 300 generations, 100000 callback rows, and initial_step_size=0.2 in normalized
     coordinates. population_size=None uses 4 + floor(3*log(d)) for d free variables; explicit sizes
     require at least four. point_tolerance=1e-7 bounds sigma times the largest covariance standard
     deviation. objective_tolerance=1e-10 bounds offspring objective spread; require both checks for
-    convergence. max_evaluations includes the initial design, and each generation must fit
-    completely in the remaining budget. history_stride retains the first, latest, and stride-aligned
-    generations. history_limit (None or positive) keeps only the most recent retained generations.
+    convergence. max_evaluations counts the objective rows plus the nonlinear constraint callback
+    rows, including the initial design and the final feasibility check; linear constraint rows cost
+    no callback row. A design costs ``1 + problem.constraints.callback_count`` rows, and each
+    generation must fit completely in the remaining rows. history_stride retains the first,
+    latest, and stride-aligned generations. history_limit (None or positive) keeps only the most
+    recent retained generations.
     stop_callback still receives every completed generation. rng is the random generator of the
     normal draws: a NumPy Generator, a nonnegative integer seed, or None for fresh operating-system
     entropy. The solver converts it with ``numpy.random.default_rng`` and records the state before
     the first draw in ``initial_rng_state`` of the result. evaluation configures objective
-    scalarization. These sampling-spread checks measure a contracted search distribution rather than
-    checking whether any feasible first-order objective decrease remains.
+    scalarization and the constraint merit terms; its default ``penalty_constant=0`` leaves the
+    search unconstrained. These sampling-spread checks measure a contracted search distribution
+    rather than checking whether any feasible first-order objective decrease remains.
     """
 
     max_iterations: int = 300
@@ -158,7 +174,6 @@ class CovarianceMatrixAdaptationIteration(PopulationIteration):
     recombination_weights: FloatArray
 
 
-@account_evaluations
 def covariance_matrix_adaptation(
     problem: OptimizationProblem,
     *,
@@ -167,20 +182,32 @@ def covariance_matrix_adaptation(
     """Minimize over a finite box with covariance matrix adaptation evolution strategy (CMA-ES).
 
     Use positive parent weights and repeatedly mirrored Gaussian offspring. Exclude fixed
-    coordinates and require no general constraints. Return the best evaluated design and read-only
-    distribution/population records. The initial population contains only the evaluated initial
-    mean. The final population is the last offspring batch or that initial row when no generation
-    ran. Covariance and step-size adaptation model promising search directions from selected
-    population displacements.
+    coordinates; accept optional linear and nonlinear constraints. Return the best evaluated
+    design and read-only distribution/population records. The initial population contains only
+    the evaluated initial mean. The final population is the last offspring batch or that initial
+    row when no generation ran. Covariance and step-size adaptation model promising search
+    directions from selected population displacements.
 
     Covariance describes directional spread and correlation in the sampled designs.
     Evolution paths accumulate successive mean changes to guide covariance and step-size updates.
     Mirroring reflects an outside coordinate back through a box face.
 
+    Constraints act on the ranking only through the merit terms of ``options.evaluation``; the
+    default ``penalty_constant=0`` leaves the search unconstrained. The incumbent keeps the
+    constraint values observed with its accepted objective value (its constraint witness). The
+    accounting boundary classifies the returned design with that witness, not with another
+    observation of equal coordinates. ``max_evaluations`` caps the objective rows plus the
+    nonlinear constraint callback rows, the final feasibility check included. The solver therefore
+    ``MaxFunctionEvaluations``). The solver therefore runs on a copy of ``problem`` whose
+    ``evaluation_budget`` holds the smaller of ``max_evaluations`` and the problem budget
+    (:func:`~designopt.point._accounting.with_row_cap`); the result returns the caller's
+    ``problem``.
+
     Parameters
     ----------
     problem : OptimizationProblem
-        One initial mean in a finite continuous box, without constraints.
+        One continuous initial mean in a finite box, with optional ``constraints`` and
+        ``linear_constraints``.
     options : CovarianceMatrixAdaptationOptions | None
         Population, step-size, evaluation, and history controls.
 
@@ -191,18 +218,47 @@ def covariance_matrix_adaptation(
         counts, and read-only distribution/population history. The initial
         population is the single evaluated initial mean; the final population
         is the last evaluated offspring batch, or that same initial mean when
-        no generation was evaluated. When the problem ``evaluation_budget``
-        denies the initial evaluation, the result holds the initial design,
-        NaN objective values, and MAX_EVALUATIONS. A denied generation returns
-        the best evaluated design with MAX_EVALUATIONS; the final population
-        stays the last evaluated batch.
+        no generation was evaluated. ``final_constraints`` holds the constraint
+        witness of the returned design, one row (zero columns without constraints).
+        When ``max_evaluations`` admits no complete design, or the problem
+        ``evaluation_budget`` denies the initial evaluation, the result holds the
+        initial design, NaN objective values, ``final_constraints=None``, and
+        MAX_EVALUATIONS. A denied generation returns the best evaluated design
+        with MAX_EVALUATIONS; the final population stays the last evaluated
+        batch. ``feasible`` is the final verdict of the accounting boundary; a
+        converged infeasible design reports INFEASIBLE.
     """
     options = CovarianceMatrixAdaptationOptions() if options is None else options
+    capped = with_row_cap(problem, options.max_evaluations)
+    result = _bounded_covariance_matrix_adaptation(capped, options=options)
+    # Return the caller's problem, as the accounting boundary does for its own copy.
+    return replace(result, problem=problem) if result.problem is capped else result
+
+
+@account_evaluations
+def _bounded_covariance_matrix_adaptation(
+    problem: OptimizationProblem, *, options: CovarianceMatrixAdaptationOptions
+) -> PopulationOptimizationResult:
+    """Run the bounded CMA-ES search inside the accounting boundary.
+
+    :func:`covariance_matrix_adaptation` documents the method. This function holds its steps;
+    the accounting boundary counts its callback rows and qualifies its returned design.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem whose ``evaluation_budget`` already includes ``options.max_evaluations``.
+    options : CovarianceMatrixAdaptationOptions
+        Population, step-size, evaluation, and history controls.
+
+    Returns
+    -------
+    PopulationOptimizationResult
+        Result described by :func:`covariance_matrix_adaptation`.
+    """
     problem.require_continuous("covariance_matrix_adaptation")
     if problem.initial_design.shape[0] != 1:
         raise ValueError("covariance_matrix_adaptation requires exactly one initial design.")
-    if problem.has_constraints:
-        raise ValueError("covariance_matrix_adaptation does not support constraints.")
     lower, width = problem.bounds.lower, problem.bounds.width
     if not np.all(np.isfinite(lower)) or not np.all(np.isfinite(width)):
         raise ValueError("covariance_matrix_adaptation requires finite bounds and widths.")
@@ -213,10 +269,32 @@ def covariance_matrix_adaptation(
     generator = np.random.default_rng(options.rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
-    try:
-        initial_values = evaluator.values(initial_point)
-    except EvaluationBudgetExceededError as error:
-        # The problem budget denied the initial mean, so no design has a value.
+    # One design sends one objective row and one row to each nonlinear constraint callback.
+    rows_per_design = 1 + (0 if problem.constraints is None else problem.constraints.callback_count)
+
+    def remaining_designs() -> int:
+        """Return how many more designs fit in ``max_evaluations``.
+
+        Returns
+        -------
+        int
+            ``floor((max_evaluations - used_rows) / rows_per_design)``, nonnegative, with the
+            objective and constraint rows used so far.
+        """
+        used = evaluator.objective_evaluations + evaluator.constraint_evaluations
+        return (options.max_evaluations - used) // rows_per_design
+
+    initial_values: FloatArray | None = None
+    # The one-row batch of the initial mean gives its constraint witness directly.
+    initial_witness: ConstraintValues | None = None
+    unevaluated_message = "max_evaluations admits no complete design evaluation."
+    if remaining_designs() >= 1:
+        try:
+            initial_values, initial_witness = evaluator.values_and_constraints(initial_point)
+        except EvaluationBudgetExceededError as error:
+            unevaluated_message = f"Evaluation budget denied the initial {error.channel} batch."
+    if initial_values is None:
+        # No design has a value: the row cap admits none, or the problem budget denied it.
         unavailable = np.array([np.nan])
         return PopulationOptimizationResult(
             problem=problem,
@@ -224,9 +302,12 @@ def covariance_matrix_adaptation(
             objective_value=float("nan"),
             status=OptimizationStatus.MAX_EVALUATIONS,
             success=False,
-            message=f"Evaluation budget denied the initial {error.channel} batch.",
+            message=unevaluated_message,
             n_iterations=0,
-            counts=EvaluationCounts(objective=evaluator.objective_evaluations),
+            counts=EvaluationCounts(
+                objective=evaluator.objective_evaluations,
+                constraints=evaluator.constraint_evaluations,
+            ),
             initial_point=initial_point,
             initial_objective_value=float("nan"),
             initial_population=initial_point.reshape(1, -1),
@@ -236,7 +317,9 @@ def covariance_matrix_adaptation(
             initial_rng_state=initial_rng_state,
         )
     initial_value = float(initial_values[0])
-    best_point, best_value = initial_point.copy(), initial_value
+    # The incumbent (best design so far) moves together with its value and its witness, the
+    # constraint values observed in the same callback batch.
+    best_point, best_value, best_witness = initial_point.copy(), initial_value, initial_witness
     initial_population = initial_point.reshape(1, -1)
     population, values = initial_population.copy(), initial_values.copy()
     history: list[CovarianceMatrixAdaptationIteration] = []
@@ -273,7 +356,8 @@ def covariance_matrix_adaptation(
         step_path = np.zeros(dimension)
         step_size = options.initial_step_size
         for iteration in range(1, options.max_iterations + 1):
-            if evaluator.objective_evaluations + population_size > options.max_evaluations:
+            # A generation is ranked as a whole, so all its designs must fit max_evaluations.
+            if remaining_designs() < population_size:
                 status, message = (
                     OptimizationStatus.MAX_EVALUATIONS,
                     "Full generation budget reached.",
@@ -295,7 +379,9 @@ def covariance_matrix_adaptation(
             offspring = np.tile(initial_point, (population_size, 1))
             offspring[:, free] = lower[free] + normalized_population * width[free]
             try:
-                offspring_values = evaluator.values(offspring)
+                offspring_values, offspring_constraints = evaluator.values_and_constraints(
+                    offspring
+                )
             except EvaluationBudgetExceededError as error:
                 # Keep the last evaluated population; the denied generation has no values.
                 status = OptimizationStatus.MAX_EVALUATIONS
@@ -305,6 +391,7 @@ def covariance_matrix_adaptation(
             ordering = np.argsort(values, kind="stable")
             if values[ordering[0]] < best_value:
                 best_point, best_value = population[ordering[0]].copy(), float(values[ordering[0]])
+                best_witness = offspring_constraints.row(int(ordering[0]))
             selected = ordering[:parent_count]
             selected_steps = (normalized_population[selected] - mean) / step_size
             mean_step = np.sum(weights[:, None] * selected_steps, axis=0)
@@ -391,7 +478,10 @@ def covariance_matrix_adaptation(
         success=status is OptimizationStatus.CONVERGED,
         message=message,
         n_iterations=completed,
-        counts=EvaluationCounts(objective=evaluator.objective_evaluations),
+        counts=EvaluationCounts(
+            objective=evaluator.objective_evaluations,
+            constraints=evaluator.constraint_evaluations,
+        ),
         initial_point=initial_point,
         initial_objective_value=initial_value,
         history=tuple(history),
@@ -399,5 +489,7 @@ def covariance_matrix_adaptation(
         initial_population_objectives=initial_values,
         final_population=population,
         final_population_objectives=values,
+        # The witness of the accepted observation of the incumbent qualifies it.
+        final_constraints=best_witness,
         initial_rng_state=initial_rng_state,
     )
