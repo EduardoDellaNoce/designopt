@@ -35,7 +35,7 @@ from designopt.point.programming import (
     optimization_linear_programming,
     optimization_quadratic_programming,
 )
-from designopt.point.results import LinearProgrammingResult
+from designopt.point.results import LinearProgrammingResult, OptimizationStatus
 
 
 def test_affine_recovery_returns_every_output_column() -> None:
@@ -416,6 +416,58 @@ def test_callback_lp_reaches_the_vertex_of_a_small_slope_with_simplex_evidence()
     assert_allclose(result.point, [1.0], atol=1e-12, rtol=0.0)
     assert result.history
     assert result.phase_two_status is result.status
+
+
+@pytest.mark.parametrize("quadratic", [False, True])
+def test_callback_program_rejects_a_candidate_that_the_true_constraint_violates(
+    quadratic: bool,
+) -> None:
+    """The concave c(x) = 0.1 - (x - 1)**2 looks affine to its two probes, x <= 0.8.
+
+    Without model validation the coefficient solver stops at x = 0.8, where the true c is 0.06.
+    The final callback check rejects that design: INFEASIBLE, not a success, and infeasible.
+    It costs one more constraint row than the two recovery probes.
+    """
+    solve = optimization_quadratic_programming if quadratic else optimization_linear_programming
+    result = solve(
+        (lambda x: (x[:, 0] - 2.0) ** 2) if quadratic else (lambda x: -x[:, 0]),
+        [0.5],
+        [0.0],
+        [1.0],
+        lambda x: 0.1 - (x[:, [0]] - 1.0) ** 2,
+        validate_model=False,
+    )
+    assert_allclose(result.point, [0.8], atol=1e-9, rtol=0.0)
+    assert result.status is OptimizationStatus.INFEASIBLE
+    assert result.solver_status is OptimizationStatus.INFEASIBLE
+    assert not result.success
+    assert result.feasible is False
+    assert result.counts.constraints == 3
+
+
+@pytest.mark.parametrize("validate", [False, True])
+def test_zero_model_validation_tolerance_is_rejected_before_any_callback(validate: bool) -> None:
+    """A zero tolerance would demand bit-exact agreement, so it is an invalid option."""
+    calls = {"rows": 0}
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Count callback rows; the option check must reject the call before any row."""
+        calls["rows"] += len(points)
+        return -0.1 * points[:, 0] - 0.2 * points[:, 0]
+
+    for solve in (optimization_linear_programming, optimization_quadratic_programming):
+        with pytest.raises(ValueError, match="validation_tolerance"):
+            solve(
+                objective,
+                [0.5],
+                [0.0],
+                [1.0],
+                validate_model=validate,
+                validation_tolerance=0.0,
+            )
+    with pytest.raises(ValueError, match="tolerance"):
+        extract_program_coefficients(objective, None, None, 1, validate=validate, tolerance=0.0)
+    assert calls["rows"] == 0
 
 
 def test_numeric_affine_validation_rejects_a_deliberate_nonpolynomial_callback() -> None:

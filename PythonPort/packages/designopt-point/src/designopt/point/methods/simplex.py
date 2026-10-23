@@ -7,10 +7,12 @@ objective, slack, phase status, and pivot history. Slack uses the layout of the 
 inequality rows, then x - lower and upper - x for every variable. One max_iterations budget covers
 Phase I, artificial-basis cleanup, and Phase II.
 
-Shift variables by their lower bounds and scale their movement to create nonnegative transformed
-variables. Add slack, surplus, and artificial variables as the constraint signs require. Phase I
-minimizes artificial variables to construct a feasible basis. Cleanup removes artificial basic
-variables, and Phase II minimizes the original linear objective. A basis selects the variables
+Scale each coordinate by its finite positive bound width, then shift it by its scaled lower bound to
+create nonnegative transformed variables ``z = x / s - lower / s``. A coordinate without a finite
+positive width keeps the scale one; the attainable-gain rule below keeps small slopes over unbounded
+ranges material. Add slack, surplus, and artificial variables as the constraint signs require.
+Phase I minimizes artificial variables to construct a feasible basis. Cleanup removes artificial
+basic variables, and Phase II minimizes the original linear objective. A basis selects the variables
 determined by the constraint equations. Each Gauss--Jordan pivot replaces one basic variable while
 preserving those equations. A nonbasic column improves the objective only when its reduced cost is
 material: larger than tolerance times the largest reduced-cost magnitude, or able to change the
@@ -19,6 +21,7 @@ reduced cost on an unblocked column is always material. The default Dantzig rule
 largest material reduced cost. The Bland rule enters the lowest-index material column and breaks
 ratio ties by the lowest-index basic variable, which prevents repeated bases in exact arithmetic.
 Verify primal feasibility and an independent dual lower bound before reporting optimality.
+Every run that reaches Phase II reports its primal feasibility check in ``feasible``.
 
 Free coordinates
 ----------------
@@ -291,6 +294,9 @@ def simplex(
         ``phase_two_status`` is None when Phase I or the artificial-basis cleanup does not end
         at a feasible basis. With free coordinates, every point is mapped back to the caller's
         coordinates, while each pivot tableau and basis belongs to the split problem.
+        ``feasible`` is the final primal feasibility check of the candidate whenever Phase II ran
+        (also at ``MAX_ITERATIONS``, ``UNBOUNDED``, and a failed certificate), and None when
+        Phase I or the artificial-basis cleanup stopped first.
 
     Raises
     ------
@@ -533,9 +539,11 @@ def _dense_two_phase_simplex(
 ) -> LinearProgrammingResult:
     """Solve the normalized linear model and return the original-coordinate result.
 
-    Scale coordinates and rows, add slack/artificial variables, and construct an explicit
-    constraint-row basis. Share the pivot budget across Phase I, cleanup, and Phase II. Return every
-    completed pivot and phase status, including failure or an exhausted budget. Independent
+    Scale each coordinate by its bound width (:func:`_simplex_coordinate_scale`), shift it by its
+    scaled lower bound, scale the rows, add slack/artificial variables, and construct an explicit
+    constraint-row basis. Scaling before the shift keeps finite bounds with an overflowing width
+    finite in the tableau. Share the pivot budget across Phase I, cleanup, and Phase II. Return
+    every completed pivot and phase status, including failure or an exhausted budget. Independent
     feasibility and dual lower-bound checks qualify apparent optimality.
 
     The model is: minimize ``linear @ x + constant`` subject to ``inequality_matrix @ x <=
@@ -562,6 +570,7 @@ def _dense_two_phase_simplex(
     LinearProgrammingResult
         Candidate in caller coordinates, objective, status, phase statuses, slack, and every
         completed pivot. Success requires OPTIMAL after the feasibility and dual checks.
+        ``feasible`` holds the primal check after every Phase II end, else None.
 
     Raises
     ------
@@ -571,24 +580,38 @@ def _dense_two_phase_simplex(
 
     dimension = linear.size
     finite_upper = np.isfinite(bounds.upper)
+    # Original-unit rows for the final feasibility check; finite upper bounds become rows.
     inequalities = np.vstack((inequality_matrix, np.eye(dimension)[finite_upper]))
     rhs = np.concatenate((inequality_rhs, bounds.upper[finite_upper]))
-    shifted_rhs = rhs - inequalities @ bounds.lower
-    shifted_equalities = equality_rhs - equality_matrix @ bounds.lower
-    inequality_count = inequalities.shape[0]
-    equality_count = equality_matrix.shape[0]
-    coordinate_limits = _simplex_coordinate_limits(
-        inequalities, shifted_rhs, equality_matrix, shifted_equalities, bounds.width
+    # 1. Scale each decision column by its bound width. Scale
+    # before the lower-bound shift, so finite bounds whose width overflows stay finite.
+    coordinate_scale = _simplex_coordinate_scale(bounds)
+    scaled_lower = bounds.lower / coordinate_scale
+    scaled_upper = bounds.upper / coordinate_scale
+    transformed_inequalities = np.vstack(
+        (inequality_matrix * coordinate_scale, np.eye(dimension)[finite_upper])
     )
-    coordinate_scale = _simplex_coordinate_scale(
-        inequalities, shifted_rhs, equality_matrix, shifted_equalities, coordinate_limits
-    )
-    transformed_inequalities = inequalities * coordinate_scale
     transformed_equalities = equality_matrix * coordinate_scale
     if not np.all(np.isfinite(transformed_inequalities)) or not np.all(
         np.isfinite(transformed_equalities)
     ):
         raise ValueError("simplex coordinate scaling exceeds finite precision.")
+    # 2. Shift by the scaled lower bound, so z = x / s - lower / s >= 0.
+    shifted_rhs = (
+        np.concatenate((inequality_rhs, scaled_upper[finite_upper]))
+        - transformed_inequalities @ scaled_lower
+    )
+    shifted_equalities = equality_rhs - transformed_equalities @ scaled_lower
+    inequality_count = transformed_inequalities.shape[0]
+    equality_count = equality_matrix.shape[0]
+    # Row-implied movement limits of z. Only the dual certificate uses them.
+    coordinate_limits = _simplex_coordinate_limits(
+        transformed_inequalities,
+        shifted_rhs,
+        transformed_equalities,
+        shifted_equalities,
+        scaled_upper - scaled_lower,
+    )
     # Scale by coefficient magnitude. Exclude the right-hand side. Thus 1e-12*x <= 1
     # and x <= 1e12 have identical transformed rows and pivot decisions.
     inequality_scale = (
@@ -647,7 +670,7 @@ def _dense_two_phase_simplex(
                 phase_one.pivots,
                 phase=1,
                 start_iteration=0,
-                lower=bounds.lower,
+                scaled_lower=scaled_lower,
                 coordinate_scale=coordinate_scale,
                 linear=linear,
                 constant=constant,
@@ -678,7 +701,7 @@ def _dense_two_phase_simplex(
                             (pivot,),
                             phase=1,
                             start_iteration=len(history),
-                            lower=bounds.lower,
+                            scaled_lower=scaled_lower,
                             coordinate_scale=coordinate_scale,
                             linear=linear,
                             constant=constant,
@@ -712,7 +735,7 @@ def _dense_two_phase_simplex(
                 phase_two.pivots,
                 phase=2,
                 start_iteration=len(history),
-                lower=bounds.lower,
+                scaled_lower=scaled_lower,
                 coordinate_scale=coordinate_scale,
                 linear=linear,
                 constant=constant,
@@ -721,8 +744,12 @@ def _dense_two_phase_simplex(
         phase_two_status = phase_two.status
         status, message = phase_two.status, phase_two.message
     values = _tableau_values(tableau, basis)
-    candidate = values[:dimension] * coordinate_scale + bounds.lower
-    if status is OptimizationStatus.OPTIMAL:
+    # Undo the shift, then the scale: x = (z + lower / s) * s stays finite for every finite bound.
+    candidate = (values[:dimension] + scaled_lower) * coordinate_scale
+    # Every Phase II end reports its primal check in ``feasible``; a stop in Phase I or the
+    # artificial-basis cleanup leaves it unavailable (None).
+    feasible: bool | None = None
+    if phase_two_status is not None:
         failure = _simplex_feasibility_message(
             candidate,
             inequalities,
@@ -733,28 +760,30 @@ def _dense_two_phase_simplex(
             coordinate_scale,
             options.tolerance,
         )
-        reduced = tableau[-1, :-1]
-        # Check primal feasibility and dual feasibility before declaring an optimum.
-        # No nonbasic column may keep a material improving reduced cost, and the
-        # canonical objective row must have zero reduced costs for basis variables.
-        if failure is None and (
-            _improving_columns(tableau, basis, options.tolerance, objective_unit).size
-            or np.any(np.abs(reduced[basis]) > options.tolerance)
-        ):
-            failure = "The final simplex tableau failed dual optimality verification."
-        if failure is None:
-            failure = _simplex_optimality_message(
-                original_coefficients,
-                original_rhs,
-                cost,
-                basis,
-                values[:dimension],
-                coordinate_limits / coordinate_scale,
-                inequality_count,
-                options.tolerance,
-            )
-        if failure is not None:
-            status, message = OptimizationStatus.NUMERICAL_ERROR, failure
+        feasible = failure is None
+        if status is OptimizationStatus.OPTIMAL:
+            reduced = tableau[-1, :-1]
+            # Check primal feasibility and dual feasibility before declaring an optimum.
+            # No nonbasic column may keep a material improving reduced cost, and the
+            # canonical objective row must have zero reduced costs for basis variables.
+            if failure is None and (
+                _improving_columns(tableau, basis, options.tolerance, objective_unit).size
+                or np.any(np.abs(reduced[basis]) > options.tolerance)
+            ):
+                failure = "The final simplex tableau failed dual optimality verification."
+            if failure is None:
+                failure = _simplex_optimality_message(
+                    original_coefficients,
+                    original_rhs,
+                    cost,
+                    basis,
+                    values[:dimension],
+                    coordinate_limits,
+                    inequality_count,
+                    options.tolerance,
+                )
+            if failure is not None:
+                status, message = OptimizationStatus.NUMERICAL_ERROR, failure
 
     program = LinearProgram(
         linear=linear,
@@ -771,6 +800,15 @@ def _dense_two_phase_simplex(
         initial_design=bounds.lower,
         tolerance=options.tolerance,
     )
+    # A bound gap beyond the float64 range, such as upper - x on [-1e308, 1e308], rounds to +inf.
+    with np.errstate(over="ignore"):
+        slack_values = np.concatenate(
+            (
+                inequality_rhs - inequality_matrix @ candidate,
+                candidate - bounds.lower,
+                bounds.upper - candidate,
+            )
+        )
     return LinearProgrammingResult(
         problem=problem,
         point=candidate,
@@ -783,15 +821,10 @@ def _dense_two_phase_simplex(
         initial_point=bounds.lower.copy(),
         initial_objective_value=float(linear @ bounds.lower + constant),
         history=tuple(history),
+        feasible=feasible,
         # Report slack in the shared caller layout: inequality rows, then x - lower and
         # upper - x for every variable. The tableau rows for finite upper bounds are internal.
-        slack_values=np.concatenate(
-            (
-                inequality_rhs - inequality_matrix @ candidate,
-                candidate - bounds.lower,
-                bounds.upper - candidate,
-            )
-        ),
+        slack_values=slack_values,
         phase_one_status=phase_one_status,
         phase_two_status=phase_two_status,
     )
@@ -810,7 +843,7 @@ def _simplex_coordinate_limits(
     coefficient's implied coordinate limit.
     Flip nonpositive equality rows before this check.
     Round an implied limit upward to avoid excluding a feasible boundary through
-    rounding.
+    rounding. Only the dual certificate uses these limits; they do not scale the coordinates.
 
     For a row ``a @ y <= b`` with ``a >= 0``, ``b >= 0``, and ``y >= 0``, each coordinate with
     ``a_i > 0`` satisfies ``y_i <= b / a_i``.
@@ -818,11 +851,13 @@ def _simplex_coordinate_limits(
     Parameters
     ----------
     inequalities, inequality_rhs : FloatArray
-        Inequality rows and right-hand sides in shifted coordinates ``y = x - lower``.
+        Inequality rows and right-hand sides in the transformed tableau coordinates
+        ``z = x / scale - lower / scale``.
     equalities, equality_rhs : FloatArray
-        Equality rows and right-hand sides in shifted coordinates.
+        Equality rows and right-hand sides in the same coordinates.
     widths : FloatArray
-        Bound widths ``upper - lower``, shape (n_variables,); infinite for no upper bound.
+        Transformed bound widths ``upper / scale - lower / scale``, shape (n_variables,);
+        infinite for no upper bound.
 
     Returns
     -------
@@ -847,45 +882,43 @@ def _simplex_coordinate_limits(
     return limits
 
 
-def _simplex_coordinate_scale(
-    inequalities: FloatArray,
-    inequality_rhs: FloatArray,
-    equalities: FloatArray,
-    equality_rhs: FloatArray,
-    limits: FloatArray,
-) -> FloatArray:
-    """Return positive decision-coordinate scales from movement and constraint magnitudes.
+def _simplex_coordinate_scale(bounds: Bounds) -> FloatArray:
+    """Return one positive decision-coordinate scale per variable from its bound width.
 
-    Use finite positive movement limits when available, otherwise start with unit scale. For an
-    unbounded coordinate, use the largest finite positive right-hand-side/coefficient magnitude
-    estimate. This scaling preserves small coefficients that can cause substantial movement or
-    objective change.
+    The rule is "a coordinate unit is its bound width":
+
+    - ``s_j = upper_j - lower_j`` when that width is finite and positive;
+    - ``s_j = max(|lower_j|, |upper_j|)`` when both bounds are finite but their width overflows
+      the float64 range (for example [-1e308, 1e308]);
+    - ``s_j = 1`` otherwise: an infinite upper bound, a fixed coordinate (zero width), or a
+      split part of a free coordinate.
+
+    The tableau then works in ``z = x / s - lower / s``, so a bounded coordinate moves over
+    [0, 1] (or [0, 2] after an overflowing width). Equal unit ranges make the Dantzig rule
+    compare objective changes per full range instead of per caller unit. A small slope on a
+    coordinate without a finite width stays material through the attainable-gain rule of
+    :func:`_improving_columns`: ``cost * maximum_step`` does not change under column scaling,
+    so such a slope is material under any column scale. The scale of an unbounded column mainly
+    changes the pivot order and the relative reduced-cost threshold.
 
     Parameters
     ----------
-    inequalities, inequality_rhs : FloatArray
-        Inequality rows and right-hand sides in shifted coordinates.
-    equalities, equality_rhs : FloatArray
-        Equality rows and right-hand sides in shifted coordinates.
-    limits : FloatArray
-        Movement limits from ``_simplex_coordinate_limits``, shape (n_variables,).
+    bounds : Bounds
+        Finite lower bounds and finite or infinite upper bounds, shape (n_variables,).
 
     Returns
     -------
     FloatArray
-        Positive finite scale per coordinate, shape (n_variables,). The transformed coordinate
-        is ``(x - lower) / scale``.
+        Positive finite scale per coordinate, shape (n_variables,).
     """
-    scale = np.where(np.isfinite(limits) & (limits > 0.0), limits, 1.0)
-    rows = np.vstack((inequalities, equalities))
-    rhs = np.concatenate((inequality_rhs, equality_rhs))
-    for column in np.flatnonzero(~np.isfinite(limits)):
-        eligible = (rows[:, column] != 0.0) & (rhs != 0.0)
-        with np.errstate(over="ignore", divide="ignore", under="ignore"):
-            estimates = np.abs(rhs[eligible] / rows[eligible, column])
-        estimates = estimates[np.isfinite(estimates) & (estimates > 0.0)]
-        if estimates.size:
-            scale[column] = np.max(estimates)
+    lower, upper = bounds.lower, bounds.upper
+    with np.errstate(over="ignore", invalid="ignore"):
+        width = upper - lower
+    scale = np.ones(lower.size)
+    scalable = np.isfinite(width) & (width > 0.0)
+    scale[scalable] = width[scalable]
+    overflow = np.isfinite(lower) & np.isfinite(upper) & ~np.isfinite(width)
+    scale[overflow] = np.maximum(np.abs(lower[overflow]), np.abs(upper[overflow]))
     return scale
 
 
@@ -1270,16 +1303,16 @@ def _simplex_iterations(
     *,
     phase: int,
     start_iteration: int,
-    lower: FloatArray,
+    scaled_lower: FloatArray,
     coordinate_scale: FloatArray,
     linear: FloatArray,
     constant: float,
 ) -> list[SimplexIteration]:
     """Map completed internal pivots to public simplex iteration records.
 
-    Apply lower + coordinate_scale*design to each transformed design. Evaluate its original linear
-    objective, and retain the phase tableau and pivot indices. Offset iteration numbers by the
-    pivots completed in earlier phases.
+    Apply ``(design + scaled_lower) * coordinate_scale`` to each transformed design. Evaluate its
+    original linear objective, and retain the phase tableau and pivot indices. Offset iteration
+    numbers by the pivots completed in earlier phases.
 
     Parameters
     ----------
@@ -1289,8 +1322,9 @@ def _simplex_iterations(
         Phase number, 1 or 2.
     start_iteration : int
         Number of pivots completed before this phase.
-    lower, coordinate_scale : FloatArray
-        Coordinate shift and scale, shape (n_variables,).
+    scaled_lower, coordinate_scale : FloatArray
+        Scaled lower bounds ``lower / coordinate_scale`` and the positive coordinate scales,
+        shape (n_variables,).
     linear : FloatArray
         Original objective coefficients, shape (n_variables,).
     constant : float
@@ -1304,9 +1338,10 @@ def _simplex_iterations(
     return [
         SimplexIteration(
             iteration=start_iteration + index,
-            point=pivot.design[: linear.size] * coordinate_scale + lower,
+            point=(pivot.design[: linear.size] + scaled_lower) * coordinate_scale,
             objective_value=float(
-                linear @ (pivot.design[: linear.size] * coordinate_scale + lower) + constant
+                linear @ ((pivot.design[: linear.size] + scaled_lower) * coordinate_scale)
+                + constant
             ),
             tableau=pivot.tableau,
             phase=phase,
@@ -1337,7 +1372,9 @@ def _simplex_feasibility_message(
     physical coordinates.
 
     A bound allowance is ``tolerance * (scale + abs(bound) + abs(x))``. A row allowance is
-    ``tolerance * (abs(rhs) + abs(A) @ abs(x))``.
+    ``tolerance * (abs(rhs) + abs(A) @ abs(x))``. The formulas are plain: near the float64 range
+    limit, for example on [-1e308, 1e308], a sum of terms can round to +inf.
+    An infinite allowance accepts its check.
 
     Parameters
     ----------
@@ -1358,30 +1395,33 @@ def _simplex_feasibility_message(
     -------
     str | None
         Message for the first failed check, or None when the candidate is feasible within the
-        allowances.
+        allowances. The solver reports ``feasible = message is None`` after Phase II.
     """
 
     if not np.all(np.isfinite(candidate)):
         return "The final simplex candidate contains nonfinite values."
-    lower_tolerance = tolerance * (coordinate_scale + np.abs(bounds.lower) + np.abs(candidate))
-    if np.any(candidate < bounds.lower - lower_tolerance):
-        return "The final simplex candidate violates a lower bound."
-    finite_upper = np.isfinite(bounds.upper)
-    upper_tolerance = tolerance * (
-        coordinate_scale[finite_upper]
-        + np.abs(bounds.upper[finite_upper])
-        + np.abs(candidate[finite_upper])
-    )
-    if np.any(candidate[finite_upper] > bounds.upper[finite_upper] + upper_tolerance):
-        return "The final simplex candidate violates an upper bound."
-    if inequality_matrix.size:
-        residual = inequality_matrix @ candidate - inequality_rhs
-        scale = tolerance * (np.abs(inequality_rhs) + np.abs(inequality_matrix) @ np.abs(candidate))
-        if np.any(residual > scale):
-            return "The final simplex candidate violates an inequality constraint."
-    if equality_matrix.size:
-        residual = np.abs(equality_matrix @ candidate - equality_rhs)
-        scale = tolerance * (np.abs(equality_rhs) + np.abs(equality_matrix) @ np.abs(candidate))
-        if np.any(residual > scale):
-            return "The final simplex candidate violates an equality constraint."
+    with np.errstate(over="ignore"):
+        lower_tolerance = tolerance * (coordinate_scale + np.abs(bounds.lower) + np.abs(candidate))
+        if np.any(candidate < bounds.lower - lower_tolerance):
+            return "The final simplex candidate violates a lower bound."
+        finite_upper = np.isfinite(bounds.upper)
+        upper_tolerance = tolerance * (
+            coordinate_scale[finite_upper]
+            + np.abs(bounds.upper[finite_upper])
+            + np.abs(candidate[finite_upper])
+        )
+        if np.any(candidate[finite_upper] > bounds.upper[finite_upper] + upper_tolerance):
+            return "The final simplex candidate violates an upper bound."
+        if inequality_matrix.size:
+            residual = inequality_matrix @ candidate - inequality_rhs
+            scale = tolerance * (
+                np.abs(inequality_rhs) + np.abs(inequality_matrix) @ np.abs(candidate)
+            )
+            if np.any(residual > scale):
+                return "The final simplex candidate violates an inequality constraint."
+        if equality_matrix.size:
+            residual = np.abs(equality_matrix @ candidate - equality_rhs)
+            scale = tolerance * (np.abs(equality_rhs) + np.abs(equality_matrix) @ np.abs(candidate))
+            if np.any(residual > scale):
+                return "The final simplex candidate violates an equality constraint."
     return None

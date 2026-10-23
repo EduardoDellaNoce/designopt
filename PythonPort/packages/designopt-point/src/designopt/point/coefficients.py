@@ -976,8 +976,11 @@ def extract_program_coefficients(
         Compare the recovered model with callback values at the center and three
         additional bounded validation points. These sampled checks cannot prove polynomial degree.
     tolerance : float
-        Nonnegative relative and absolute tolerance used by the validation
-        comparisons. Objective and constraint changes are checked separately from offsets.
+        Positive finite relative and absolute tolerance used by the validation
+        comparisons, default 1e-8. Objective and constraint changes are checked separately from
+        offsets. Zero is not accepted: it would demand bit-exact agreement and reject a valid
+        model for the rounding of its recovered coefficients. The value is checked also when
+        ``validate`` is False.
     probe_options : CoefficientProbeOptions | None
         Domain, centered/scaled probes, chunking, and evidence retention,
         applied to extraction and independent validation alike.
@@ -1006,8 +1009,8 @@ def extract_program_coefficients(
     if mode not in {"linear", "quadratic"}:
         raise ValueError("programming must be 'linear' or 'quadratic'")
     tolerance = _as_real_scalar(tolerance, name="tolerance")
-    if not np.isfinite(tolerance) or tolerance < 0.0:
-        raise ValueError("tolerance must be nonnegative and finite")
+    if not np.isfinite(tolerance) or tolerance <= 0.0:
+        raise ValueError("tolerance must be finite and positive.")
     objective_adapter = (
         evaluation_adapter if objective_evaluation_adapter is None else objective_evaluation_adapter
     )
@@ -1459,7 +1462,7 @@ def _validate_program_model(
     objective_adapter, constraint_adapter : FunctionEvaluationAdapter | None
         Optional evaluation adapters.
     tolerance : float
-        Nonnegative relative and absolute comparison tolerance.
+        Positive finite relative and absolute comparison tolerance.
     probe_options : CoefficientProbeOptions
         Probe geometry and batch controls.
 
@@ -1593,7 +1596,7 @@ def _model_values_match(
     hessian : FloatArray | None
         Quadratic Hessian, or None for an affine model.
     tolerance : float
-        Relative and absolute comparison tolerance.
+        Positive finite relative and absolute comparison tolerance.
 
     Returns
     -------

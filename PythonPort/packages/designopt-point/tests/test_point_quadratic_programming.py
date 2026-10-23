@@ -44,8 +44,50 @@ def test_active_set_quadratic_program_repairs_start_and_finds_optimum() -> None:
         options=ActiveSetOptions(max_iterations=20),
     )
     assert result.status == OptimizationStatus.OPTIMAL
+    assert result.feasible is True
     assert_allclose(result.point, np.array([1.0]), atol=1e-8)
     assert result.objective_value == pytest.approx(1.0, abs=5e-9)
+
+
+def test_start_repair_keeps_a_free_coordinate_at_its_start_value() -> None:
+    """The repair of x1 >= 1 from (0, 5) moves only x1, because x2 is free and unconstrained.
+
+    The repair LP solves for the displacement from the start. A free displacement starts Phase I
+    at zero, so the repaired start is (1, 5), which is also the optimum of x1**2 + (x2 - 5)**2.
+    """
+    program = QuadraticProgram(
+        np.eye(2),
+        np.array([0.0, -10.0]),
+        25.0,
+        Bounds([-np.inf, -np.inf], [np.inf, np.inf]),
+        inequality_matrix=np.array([[-1.0, 0.0]]),
+        inequality_rhs=np.array([-1.0]),
+    )
+    result = solve_quadratic_program(program, [0.0, 5.0])
+    assert result.preparation_iterations == 1
+    assert_allclose(result.initial_point, [1.0, 5.0], rtol=0.0, atol=1e-12)
+    assert result.status is OptimizationStatus.OPTIMAL
+    assert_allclose(result.point, [1.0, 5.0], rtol=0.0, atol=1e-10)
+
+
+def test_overflowing_quadratic_step_returns_a_numerical_failure() -> None:
+    """The Newton step of tiny * x**2 - huge * x overflows, so the run keeps its feasible start.
+
+    A nonfinite step is a numerical failure with a status, not an error. The kept start passed
+    its own check, so the result stays feasible.
+    """
+    program = QuadraticProgram(
+        np.array([[np.finfo(np.float64).tiny]]),
+        np.array([-np.finfo(np.float64).max]),
+        0.0,
+        Bounds([-np.inf], [np.inf]),
+    )
+    result = solve_quadratic_program(program, [0.0])
+    assert result.status is OptimizationStatus.NUMERICAL_ERROR
+    assert not result.success
+    assert result.feasible is True
+    assert result.n_iterations == 0
+    assert_allclose(result.point, [0.0], rtol=0.0, atol=0.0)
 
 
 def test_quadratic_program_start_repaired_onto_a_bound_corner_reaches_the_optimum() -> None:
@@ -158,7 +200,10 @@ def test_working_equality_fixes_the_tiny_curvature_coordinate() -> None:
 
 
 def test_contradictory_quadratic_program_reports_infeasibility() -> None:
-    """The row 0 * x <= -1 has no solution, so the result is a structured infeasible outcome."""
+    """The row 0 * x <= -1 has no solution, so the result is a structured infeasible outcome.
+
+    Phase I of the repair proves it (its artificial sum stays positive) and keeps that evidence.
+    """
     program = QuadraticProgram(
         quadratic=np.array([[1.0]]),
         linear=np.array([0.0]),
@@ -170,6 +215,9 @@ def test_contradictory_quadratic_program_reports_infeasibility() -> None:
     result = solve_quadratic_program(program, [0.0])
     assert result.status is OptimizationStatus.INFEASIBLE
     assert not result.success
+    assert result.feasible is False
+    assert result.preparation_result is not None
+    assert result.preparation_result.status is OptimizationStatus.INFEASIBLE
 
 
 def test_start_repair_budget_returns_a_status_with_its_pivot_count() -> None:

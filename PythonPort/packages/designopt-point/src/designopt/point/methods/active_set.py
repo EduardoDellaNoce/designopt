@@ -5,9 +5,10 @@ initial design. Clip the start to the bounds. Repair a start that still violates
 Phase I of the Python dense simplex, within its own feasibility_max_iterations budget. Return the
 candidate, objective, termination evidence, constraint multipliers, and active inequality mask.
 A failed repair also returns a result, with the repair status, pivot count, and simplex result,
-and ``feasible=False``. Append upper-bound
-and lower-bound inequalities after the caller's inequality rows. If save_tableau is true, retain
-endpoint records rather than simplex tableaus.
+and ``feasible=False``. Every other result reports ``feasible=True``, because each accepted step
+passes a step feasibility guard, unless the final certificate finds a primal violation. Append
+upper-bound and lower-bound inequalities after the caller's inequality rows. If save_tableau is
+true, retain endpoint records rather than simplex tableaus.
 
 For f(x) = x.T*Q*x + c.T*x + constant, the Hessian is Q + Q.T. The working set contains equalities
 and currently active inequalities. Solve the quadratic model in its tangent space, which contains
@@ -27,7 +28,10 @@ arithmetic terms; the stationary point then takes its final small Newton correct
 row blocks the step when its ratio is finite and at most the step, also at the full step. The
 multiplier-sign test compares each negative multiplier's contribution with
 lagrange_tolerance times the gradient-balance terms, and releases the row with the largest scaled
-violation. Verify a claimed optimum with an independent convex primal/dual gap. ``n_iterations``
+violation. Every new point must be finite, and its scaled residuals must stay within
+``10 * tolerance * max(1, |b| + |A| @ |x|)`` (the step guard); otherwise the
+run stops with NUMERICAL_ERROR at the last checked point. Verify a claimed optimum with an
+independent convex primal/dual gap. ``n_iterations``
 counts completed steps: an unbounded ray or a failed direction does not count. Dense matrix
 calculations limit this implementation to small or moderate problems.
 
@@ -171,9 +175,10 @@ class QuadraticProgrammingResult(OptimizationResult):
         Pivots of the simplex Phase I repair of the start; zero when the clipped start was
         already feasible. A failed repair keeps its pivot count here, with ``n_iterations=0``.
     preparation_result : LinearProgrammingResult | None
-        The simplex result of the start repair, with its status and pivot history, or None when
-        the clipped start was feasible or a constant constraint was violated. Its problem is the
-        zero-objective displacement problem in scaled units. A failed repair keeps this result too.
+        The simplex result of the start repair, with its status and pivot history. None only
+        when the clipped start was feasible. Its problem is the zero-objective displacement
+        problem in scaled units. The result keeps this repair evidence;
+        a failed repair keeps it too, also for a violated constant constraint.
     """
 
     inequality_multipliers: FloatArray
@@ -188,7 +193,7 @@ class _FeasibilityError(Exception):
 
     Distinguish infeasibility, an exhausted repair budget, and numerical repair failure so the
     caller can return qualified failure evidence. Invalid input shapes remain separate validation
-    errors. ``result`` is the repair simplex result, or None when no simplex ran.
+    errors. ``result`` is the repair simplex result.
     """
 
     def __init__(
@@ -196,7 +201,7 @@ class _FeasibilityError(Exception):
         status: OptimizationStatus,
         message: str,
         iterations: int,
-        result: LinearProgrammingResult | None = None,
+        result: LinearProgrammingResult,
     ) -> None:
         self.status = status
         self.iterations = iterations
@@ -229,6 +234,14 @@ def solve_quadratic_program(
     right-hand side are divided by ``max(|row|, |rhs|)`` (finite right-hand sides only). The
     objective is not normalized, so the final gap tolerance uses caller objective units.
 
+    Every new point passes a step guard before the solver accepts it: it must be finite, each
+    scaled inequality residual ``r`` must satisfy ``r <= 10 * tolerance * max(1, |b| + |A| @ |x|)``,
+    and each scaled equality residual must satisfy ``|r|`` at most that allowance. The factor 10
+    leaves room for the rounding of a tangent step, which preserves active rows only up to
+    rounding. A failed guard is a numerical failure, not an error: the run returns the last
+    checked point with NUMERICAL_ERROR. The guard makes
+    ``feasible=True`` a checked fact for every returned iterate.
+
     Parameters
     ----------
     program : QuadraticProgram
@@ -247,6 +260,9 @@ def solve_quadratic_program(
         the clipped start with status INFEASIBLE, MAX_ITERATIONS (repair budget), or
         NUMERICAL_ERROR, ``n_iterations=0``, ``feasible=False``, the repair pivots in
         ``preparation_iterations``, and the repair simplex result in ``preparation_result``.
+        Every other result has ``feasible=True`` (OPTIMAL, MAX_ITERATIONS, UNBOUNDED, and
+        NUMERICAL_ERROR from a failed step guard or tangent solve), except that a failed final
+        certificate reports its own primal check, which can be False.
 
     Raises
     ------
@@ -352,6 +368,8 @@ def solve_quadratic_program(
     # An iteration counts when it completes its step; an unbounded or failed direction does not.
     completed_iterations = 0
     for iteration in range(1, options.max_iterations + 1):
+        # The working set of the current point; a rejected step restores it.
+        current_active = active.copy()
         active_matrix = inequality_matrix[active]
         constraints = np.vstack((equality_matrix, active_matrix))
         gradient = hessian @ current + linear
@@ -420,6 +438,36 @@ def solve_quadratic_program(
                 message = "A feasible Hessian-null-space descent ray is unbounded."
                 break
             next_point = current + step_size * direction
+        # Step guard: the new point must be finite, and its scaled
+        # residuals must stay within 10 * tolerance * max(1, |b| + |A| @ |x|). A failed guard
+        # keeps the last checked point and stops with a numerical failure.
+        step_failed = not np.all(np.isfinite(next_point))
+        if not step_failed:
+            inequality_residual = inequality_matrix @ next_point - inequality_rhs
+            inequality_allowance = (
+                10.0
+                * options.tolerance
+                * np.maximum(
+                    1.0, np.abs(inequality_rhs) + np.abs(inequality_matrix) @ np.abs(next_point)
+                )
+            )
+            equality_residual = equality_matrix @ next_point - equality_rhs
+            equality_allowance = (
+                10.0
+                * options.tolerance
+                * np.maximum(
+                    1.0, np.abs(equality_rhs) + np.abs(equality_matrix) @ np.abs(next_point)
+                )
+            )
+            step_failed = bool(
+                np.any(inequality_residual > inequality_allowance)
+                or np.any(np.abs(equality_residual) > equality_allowance)
+            )
+        if step_failed:
+            active = current_active
+            status = OptimizationStatus.NUMERICAL_ERROR
+            message = "The computed step violates finite-state or primal-feasibility requirements."
+            break
         next_design = coordinate_scale * next_point
         objective = float(
             next_design @ program.quadratic @ next_design
@@ -444,10 +492,11 @@ def solve_quadratic_program(
         completed_iterations = iteration
         if status is OptimizationStatus.OPTIMAL:
             break
+    # Every iterate kept here passed the start check or the step guard, so it is feasible. A
+    # failed final certificate reports its own primal check instead.
+    feasible = True
     if status is OptimizationStatus.OPTIMAL:
-        failure = _quadratic_optimality_message(
-            hessian,
-            linear,
+        failure = _quadratic_feasibility_message(
             current,
             lower,
             upper,
@@ -455,10 +504,24 @@ def solve_quadratic_program(
             inequality_rhs,
             equality_matrix,
             equality_rhs,
-            inequality_multipliers,
-            equality_multipliers,
             options.tolerance,
         )
+        feasible = failure is None
+        if failure is None:
+            failure = _quadratic_optimality_message(
+                hessian,
+                linear,
+                current,
+                lower,
+                upper,
+                inequality_matrix,
+                inequality_rhs,
+                equality_matrix,
+                equality_rhs,
+                inequality_multipliers,
+                equality_multipliers,
+                options.tolerance,
+            )
         if failure is not None:
             status, message = OptimizationStatus.NUMERICAL_ERROR, failure
     current_design = coordinate_scale * current
@@ -486,6 +549,7 @@ def solve_quadratic_program(
             start @ program.quadratic @ start + program.linear @ start + program.constant
         ),
         history=tuple(history),
+        feasible=feasible,
         inequality_multipliers=inequality_multipliers / inequality_scale,
         equality_multipliers=equality_multipliers / equality_scale,
         active_inequalities=active.copy(),
@@ -708,6 +772,67 @@ def _multiplier_sign_violation(
     return int(np.argmax(severity))
 
 
+def _quadratic_feasibility_message(
+    current: FloatArray,
+    lower: FloatArray,
+    upper: FloatArray,
+    inequalities: FloatArray,
+    inequality_rhs: FloatArray,
+    equalities: FloatArray,
+    equality_rhs: FloatArray,
+    tolerance: float,
+) -> str | None:
+    """Return a primal feasibility failure message of the final certificate, or None.
+
+    This is the primal part of the final convex certificate. The solver reports its result as
+    QpActiveSetHelpers.verify_convex_optimality helper). The solver reports its result as
+    ``feasible`` after an apparent optimum, so a failed gap alone keeps ``feasible=True``.
+
+    The candidate must be finite. A bound passes within ``tolerance * (1 + abs(bound) + abs(x))``.
+    An inequality residual ``a @ x - b`` passes when it is at most ``tolerance * (1 + abs(b) +
+    abs(a) @ abs(x))``. An equality residual passes when its absolute value is at most that
+    allowance. This is the scaled residual rule of the coefficient solvers: rounding error grows
+    with the magnitude of the summed terms.
+
+    Parameters
+    ----------
+    current : FloatArray
+        Candidate design in scaled coordinates, shape (n_variables,).
+    lower, upper : FloatArray
+        Variable bounds, shape (n_variables,); infinite entries are allowed.
+    inequalities, inequality_rhs : FloatArray
+        Inequality rows, shape (n_inequalities, n_variables), and right-hand sides.
+    equalities, equality_rhs : FloatArray
+        Equality rows, shape (n_equalities, n_variables), and right-hand sides.
+    tolerance : float
+        Nonnegative relative tolerance.
+
+    Returns
+    -------
+    str | None
+        Failure message for a nonfinite candidate or a violated bound or constraint, or None
+        when the candidate passes every check.
+    """
+    if not np.all(np.isfinite(current)):
+        return "The quadratic candidate contains nonfinite values."
+    if np.any(current < lower - tolerance * (1.0 + np.abs(lower) + np.abs(current))) or np.any(
+        current > upper + tolerance * (1.0 + np.abs(upper) + np.abs(current))
+    ):
+        return "The quadratic candidate violates a bound."
+    # A row with an infinite right-hand side has an infinite allowance and residual -inf.
+    if np.any(
+        inequalities @ current - inequality_rhs
+        > tolerance * (1.0 + np.abs(inequality_rhs) + np.abs(inequalities) @ np.abs(current))
+    ):
+        return "The quadratic candidate violates an inequality constraint."
+    if np.any(
+        np.abs(equalities @ current - equality_rhs)
+        > tolerance * (1.0 + np.abs(equality_rhs) + np.abs(equalities) @ np.abs(current))
+    ):
+        return "The quadratic candidate violates an equality constraint."
+    return None
+
+
 def _quadratic_optimality_message(
     hessian: FloatArray,
     linear: FloatArray,
@@ -722,25 +847,20 @@ def _quadratic_optimality_message(
     equality_multipliers: FloatArray,
     tolerance: float,
 ) -> str | None:
-    """Return a final convex optimality failure message, or None when checks pass.
+    """Return a final convex primal/dual gap failure message, or None when the gap passes.
 
-    Check scaled inequality and equality residuals at current. Use nonnegative inequality
-    multipliers to form a convex dual lower bound. Combine box support with positive-curvature and
-    null-space bounds for the objective gap. A finite gap within tolerance supports the reported
-    convex optimum.
+    The caller runs :func:`_quadratic_feasibility_message` first, so current is primal feasible
+    within the scaled residual rule. Use nonnegative inequality multipliers to form a convex dual
+    lower bound. Combine box support with positive-curvature and null-space bounds for the
+    objective gap. A finite gap within tolerance supports the reported convex optimum.
 
     A dual lower bound lies below every feasible objective.
     The gap compares that bound with the current candidate value.
     Null-space bounds control linear objective changes in directions with zero curvature.
 
     The objective is ``q(x) = 0.5 * x @ hessian @ x + linear @ x`` with ``inequalities @ x <=
-    inequality_rhs``, ``equalities @ x == equality_rhs``, and ``lower <= x <= upper``. The
-    candidate must be finite. A bound passes within ``tolerance * (1 + abs(bound) + abs(x))``. An
-    inequality residual ``a @ x - b`` passes when it is at most ``tolerance * (1 + abs(b) +
-    abs(a) @ abs(x))``. An equality residual passes when its absolute value is at most that
-    allowance. This is the scaled residual rule of the coefficient solvers: rounding error grows
-    with the magnitude of the summed terms. The gap passes when it is finite and ``abs(gap)`` is
-    at most ``tolerance * max(1, abs(q(x)))``.
+    inequality_rhs``, ``equalities @ x == equality_rhs``, and ``lower <= x <= upper``. The gap
+    passes when it is finite and ``abs(gap)`` is at most ``tolerance * max(1, abs(q(x)))``.
 
     Derivation of the gap. Let ``r = A @ x - b`` and ``e = E @ x - e_rhs`` be the residuals at
     the candidate x, ``lambda >= 0`` the inequality multipliers, and ``mu`` the equality
@@ -792,29 +912,11 @@ def _quadratic_optimality_message(
     Returns
     -------
     str | None
-        Failure message for a violated constraint or an excessive gap, or None when the
-        candidate passes both checks.
+        Failure message for an excessive or nonfinite gap, or None when the gap passes.
     """
-    # 1. Primal feasibility with scaled residual allowances.
-    if not np.all(np.isfinite(current)):
-        return "The quadratic candidate contains nonfinite values."
-    if np.any(current < lower - tolerance * (1.0 + np.abs(lower) + np.abs(current))) or np.any(
-        current > upper + tolerance * (1.0 + np.abs(upper) + np.abs(current))
-    ):
-        return "The quadratic candidate violates a bound."
+    # 1. Residuals at the primal-feasible candidate.
     inequality_residual = inequalities @ current - inequality_rhs
     equality_residual = equalities @ current - equality_rhs
-    # A row with an infinite right-hand side has an infinite allowance and residual -inf.
-    if np.any(
-        inequality_residual
-        > tolerance * (1.0 + np.abs(inequality_rhs) + np.abs(inequalities) @ np.abs(current))
-    ):
-        return "The quadratic candidate violates an inequality constraint."
-    if np.any(
-        np.abs(equality_residual)
-        > tolerance * (1.0 + np.abs(equality_rhs) + np.abs(equalities) @ np.abs(current))
-    ):
-        return "The quadratic candidate violates an equality constraint."
     # 2. Lagrangian gradient with nonnegative inequality multipliers.
     positive_multipliers = np.maximum(inequality_multipliers, 0.0)
     gradient = hessian @ current + linear
@@ -896,9 +998,9 @@ def _repair_feasible_start(
 ) -> tuple[FloatArray, int, LinearProgrammingResult | None]:
     """Return a clipped feasible start or solve for a feasible bounded displacement.
 
-    Reject violated constant constraints as infeasible. Scale decision widths and constraint rows
-    before checking the clipped point. If it remains infeasible, solve a zero-objective linear
-    program for the displacement with Phase I of the Python dense simplex. Use
+    Scale decision widths and constraint rows before checking the clipped point. If it remains
+    infeasible, solve a zero-objective linear program for the displacement with Phase I of the
+    Python dense simplex. Use
     ``SimplexOptions(max_iterations=options.feasibility_max_iterations,
     tolerance=options.tolerance)``. Return a repaired design, its pivot count, and the repair
     simplex result, or raise _FeasibilityError with mathematical, budget, or numerical failure
@@ -909,11 +1011,18 @@ def _repair_feasible_start(
     iteration. The clipped start passes when every scaled
     inequality residual is at most ``tolerance`` and every scaled equality residual is at most
     ``tolerance`` in magnitude. Clipping first keeps the start unchanged when only bounds are
-    violated. The zero objective finds a feasible vertex of the displacement problem without
-    minimizing its distance from the input. A displacement coordinate without a finite lower
-    bound is free; the simplex splits it into two nonnegative parts. The mapped design is clipped
-    to the bounds once more, which removes only rounding, because the simplex verifies primal
-    feasibility before it reports success.
+    violated. The repair LP uses the displacement ``d = (x - c) / s`` from the clipped start c,
+    the supplied rows only (rhs ``b - A @ c``), and the bounds ``(lower - c) / s`` and
+    ``(upper - c) / s``; the box needs no extra rows. The zero objective finds a feasible vertex
+    of the displacement problem without minimizing its distance from the input. A displacement
+    coordinate without a finite lower bound is free; the simplex splits it into two nonnegative
+    parts, whose origin is the start value, so a free coordinate keeps its start value when the
+    repair does not need it. A coordinate with a finite lower bound starts Phase I at that bound
+    (the simplex shifts by it), so the repaired vertex can move it there. The mapped design is
+    clipped to the bounds once more, which removes only rounding, because the simplex verifies
+    primal feasibility before it reports success. A violated constant row (zero coefficients)
+    needs no separate test: its artificial variable stays positive, so Phase I reports
+    INFEASIBLE and the repair result keeps that evidence.
 
     Parameters
     ----------
@@ -937,24 +1046,14 @@ def _repair_feasible_start(
     Raises
     ------
     _FeasibilityError
-        A constant constraint is violated or the simplex reports infeasibility (status
-        INFEASIBLE); the repair reached feasibility_max_iterations (status MAX_ITERATIONS); or
+        The simplex reports infeasibility (status INFEASIBLE), also for a violated constant
+        constraint; the repair reached feasibility_max_iterations (status MAX_ITERATIONS); or
         the simplex fails for another reason (status NUMERICAL_ERROR).
     """
     inequality_matrix, inequality_rhs, equality_matrix, equality_rhs = _constraints(program)
     clipped = np.clip(initial, program.bounds.lower, program.bounds.upper)
     widths = program.bounds.width
     coordinate_scale = np.where(np.isfinite(widths) & (widths > 0.0), widths, 1.0)
-    zero_inequalities = np.all(inequality_matrix == 0.0, axis=1)
-    zero_equalities = np.all(equality_matrix == 0.0, axis=1)
-    if np.any(inequality_rhs[zero_inequalities] < 0.0) or np.any(
-        equality_rhs[zero_equalities] != 0.0
-    ):
-        raise _FeasibilityError(
-            OptimizationStatus.INFEASIBLE,
-            "quadratic program has a violated constant constraint.",
-            0,
-        )
     scaled_inequality = inequality_matrix * coordinate_scale
     scaled_equality = equality_matrix * coordinate_scale
     # Scale each row and its right-hand side by max(|row|, |rhs|), as the active-set iteration

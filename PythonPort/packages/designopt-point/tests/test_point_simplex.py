@@ -277,7 +277,11 @@ def test_simplex_coupled_optimum_is_invariant_under_row_and_coordinate_units(
 
 @pytest.mark.parametrize("row_unit", [1e-12, 1.0, 1e12])
 def test_simplex_constraint_implied_wide_ranges_preserve_material_costs(row_unit: float) -> None:
-    """Ranges implied by inequalities receive the same coordinate conditioning as a box."""
+    """A small slope over a range that only an inequality limits still reaches its vertex.
+
+    The coordinate has no finite bound width, so its scale is one. The attainable-gain rule keeps
+    its small reduced cost material: the cost times the row-limited step is one objective unit.
+    """
     result = simplex(
         [-1e-12, -1.0],
         0.0,
@@ -291,6 +295,41 @@ def test_simplex_constraint_implied_wide_ranges_preserve_material_costs(row_unit
     assert result.status is OptimizationStatus.OPTIMAL
     np.testing.assert_allclose(result.point, [1e12, 1.0], rtol=1e-9, atol=0.0)
     assert result.objective_value == pytest.approx(-2.0, abs=1e-9)
+
+
+def test_simplex_solves_finite_bounds_whose_width_overflows() -> None:
+    """min x on [-1e308, 1e308] is optimal at the lower bound, although upper - lower overflows.
+
+    The coordinate scale is max(|lower|, |upper|), and the solver scales before it shifts, so the
+    tableau keeps the finite range [0, 2].
+    """
+    result = simplex([1.0], 0.0, None, None, None, None, [-1e308], [1e308])
+    assert result.status is OptimizationStatus.OPTIMAL
+    assert result.success
+    assert result.feasible is True
+    assert result.point[0] == pytest.approx(-1e308, rel=1e-12)
+
+
+def test_simplex_reports_primal_feasibility_after_phase_two() -> None:
+    """Phase II ends report the primal check; a Phase I stop leaves feasibility unavailable."""
+    optimal = simplex([-1.0], 0.0, None, None, None, None, [0.0], [2.0])
+    budget = simplex(
+        [-1.0],
+        0.0,
+        None,
+        None,
+        None,
+        None,
+        [0.0],
+        [2.0],
+        options=SimplexOptions(max_iterations=0),
+    )
+    unbounded = simplex([-1.0], 0.0, None, None, None, None, [0.0], None)
+    infeasible = simplex([1.0], 0.0, [[1.0]], [-1.0], None, None, [0.0], None)
+    assert optimal.feasible is True
+    assert budget.status is OptimizationStatus.MAX_ITERATIONS and budget.feasible is True
+    assert unbounded.status is OptimizationStatus.UNBOUNDED and unbounded.feasible is True
+    assert infeasible.status is OptimizationStatus.INFEASIBLE and infeasible.feasible is None
 
 
 @pytest.mark.parametrize(
