@@ -34,6 +34,7 @@ from designopt.core import (
     MappingResult,
     RequirementSpace,
     SurrogateMapping,
+    SurrogateMappingOutput,
     coerce_evaluation,
     coerce_mapping_result,
     measure_to_deficit,
@@ -219,9 +220,8 @@ class MeasureDeficitOptions(ImmutableArrayRecord):
     """Normalization and weighting controls passed to ``measure_to_deficit``.
 
     Scalars broadcast across response columns. Array values must match the mapping's response width.
-    An explicit positive normalization factor takes precedence. NaN requests automatic scaling.
-    ``normalize_with_measure`` enables observed response statistics only when limit scales are
-    unusable.
+    An explicit positive normalization factor takes precedence. NaN requests automatic scaling
+    from the requirement limits only.
 
     Attributes
     ----------
@@ -236,20 +236,24 @@ class MeasureDeficitOptions(ImmutableArrayRecord):
     weight_upper_limit : object | None
         Upper-limit weight, with the same sign-dependent rule as ``weight``.
         A scalar broadcasts; ``None`` uses ``weight``.
-    normalize_with_measure : bool
-        Enable observed response range and absolute mean as fallback scales. The default is False.
 
     Notes
     -----
     Automatic scaling uses the first positive finite candidate: limit span, absolute upper limit,
-    then absolute lower limit. If these fail and observation fallback is enabled, try the finite
-    response range, then the absolute finite response mean. If every candidate fails, use one.
-    Empty batches supply no observation statistics. Signed-infinity response signals do not define a
-    scale.
+    then absolute lower limit. If every candidate fails, use one. These factors depend on the
+    requirement definition only, so a design gets the same deficit in every batch.
+
+    This record has no observed-normalization switch. Observed fallbacks, the response range or
+    absolute mean of the current batch, would make an evaluator deficit depend on the other rows
+    of that batch. The same design would then get different deficits, labels, and rankings when
+    the batch membership or a chunk size changes; a one-row batch would keep only the sign of each
+    margin. An unknown ``normalize_with_measure`` keyword raises ``TypeError``. When limits do not
+    define a useful scale, supply explicit ``normalization_factor`` values instead, for example
+    factors computed once by :func:`designopt.core.measure_normalization_factor` on a reference
+    batch. The standalone :func:`designopt.core.measure_to_deficit` keeps observed normalization
+    for fixed data sets.
 
     Positive scales preserve satisfaction signs and make different response quantities comparable.
-    Reuse factors from a chosen reference batch when scores from different batches must share a
-    scale.
     For each directional normalized deficit ``d``, a weight ``w`` gives ``d / w`` when ``d <= 0``
     and ``w * d`` when ``d > 0``. The larger weighted lower/upper deficit defines the response
     deficit.
@@ -261,13 +265,6 @@ class MeasureDeficitOptions(ImmutableArrayRecord):
     weight: object = 1.0
     weight_lower_limit: object | None = None
     weight_upper_limit: object | None = None
-    normalize_with_measure: bool = False
-
-    def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
-        if not isinstance(self.normalize_with_measure, bool):
-            raise TypeError("normalize_with_measure must be a boolean")
-        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -477,7 +474,8 @@ def _measure_deficit(
     lower, upper : array_like
         Scalar or per-measure limits accepted by :func:`designopt.core.measure_to_deficit`.
     options : MeasureDeficitOptions
-        Normalization factor, weights, and observed-normalization switch for this group.
+        Normalization factor and weights for this group. Automatic factors come from the limits
+        only, so the deficit of a design does not depend on the other rows of the batch.
 
     Returns
     -------
@@ -493,30 +491,27 @@ def _measure_deficit(
         options.weight,
         weight_lower_limit=options.weight_lower_limit,
         weight_upper_limit=options.weight_upper_limit,
-        normalize_with_measure=options.normalize_with_measure,
+        normalize_with_measure=False,
         reject_positive_infinity=True,
     )
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class FastForwardEvaluationOutput(MappingEvaluationOutput):
-    """Raw predicted deficits and the prediction-range evidence of a fast-forward evaluation.
+    """Mapping metadata and the prediction-range evidence of a fast-forward evaluation.
 
-    When range rejection is enabled, an out-of-range row has ``+inf`` in every deficit column
-    of its response group. The raw deficits keep the predicted margins of that row.
+    With a trusted range, an out-of-range row is not predicted. It has ``+inf`` in every
+    measure and deficit column of its response group, so it has no predicted margin.
     Performance and physical feasibility form separate groups, each supplied by its own model.
 
     Attributes
     ----------
-    raw_performance_deficit, raw_physical_feasibility_deficit : FloatArray
-        Deficits before range rejection, with the same shape as the returned deficits.
     performance_prediction_range_valid, physical_prediction_range_valid : BoolArray or None
-        One entry per row: true inside the trusted prediction box. ``None`` means that the
-        range of that group was not checked.
+        One entry per row: true inside the trusted range, where the model predicted the row.
+        It is the negated skipped-prediction mask of :class:`designopt.core.SurrogateMappingOutput`.
+        ``None`` means that the group has no model or no trusted range, so no range was checked.
     """
 
-    raw_performance_deficit: FloatArray
-    raw_physical_feasibility_deficit: FloatArray
     performance_prediction_range_valid: BoolArray | None
     physical_prediction_range_valid: BoolArray | None
 
@@ -526,19 +521,25 @@ class FastForwardEvaluator(ImmutableArrayRecord):
     """Evaluate independent fast-forward surrogate models.
 
     Unlike :class:`MappingEvaluator`, this adapter accepts default *deficits*
-    when a model is absent.  It can also reject predictions outside the bounding
-    box of requirement-satisfying training designs.
+    when a model is absent. It can also restrict each model to a trusted design range.
     A surrogate is a fitted approximation used to predict model quantities.
-    The trusted prediction box encloses training designs that satisfy the configured requirements.
-    Performance and physical models have separate boxes. The box screens prediction range; it does
-    not certify accuracy.
-    An axis-aligned box can contain interiors unsupported by training evidence and exclude useful
-    extrapolation.
-    With range rejection, an out-of-range row gets ``+inf`` in every deficit column of that
+    The evaluator composes :class:`designopt.core.SurrogateMapping` with
+    :class:`MappingEvaluator`.
+
+    With a trusted range, the mapping screens each design before prediction. A design outside
+    the range never reaches the model, so a model that refuses or overflows outside its range
+    cannot stop the evaluation of the other rows. The row gets ``+inf`` in every measure
+    column, and the mapping evaluator turns it into ``+inf`` in every deficit column of that
     response group. ``+inf`` is the evaluator rejection signal: the row has no usable estimate,
     so labels treat it as model rejected, and :class:`MultiFidelityEvaluator` sends it to high
-    fidelity. The rejection records the screening policy; it does not prove that the predicted
-    quantities are inaccurate. The output metadata keeps the raw predicted deficits.
+    fidelity. The rejection records the screening policy; it does not prove that a prediction
+    would be inaccurate. A skipped row has no predicted deficit.
+
+    Performance and physical models have separate ranges. A common range is the bounding box
+    of the training designs that satisfy the requirements; the
+    :class:`designopt.core.SurrogateMapping` documentation gives that recipe. The box screens
+    prediction range; it does not certify accuracy. An axis-aligned box can contain interiors
+    unsupported by training evidence and exclude useful extrapolation.
 
     Attributes
     ----------
@@ -562,12 +563,13 @@ class FastForwardEvaluator(ImmutableArrayRecord):
         Deficit row repeated when no performance model is supplied.
     physical_default_deficit : object | None
         Deficit row repeated when no physical model is supplied.
-    treat_designs_outside_prediction_range_as_bad : bool
-        Whether each response group with a supplied model rejects out-of-range rows with
-        ``+inf`` in every deficit column of that group. The default is False.
-    empty_prediction_range_policy : {"error", "reject_all"}, default="error"
-        Fail when no training row satisfies the configured limits, or explicitly
-        classify every prediction as outside the trusted range.
+    performance_trusted_range : FloatArray | None, default=None
+        Design box ``[lower; upper]`` of shape ``(2, n_variables)`` where the performance
+        model applies. Infinite bounds are allowed; NaN is not. A lower bound above its upper
+        bound, such as ``[inf; -inf]``, gives a box that rejects every design. ``None``
+        predicts every design. The range applies only when ``performance_model`` is given.
+    physical_trusted_range : FloatArray | None, default=None
+        Independent design box for the physical-feasibility model, with the same rules.
     """
 
     performance_model: Predictor | Callable[[FloatArray], object] | None = field(
@@ -586,15 +588,20 @@ class FastForwardEvaluator(ImmutableArrayRecord):
     physical_deficit_options: MeasureDeficitOptions = field(default_factory=MeasureDeficitOptions)
     performance_default_deficit: object | None = None
     physical_default_deficit: object | None = None
-    treat_designs_outside_prediction_range_as_bad: bool = False
-    empty_prediction_range_policy: Literal["error", "reject_all"] = "error"
+    performance_trusted_range: FloatArray | None = None
+    physical_trusted_range: FloatArray | None = None
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data."""
-        if not isinstance(self.treat_designs_outside_prediction_range_as_bad, bool):
-            raise TypeError("treat_designs_outside_prediction_range_as_bad must be a boolean")
-        if self.empty_prediction_range_policy not in ("error", "reject_all"):
-            raise ValueError("empty_prediction_range_policy must be error or reject_all")
+        for name in ("performance_trusted_range", "physical_trusted_range"):
+            value = getattr(self, name)
+            if value is not None:
+                box = as_float_array(value, name=name, ndim=2)
+                if box.shape[0] != 2 or np.any(np.isnan(box)):
+                    raise ValueError(
+                        f"{name} must be a (2, n_variables) [lower; upper] box without NaN"
+                    )
+                object.__setattr__(self, name, box)
         for name in (
             "performance_lower",
             "performance_upper",
@@ -619,22 +626,24 @@ class FastForwardEvaluator(ImmutableArrayRecord):
         Returns
         -------
         DesignEvaluation
-            Surrogate deficits with one column per predicted quantity. With range checking,
-            each out-of-range row has ``+inf`` in every column of the checked group.
+            Surrogate deficits with one column per predicted quantity. With a trusted range,
+            each row outside the range has ``+inf`` in every column of that group.
             Configured defaults replace absent models; absent defaults produce zero-column
             deficit matrices. The metadata is a :class:`FastForwardEvaluationOutput`.
 
         Raises
         ------
         ValueError
-            If the design shape or default deficits are invalid, or range
-            checking lacks a satisfying fitted training sample.
+            If the design shape or default deficits are invalid, a prediction is invalid, or a
+            trusted range does not have one column per design variable.
         """
 
         design_sample = as_samples(samples)
         mapping = SurrogateMapping(
             performance_model=self.performance_model,
             feasibility_model=self.physical_model,
+            performance_trusted_range=self.performance_trusted_range,
+            feasibility_trusted_range=self.physical_trusted_range,
         )
         base = MappingEvaluator(
             mapping,
@@ -652,7 +661,7 @@ class FastForwardEvaluator(ImmutableArrayRecord):
                 "performance_default_deficit",
             )
             if self.performance_model is None
-            else base.performance_deficit.copy()
+            else base.performance_deficit
         )
         physical = (
             _repeat_deficit_default(
@@ -661,37 +670,21 @@ class FastForwardEvaluator(ImmutableArrayRecord):
                 "physical_default_deficit",
             )
             if self.physical_model is None
-            else base.physical_feasibility_deficit.copy()
+            else base.physical_feasibility_deficit
         )
-        raw_performance = performance.copy()
-        raw_physical = physical.copy()
-        performance_valid = None
-        physical_valid = None
-        if self.treat_designs_outside_prediction_range_as_bad:
-            if self.performance_model is not None:
-                outside = _outside_prediction_range(
-                    self.performance_model,
-                    design_sample,
-                    raw_performance.shape[1],
-                    self.performance_lower,
-                    self.performance_upper,
-                    self.empty_prediction_range_policy,
-                )
-                performance_valid = ~outside
-                # An out-of-range row is rejected in every requirement of its group.
-                performance[outside, :] = np.inf
-            if self.physical_model is not None:
-                outside = _outside_prediction_range(
-                    self.physical_model,
-                    design_sample,
-                    raw_physical.shape[1],
-                    self.physical_lower,
-                    self.physical_upper,
-                    self.empty_prediction_range_policy,
-                )
-                physical_valid = ~outside
-                physical[outside, :] = np.inf
         metadata = cast(MappingEvaluationOutput, base.metadata)
+        surrogate_output = cast(SurrogateMappingOutput, metadata.bottom_up_mapping_output)
+        # A range was checked only for a group with a model and a trusted range.
+        performance_valid = (
+            None
+            if self.performance_model is None or self.performance_trusted_range is None
+            else ~cast(BoolArray, surrogate_output.performance_prediction_skipped)
+        )
+        physical_valid = (
+            None
+            if self.physical_model is None or self.physical_trusted_range is None
+            else ~cast(BoolArray, surrogate_output.physical_feasibility_prediction_skipped)
+        )
         return DesignEvaluation(
             performance,
             physical,
@@ -701,8 +694,6 @@ class FastForwardEvaluator(ImmutableArrayRecord):
                 metadata.bottom_up_mapping_output,
                 metadata.performance_normalization_factor,
                 metadata.physical_feasibility_normalization_factor,
-                raw_performance,
-                raw_physical,
                 performance_valid,
                 physical_valid,
             ),
@@ -741,78 +732,6 @@ def _repeat_deficit_default(value: object | None, n_sample: int, name: str) -> F
     if np.any(np.isnan(row)) or np.any(row == np.inf):
         raise ValueError(f"{name} must not contain NaN or positive infinity")
     return np.repeat(row, n_sample, axis=0)
-
-
-def _outside_prediction_range(
-    model: object,
-    samples: FloatArray,
-    prediction_width: int,
-    lower: object,
-    upper: object,
-    empty_policy: Literal["error", "reject_all"] = "error",
-) -> BoolArray:
-    """Mark predictions outside the satisfying-training-design bounding box.
-
-    A training row satisfies the requirements when every one of its measures lies inside
-    ``[lower, upper]``. The trusted box is the smallest axis-aligned box that contains those
-    rows. A sample outside that box in any coordinate is outside the prediction range.
-
-    Parameters
-    ----------
-    model : object
-        Fitted predictor with ``design_samples`` (training designs, one row per design) and
-        ``measures`` (training measures, one row per design).
-    samples : FloatArray, shape (n_samples, n_variables)
-        Designs to check.
-    prediction_width : int
-        Number of predicted quantities. It must equal the number of training measure columns.
-    lower, upper : array_like
-        Scalar or per-quantity measure limits.
-    empty_policy : {"error", "reject_all"}, default="error"
-        Action when no training row satisfies the limits: raise, or mark every sample
-        outside the range.
-
-    Returns
-    -------
-    BoolArray, shape (n_samples,)
-        True for a sample outside the trusted box.
-
-    Raises
-    ------
-    ValueError
-        If the model has no training rows or measures, they are misaligned or not finite, or
-        no training row satisfies the limits and ``empty_policy`` is ``"error"``.
-    """
-    train_samples = getattr(model, "design_samples", None)
-    train_measures = getattr(model, "measures", None)
-    if train_samples is None or train_measures is None:
-        raise ValueError(
-            "prediction-range checking requires a fitted model with design_samples and measures"
-        )
-    training = np.asarray(train_samples, dtype=float)
-    measures = np.asarray(train_measures, dtype=float)
-    if (
-        training.ndim != 2
-        or training.shape[1] != samples.shape[1]
-        or measures.ndim != 2
-        or measures.shape[0] != training.shape[0]
-        or measures.shape[1] != prediction_width
-        or not np.all(np.isfinite(training))
-        or not np.all(np.isfinite(measures))
-    ):
-        raise ValueError("prediction-range training rows and dimensions must be aligned")
-    deficits, _ = measure_to_deficit(measures, lower, upper)
-    satisfying = np.all(deficits <= 0.0, axis=1)
-    if not np.any(satisfying):
-        if empty_policy == "reject_all":
-            return np.ones(samples.shape[0], dtype=bool)
-        raise ValueError("prediction-range checking requires a satisfying training design")
-    box_lower = np.min(training[satisfying], axis=0)
-    box_upper = np.max(training[satisfying], axis=0)
-    return np.asarray(
-        np.any((samples < box_lower) | (samples > box_upper), axis=1),
-        dtype=bool,
-    )
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -1249,7 +1168,9 @@ class CompensationOptimizationStep(ImmutableArrayRecord):
     design : FloatArray
         Candidate or optimized design vector.
     evaluation : DesignEvaluation
-        Aligned performance and physical-feasibility deficits.
+        Aligned performance and physical-feasibility deficits. :class:`CompensationEvaluator`
+        does not decide on these values: it evaluates ``design`` again through
+        ``evaluate_b_space`` and stores a step with that owned evaluation.
     score : float
         Ranking score of ``design`` under the evaluator's :class:`CompensationScoring`.
         Positive infinity marks a model-rejected design.
@@ -1308,7 +1229,10 @@ class CompensationOptimizer(Protocol):
         Returns
         -------
         CompensationOptimizationStep
-            Returned design inside the bounds, its evaluation, and its score.
+            Returned design inside the bounds, its evaluation, and its score. The compensation
+            evaluator uses only the design and ``optimizer_output``. It evaluates the design
+            again through ``evaluate_b_space``, which reuses a stored repeatable evaluation, so
+            its decisions never rest on deficits that the base evaluator did not produce.
         """
         ...
 
@@ -1383,7 +1307,9 @@ class CompensationEvaluationOutput(ImmutableArrayRecord):
         Actual leaf-model rows per A-space row, always retained. Composite base
         evaluators contribute all submitted leaf rows. Cached evidence adds no work.
     final_evaluation_source : tuple[str, ...]
-        Selected evidence source: initial, independently verified, or supplied function or object.
+        Selected evidence source per A-space row: ``"initial"`` for an evaluated start, or
+        ``"verified"`` for a solver result that the evaluator qualified with its own
+        base-evaluator evidence. Every source is an actual base-evaluator result.
     """
 
     a_space_path_order: IntArray | None = None
@@ -1644,14 +1570,11 @@ def _minimum_distance_path(
     metric: str | Callable[[np.ndarray, np.ndarray], float] = "euclidean",
     distance_options: Mapping[str, object] | None = None,
     maximum_initial_points: int = 256,
-    degenerate_distance_policy: str = "error",
 ) -> tuple[np.ndarray, FloatArray]:
     """Choose a nearest-neighbour path with the smallest maximum segment.
 
     The greedy path repeatedly visits the nearest remaining point.
     Its quadratic work grows with the square of the number of points per tested start.
-    A pseudoinverse supplies an inverse-like matrix when ordinary covariance inversion is
-    unavailable.
 
     Parameters
     ----------
@@ -1668,8 +1591,6 @@ def _minimum_distance_path(
         scaled metrics are estimated once from all path coordinates.
     maximum_initial_points : int, default=256
         Hard cap on starting rows tried by the quadratic-time greedy path.
-    degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
-        Explicit policy for singular pooled scale or covariance estimates.
 
     Returns
     -------
@@ -1684,7 +1605,8 @@ def _minimum_distance_path(
         For nonempty ``samples``: if ``maximum_initial_points`` is not a positive integer,
         ``number_initial_points`` is neither a positive integer nor ``None``, the number of
         start rows exceeds ``maximum_initial_points``, or
-        :func:`designopt.core.regions.prepare_distance_metric` rejects the metric options.
+        :func:`designopt.core.regions.prepare_distance_metric` rejects the metric options,
+        including singular or ill-conditioned pooled statistics.
     """
 
     number_samples = samples.shape[0]
@@ -1716,12 +1638,7 @@ def _minimum_distance_path(
         points = Box(np.min(points, axis=0), np.max(points, axis=0)).unit_coordinates(points)
     metric_options = dict(distance_options or {})
     if isinstance(metric, str) and number_samples > 1:
-        metric, metric_options = prepare_distance_metric(
-            points,
-            metric,
-            metric_options,
-            degenerate_distance_policy=degenerate_distance_policy,
-        )
+        metric, metric_options = prepare_distance_metric(points, metric, metric_options)
     best_order: list[int] | None = None
     best_distances: list[float] | None = None
     shortest_maximum = np.inf
@@ -1752,6 +1669,86 @@ def _minimum_distance_path(
     return np.asarray(best_order, dtype=int), np.asarray(best_distances, dtype=float)
 
 
+def _closest_witness_indices(
+    witnesses: FloatArray,
+    query: FloatArray,
+    *,
+    maximum_count: int | None,
+    normalization_box: Box | None,
+    metric: str | Callable[[np.ndarray, np.ndarray], float],
+    distance_options: Mapping[str, object],
+) -> IntArray:
+    """Select the stored witnesses nearest to one A-space query, in increasing distance order.
+
+    A witness is a stored full design whose B coordinates can start the compensation search
+    at a nearby A design. The function returns at most ``maximum_count`` witness rows. Equal
+    distances keep the earlier witness row. A count of zero selects no rows and computes no
+    distance. One stored witness is the only candidate, so it is selected without a distance.
+
+    Parameters
+    ----------
+    witnesses : FloatArray, shape (n_witnesses, n_a)
+        Finite A-space coordinates of the stored witnesses.
+    query : FloatArray, shape (n_a,)
+        Finite A-space design of the current row.
+    maximum_count : int or None
+        Nonnegative maximum number of selected witnesses; ``None`` selects every witness.
+    normalization_box : Box or None
+        Box whose unit coordinates measure the distance, or ``None`` for physical
+        coordinates. A fixed box dimension, with equal bounds, maps to zero for every row.
+    metric : str or callable
+        Metric accepted by :func:`scipy.spatial.distance.cdist`.
+    distance_options : mapping
+        Keyword arguments for ``cdist``. A missing V or VI is estimated from the witnesses.
+
+    Returns
+    -------
+    IntArray, shape (n_selected,)
+        Zero-based witness rows in increasing distance order.
+
+    Raises
+    ------
+    ValueError
+        If :func:`designopt.core.regions.prepare_distance_metric` rejects the metric options,
+        including singular or ill-conditioned statistics of two or more witnesses, or if
+        :meth:`designopt.core.geometry.Box.unit_coordinates` rejects a coordinate.
+
+    Notes
+    -----
+    Normalization maps each coordinate to the fraction of its box interval. A variable with
+    large physical units then cannot dominate the distance, so "nearby" has the same meaning as
+    in the A-space visit order. A fixed dimension has no interval to divide by. Every row,
+    also a stored witness with another value there, gets the same coordinate, so the dimension
+    adds no distance. Any constant value there, for example one half, gives
+    The witnesses are the searched set, also called the reference
+    set. So the ``"seuclidean"`` and ``"mahalanobis"`` metrics estimate their variance or
+    covariance from the witnesses. The single query row has no
+    spread and cannot define these statistics.
+    """
+
+    number_witnesses = witnesses.shape[0]
+    count = number_witnesses if maximum_count is None else min(maximum_count, number_witnesses)
+    if count == 0:
+        return np.empty(0, dtype=int)
+    if number_witnesses == 1:
+        return np.zeros(1, dtype=int)
+    points = witnesses
+    target = query[None, :]
+    if normalization_box is not None:
+        points = normalization_box.unit_coordinates(points)
+        target = normalization_box.unit_coordinates(target)
+        # A fixed dimension carries no distance: give every row the same coordinate.
+        fixed = normalization_box.lower == normalization_box.upper
+        points[:, fixed] = 0.0
+        target[:, fixed] = 0.0
+    options = dict(distance_options)
+    if isinstance(metric, str):
+        metric, options = prepare_distance_metric(points, metric, options)
+    distances = cdist(target, points, metric=metric, **options)[0]
+    # A stable sort keeps the earlier witness row for equal distances.
+    return np.asarray(np.argsort(distances, kind="stable")[:count], dtype=int)
+
+
 @dataclass(slots=True, eq=False)
 class CompensationEvaluator:
     """Select compensating B-space variables for each fixed A-space design.
@@ -1768,10 +1765,12 @@ class CompensationEvaluator:
     ``accept_full_space_sample`` is enabled, and always returns one deficit row
     per input row in original order.
 
-    For each A design, construct B starts from enabled nearby, current, given, center, and
-    additional sources.
+    For each A design, construct B starts from the enabled sources in this order: nearby
+    witnesses, the current sample, the given start, the additional starts, then the B-space
+    center. Specific starts carry problem knowledge, so they come before the generic bound
+    center, which is the last fallback.
     By default, initial evaluation stops at the first satisfying, physically feasible start and
-    skips solving.
+    skips solving, so the start order can decide the returned design.
     Otherwise, rank evaluated starts by satisfaction of both requirement groups, physical
     feasibility, then lower performance score.
     Try at most ``maximum_optimizations`` solver starts for this A row.
@@ -1783,6 +1782,9 @@ class CompensationEvaluator:
     It does not prove infeasibility.
 
     Nearby cached full designs supply B coordinates as initial guesses, called warm starts.
+    A cached design that supplies a start is a witness. Witnesses are ranked by their A-space
+    distance from the current A design. With ``a_space_normalize_dimensions``, the distance uses
+    unit coordinates of one box per call, so a variable in large units cannot dominate it.
     Re-evaluate each reused B design at the current fixed A design before deciding whether it
     satisfies requirements.
     Nearby solutions can be useful when compensation varies smoothly with A, but proximity does not
@@ -1796,9 +1798,12 @@ class CompensationEvaluator:
     evaluation for an identical B design is memoization. This owned evidence covers multiple points
     within that A row.
     The nearest-start store is a separate cache of candidate designs, not reusable evaluations at a
-    changed A design.
+    changed A design. Witnesses found earlier in a call stay available to the later A rows of
+    that call.
     Noisy repeats bypass evaluation memoization. Enabling ``append_new_closest`` persists the
-    updated nearest-start store.
+    updated nearest-start store; ``maximum_cached_designs`` then caps the persisted rows.
+    Every solver result is evaluated again through the base evaluator before it is ranked, so
+    each returned deficit comes from an actual base-evaluator call.
 
     Attributes
     ----------
@@ -1834,16 +1839,25 @@ class CompensationEvaluator:
         and can change traversal.
     maximum_a_space_path_starts : int
         Hard cap on path starting rows, including explicit all-start mode.
-    a_space_normalize_dimensions : bool
-        Whether A-space path distances use unit-range coordinates.
+    a_space_normalize_dimensions : bool, default=True
+        Whether A-space distances use unit coordinates, for the visit order and for the
+        nearby-witness ranking. The visit order uses the observed range of the batch rows.
+        The witness ranking uses one box per call: the declared A-space bounds when
+        full-design bounds exist, otherwise the range of the batch rows and the initial cached
+        rows. A fixed dimension of that box, with equal bounds, maps to zero for every row,
+        also for a stored witness with another value there, so it adds no distance. False uses
+        physical coordinates.
     a_space_distance_metric : str | Callable[[np.ndarray, np.ndarray], float]
         Distance metric accepted by ``scipy.spatial.distance.cdist``.
     a_space_distance_options : Mapping[str, object]
-        Keyword arguments forwarded to the A-space distance metric.
-    a_space_degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}
-        Explicit fallback for singular pooled A-space metrics. Path estimates
-        use the normalized path population; closest-start estimates use all
-        raw input A coordinates and initial cache coordinates once per call.
+        Keyword arguments forwarded to the A-space distance metric. A supplied V or VI applies
+        to the coordinates that the distance uses, so to unit coordinates with normalization.
+        A missing V or VI is estimated from the searched set. The visit order estimates it
+        once from the normalized batch rows. The witness ranking estimates it for each A row
+        from the stored witnesses, which are its reference rows. A
+        singular, nonfinite, or ill-conditioned estimate raises ``ValueError``; supply V or VI,
+        or choose an explicit metric such as ``"euclidean"``, then. One stored witness needs no
+        distance, because it is the only candidate.
     accept_full_space_sample : bool
         Whether a sample spanning the full compensation space may be accepted.
     use_closest_evaluated : bool, default=True
@@ -1853,8 +1867,11 @@ class CompensationEvaluator:
         Whether the current sample is included among compensation candidates.
     use_given_initial : bool
         Whether the configured B-space initial design is tried.
-    use_b_space_center : bool
-        Whether the B-space bound center is tried as an initial design.
+    use_b_space_center : bool, default=True
+        Whether the B-space bound center ``lower / 2 + upper / 2`` is tried as an initial
+        design. It is the last start source, after the additional starts. Halving a normal
+        float64 bound is exact, so the center is the correctly rounded midpoint of each bound
+        interval.
     skip_optimization_if_feasible : bool, default=True
         Stop initial evaluation and skip solving at the first performance-satisfying, physically
         feasible B start.
@@ -1874,7 +1891,8 @@ class CompensationEvaluator:
     append_new_closest : bool, default=False
         Persist the updated nearest-start store in ``precomputed_optimal_sample``.
         Successful selected rows enter that store; ``include_bad_in_closest`` also permits
-        unsuccessful rows.
+        unsuccessful rows. After the call, repeatable mode removes repeated rows, and
+        ``maximum_cached_designs`` then caps the persisted rows.
     save_a_space_path_order : bool
         Whether A-space traversal order is retained in evaluator output.
     save_a_space_path_distance : bool
@@ -1898,7 +1916,8 @@ class CompensationEvaluator:
         Cached rows supply starts. They can trigger the enabled initial shortcut if their current-A
         deficits satisfy both requirement groups.
     additional_initial_designs : FloatArray | None
-        Additional B-space starting rows tried for every A-space point.
+        Additional B-space starting rows tried for every A-space point, after the given start
+        and before the B-space center.
     component_index : Sequence[Sequence[int]] | None
         Optional full-design component partition, given as zero-based variable
         indices per component.  It is remapped into A-space coordinates by
@@ -1913,13 +1932,15 @@ class CompensationEvaluator:
     noisy_repeats : bool, default=False
         Retain repeated starts and disable built-in optimizer cache reuse.
         The evaluator passes this setting to every optimizer as ``noisy_repeats``.
-    verify_optimizer_evaluation : bool, default=True
-        Resolve each returned design against owned base-model evidence before
-        decisions. Identical repeatable designs reuse owned evidence;
-        new designs are evaluated. False trusts the supplied function or object's evidence.
-    maximum_cached_designs : int or None, default=1024
-        Bound closest-design storage, discarding oldest rows when full. ``None``
-        explicitly permits unbounded retention. Repeatable mode deduplicates.
+    maximum_cached_designs : int or None, default=None
+        Maximum number of rows kept in the persisted nearest-start store between calls. The
+        cap applies once, when ``append_new_closest`` persists the store after a call: the
+        most recent rows stay, and 0 empties the store. It does not trim a supplied
+        ``precomputed_optimal_sample`` or the witnesses found during a call. ``None`` keeps
+        every row. A finite cap reduces memory and nearest-witness distance work, at a
+        possible cost in later search quality. Before the cap, repeatable mode removes repeated
+        rows from the persisted store and keeps the first of equal rows, also among the
+        supplied rows. During a call, the store keeps every accepted row.
     requirement_widths : tuple[int, int] or None
         Declared performance/physical column counts, validated against each
         result. Empty batches return the declared widths, or the widths of an earlier
@@ -1948,7 +1969,6 @@ class CompensationEvaluator:
     a_space_normalize_dimensions: bool = True
     a_space_distance_metric: str | Callable[[np.ndarray, np.ndarray], float] = "euclidean"
     a_space_distance_options: Mapping[str, object] = field(default_factory=dict)
-    a_space_degenerate_distance_policy: str = "error"
     accept_full_space_sample: bool = False
     use_closest_evaluated: bool = True
     use_sample_current: bool = True
@@ -1973,8 +1993,7 @@ class CompensationEvaluator:
     scoring: CompensationScoring = field(default_factory=CompensationScoring)
     use_additional_initial: bool = True
     noisy_repeats: bool = False
-    verify_optimizer_evaluation: bool = True
-    maximum_cached_designs: int | None = 1024
+    maximum_cached_designs: int | None = None
     requirement_widths: tuple[int, int] | None = None
     model_work: ModelWorkPolicy = field(default_factory=ModelWorkPolicy)
     model_work_is_composite: ClassVar[bool] = True
@@ -2022,9 +2041,9 @@ class CompensationEvaluator:
         if self.maximum_cached_designs is not None and (
             isinstance(self.maximum_cached_designs, bool)
             or not isinstance(self.maximum_cached_designs, int)
-            or self.maximum_cached_designs < 1
+            or self.maximum_cached_designs < 0
         ):
-            raise ValueError("maximum_cached_designs must be a positive integer or None")
+            raise ValueError("maximum_cached_designs must be a nonnegative integer or None")
         if self.b_space_initial_design is not None:
             initial = np.array(self.b_space_initial_design, dtype=float, copy=True).reshape(-1)
             if not np.all(np.isfinite(initial)):
@@ -2101,7 +2120,6 @@ class CompensationEvaluator:
             "use_b_space_center",
             "use_additional_initial",
             "noisy_repeats",
-            "verify_optimizer_evaluation",
             "skip_optimization_if_feasible",
             "include_bad_in_closest",
             "append_new_closest",
@@ -2124,19 +2142,11 @@ class CompensationEvaluator:
                     f"so set the CompensationEvaluator field {name!r}"
                 )
         self.a_space_distance_options = dict(self.a_space_distance_options)
-        if self.a_space_degenerate_distance_policy not in ("error", "euclidean", "pseudoinverse"):
-            raise ValueError(
-                "a_space_degenerate_distance_policy must be error, euclidean, or pseudoinverse"
-            )
         for starts in (self.b_space_initial_design, self.additional_initial_designs):
             if starts is not None:
                 self._validate_b_design(starts)
         if self.precomputed_optimal_sample is not None:
             self._validate_b_design(self.precomputed_optimal_sample[:, self._b_indices])
-            if self.maximum_cached_designs is not None:
-                self.precomputed_optimal_sample = self.precomputed_optimal_sample[
-                    -self.maximum_cached_designs :
-                ].copy()
 
     @property
     def a_space_lower_bound(self) -> FloatArray | None:
@@ -2468,7 +2478,6 @@ class CompensationEvaluator:
             metric=self.a_space_distance_metric,
             distance_options=self.a_space_distance_options,
             maximum_initial_points=self.maximum_a_space_path_starts,
-            degenerate_distance_policy=self.a_space_degenerate_distance_policy,
         )
         performance_rows: list[FloatArray | None] = [None] * a_samples.shape[0]
         physical_rows: list[FloatArray | None] = [None] * a_samples.shape[0]
@@ -2481,23 +2490,19 @@ class CompensationEvaluator:
             else self.precomputed_optimal_sample.copy()
         )
         cached_designs = list(initial_cached)
-        closest_metric = self.a_space_distance_metric
-        closest_options = dict(self.a_space_distance_options)
-        if (
-            self.use_closest_evaluated
-            and isinstance(closest_metric, str)
-            and (initial_cached.shape[0] > 0 or a_samples.shape[0] > 1)
-        ):
-            closest_metric, closest_options = prepare_distance_metric(
-                np.vstack((a_samples, initial_cached[:, self._a_indices])),
-                closest_metric,
-                closest_options,
-                degenerate_distance_policy=self.a_space_degenerate_distance_policy,
-            )
+        # Measure witness distances in one normalized A space for every query of this call.
+        witness_box: Box | None = None
+        if self.a_space_normalize_dimensions:
+            lower_a, upper_a = self.a_space_lower_bound, self.a_space_upper_bound
+            if lower_a is not None and upper_a is not None:
+                witness_box = Box(lower_a, upper_a)
+            else:
+                pooled_a = np.vstack((a_samples, initial_cached[:, self._a_indices]))
+                witness_box = Box(np.min(pooled_a, axis=0), np.max(pooled_a, axis=0))
+        # Halving a normal float64 bound is exact, so the sum rounds once: this is the
+        # correctly rounded midpoint, and it cannot overflow.
         b_space_center = (
-            Box(self.b_space_lower_bound, self.b_space_upper_bound).interpolate(
-                np.full((1, self._b_indices.size), 0.5)
-            )[0]
+            self.b_space_lower_bound / 2.0 + self.b_space_upper_bound / 2.0
             if self.use_b_space_center
             else None
         )
@@ -2505,34 +2510,27 @@ class CompensationEvaluator:
         for original_index in path_order:
             a_current = a_samples[original_index]
             starts: list[FloatArray] = []
+            # Gather the enabled start sources in their defined priority order.
             if self.use_closest_evaluated and cached_designs:
                 cached = np.vstack(cached_designs)
-                distances = cdist(
-                    a_current[None, :],
+                indices = _closest_witness_indices(
                     cached[:, self._a_indices],
-                    metric=closest_metric,
-                    **closest_options,
-                )[0]
-                if (
-                    self.maximum_closest_evaluated is not None
-                    and self.maximum_closest_evaluated < distances.size
-                ):
-                    limit = self.maximum_closest_evaluated
-                    if limit == 0:
-                        indices = np.empty(0, dtype=int)
-                    else:
-                        indices = np.argsort(distances, kind="stable")[:limit]
-                else:
-                    indices = np.argsort(distances, kind="stable")
+                    a_current,
+                    maximum_count=self.maximum_closest_evaluated,
+                    normalization_box=witness_box,
+                    metric=self.a_space_distance_metric,
+                    distance_options=self.a_space_distance_options,
+                )
                 starts.extend(cached[indices][:, self._b_indices])
             if current_b is not None and self.use_sample_current:
                 starts.append(current_b[original_index])
             if self.use_given_initial and self.b_space_initial_design is not None:
                 starts.append(self.b_space_initial_design)
-            if b_space_center is not None:
-                starts.append(b_space_center)
             if self.use_additional_initial and self.additional_initial_designs is not None:
                 starts.extend(self.additional_initial_designs)
+            # The generic bound center is the last fallback after every specific start.
+            if b_space_center is not None:
+                starts.append(b_space_center)
             unique_starts: list[FloatArray] = []
             for start in starts:
                 start = np.asarray(start, dtype=float)
@@ -2648,19 +2646,10 @@ class CompensationEvaluator:
                         raise ValueError(
                             "compensation optimizer design must lie within B-space bounds"
                         )
-                    normalized = (
-                        evaluate_current(optimized.design)
-                        if self.verify_optimizer_evaluation
-                        else coerce_evaluation(optimized.evaluation, 1)
-                    )
-                    expected = self.requirement_widths or self._observed_requirement_widths
-                    if expected is not None and expected != (
-                        normalized.performance_deficit.shape[1],
-                        normalized.physical_feasibility_deficit.shape[1],
-                    ):
-                        raise ValueError(
-                            "compensation optimizer deficits differ from requirement_widths"
-                        )
+                    # Qualify the returned design with owned base-evaluator evidence. A
+                    # repeatable design that the optimizer evaluated through evaluate_current
+                    # reuses its stored evaluation; any other design is evaluated now.
+                    normalized = evaluate_current(optimized.design)
                     optimized = CompensationOptimizationStep(
                         optimized.design,
                         normalized,
@@ -2689,9 +2678,7 @@ class CompensationEvaluator:
             performance_rows[original_index] = best.evaluation.performance_deficit[0].copy()
             physical_rows[original_index] = best.evaluation.physical_feasibility_deficit[0].copy()
             if any(best is candidate for candidate in optimized_candidates):
-                final_sources[original_index] = (
-                    "verified" if self.verify_optimizer_evaluation else "collaborator"
-                )
+                final_sources[original_index] = "verified"
             sample_results[original_index] = CompensationSampleResult(
                 best.design.copy() if self.save_b_space_optimal else None,
                 best.score if self.save_performance_score_optimal else None,
@@ -2704,16 +2691,20 @@ class CompensationEvaluator:
             )
             successful = self._satisfying(best.evaluation) and self._feasible(best.evaluation)
             if successful or self.include_bad_in_closest:
-                full = self._full_design(a_current, best.design)
-                if self.noisy_repeats or not any(
-                    np.array_equal(full, existing) for existing in cached_designs
-                ):
-                    cached_designs.append(full)
-                    if self.maximum_cached_designs is not None:
-                        cached_designs = cached_designs[-self.maximum_cached_designs :]
+                # The new witness stays available to the later A rows of this call.
+                cached_designs.append(self._full_design(a_current, best.design))
 
-        if self.append_new_closest and cached_designs:
-            self.precomputed_optimal_sample = np.vstack(cached_designs)
+        if self.append_new_closest:
+            if not self.noisy_repeats and cached_designs:
+                # Repeatable mode persists each full design once and keeps its first row.
+                stored = np.vstack(cached_designs)
+                _, first_rows = np.unique(stored, axis=0, return_index=True)
+                cached_designs = list(stored[np.sort(first_rows)])
+            # Apply the persistent cap once, after the call: keep the most recent rows.
+            if self.maximum_cached_designs is not None:
+                kept = len(cached_designs) - self.maximum_cached_designs
+                cached_designs = cached_designs[max(kept, 0) :]
+            self.precomputed_optimal_sample = np.vstack(cached_designs) if cached_designs else None
         performance = np.vstack([row for row in performance_rows if row is not None])
         physical = np.vstack([row for row in physical_rows if row is not None])
         widths = (performance.shape[1], physical.shape[1])

@@ -57,10 +57,7 @@ def _forbidden(*args: object) -> DesignEvaluation:
 
 
 class _Prediction:
-    """Provide a known fitted range and a constant prediction."""
-
-    design_samples = np.array([[0.0], [1.0]])
-    measures = np.array([[-4.0], [-4.0]])
+    """Provide a constant surrogate prediction."""
 
     def predict(self, samples: np.ndarray) -> np.ndarray:
         """Return a finite negative measure for every requested row."""
@@ -223,13 +220,13 @@ def test_multifidelity_sends_rejected_low_fidelity_rows_to_high_fidelity() -> No
 def test_out_of_range_fast_forward_row_reaches_high_fidelity() -> None:
     """A surrogate row outside its trusted range is rejected, so the detailed model decides it.
 
-    The training range is [0, 1]. The query 2 is outside it, so the fast-forward deficit is
+    The trusted range is [0, 1]. The query 2 is outside it, so the fast-forward deficit is
     ``+inf``. The decision selects no row, but high fidelity still replaces row 1 with -1.
     """
     low = FastForwardEvaluator(
         performance_model=_Prediction(),
         performance_deficit_options=MeasureDeficitOptions(normalization_factor=1),
-        treat_designs_outside_prediction_range_as_bad=True,
+        performance_trusted_range=np.array([[0.0], [1.0]]),
     )
 
     def high(samples: np.ndarray) -> DesignEvaluation:

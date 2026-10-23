@@ -387,6 +387,133 @@ def test_additional_start_flag_is_independent_and_accepted_initials_cache_with_b
     assert np.all(evaluator.precomputed_optimal_sample[:, 0] <= 0.5 + 1e-12)
 
 
+def _b_target(target: float) -> Callable[[np.ndarray], DesignEvaluation]:
+    """Return a base evaluator that is satisfied only at the B value ``target``."""
+
+    def evaluate(samples: np.ndarray) -> DesignEvaluation:
+        """Return the deficit |B - target| - 1e-8 for each full design row."""
+        deficit = np.abs(samples[:, -1] - target) - 1e-8
+        return DesignEvaluation(deficit[:, None], np.empty((len(samples), 0)))
+
+    return evaluate
+
+
+@pytest.mark.parametrize("normalize, expected", [(True, 0.1), (False, 0.9)])
+def test_nearby_witness_distance_uses_normalized_a_coordinates(
+    normalize: bool, expected: float
+) -> None:
+    """In the A box [0, 100] x [0, 1], the witness A = (10, 0) is nearest to the query (0, 0).
+
+    Unit coordinates give the distances 0.1 to (10, 0) and 0.9 to (0, 0.9). Physical
+    coordinates give 10 and 0.9, so the witness (0, 0.9) would win. One witness start and no
+    solver run make the first start the returned design.
+    """
+    result = CompensationEvaluator(
+        _b_target(0.1),
+        [True, True, False],
+        [0, 0, 0],
+        [100, 1, 1],
+        precomputed_optimal_sample=np.array([[10.0, 0.0, 0.1], [0.0, 0.9, 0.9]]),
+        maximum_closest_evaluated=1,
+        maximum_optimizations=0,
+        use_given_initial=False,
+        use_b_space_center=False,
+        a_space_normalize_dimensions=normalize,
+        save_b_space_optimal=True,
+    ).evaluate(np.array([[0.0, 0.0]]))
+    np.testing.assert_allclose(result.metadata.b_space_optimal, [[expected]], atol=0)
+
+
+@pytest.mark.parametrize(
+    ("metric", "expected"), [("euclidean", 0.1), ("seuclidean", 0.9), ("mahalanobis", 0.9)]
+)
+def test_scaled_witness_metrics_use_the_spread_of_the_stored_witnesses(
+    metric: str, expected: float
+) -> None:
+    """The ``seuclidean`` and ``mahalanobis`` statistics come from the stored witnesses.
+
+    This is an anisotropic case: the spread differs between the A-space axes. The four
+    witnesses spread 0.41
+    along the first A axis and 0.057 along the second. From the query A = (0.5, 0.5), the
+    witness (0.5, 0.58) is 0.08 away and the witness (0.6, 0.5) is 0.1 away, so Euclidean
+    distance selects the late value 0.1. Scaled by the witness spread, these distances are
+    1.40 and 0.24 standard deviations (Mahalanobis: 1.91 and 0.33), so both scaled metrics
+    select 0.9. The other batch rows (0.4, 0) and (0.7, 1) widen the second-axis spread. If
+    the statistics came from the batch and the witnesses together, the scaled distances
+    would be about 0.27 and 0.33 (Mahalanobis: 0.30 and 0.35), and the scaled metrics would
+    also select 0.1.
+    """
+    witnesses = np.array([[0.5, 0.58, 0.1], [0.6, 0.5, 0.9], [1.0, 0.55, 0.5], [0.0, 0.45, 0.3]])
+    result = CompensationEvaluator(
+        _constant,
+        [True, True, False],
+        [0, 0, 0],
+        [1, 1, 1],
+        precomputed_optimal_sample=witnesses,
+        maximum_closest_evaluated=1,
+        maximum_optimizations=0,
+        use_given_initial=False,
+        use_b_space_center=False,
+        a_space_distance_metric=metric,
+        save_b_space_optimal=True,
+    ).evaluate(np.array([[0.5, 0.5], [0.4, 0.0], [0.7, 1.0]]))
+    assert isinstance(result.metadata, CompensationEvaluationOutput)
+    np.testing.assert_allclose(result.metadata.b_space_optimal[0], [expected], atol=0)
+
+
+def test_additional_start_precedes_the_b_space_center() -> None:
+    """With the deficit -B on B in [0, 1], both the additional start 0.75 and the center 0.5
+    satisfy the requirement. The first satisfying start stops the search, and the additional
+    start comes before the generic center.
+    """
+
+    def negative_b(samples: np.ndarray) -> DesignEvaluation:
+        """Return the satisfied deficit -B for each full design row."""
+        return DesignEvaluation(-samples[:, 1:2], np.empty((len(samples), 0)))
+
+    result = CompensationEvaluator(
+        negative_b,
+        [True, False],
+        [0, 0],
+        [1, 1],
+        additional_initial_designs=np.array([[0.75]]),
+        use_closest_evaluated=False,
+        save_b_space_optimal=True,
+        save_number_initial_evaluations=True,
+    ).evaluate(np.array([[0.5]]))
+    np.testing.assert_allclose(result.metadata.b_space_optimal, [[0.75]], atol=0)
+    np.testing.assert_array_equal(result.metadata.number_initial_evaluations, [1])
+
+
+def test_default_store_keeps_every_supplied_witness_and_a_cap_acts_after_the_call() -> None:
+    """The default keeps all 1025 supplied rows, one more than the former 1024-row cap.
+
+    With ``maximum_cached_designs=0``, the supplied witness still supplies the satisfying
+    start B = 0.1 during the call. The cap empties only the store persisted after the call.
+    """
+    witnesses = np.column_stack((np.linspace(0.0, 1.0, 1025), np.full(1025, 0.1)))
+    kept = CompensationEvaluator(
+        _constant, [True, False], [0, 0], [1, 1], precomputed_optimal_sample=witnesses
+    ).precomputed_optimal_sample
+    assert kept is not None
+    np.testing.assert_array_equal(kept, witnesses)
+    evaluator = CompensationEvaluator(
+        _b_target(0.1),
+        [True, False],
+        [0, 0],
+        [1, 1],
+        precomputed_optimal_sample=np.array([[0.0, 0.1]]),
+        use_given_initial=False,
+        use_b_space_center=False,
+        append_new_closest=True,
+        maximum_cached_designs=0,
+        save_b_space_optimal=True,
+    )
+    result = evaluator.evaluate(np.array([[0.05]]))
+    np.testing.assert_allclose(result.metadata.b_space_optimal, [[0.1]], atol=0)
+    assert evaluator.precomputed_optimal_sample is None
+
+
 @pytest.mark.parametrize("noisy, expected", [(False, 1), (True, 3)])
 def test_compensation_repeat_policy_counts_actual_initial_work(noisy: bool, expected: int) -> None:
     """Repeatable starts deduplicate while explicit noisy repeats remain work."""
@@ -1285,8 +1412,8 @@ def test_compensation_path_uses_one_pooled_scale_for_all_segments() -> None:
     )
 
 
-def test_compensation_scaled_metric_singularity_requires_explicit_fallback() -> None:
-    """A degenerate pooled metric errors unless the caller selects a usable fallback."""
+def test_compensation_scaled_metric_singularity_requires_an_explicit_metric() -> None:
+    """A degenerate pooled metric raises; the explicit Euclidean metric then orders the rows."""
     samples = np.array([[0.4], [0.4]])
     with pytest.raises(ValueError, match="singular pooled variance"):
         _compensation(
@@ -1295,8 +1422,7 @@ def test_compensation_scaled_metric_singularity_requires_explicit_fallback() -> 
     result = _compensation(
         _quadratic,
         maximum_optimizations=0,
-        a_space_distance_metric="seuclidean",
-        a_space_degenerate_distance_policy="euclidean",
+        a_space_distance_metric="euclidean",
         save_a_space_path_distance=True,
     ).evaluate(samples)
     np.testing.assert_allclose(result.metadata.a_space_path_distance, [0, 0], atol=1e-12)

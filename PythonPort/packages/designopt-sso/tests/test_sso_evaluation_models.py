@@ -28,6 +28,7 @@ from designopt.core import (
 from designopt.core.arrays import FloatArray
 from designopt.sso import (
     CompensationScoring,
+    FastForwardEvaluationOutput,
     FastForwardEvaluator,
     MappingEvaluationOutput,
     MappingEvaluator,
@@ -164,6 +165,23 @@ def test_callable_preserves_response_tuple_and_applies_deficit_options() -> None
     assert_allclose(output.physical_feasibility_normalization_factor, [1.0])
 
 
+def test_mapping_evaluator_deficits_do_not_depend_on_batch_membership() -> None:
+    """Zero limits define no scale, so the factor is one in every batch.
+
+    The measure 3 has the deficit 3 - 0 = 3 alone and next to the measure 7. An observed range
+    would divide it by 7 - 3 = 4 in the pair and by its own magnitude alone. The evaluator option
+    record therefore has no observed-normalization switch.
+    """
+
+    evaluator = MappingEvaluator(lambda rows: rows, performance_lower=0.0, performance_upper=0.0)
+    alone = evaluator.evaluate(np.array([[3.0]]))
+    paired = evaluator.evaluate(np.array([[3.0], [7.0]]))
+    assert_allclose(alone.performance_deficit, [[3.0]])
+    assert_allclose(paired.performance_deficit[:1], alone.performance_deficit)
+    with pytest.raises(TypeError):
+        MeasureDeficitOptions(normalize_with_measure=True)  # type: ignore[call-arg]
+
+
 def test_response_method_accepts_the_tuple_form_of_a_mapping_function() -> None:
     """Default limits (-inf, 0] give normalization factor one, so deficits equal measures."""
 
@@ -259,128 +277,100 @@ def test_default_numeric_config_equality_treats_matching_unavailable_markers_con
 
 
 class _BoundaryPredictor:
-    """Predict a requirement boundary inside and outside a unit training range."""
-
-    design_samples = np.array([[0.0], [1.0]])
-    measures = np.zeros((2, 1))
+    """Predict the requirement boundary 0 for every design."""
 
     def predict(self, samples: np.ndarray) -> np.ndarray:
         """Return one zero measure for each design."""
         return np.zeros((len(samples), 1))
 
 
+_UNIT_RANGE = np.array([[0.0], [1.0]])
+
+
 @pytest.mark.parametrize("physical", [False, True])
 def test_out_of_range_fast_forward_row_is_rejected_with_positive_infinity(physical: bool) -> None:
-    """A prediction outside the trusted range gets ``+inf`` in every column of its group.
+    """A design outside the trusted range gets ``+inf`` in every column of its group.
 
     The boundary prediction 0 would satisfy its requirement with deficit 0, but the query 2
-    lies outside the training range [0, 1]. The raw deficit keeps the predicted margin, and
-    the evaluation reports the row as model rejected.
+    lies outside the trusted range [0, 1]. The row is not predicted, and the evaluation
+    reports it as model rejected.
     """
     evaluator = FastForwardEvaluator(
         physical_model=_BoundaryPredictor() if physical else None,
         performance_model=None if physical else _BoundaryPredictor(),
-        treat_designs_outside_prediction_range_as_bad=True,
+        physical_trusted_range=_UNIT_RANGE if physical else None,
+        performance_trusted_range=None if physical else _UNIT_RANGE,
     )
     result = evaluator.evaluate(np.array([[2.0]]))
+    metadata = cast(FastForwardEvaluationOutput, result.metadata)
     deficit = result.physical_feasibility_deficit if physical else result.performance_deficit
-    raw = (
-        result.metadata.raw_physical_feasibility_deficit
-        if physical
-        else result.metadata.raw_performance_deficit
-    )
     validity = (
-        result.metadata.physical_prediction_range_valid
+        metadata.physical_prediction_range_valid
         if physical
-        else result.metadata.performance_prediction_range_valid
+        else metadata.performance_prediction_range_valid
     )
     assert deficit.shape == (1, 1)
     assert np.isposinf(deficit[0, 0])
-    np.testing.assert_allclose(raw, [[0.0]], atol=1e-12)
     np.testing.assert_array_equal(validity, [False])
     np.testing.assert_array_equal(result.model_rejected, [True])
 
 
 def test_out_of_range_rejection_also_covers_disabled_requirements() -> None:
-    """Range rejection overrides a neutral unbounded requirement; the raw deficit keeps it."""
+    """A skipped row gets ``+inf`` even when its requirement has no active limit."""
     evaluator = FastForwardEvaluator(
         performance_model=_BoundaryPredictor(),
         performance_lower=-np.inf,
         performance_upper=np.inf,
-        treat_designs_outside_prediction_range_as_bad=True,
+        performance_trusted_range=_UNIT_RANGE,
     )
-    result = evaluator.evaluate(np.array([[2.0]]))
-    assert np.isneginf(result.metadata.raw_performance_deficit[0, 0])
-    assert np.isposinf(result.performance_deficit[0, 0])
+    result = evaluator.evaluate(np.array([[0.5], [2.0]]))
+    assert np.isneginf(result.performance_deficit[0, 0])
+    assert np.isposinf(result.performance_deficit[1, 0])
 
 
-class _Prediction:
-    """Provide a known fitted range and a constant prediction."""
-
-    design_samples = np.array([[0.0], [1.0]])
-    measures = np.array([[-4.0], [-4.0]])
+class _RangeLimitedPredictor:
+    """Predict -4 inside the training range [0, 1] and refuse every design outside it."""
 
     def predict(self, samples: np.ndarray) -> np.ndarray:
-        """Return a finite negative measure for every requested row."""
+        """Return a finite negative measure, or raise for a design outside [0, 1]."""
+        if np.any((samples < 0.0) | (samples > 1.0)):
+            raise ValueError("the predictor has no estimate outside its training range")
         return np.full((len(samples), 1), -4.0)
 
 
-@pytest.mark.parametrize("channel", ["performance_model", "physical_model"])
-def test_fast_forward_range_check_rejects_prediction_width_that_disagrees_with_training(
-    channel: str,
-) -> None:
-    """The trusted range needs training columns that describe the predicted quantities."""
-    predictor = _Prediction()
-    predictor.measures = np.array([[-4.0, -1.0], [-4.0, -1.0]])
-    evaluator = FastForwardEvaluator(
-        **{channel: predictor},
-        treat_designs_outside_prediction_range_as_bad=True,
-    )
-    with pytest.raises(ValueError, match="aligned"):
-        evaluator.evaluate(np.array([[0.5]]))
+def test_fast_forward_range_masks_mark_the_predicted_rows() -> None:
+    """Only the in-range row reaches the refusing predictor; the other row is rejected.
 
-
-@pytest.mark.parametrize("channel", ["performance_model", "physical_model"])
-@pytest.mark.parametrize("nonfinite", [np.nan, np.inf, -np.inf])
-def test_fast_forward_range_rejects_nonfinite_training_measures(
-    channel: str, nonfinite: float
-) -> None:
-    """A trusted range needs finite training observations from the predicted response group."""
-    predictor = _Prediction()
-    predictor.measures = np.array([[-4.0], [nonfinite]])
-    evaluator = FastForwardEvaluator(
-        **{channel: predictor}, treat_designs_outside_prediction_range_as_bad=True
-    )
-    with pytest.raises(ValueError, match="aligned"):
-        evaluator.evaluate(np.array([[0.5]]))
-
-
-def test_fast_forward_preserves_raw_deficits_and_range_masks() -> None:
-    """Only the out-of-range row is rejected; the raw deficits keep both predicted margins."""
+    Without a trusted range, the predictor would raise for the design 2 and stop the batch.
+    """
     result = FastForwardEvaluator(
-        performance_model=_Prediction(),
+        performance_model=_RangeLimitedPredictor(),
         performance_deficit_options=MeasureDeficitOptions(normalization_factor=1.0),
-        treat_designs_outside_prediction_range_as_bad=True,
+        performance_trusted_range=_UNIT_RANGE,
     ).evaluate(np.array([[0.5], [2.0]]))
-    np.testing.assert_allclose(result.metadata.raw_performance_deficit, [[-4], [-4]], atol=1e-12)
-    np.testing.assert_array_equal(result.metadata.performance_prediction_range_valid, [True, False])
+    metadata = cast(FastForwardEvaluationOutput, result.metadata)
+    np.testing.assert_array_equal(metadata.performance_prediction_range_valid, [True, False])
+    assert metadata.physical_prediction_range_valid is None
     np.testing.assert_allclose(result.performance_deficit, [[-4.0], [np.inf]], atol=1e-12)
-
-
-def test_empty_trusted_range_errors_by_default_and_reject_all_is_explicit() -> None:
-    """An empty trusted training subset differs from malformed training evidence."""
-    predictor = _Prediction()
-    predictor.measures = np.ones((2, 1))
-    options = dict(performance_model=predictor, treat_designs_outside_prediction_range_as_bad=True)
-    with pytest.raises(ValueError, match="satisfying training"):
-        FastForwardEvaluator(**options).evaluate(np.array([[0.5]]))
-    result = FastForwardEvaluator(**options, empty_prediction_range_policy="reject_all").evaluate(
-        np.array([[0.5]])
-    )
-    np.testing.assert_array_equal(result.metadata.performance_prediction_range_valid, [False])
-    assert np.isposinf(result.performance_deficit[0, 0])
-    predictor.measures = np.ones((1, 1))
-    with pytest.raises(ValueError, match="aligned"):
-        FastForwardEvaluator(**options, empty_prediction_range_policy="reject_all").evaluate(
-            np.array([[0.5]])
+    with pytest.raises(ValueError, match="training range"):
+        FastForwardEvaluator(performance_model=_RangeLimitedPredictor()).evaluate(
+            np.array([[0.5], [2.0]])
         )
+
+
+def test_empty_trusted_range_rejects_every_design_and_invalid_ranges_raise() -> None:
+    """The box [inf; -inf] contains no design; NaN or a wrong width is malformed."""
+    result = FastForwardEvaluator(
+        performance_model=_RangeLimitedPredictor(),
+        performance_trusted_range=np.array([[np.inf], [-np.inf]]),
+    ).evaluate(np.array([[0.5]]))
+    metadata = cast(FastForwardEvaluationOutput, result.metadata)
+    np.testing.assert_array_equal(metadata.performance_prediction_range_valid, [False])
+    assert np.isposinf(result.performance_deficit[0, 0])
+    with pytest.raises(ValueError, match="without NaN"):
+        FastForwardEvaluator(physical_trusted_range=np.array([[np.nan], [1.0]]))
+    with pytest.raises(ValueError, match="one column per variable"):
+        FastForwardEvaluator(
+            performance_model=_RangeLimitedPredictor(),
+            performance_trusted_range=np.array([[0.0, 0.0], [1.0, 1.0]]),
+        ).evaluate(np.array([[0.5]]))
