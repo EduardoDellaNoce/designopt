@@ -221,8 +221,13 @@ def golden_section_search(
         Selected scalar step and ordered search records. ``converged`` is True when the
         returned step lowers the objective strictly below its value at the start. A rejected
         search returns ``step_size=0.0`` and keeps the rejected trial as the last record. A
-        zero-length line, with ``maximum_step=0`` or a zero direction, returns step zero with
-        ``converged=False``. Acceptance is evidence of decrease, not an optimality certificate.
+        zero-length line, with ``maximum_step=0`` after the bound reduction or a zero direction,
+        returns step zero with ``converged=False`` and one ``"zero_length"`` start record. The
+        start is the only admissible point, so its record is the ``last_rejected_trial`` at step
+        zero: a caller reports that no evaluated step lowers the objective. The search evaluates
+        the start only when ``starting_value`` is None,
+        because further evaluations at the start add no evidence and spend budget rows.
+        Acceptance is evidence of decrease, not an optimality certificate.
 
     Raises
     ------
@@ -269,7 +274,8 @@ def golden_section_search(
             objective=value,
             working_interval=(0.0, 0.0),
         )
-        # No positive step exists, so the line holds no evidence of decrease.
+        # No positive step exists, so the search selects the start itself and rejects it.
+        # The start record is then the last rejected trial, at step zero.
         return LineSearchResult(step_size=0.0, iterations=(record,), converged=False)
 
     sectioning_ratio = 2.0 - (1.0 + np.sqrt(5.0)) / 2.0

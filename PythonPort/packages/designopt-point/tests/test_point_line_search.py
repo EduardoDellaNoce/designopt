@@ -207,6 +207,11 @@ def test_golden_section_zero_length_returns_zero_step() -> None:
     assert zero.step_size == pytest.approx(0.0, abs=1e-12)
     assert not zero.converged
     assert zero.iterations[0].search_type == "zero_length"
+    # The start is the only admissible point, so it is the rejected zero step.
+    rejected = zero.last_rejected_trial
+    assert rejected is not None
+    assert rejected.step_size == 0.0
+    assert_allclose(rejected.point, [0.0])
 
 
 def test_line_searches_find_descent_step_and_record_work() -> None:

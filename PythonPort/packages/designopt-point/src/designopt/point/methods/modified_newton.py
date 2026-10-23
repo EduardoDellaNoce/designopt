@@ -183,8 +183,10 @@ def _same_derivative_steps(options: LocalOptions, size: int) -> bool:
     """Return True when the gradient and Hessian stencils use the same steps.
 
     The gradient of a Hessian stencil equals the gradient stencil only for equal relative steps
-    and equal typical magnitudes. ``typical_x`` is one shared option, so the steps decide. The
-    ``same_derivative_stencil`` uses the same rule.
+    and equal typical magnitudes. ``typical_x`` is one shared option, so the steps decide.
+    ``gradient_step`` always holds a concrete number, so the comparison needs no default rule.
+    When the steps differ, each iteration evaluates one separate gradient stencil. The derivative
+    values do not depend on this choice; only the callback row count does.
 
     Parameters
     ----------

@@ -13,6 +13,8 @@ before the next step, against ``gradient_tolerance * max(1, ||pg_0||_inf)``. The
 rule of the first four methods compares successive scalar objective values rather than proving
 stationarity. When it fires, the next pass evaluates the
 gradient at the accepted design: the stationarity test then reports CONVERGED, otherwise STALLED.
+The augmented Lagrangian method applies the same measure and scale to the gradient of its
+Lagrangian.
 
 A line search accepts a step only with evidence of decrease. A rejected search keeps the current
 design, and the four methods stop with NO_FEASIBLE_STEP. A trial that the search evaluated at
@@ -120,7 +122,8 @@ def _single_initial_point(problem: OptimizationProblem) -> FloatArray:
     constrained local methods share this check. Outward infinite bounds are allowed here:
     steepest descent, conjugate gradient, quasi-Newton, modified Newton, and limited-memory BFGS
     search rays without a restricting bound from a finite first trial, and trust region limits
-    its steps by the trust radius. Methods that need a finite box also call
+    its steps by the trust radius. SLP, SQP, the penalty method, and the augmented Lagrangian
+    method accept them too. The method of moving asymptotes needs a finite box and also calls
     :func:`_require_finite_bounds`.
 
     Parameters
@@ -147,9 +150,12 @@ def _single_initial_point(problem: OptimizationProblem) -> FloatArray:
 def _require_finite_bounds(problem: OptimizationProblem) -> None:
     """Reject an infinite bound for a local method that needs a finite box.
 
-    SLP, SQP, MMA, the penalty method, and the augmented Lagrangian method use finite move
-    limits, box-scaled subproblems, or box-limited steps. They keep this requirement; the
-    unconstrained line-search methods, limited-memory BFGS, and trust region do not need it.
+    Only the method of moving asymptotes (MMA) calls this check. Its asymptotes lie a multiple
+    of the design width from the design, so every free coordinate needs a finite width. The other
+    local methods accept outward
+    infinite bounds: SLP needs only a finite move box, so its absolute move limits need finite
+    widths; SQP scales an infinite-width coordinate by one; the penalty method leaves the bounds
+    to its base optimizer; and the augmented Lagrangian method passes them to its inner solver.
 
     Parameters
     ----------
@@ -204,11 +210,15 @@ def _normalize_if_requested(direction: FloatArray, normalize: bool) -> FloatArra
 
 
 def _is_descent_direction(direction: FloatArray, gradient: FloatArray) -> bool:
-    """Check the directional derivative sign without multiplying extreme raw scales.
+    """Check that the directional derivative ``direction @ gradient`` is negative.
 
-    Scale each vector by its largest absolute component before calculating the dot product.
-    Positive scaling preserves the derivative sign. A zero vector has no first-order descent.
-    This avoids overflowing large derivatives or underflowing small negative derivatives to zero.
+    Compute the plain dot product. Only a negative value keeps the method direction: a zero
+    vector, a zero product, and a NaN product give no evidence of first-order descent.
+
+    The plain product follows the numeric-domain policy: the formula holds for ordinary
+    engineering magnitudes, and no rescaling rescues extreme ones. Products below the float64
+    range underflow to zero and count as no descent, so the caller uses the projected negative
+    gradient. An overflowed sum is infinite or NaN; only a negative infinity keeps the direction.
 
     Parameters
     ----------
@@ -229,11 +239,8 @@ def _is_descent_direction(direction: FloatArray, gradient: FloatArray) -> bool:
     """
     if not np.all(np.isfinite(direction)) or not np.all(np.isfinite(gradient)):
         raise ValueError("search direction and gradient must contain only finite values.")
-    direction_scale = float(np.max(np.abs(direction)))
-    gradient_scale = float(np.max(np.abs(gradient)))
-    if direction_scale == 0.0 or gradient_scale == 0.0:
-        return False
-    return float((direction / direction_scale) @ (gradient / gradient_scale)) < 0.0
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        return float(direction @ gradient) < 0.0
 
 
 def _projected_gradient(

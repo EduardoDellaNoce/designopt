@@ -137,8 +137,7 @@ def _scaled_norm(vector: FloatArray) -> float:
     """Return the Euclidean norm without squaring extreme components.
 
     Divide by the largest absolute component before the norm, then multiply back. This keeps
-    components above about ``1e154`` from overflowing and tiny components from underflowing,
-    as in ``_is_descent_direction``.
+    components above about ``1e154`` from overflowing and tiny components from underflowing.
 
     Parameters
     ----------
