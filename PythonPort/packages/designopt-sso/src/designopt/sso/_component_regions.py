@@ -104,7 +104,9 @@ def _numeric_region_measure(region: CandidateRegion) -> float:
     """Return a numeric optimization measure for generated or unconstrained regions.
 
     A region without a measure (``None``) uses the measure of its sampling box, so growth and
-    trimming can compare it with measured regions.
+    trimming can compare it with measured regions. Built-in regions initialized from a box
+    already report that exact box measure; the substitution serves custom regions and
+    uninitialized built-in regions.
 
     Parameters
     ----------

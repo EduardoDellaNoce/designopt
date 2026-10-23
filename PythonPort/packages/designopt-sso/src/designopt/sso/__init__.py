@@ -34,10 +34,12 @@ from designopt.sso._component_trimming import (
 )
 from designopt.sso.batch import (
     BatchCase,
+    BatchCaseLimits,
     BatchResult,
     BatchRun,
     BatchSsoResult,
     BatchSsoRun,
+    CaseLimitsWarning,
     iter_batch,
     iter_batch_sso_stochastic_analysis,
     read_batch_cases,
@@ -90,6 +92,7 @@ from designopt.sso.models import (
     ComponentRunMetrics,
     ComponentSsoOptions,
     DesignLabels,
+    GrowthRateUpdate,
     IterationTimings,
     LeannessPolicy,
     OptimizationPhase,
@@ -100,6 +103,7 @@ from designopt.sso.models import (
     TrimmingOrderMode,
     TrimmingPasses,
 )
+from designopt.sso.purity import SolutionSpacePurityEstimate, estimate_solution_space_purity
 from designopt.sso.regions import (
     AnalyticalRegion,
     BoundingBoxRegion,
@@ -132,6 +136,7 @@ from designopt.sso.regions.planar import planar_cut_candidates, planar_trimming_
 __all__ = [
     "AnalyticalRegion",
     "BatchCase",
+    "BatchCaseLimits",
     "BatchResult",
     "BatchRun",
     "BatchSsoResult",
@@ -144,6 +149,7 @@ __all__ = [
     "BoxTrimResult",
     "BoxTrimmingControls",
     "CandidateRegion",
+    "CaseLimitsWarning",
     "CommonSsoOptions",
     "CompensationEvaluationOutput",
     "CompensationEvaluator",
@@ -170,6 +176,7 @@ __all__ = [
     "FastForwardEvaluator",
     "GeometryComparable",
     "GeometryWorkPolicy",
+    "GrowthRateUpdate",
     "IterationTimings",
     "LeannessPolicy",
     "MappingEvaluationOutput",
@@ -194,6 +201,7 @@ __all__ = [
     "SelectionCriterion",
     "ShapeSamplingControls",
     "ShapeType",
+    "SolutionSpacePurityEstimate",
     "SsoOptimizationResult",
     "SsoTerminationReason",
     "TrimmableCandidateRegion",
@@ -205,6 +213,7 @@ __all__ = [
     "choose_component_trim_result",
     "component_trimming_leanness",
     "corner_removal_candidates",
+    "estimate_solution_space_purity",
     "evaluate",
     "growth_rate_adaptation_linear",
     "growth_rate_adaptation_volume",

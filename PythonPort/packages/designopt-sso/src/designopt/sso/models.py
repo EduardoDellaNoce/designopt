@@ -178,9 +178,10 @@ class GrowthAdaptationStrategy(Protocol):
         dimension : int
             Positive number of design variables.
         acceptable_fraction_of_increase : float
-            Estimated acceptable fraction of the volume that growth added, in ``[0, 1]`` when
-            both measures are finite and the measure grew. NaN marks unavailable evidence: the
-            measure did not change, or the measure arithmetic was not finite.
+            Estimated acceptable fraction of the volume that growth added, in ``[0, 1]``. The
+            run calls the strategy only for an accepted batch whose finite measured size grew,
+            so this fraction is always defined. Box runs measure normalized geometric volume;
+            component runs measure the product of the component measures.
 
         Returns
         -------
@@ -518,6 +519,20 @@ class ProjectionEvaluation(ImmutableArrayRecord):
         Lower and upper bounds for each design coordinate.
     solution_box : Box
         Solution box whose coordinates outside the projection pair bound the samples.
+    performance_measure, physical_feasibility_measure : FloatArray or None
+        Raw measures of each row, or None when unavailable.
+    performance_deficit, physical_feasibility_deficit : FloatArray or None
+        Raw evaluator deficits of each row, or None when unavailable. An inactive
+        performance column keeps its numerical margin here; ``performance_active`` decides
+        only the labels, scores, and violation indices.
+    evaluator_output : object or None
+        Evaluator metadata of the projection, or None when unavailable.
+    performance_active : np.ndarray of bool or None
+        One entry per performance-deficit column. True marks a column that takes part in
+        the labels, scores, and violation indices. None means this evidence is unavailable.
+        Every physical-feasibility column always takes part in the feasibility label.
+    samples_are_projected : bool
+        True when ``samples`` holds only the two displayed coordinates.
     model_rejected : np.ndarray of bool or None
         Explicit model rejection for each row. None means this evidence is unavailable.
         Rejected rows have no ordinary violation category, even when requirements are inactive.
@@ -537,7 +552,6 @@ class ProjectionEvaluation(ImmutableArrayRecord):
     physical_feasibility_deficit: FloatArray | None = None
     evaluator_output: object | None = None
     performance_active: np.ndarray | None = None
-    physical_feasibility_active: np.ndarray | None = None
     samples_are_projected: bool = False
     model_rejected: np.ndarray | None = None
 
@@ -555,6 +569,48 @@ class LeannessPolicy(StrEnum):
     ALWAYS = "always"
     END_ONLY = "end_only"
     NEVER = "never"
+
+
+class GrowthRateUpdate(StrEnum):
+    """Name the growth-rate update that one exploration batch applied.
+
+    Each exploration batch updates the growth rate once, right after its rollback decision.
+    The record field ``growth_rate_update`` keeps the outcome, so a trace shows why the rate
+    changed or stayed.
+
+    ``NOT_ADAPTIVE``
+        ``adaptive_growth`` is False; the rate does not change.
+    ``REDUCED_AFTER_ROLLBACK``
+        The batch rolled back. The rate is multiplied by ``min(0.5, minimum_growth_factor)``,
+        or by 0.5 when that factor is zero, and then clipped to its bounds.
+    ``ADAPTED``
+        The batch was accepted, and the adaptation factor was applied.
+    ``SKIPPED_FULL_PURITY``
+        The batch was accepted with purity one and ``do_not_adapt_on_full_purity`` is True.
+    ``SKIPPED_UNAVAILABLE_MEASURE``
+        The batch was accepted, but the measured size increase is NaN, so the added volume
+        has no value. This happens when a size is NaN or both sizes overflowed to infinity.
+        test ``isnan(measureGrown-measurePrevious)``.
+    ``SKIPPED_NO_MEASURED_INCREASE``
+        The batch was accepted, but the grown size does not exceed the previous size.
+
+    Notes
+    -----
+    The adaptation formula divides by the measured size increase. Without a positive
+    increase, the acceptable fraction of the added volume is undefined. Skipping the update
+    and naming the reason is more truthful than switching to another formula. A Monte Carlo
+    component measure can make a small true increase look nonpositive; the record then shows
+    the skip. Sizes are finite in ordinary use. A grown component product that overflows to
+    infinity while the previous size is finite also leaves the fraction undefined; the default
+    policies return NaN for it, and the run raises ``ValueError``.
+    """
+
+    NOT_ADAPTIVE = "not-adaptive"
+    REDUCED_AFTER_ROLLBACK = "reduced-after-rollback"
+    ADAPTED = "adapted"
+    SKIPPED_FULL_PURITY = "skipped-full-purity"
+    SKIPPED_UNAVAILABLE_MEASURE = "skipped-unavailable-measure"
+    SKIPPED_NO_MEASURED_INCREASE = "skipped-no-measured-increase"
 
 
 class ShapeType(StrEnum):
@@ -586,14 +642,20 @@ class TrimmingPasses(StrEnum):
 
     A pass processes one removal order. It can protect one viable sample,
     called an anchor. Only initially inside viable samples become anchors.
+    An anchor group is the set of passes, one per order, that share one anchor
+    choice. The first group has no anchor.
     ``SINGLE`` tries each requested order without an anchor. ``FULL`` also
     tries each order with every available anchor.
 
-    ``REDUCED`` uses algorithm-specific shortcuts. Box trimming stops when
-    the order results for one anchor choice collectively retain every
-    available anchor. The initial unanchored choice can meet this condition.
-    Component trimming skips anchors retained by the best order result for
-    the current anchor choice; this need not be the global best result.
+    ``REDUCED`` skips the anchors that earlier groups already cover. After each
+    group, the anchors that the group's best pass retains become covered. The
+    group's best pass is chosen with the same rule that selects the returned
+    result. The current anchor is also marked processed, even when no pass could
+    retain it. The search continues with the first uncovered anchor, in sample
+    order, and stops when every anchor is covered. The covered set accumulates
+    over all groups. Box and component trimming use this one rule. It meets the
+    does. It meets the contract that every viable anchor occurs in at least one
+    examined pass.
 
     Fewer passes reduce work but can select different geometry. FULL covers
     the requested orders and anchors, not every possible sequence of cuts.
@@ -732,7 +794,13 @@ class SsoIterationRecord(ImmutableArrayRecord):
     phase : OptimizationPhase
         Exploration or consolidation phase for the record.
     growth_rate : float | None
-        Region growth rate in exploration; ``None`` in consolidation.
+        Rate that grew the region of this exploration batch; ``None`` in consolidation.
+    growth_rate_update : GrowthRateUpdate | None
+        Outcome of the growth-rate update of this exploration batch; ``None`` in
+        consolidation. The next exploration batch grows with the updated rate.
+    growth_rate_after_rollback : float | None
+        Reduced rate after an adaptive rollback of this batch; ``None`` for an accepted
+        batch, a run without adaptive growth, and consolidation.
     number_evaluated_samples : int
         Number of sample rows evaluated during this iteration.
     number_good_designs : int
@@ -805,6 +873,8 @@ class SsoIterationRecord(ImmutableArrayRecord):
     trimming_search_complete: bool | None = None
     trimming_passes_completed: int | None = None
     residual_exclusions: int | None = None
+    growth_rate_update: GrowthRateUpdate | None = None
+    growth_rate_after_rollback: float | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -827,12 +897,18 @@ class BoxIterationRecord(SsoIterationRecord):
     interval_size_after_trim : FloatArray
         Per-design-variable candidate-box side lengths after trimming, with
         shape ``(n_variables,)``.  Always recorded, unlike ``box_after_trim``.
+    geometry_change : float | None
+        Convergence metric that compared the accepted box before and after this batch: the
+        largest normalized endpoint change, or the value of
+        ``BoxSsoOptions.geometry_change``. ``None`` when no comparison ran: in consolidation,
+        for a rolled-back batch, and with ``fixed_exploration_iterations=True``.
     """
 
     box_before_trim: Box | None = None
     box_after_trim: Box | None = None
     interval_size_before_trim: FloatArray = field(default_factory=lambda: np.empty(0, dtype=float))
     interval_size_after_trim: FloatArray = field(default_factory=lambda: np.empty(0, dtype=float))
+    geometry_change: float | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -939,6 +1015,19 @@ class SsoOptimizationResult(ImmutableArrayRecord):
     model_work : ModelWorkSummary
         Actual underlying-model row totals for the operation, separately from logical
         evaluated-design counts and optional retained evaluator output.
+    has_useful_retained_evidence : bool, default=False
+        True when the returned region, after final leanness, still contains at least one
+        evaluated row of the latest accepted evidence that is acceptable and useful. Such a
+        row is a witness. Box runs test the latest accepted batch; component runs test the
+        latest trimming evidence without padding and shape rows, inside every returned
+        component region. False when no witness remains or no batch was accepted. A run that
+        evaluated a batch and keeps no witness reports ``no-valid-sample``.
+
+    Notes
+    -----
+    A witness is sampled evidence. It does not prove that the region satisfies the
+    requirements at unsampled designs. The check reuses rows already in memory, so it needs
+    no model evaluation.
     """
 
     initial_design: object
@@ -947,6 +1036,7 @@ class SsoOptimizationResult(ImmutableArrayRecord):
     initial_rng_state: Mapping[str, Any]
     iterations: tuple[SsoIterationRecord, ...]
     model_work: ModelWorkSummary = field(default_factory=ModelWorkSummary, kw_only=True)
+    has_useful_retained_evidence: bool = field(default=False, kw_only=True)
 
 
 class SsoTerminationReason(StrEnum):
@@ -960,9 +1050,15 @@ class SsoTerminationReason(StrEnum):
     An incomplete trim does not stop a run. A run that then reaches its iteration limit or
     its evaluation limit reports ``work-limit`` or ``geometry-unavailable`` instead of
     ``iteration-limit`` or ``evaluation-limit``.
-    ``invalid-consolidation-sample`` means a consolidation sample had no row usable for
-    trimming. If no sampled design was acceptable in any iteration, a warning also asks the
-    caller to check the initial design; an infeasible initial design typically causes this.
+    ``no-valid-sample`` means that the returned region has no supporting evaluated
+    evidence. Two facts give it: a consolidation sample had no row that is both acceptable
+    and useful, which stops the run; or the run evaluated a batch, and after final leanness
+    the returned region keeps no acceptable and useful row of the latest accepted evidence
+    (``has_useful_retained_evidence`` is False). This reason takes precedence over every
+    other reason except ``not-run``: a convergence
+    or limit status would overstate a region without evidence. If no sampled design was
+    acceptable in any iteration, a warning also asks the caller to check the initial
+    design; an infeasible initial design typically causes this.
     """
 
     ITERATION_LIMIT = "iteration-limit"
@@ -971,7 +1067,7 @@ class SsoTerminationReason(StrEnum):
     NOT_RUN = "not-run"
     WORK_LIMIT = "work-limit"
     GEOMETRY_UNAVAILABLE = "geometry-unavailable"
-    INVALID_SAMPLE = "invalid-consolidation-sample"
+    NO_VALID_SAMPLE = "no-valid-sample"
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -1071,21 +1167,28 @@ class CommonSsoOptions:
     exploration_samples, consolidation_samples : int or tuple of int, optional
         Phase-specific schedules overriding ``number_samples``.
     growth_rate : float, default=0.1
-        Initial fraction of full design-domain widths used for exploration.
+        Initial fraction of full design-domain widths used for exploration. With
+        ``adaptive_growth=True``, the run clips it to
+        ``[minimum_growth_rate, maximum_growth_rate]`` before the first growth.
     adaptive_growth : bool, default=True
-        Adapt growth after the first exploration iteration using preceding
-        sampled purity and measured growth.
+        Update the growth rate once per exploration batch, right after the batch's rollback
+        decision. A rolled-back batch reduces the rate; an accepted batch adapts it from its
+        sampled purity and measured size increase. See :class:`GrowthRateUpdate`.
     do_not_adapt_on_full_purity : bool, default=True
-        Keep the previous rate when sampled purity reaches one. This bypass
-        occurs before purity, factor, or rate clipping.
+        Keep the rate after an accepted batch whose sampled purity is one. A rolled-back
+        batch still reduces the rate, also at purity one.
     minimum_growth_rate, maximum_growth_rate : float, default=0.0, 0.2
-        Bounds applied to the adapted rate. They do not clip the initial rate
-        or a rate retained by the full-purity bypass.
+        Bounds of every executed rate when ``adaptive_growth`` is True: the initial rate is
+        clipped at run start, and every update is clipped. Without adaptive growth, the
+        rate stays ``growth_rate``.
     minimum_purity_for_adaptation, maximum_purity_for_adaptation : float, default=0.001, 0.999
         Bounds applied to purity before computing the growth factor.
         They keep the default ratio formulas away from singular endpoints.
     minimum_growth_factor, maximum_growth_factor : float, default=0.2, 1.5
         Bounds applied to the policy's multiplicative factor before rate clipping.
+        A rolled-back batch multiplies the rate by ``min(0.5, minimum_growth_factor)``
+        instead, or by 0.5 when ``minimum_growth_factor`` is zero, because a zero multiplier
+        would prevent every later multiplicative growth.
     target_accepted_fraction : float, default=0.7
         Desired acceptable fraction passed to the growth policy as its target purity.
     minimum_purity_reset : float, default=0.15
@@ -1097,16 +1200,22 @@ class CommonSsoOptions:
         ``None`` selects volume-model adaptation. Return a finite nonnegative factor.
     maximum_iterations : int or None, default=None
         Optional total of the exploration and consolidation iteration limits. ``None``
-        uses a total of 40 when no evaluation budget allocates the phases.
-        See Notes for the allocation rule and the conflicts that raise ``ValueError``.
+        uses a total of 40. See Notes for the allocation rule and the conflicts that raise
+        ``ValueError``. Evaluation caps never change the iteration limits.
     maximum_function_evaluations : int, optional
-        Hard sample-evaluation budget.  An iteration is not partially sampled.
+        Hard cap on the evaluated sample rows of the run. A phase admits a scheduled batch
+        only when the whole batch fits every remaining evaluation cap; otherwise that phase
+        stops, and the run reports ``evaluation-limit``. An iteration is never partially
+        sampled, so up to one batch minus one row of a cap can stay unused. Exploration can
+        spend the whole cap; set ``maximum_exploration_evaluations`` to reserve
+        consolidation work.
     maximum_exploration_evaluations, maximum_consolidation_evaluations : int, optional
-        Additional phase caps; explicit phase iteration limits never waive
-        the hard run total. Only newly evaluated sample rows consume these caps.
+        Additional phase caps with the same whole-batch admission rule; explicit phase
+        iteration limits never waive the hard run total. Only newly evaluated sample rows
+        consume these caps.
     maximum_exploration_iterations, maximum_consolidation_iterations : int or None
-        Explicit phase iteration limits. A missing limit comes from the total
-        iteration or evaluation allowance; see Notes.
+        Explicit phase iteration limits. A missing limit comes from the total iteration
+        limit; see Notes.
     fixed_exploration_iterations : bool, default=True
         Disable exploration convergence stopping. Other stopping reasons and
         budgets still apply. False enables the criterion below.
@@ -1128,7 +1237,9 @@ class CommonSsoOptions:
         complete, sufficiently small geometry change.
     consolidation_purity : float, default=1.0
         Accept a suitable consolidation sample before trimming at this purity.
-        This acceptance can skip trimming even in fixed-iteration mode.
+        This acceptance skips ordinary trimming, also in fixed-iteration mode. Iteration
+        leanness still applies under ``LeannessPolicy.ALWAYS``, and the accepted rows remain
+        evidence for final leanness and for reuse.
         Early stopping additionally requires ``fixed_consolidation_iterations=False``.
     maximum_trimming_passes : int, optional
         Hard cap on completed order/anchor passes. Direct trimming results
@@ -1162,30 +1273,40 @@ class CommonSsoOptions:
     Consolidation checks sampled purity without a geometry-change test.
     These criteria describe finite evidence, not feasibility at unsampled designs.
 
-    Growth adaptation interprets measured size as volume. It estimates accepted
-    added volume by treating the prior size as acceptable. Sampled purity and
-    this modeling assumption make the factor a heuristic, not a quality guarantee.
-    Clipping means replacing values outside an interval by its nearest endpoint.
-    Purity clipping occurs first, factor clipping second, and rate clipping last.
-    The low-purity reset retains geometry instead of adopting an unsuitable expansion.
+    Each exploration batch updates the growth rate once, in this step order:
+    first the rollback decision, then the rate update, then rate clipping. A rolled-back
+    batch multiplies the rate by the rollback factor. An accepted batch clips its purity,
+    estimates the acceptable fraction of the added volume, calls the policy, clips the
+    factor, and clips the rate. Clipping means replacing values outside an interval by its
+    nearest endpoint. The low-purity reset retains geometry instead of adopting an
+    unsuitable expansion.
+
+    The added-volume estimate needs geometric volumes. With purity p of uniform samples of
+    the grown region, ``p * Vg`` estimates the acceptable part of the grown volume ``Vg``.
+    Treating the prior volume ``Vp`` as acceptable gives the acceptable fraction
+    ``max(Vg * p - Vp, 0) / (Vg - Vp)`` of the added volume. A usefulness-weighted or custom
+    objective multiplies in unrelated factors, so box runs pass the normalized geometric
+    volume of the grown and accepted boxes, independent of ``BoxSsoOptions.measure``.
+    Component runs pass the product of the component measures. Sampled purity and the
+    acceptable-prior assumption make the factor a heuristic, not a quality guarantee.
 
     The phase iteration limits come from one source each, in this order:
 
     1. Two explicit phase limits are used as given. A given ``maximum_iterations``
        must equal their sum.
-    2. With ``maximum_function_evaluations``, the evaluation budget allocates each missing
-       phase limit. Without explicit phase limits, each phase receives half of the budget.
-       A given ``maximum_iterations`` raises ``ValueError``, because the budget and the
-       total would both allocate the same limit.
-    3. Otherwise, the total allocates each missing phase limit. Without explicit phase
+    2. Otherwise, the total allocates each missing phase limit. Without explicit phase
        limits, exploration receives ``total // 2`` and consolidation the remainder.
        With one explicit limit, the other phase receives the rest of the total. A given
        ``maximum_iterations`` must not be smaller than the explicit limit. ``None`` uses a
        total of 40, and the other phase receives ``max(0, 40 - explicit limit)``.
 
-    The evaluation budget also stops a run early when it cannot fund the next iteration.
-    Phase allocation from the budget prevents exploration from spending the whole budget
-    and leaving no consolidation iterations.
+    Evaluation caps only cap: they never set or change an iteration limit, so a large cap
+    cannot raise the iteration count. A phase stops when its next scheduled batch does not
+    fit the remaining total or phase cap. Whole batches keep every iteration's purity
+    evidence at its scheduled size, so purity, convergence, and status signals keep their
+    meaning. A truncated final batch could accept a grown region from very few rows. With a
+    total cap and no phase cap, exploration can spend the whole cap and leave no
+    consolidation; ``maximum_exploration_evaluations`` reserves consolidation work.
 
     Retention flags deliberately default to false to keep traces compact.
     Each retention flag retains one record field. ``save_evaluation`` retains the
@@ -1409,14 +1530,19 @@ class CommonSsoOptions:
         return threshold is not None and severity >= threshold
 
     def _check_iteration_limits(self) -> None:
-        """Reject a total iteration limit that disagrees with another phase-limit source.
+        """Reject a total iteration limit that disagrees with the explicit phase limits.
 
         Raises
         ------
         ValueError
-            If ``maximum_iterations`` differs from the sum of two explicit phase limits,
-            is smaller than one explicit phase limit, or competes with the evaluation
-            budget for the allocation of a missing phase limit.
+            If ``maximum_iterations`` differs from the sum of two explicit phase limits or
+            is smaller than one explicit phase limit.
+
+        Notes
+        -----
+        Evaluation caps never allocate iteration limits, so ``maximum_iterations`` and
+        ``maximum_function_evaluations`` can be given together: for example, at most 40
+        iterations and at most 1000 evaluated rows.
         """
         total = self.maximum_iterations
         if total is None:
@@ -1429,12 +1555,6 @@ class CommonSsoOptions:
                     "maximum_iterations must equal maximum_exploration_iterations + "
                     "maximum_consolidation_iterations when all three are given"
                 )
-        elif self.maximum_function_evaluations is not None:
-            raise ValueError(
-                "maximum_iterations conflicts with maximum_function_evaluations: the evaluation "
-                "budget allocates a missing phase iteration limit; give both phase limits or "
-                "omit maximum_iterations"
-            )
         elif max(exploration or 0, consolidation or 0) > total:
             raise ValueError("a phase iteration limit must not exceed maximum_iterations")
 
@@ -1445,49 +1565,13 @@ class CommonSsoOptions:
         -------
         exploration, consolidation : tuple of int
             Nonnegative phase limits. Two explicit phase limits are used as given.
-            Otherwise, an evaluation budget allocates each missing limit, and the
-            budget is split evenly when neither phase limit is explicit. Without a
-            budget, the total iteration limit allocates each missing limit.
+            Otherwise, the total iteration limit (40 for ``None``) allocates each missing
+            limit. Evaluation caps do not take part: they only stop a phase whose next
+            whole batch does not fit.
         """
         exploration = self.maximum_exploration_iterations
         consolidation = self.maximum_consolidation_iterations
         if exploration is not None and consolidation is not None:
-            return exploration, consolidation
-        if self.maximum_function_evaluations is not None:
-            budget = self.maximum_function_evaluations
-            if exploration is None and consolidation is None:
-                exploration_budget = budget // 2
-                consolidation_budget = budget - exploration_budget
-                exploration = _iterations_within_budget(
-                    self._phase_schedule(OptimizationPhase.EXPLORATION), exploration_budget
-                )
-                consolidation = _iterations_within_budget(
-                    self._phase_schedule(OptimizationPhase.CONSOLIDATION),
-                    consolidation_budget,
-                )
-            elif consolidation is None:
-                assert exploration is not None
-                remaining = max(
-                    0,
-                    budget
-                    - _evaluations_for_iterations(
-                        self._phase_schedule(OptimizationPhase.EXPLORATION), exploration
-                    ),
-                )
-                consolidation = _iterations_within_budget(
-                    self._phase_schedule(OptimizationPhase.CONSOLIDATION), remaining
-                )
-            else:
-                remaining = max(
-                    0,
-                    budget
-                    - _evaluations_for_iterations(
-                        self._phase_schedule(OptimizationPhase.CONSOLIDATION), consolidation
-                    ),
-                )
-                exploration = _iterations_within_budget(
-                    self._phase_schedule(OptimizationPhase.EXPLORATION), remaining
-                )
             return exploration, consolidation
         total = self.maximum_iterations
         if total is None:
@@ -1546,10 +1630,24 @@ class BoxSsoOptions(CommonSsoOptions):
     trimmer : BoxTrimmingStrategy | None
         Optional strategy that removes excluded sample rows from the candidate box while protecting
         viable rows. Box SSO calls it with ``controls=BoxTrimmingControls(...)``.
+    geometry_change : Callable[[Box, Box], float] | None, default=None
+        Optional exploration convergence metric, called as ``geometry_change(previous,
+        current)`` with the accepted box before and after one batch. It must return a finite
+        nonnegative real scalar; box SSO raises ``ValueError`` otherwise. Exploration converges
+        only when this value is at most ``exploration_geometry_tolerance``. ``None`` uses the
+        largest endpoint change in unit coordinates of the design space. Pass extra settings
+        with a closure or :func:`functools.partial`.
     save_candidate_box_before_trim : bool
         Whether each iteration retains the candidate box before trimming.
     save_candidate_box_after_trim : bool
         Whether each iteration retains the candidate box after trimming.
+
+    Notes
+    -----
+    The default metric divides each endpoint change by the design-space width of its
+    variable, so one tolerance applies to variables with different units. A custom metric
+    can state convergence in problem terms, for example a relative volume change. The metric
+    runs only for an accepted exploration batch with ``fixed_exploration_iterations=False``.
     """
 
     trimming_slack: float = 0.5
@@ -1557,6 +1655,7 @@ class BoxSsoOptions(CommonSsoOptions):
     measure: Callable[[Box, float], float] | None = None
     sampler: Callable[[Box, int, np.random.Generator], FloatArray] | None = None
     trimmer: BoxTrimmingStrategy | None = None
+    geometry_change: Callable[[Box, Box], float] | None = None
     save_candidate_box_before_trim: bool = False
     save_candidate_box_after_trim: bool = False
 
@@ -1570,6 +1669,8 @@ class BoxSsoOptions(CommonSsoOptions):
         )
         if not 0 <= self.trimming_slack <= 1:
             raise ValueError("trimming_slack must lie in [0, 1]")
+        if self.geometry_change is not None and not callable(self.geometry_change):
+            raise TypeError("geometry_change must be callable or None")
         for name in (
             "save_candidate_box_before_trim",
             "save_candidate_box_after_trim",
@@ -1669,8 +1770,9 @@ class ComponentSsoOptions(CommonSsoOptions):
         Optional function that ranks the best cut proposed for each component; ``None``
         selects :func:`designopt.sso.balanced_component_choice`.
     geometry_work : GeometryWorkPolicy
-        Scoped geometric comparison cell limit used for convergence,
-        repeatable trimming ties, and custom-result containment.
+        Scoped geometric comparison cell, planar-combination, and solve limits, and the
+        comparison rounding precision, used for convergence, repeatable trimming ties, and
+        custom-result containment.
     save_trimming_diagnostics : bool, default=False
         Retain one cut description per applied trimming and leanness cut in each
         iteration record. Memory grows with the number of applied cuts and the
@@ -1861,55 +1963,6 @@ def _schedule_value(schedule: Schedule, iteration: int) -> int:
     if isinstance(schedule, int):
         return schedule
     return schedule[min(iteration, len(schedule) - 1)]
-
-
-def _evaluations_for_iterations(schedule: Schedule, iterations: int) -> int:
-    """Return total evaluations consumed by ``iterations`` schedule entries.
-
-    Parameters
-    ----------
-    schedule : Schedule
-        Validated nonnegative sample schedule.
-    iterations : int
-        Nonnegative number of iterations.
-
-    Returns
-    -------
-    int
-        Sum of the first ``iterations`` entries, repeating the last entry.
-    """
-    if isinstance(schedule, int):
-        return schedule * iterations
-    specified = min(iterations, len(schedule))
-    total = sum(schedule[:specified])
-    return total + max(0, iterations - len(schedule)) * schedule[-1]
-
-
-def _iterations_within_budget(schedule: Schedule, budget: int) -> int:
-    """Return the largest whole-iteration count fitting an evaluation budget.
-
-    An iteration counts only when its whole sample batch fits the remaining budget.
-
-    Parameters
-    ----------
-    schedule : Schedule
-        Validated positive sample schedule.
-    budget : int
-        Nonnegative evaluation budget.
-
-    Returns
-    -------
-    int
-        Largest ``k`` with ``_evaluations_for_iterations(schedule, k) <= budget``.
-    """
-    if isinstance(schedule, int):
-        return budget // schedule
-    used = 0
-    for specified, count in enumerate(schedule):
-        if used + count > budget:
-            return specified
-        used += count
-    return len(schedule) + (budget - used) // schedule[-1]
 
 
 def _empty_int_series() -> IntArray:

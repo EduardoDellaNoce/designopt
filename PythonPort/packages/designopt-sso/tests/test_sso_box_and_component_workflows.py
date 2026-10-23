@@ -997,7 +997,8 @@ def test_runs_from_an_infeasible_initial_design_warn_to_check_it(
 ) -> None:
     """The seed (0.9, 0.9) violates x0**2 <= 0.25 and x1**2 <= 0.25 and lies in a corner.
 
-    No sample near it is acceptable, so both runs end with an invalid consolidation sample.
+    No sample near it is acceptable, so both runs end with an invalid consolidation sample and
+    report ``no-valid-sample``: the returned region keeps no evaluated witness.
     """
 
     evaluator = MappingEvaluator(
@@ -1024,5 +1025,6 @@ def test_runs_from_an_infeasible_initial_design_warn_to_check_it(
                 options=BoxSsoOptions(number_samples=50, maximum_iterations=10),
                 rng=np.random.default_rng(1),
             )
-    assert result.termination_reason == SsoTerminationReason.INVALID_SAMPLE
+    assert result.termination_reason == SsoTerminationReason.NO_VALID_SAMPLE
+    assert not result.has_useful_retained_evidence
     assert any("initial design" in record.getMessage() for record in caplog.records)

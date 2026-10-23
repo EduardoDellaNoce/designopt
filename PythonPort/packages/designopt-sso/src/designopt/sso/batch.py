@@ -20,9 +20,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import csv
+import math
 import re
+import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from functools import wraps
 from numbers import Real
 from pathlib import Path
@@ -65,6 +67,8 @@ from .models import (
     ComponentRunMetrics,
     ComponentSsoOptions,
     LeannessPolicy,
+    OptimizationPhase,
+    Schedule,
     TrimmingOrderMode,
     TrimmingPasses,
 )
@@ -203,6 +207,10 @@ class BatchSsoRun(ImmutableArrayRecord):
         Scientific summaries calculated from the complete optimization result.
     optimization_result : BoxOptimizationResult or ComponentOptimizationResult or None
         Complete trace by default. Explicit metrics-only streaming returns ``None``.
+    executed_options : BoxSsoOptions or ComponentSsoOptions
+        Options that the case ran with: the fixed and case options, after
+        :class:`BatchCaseLimits` when the batch received limits. The record keeps them also
+        with metrics-only streaming, so a comparison can always state what ran.
 
     Notes
     -----
@@ -215,6 +223,69 @@ class BatchSsoRun(ImmutableArrayRecord):
     solution_space: object
     metrics: SsoMetrics
     optimization_result: SsoResult | None
+    executed_options: BoxSsoOptions | ComponentSsoOptions
+
+
+class CaseLimitsWarning(UserWarning):
+    """Warn that batch case limits changed what a case executes.
+
+    Batch SSO issues this warning when :class:`BatchCaseLimits` changes the executed
+    options of at least one case, and again when the limits make two cases with different
+    declared options execute equal options. Equal executed options cannot show the effect of
+    the declared difference, so a comparison of those cases needs care.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class BatchCaseLimits:
+    """Common limits on the executed options of every batch case.
+
+    The limits reduce the work of a whole batch study, for example a quick tutorial run,
+    while they keep the declared ratios between the sample counts of the cases. They take
+    precedence over the fixed and the case options. ``None`` sets no limit.
+
+    Attributes
+    ----------
+    sample_count : int or None, default=None
+        Positive integer. Every phase sample count of every case, each entry of the
+        exploration and consolidation schedules, is multiplied by one common factor,
+        ``min(1, sample_count / largest)``, rounded down, and kept at least one. ``largest``
+        is the largest phase sample count over all cases and phases.
+    maximum_iterations : int or None, default=None
+        Nonnegative integer cap on each resolved phase iteration limit.
+    maximum_function_evaluations : int or None, default=None
+        Nonnegative integer cap on the total evaluation cap of each case.
+
+    Raises
+    ------
+    ValueError
+        If ``sample_count`` is not a positive integer or ``None``, or another limit is not a
+        nonnegative integer or ``None``.
+
+    Notes
+    -----
+    One common factor keeps the ratios between the declared sample counts before rounding,
+    so a reduced study still compares the cases at their declared relative sizes. Rounding
+    down and the minimum of one row can still change a ratio.
+    """
+
+    sample_count: int | None = None
+    maximum_iterations: int | None = None
+    maximum_function_evaluations: int | None = None
+
+    def __post_init__(self) -> None:
+        """Require integer limits in their documented ranges."""
+        for name, minimum in (
+            ("sample_count", 1),
+            ("maximum_iterations", 0),
+            ("maximum_function_evaluations", 0),
+        ):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < minimum
+            ):
+                qualifier = "a positive" if minimum == 1 else "a nonnegative"
+                raise ValueError(f"{name} must be {qualifier} integer or None")
 
 
 def _parse_value(value: object, *, limits: InputLimits) -> object:
@@ -606,6 +677,7 @@ def batch_sso_stochastic_analysis(
     ),
     input_limits: InputLimits | None = None,
     rng: np.random.Generator | int | None = None,
+    case_limits: BatchCaseLimits | None = None,
 ) -> BatchSsoResult:
     """Run reproducible box or component solution space optimization (SSO) batches.
 
@@ -638,6 +710,10 @@ def batch_sso_stochastic_analysis(
         state and a supplied Generator does not advance.
         An integer seed reproduces the starts across invocations. None draws fresh
         operating-system entropy once for the whole batch.
+    case_limits : BatchCaseLimits or None, default=None
+        Common limits on the executed options of every case; see
+        :func:`iter_batch_sso_stochastic_analysis`. Each optimization result keeps the
+        executed options in its ``options`` field. ``None`` applies no limit.
 
     Returns
     -------
@@ -647,9 +723,16 @@ def batch_sso_stochastic_analysis(
     Raises
     ------
     TypeError
-        If the evaluator or an injected factory violates the evaluator protocol.
+        If the evaluator or an injected factory violates the evaluator protocol, or
+        ``case_limits`` is not ``BatchCaseLimits`` or ``None``.
     ValueError
         If cases, bounds, or options are invalid. All options are checked before execution.
+
+    Warns
+    -----
+    CaseLimitsWarning
+        When ``case_limits`` changes the executed settings of a case, and when it makes two
+        cases with different options execute equal options.
 
     Notes
     -----
@@ -685,6 +768,7 @@ def batch_sso_stochastic_analysis(
         component_postprocessor=component_postprocessor,
         input_limits=input_limits,
         rng=rng,
+        case_limits=case_limits,
     ):
         processed.append(completed.case)
         solutions.append(completed.solution_space)
@@ -1395,6 +1479,174 @@ def _configure_callback(
     raise TypeError("callback options must be a mapping or a sequence")
 
 
+def _scaled_schedule(schedule: Schedule, scale: float) -> Schedule:
+    """Return a sample schedule with each entry scaled, rounded down, and at least one.
+
+    Parameters
+    ----------
+    schedule : int or tuple of int
+        Positive sample counts of one phase.
+    scale : float
+        Common factor in ``(0, 1]``.
+
+    Returns
+    -------
+    int or tuple of int
+        ``max(1, floor(entry * scale))`` for each entry, in the input form.
+    """
+    if isinstance(schedule, int):
+        return max(1, math.floor(schedule * scale))
+    return tuple(max(1, math.floor(entry * scale)) for entry in schedule)
+
+
+def _resolved_case_options(
+    options: BoxSsoOptions | ComponentSsoOptions,
+) -> BoxSsoOptions | ComponentSsoOptions:
+    """Return equivalent options with explicit phase schedules and phase iteration limits.
+
+    The resolved form states what each phase executes, so case limits can cap it and two
+    cases can be compared by their executed settings.
+
+    Parameters
+    ----------
+    options : BoxSsoOptions or ComponentSsoOptions
+        Validated case options.
+
+    Returns
+    -------
+    BoxSsoOptions or ComponentSsoOptions
+        Options of the same type with ``exploration_samples``, ``consolidation_samples``,
+        and both phase iteration limits explicit, and ``maximum_iterations=None``. The run
+        behavior does not change.
+    """
+    exploration, consolidation = options.phase_iterations()
+    return replace(
+        options,
+        exploration_samples=options._phase_schedule(OptimizationPhase.EXPLORATION),
+        consolidation_samples=options._phase_schedule(OptimizationPhase.CONSOLIDATION),
+        maximum_iterations=None,
+        maximum_exploration_iterations=exploration,
+        maximum_consolidation_iterations=consolidation,
+    )
+
+
+def _apply_case_limits(
+    options: Sequence[BoxSsoOptions | ComponentSsoOptions],
+    limits: BatchCaseLimits,
+    case_ids: Sequence[str],
+) -> list[BoxSsoOptions | ComponentSsoOptions]:
+    """Apply common batch case limits and warn when they change or equalize cases.
+
+    Resolve every case first (:func:`_resolved_case_options`). Then apply the limits of
+    :class:`BatchCaseLimits`: one sample factor ``min(1, sample_count / largest)`` over every
+    phase schedule entry of every case, rounded down and at least one; a cap on each phase
+    iteration limit; and a cap on the total evaluation cap. Options are validated again when
+    they are rebuilt.
+
+    Parameters
+    ----------
+    options : sequence of BoxSsoOptions or ComponentSsoOptions
+        Validated options of every case, in case order.
+    limits : BatchCaseLimits
+        Common limits.
+    case_ids : sequence of str
+        Case identifiers, in case order, for the warning messages.
+
+    Returns
+    -------
+    list of BoxSsoOptions or ComponentSsoOptions
+        Executed options of every case, in case order.
+
+    Warns
+    -----
+    CaseLimitsWarning
+        When the limits change the executed settings of a case, and when they make two cases
+        with different resolved options execute equal options.
+
+    Notes
+    -----
+    One factor for the whole batch keeps the ratios between the declared sample counts
+    before rounding; a factor per case would make every case equal in size. The number of
+    samples ``number_samples`` scales with the same factor, so the executed options state
+    the limited values everywhere. Evaluation caps never change the iteration limits, so the
+    iteration cap and the evaluation cap act independently.
+    """
+    effective = [_resolved_case_options(item) for item in options]
+    scale = 1.0
+    if limits.sample_count is not None:
+        largest = 1
+        for item in effective:
+            for phase in (OptimizationPhase.EXPLORATION, OptimizationPhase.CONSOLIDATION):
+                schedule = item._phase_schedule(phase)
+                largest = max(largest, schedule if isinstance(schedule, int) else max(schedule))
+        scale = min(1.0, limits.sample_count / largest)
+    executed: list[BoxSsoOptions | ComponentSsoOptions] = []
+    for item in effective:
+        # Start from the resolved values. Each active limit replaces only its own settings.
+        number_samples = item.number_samples
+        exploration_samples = item.exploration_samples
+        consolidation_samples = item.consolidation_samples
+        maximum_exploration_iterations = item.maximum_exploration_iterations
+        maximum_consolidation_iterations = item.maximum_consolidation_iterations
+        maximum_function_evaluations = item.maximum_function_evaluations
+        if limits.sample_count is not None:
+            number_samples = _scaled_schedule(item.number_samples, scale)
+            exploration_samples = _scaled_schedule(
+                item._phase_schedule(OptimizationPhase.EXPLORATION), scale
+            )
+            consolidation_samples = _scaled_schedule(
+                item._phase_schedule(OptimizationPhase.CONSOLIDATION), scale
+            )
+        if limits.maximum_iterations is not None:
+            exploration, consolidation = item.phase_iterations()
+            maximum_exploration_iterations = min(exploration, limits.maximum_iterations)
+            maximum_consolidation_iterations = min(consolidation, limits.maximum_iterations)
+        if limits.maximum_function_evaluations is not None:
+            current = item.maximum_function_evaluations
+            maximum_function_evaluations = (
+                limits.maximum_function_evaluations
+                if current is None
+                else min(current, limits.maximum_function_evaluations)
+            )
+        executed.append(
+            replace(
+                item,
+                number_samples=number_samples,
+                exploration_samples=exploration_samples,
+                consolidation_samples=consolidation_samples,
+                maximum_exploration_iterations=maximum_exploration_iterations,
+                maximum_consolidation_iterations=maximum_consolidation_iterations,
+                maximum_function_evaluations=maximum_function_evaluations,
+            )
+        )
+    changed = [
+        case_id
+        for case_id, before, after in zip(case_ids, effective, executed, strict=True)
+        if before != after
+    ]
+    if changed:
+        warnings.warn(
+            f"case_limits changed the executed settings of cases {', '.join(changed)}. "
+            "BatchSsoRun.executed_options records the settings that ran.",
+            CaseLimitsWarning,
+            stacklevel=3,
+        )
+    equal_pairs = [
+        f"{case_ids[first]} and {case_ids[second]}"
+        for first in range(len(effective))
+        for second in range(first + 1, len(effective))
+        if effective[first] != effective[second] and executed[first] == executed[second]
+    ]
+    if equal_pairs:
+        warnings.warn(
+            f"case_limits made these cases execute equal settings: {'; '.join(equal_pairs)}. "
+            "Their comparison cannot show the effect of their declared differences.",
+            CaseLimitsWarning,
+            stacklevel=3,
+        )
+    return executed
+
+
 def iter_batch_sso_stochastic_analysis(
     cases: Sequence[BatchCase] | str | Path,
     evaluator: DesignEvaluator,
@@ -1414,6 +1666,7 @@ def iter_batch_sso_stochastic_analysis(
     input_limits: InputLimits | None = None,
     rng: np.random.Generator | int | None = None,
     retain_optimization_results: bool = True,
+    case_limits: BatchCaseLimits | None = None,
 ) -> Iterator[BatchSsoRun]:
     """Yield reproducible box or component solution space optimization (SSO) analyses.
 
@@ -1455,22 +1708,40 @@ def iter_batch_sso_stochastic_analysis(
         Include each full optimization trace. Explicit ``False`` retains final
         spaces and metrics while yielding ``None`` for the trace. Optimization
         and postprocessing still use complete evidence and unchanged options.
+    case_limits : BatchCaseLimits or None, default=None
+        Common limits on the executed options of every case: one ratio-preserving sample
+        factor, a cap on each phase iteration limit, and a cap on the total evaluation cap.
+        The limits take precedence over the fixed and case options. ``None`` applies no
+        limit.
 
     Yields
     -------
     BatchSsoRun
-        One completed case, final space, metrics, and optionally its full trace.
+        One completed case, final space, metrics, executed options, and optionally its full
+        trace.
 
     Raises
     ------
     TypeError
-        If the retention flag is not Boolean or an evaluator violates its protocol.
+        If the retention flag is not Boolean, ``case_limits`` is not ``BatchCaseLimits`` or
+        ``None``, or an evaluator violates its protocol.
     ValueError
         If cases, bounds, or options are invalid. Options are checked on first advancement.
 
+    Warns
+    -----
+    CaseLimitsWarning
+        On first advancement, when ``case_limits`` changes the executed settings of a case,
+        and when it makes two cases with different options execute equal options.
+
     Notes
     -----
-    First advancement validates every case's options before any model work.
+    First advancement validates every case's options before any model work. With
+    ``case_limits``, it then resolves every case, applies the limits to all cases together,
+    and validates the executed options, also before any model work. A reduced batch that
+    keeps the declared sample ratios suits tutorials and quick checks. Fixed options cannot
+    do this, because case options override them. The reduction is cheaper and can give
+    lower-quality regions than the declared settings.
     Subsequent advancement runs one case. Completed traces are not accumulated.
     Every case receives a full copy (``designopt.core.sampling.copy_generator``) of one
     starting random number generator (RNG) built from ``rng``, so all cases start from the
@@ -1486,6 +1757,8 @@ def iter_batch_sso_stochastic_analysis(
 
     if not isinstance(retain_optimization_results, bool):
         raise TypeError("retain_optimization_results must be Boolean")
+    if case_limits is not None and not isinstance(case_limits, BatchCaseLimits):
+        raise TypeError("case_limits must be BatchCaseLimits or None")
 
     processed = _validate_batch_cases(
         read_batch_cases(cases, limits=input_limits) if isinstance(cases, (str, Path)) else cases
@@ -1509,6 +1782,11 @@ def iter_batch_sso_stochastic_analysis(
             error.add_note(f"batch case ID: {case.id}")
             raise
         prepared_options.append(prepared)
+    # The limits act on all cases together, after every case option is valid.
+    if case_limits is not None:
+        prepared_options = _apply_case_limits(
+            prepared_options, case_limits, [case.id for case in processed]
+        )
     baseline = np.random.default_rng(rng)
     for case, prepared in zip(processed, prepared_options, strict=True):
         try:
@@ -1530,6 +1808,7 @@ def iter_batch_sso_stochastic_analysis(
                     box_result.candidate_box,
                     box_postprocessor(box_result),
                     box_result if retain_optimization_results else None,
+                    prepared,
                 )
                 del box_result
             else:
@@ -1546,6 +1825,7 @@ def iter_batch_sso_stochastic_analysis(
                     component_result.candidate_regions,
                     component_postprocessor(component_result),
                     component_result if retain_optimization_results else None,
+                    prepared,
                 )
                 del component_result
         except Exception as error:

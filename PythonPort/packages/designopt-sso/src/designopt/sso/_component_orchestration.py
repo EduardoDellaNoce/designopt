@@ -47,8 +47,9 @@ from ._component_trimming import (
 from ._iteration import _change_ratio, _common_metric_fields, _retained_fields, _stage_times
 from ._sample_contracts import _points, _trim_inputs
 from ._workflow_policy import (
-    _adapt_growth,
+    _clip_growth_rate,
     _reconcile_termination,
+    _update_growth_rate,
     _validate_trimming_work,
 )
 from .box import (
@@ -64,6 +65,7 @@ from .models import (
     ComponentRunMetrics,
     ComponentSsoOptions,
     DesignLabels,
+    GrowthRateUpdate,
     IterationTimings,
     LeannessPolicy,
     OptimizationPhase,
@@ -337,11 +339,17 @@ def _component_iteration_record(
     sampler_batches: int = 0,
     reused_samples: int = 0,
     geometry_evidence: tuple[GeometryEvidence, ...] = (),
+    growth_rate_update: GrowthRateUpdate | None = None,
+    growth_rate_after_rollback: float | None = None,
+    leanness_work: _TrimWork | None = None,
 ) -> ComponentIterationRecord:
     """Build one retained component trace record from an executed iteration.
 
     The total measures before and after trimming are the products of the component measures.
     Optional arrays and regions are retained only when their ``save_...`` option is True.
+    A consolidation batch that meets ``consolidation_purity`` runs no trim, but it can run
+    iteration leanness; ``leanness_work`` then supplies the candidate counts and any
+    unavailable leanness geometry.
 
     Parameters
     ----------
@@ -381,6 +389,14 @@ def _component_iteration_record(
         Number of previous-iteration rows reused by the trim.
     geometry_evidence : tuple[GeometryEvidence, ...], optional
         Geometry-comparison evidence of the convergence check.
+    growth_rate_update : GrowthRateUpdate | None, optional
+        Outcome of the exploration growth-rate update, or ``None`` in consolidation.
+    growth_rate_after_rollback : float | None, optional
+        Reduced rate after an adaptive rollback, or ``None``.
+    leanness_work : _TrimWork | None, optional
+        Work of the iteration leanness of a batch without trim, or ``None``. It is used only
+        when ``trimming_result`` is ``None``. Unavailable leanness geometry then reports
+        ``trimming_search_complete=False``.
 
     Returns
     -------
@@ -388,6 +404,28 @@ def _component_iteration_record(
         Read-only record of the iteration.
     """
 
+    if trimming_result is None and leanness_work is not None:
+        # A pure consolidation batch: only iteration leanness searched for cuts.
+        lean_unavailable = tuple(leanness_work.trimming_unavailable)
+        search_complete: bool | None = False if lean_unavailable else None
+        geometry_unavailable: tuple[GeometryEvidence, ...] = lean_unavailable
+        candidates = (
+            leanness_work.proposed,
+            leanness_work.completed,
+            leanness_work.diagnostics_generated,
+        )
+    else:
+        search_complete = trimming_result.search_complete if trimming_result else None
+        geometry_unavailable = trimming_result.trimming_geometry_evidence if trimming_result else ()
+        candidates = (
+            (
+                trimming_result.candidates_proposed,
+                trimming_result.candidates_completed,
+                trimming_result.diagnostics_generated,
+            )
+            if trimming_result
+            else (0, 0, 0)
+        )
     return ComponentIterationRecord(
         phase=phase,
         growth_rate=rate,
@@ -417,25 +455,19 @@ def _component_iteration_record(
         number_padding_samples_generated=padding.shape[0],
         number_padding_samples_used=padding_used.shape[0],
         number_shape_samples_used=shape_samples.shape[0],
-        trimming_search_complete=(trimming_result.search_complete if trimming_result else None),
+        trimming_search_complete=search_complete,
         geometry_evidence=geometry_evidence,
-        trimming_geometry_evidence=(
-            trimming_result.trimming_geometry_evidence if trimming_result else ()
-        ),
+        trimming_geometry_evidence=geometry_unavailable,
         trimming_passes_completed=(trimming_result.passes_completed if trimming_result else None),
         residual_exclusions=(trimming_result.residual_exclusions if trimming_result else None),
         sampler_proposals=sampler_proposals,
         sampler_batches=sampler_batches,
         number_reused_samples=reused_samples,
-        trimming_candidates_proposed=(
-            trimming_result.candidates_proposed if trimming_result else 0
-        ),
-        trimming_candidates_completed=(
-            trimming_result.candidates_completed if trimming_result else 0
-        ),
-        trimming_diagnostics_generated=(
-            trimming_result.diagnostics_generated if trimming_result else 0
-        ),
+        trimming_candidates_proposed=candidates[0],
+        trimming_candidates_completed=candidates[1],
+        trimming_diagnostics_generated=candidates[2],
+        growth_rate_update=growth_rate_update,
+        growth_rate_after_rollback=growth_rate_after_rollback,
     )
 
 
@@ -797,20 +829,32 @@ def optimize_components(
     ValueError
         If the layout, design space, and initial design or regions disagree, or a configured
         strategy (candidate or shape sampler, trimmer, trimming order, growth adaptation, or
-        region factory) returns a result that breaks its documented contract.
+        region factory) returns a result that breaks its documented contract. Also, before
+        any sampling, if a numeric initial design has a zero-width interval, such as a point
+        seed, while ``growth_rate`` is zero and exploration has iterations: the first growth
+        cannot give that interval a width, so exploration cannot start.
 
     Notes
     -----
     Exploration expands regions; consolidation samples without growth. Shape
     points and optionally reused prior samples supplement candidate samples.
     Both phases default to fixed iteration counts, subject to other stopping
-    conditions and budgets. Disable a phase's fixed switch to permit its
-    convergence criterion. Exploration needs a completed trim, sufficient
-    purity, and complete small geometry comparisons for every component.
-    Consolidation can accept a suitable pure sample before trimming.
+    conditions and evaluation caps. A phase admits a scheduled batch only when the whole
+    batch fits every remaining evaluation cap; otherwise that phase stops. Disable a phase's
+    fixed switch to permit its convergence criterion. Exploration needs a completed trim,
+    sufficient purity, and complete small geometry comparisons for every component.
+    Consolidation can accept a suitable pure sample before trimming. Such a batch skips
+    ordinary trimming, but iteration leanness still applies under ``LeannessPolicy.ALWAYS``,
+    and its rows (with reused rows) stay evidence for reuse and final leanness.
 
     Unsuitable samples keep prior geometry. During adaptive exploration,
     purity below ``minimum_purity_reset`` also triggers this rollback.
+    Each exploration batch then updates the growth rate once: a rollback reduces it, and an
+    accepted batch adapts it from purity and the products of the component measures of the
+    grown and accepted regions (see :class:`~designopt.sso.GrowthRateUpdate`).
+    After final leanness, the run checks that every returned region still contains an
+    acceptable and useful evaluated row of the latest accepted evidence. A run that evaluated
+    a batch and keeps no such witness reports ``no-valid-sample``.
     Finite sampled evidence does not certify every design in the product.
     Retained optional arrays are ``None`` when disabled, not empty sentinels.
 
@@ -836,6 +880,9 @@ def optimize_components(
     )
     records: list[ComponentIterationRecord] = []
     total_evaluations = 0
+    # Evaluated rows of each phase, and whether the run total refused a scheduled batch.
+    phase_evaluations = {OptimizationPhase.EXPLORATION: 0, OptimizationPhase.CONSOLIDATION: 0}
+    total_cap_refused = False
     # The run's ledger counts every model row of the run, also the rows of nested
     # evaluator operations, and applies the run's own model_work cap.
     model_ledger = _ModelWorkLedger(config.model_work)
@@ -843,25 +890,33 @@ def optimize_components(
     stop_run = False
     incomplete_trim_reason: SsoTerminationReason | None = None
     sampler_counts = _SamplerCounts()
-    rate = config.growth_rate
+    # With adaptive growth, every executed rate lies inside its bounds, also the first one.
+    rate = (
+        _clip_growth_rate(config.growth_rate, config)
+        if config.adaptive_growth
+        else config.growth_rate
+    )
+    # Iteration limits come only from the iteration options; evaluation caps only cap.
     exploration_iterations, consolidation_iterations = config.phase_iterations()
+    # A seed region is exactly its seed box. Zero growth keeps a zero-width interval flat, so
+    # every sample and trim would describe a set of measure zero.
+    if (
+        isinstance(initial, Box)
+        and rate == 0
+        and exploration_iterations > 0
+        and np.any(initial.lengths == 0)
+    ):
+        raise ValueError(
+            "a numeric initial design with a zero-width interval needs a positive growth_rate; "
+            "zero growth keeps the seed flat, so exploration cannot start"
+        )
     previous_samples = np.empty((0, design_space.dimension), dtype=float)
     previous_labels: DesignLabels | None = None
-    previous_purity = 1.0
+    # Product of the accepted component measures: the previous size of the growth update.
     current_measure = float(np.prod(_component_measures(regions)))
-    previous_grown_measure = current_measure
-    previous_pre_growth_measure = current_measure
     termination_reason = SsoTerminationReason.NOT_RUN
-    if (
-        exploration_iterations + consolidation_iterations == 0
-        and config.maximum_function_evaluations is not None
-        and (
-            config.maximum_exploration_iterations is None
-            or config.maximum_consolidation_iterations is None
-        )
-    ):
-        termination_reason = SsoTerminationReason.EVALUATION_LIMIT
-    # Rows, acceptable, useful, and padding labels, and scores of the last trimming sample.
+    # Rows, acceptable, useful, and padding labels, and scores of the latest accepted
+    # evidence: the evidence of final leanness and of the witness check.
     last_trimming_data: tuple[FloatArray, BoolArray, BoolArray, BoolArray, FloatArray] | None = None
     candidate_sampler = (
         sample_individual_feasible if config.candidate_sampler is None else config.candidate_sampler
@@ -885,7 +940,6 @@ def optimize_components(
     ):
         if stop_run:
             break
-        phase_evaluations = 0
         phase_cap = (
             config.maximum_exploration_evaluations
             if phase is OptimizationPhase.EXPLORATION
@@ -895,20 +949,24 @@ def optimize_components(
             prior_proposals = sampler_counts.proposals
             prior_batches = sampler_counts.batches
             start_total = perf_counter()
+            # Whole-batch admission: a phase admits its scheduled batch only when the whole
+            # batch fits every remaining evaluation cap. A truncated batch could accept grown
+            # regions from very few rows, so the phase stops instead.
+            requested = config.sample_count(phase, iteration)
+            phase_refusal = (
+                phase_cap is not None and phase_evaluations[phase] + requested > phase_cap
+            )
+            total_refusal = (
+                config.maximum_function_evaluations is not None
+                and total_evaluations + requested > config.maximum_function_evaluations
+            )
+            if phase_refusal or total_refusal:
+                total_cap_refused = total_cap_refused or total_refusal
+                termination_reason = SsoTerminationReason.EVALUATION_LIMIT
+                break
             adapt_time = 0.0
             grow_time = 0.0
             if phase is OptimizationPhase.EXPLORATION:
-                if iteration > 0 and config.adaptive_growth:
-                    start = perf_counter()
-                    rate = _adapt_growth(
-                        rate,
-                        previous_purity,
-                        previous_grown_measure,
-                        previous_pre_growth_measure,
-                        design_space.dimension,
-                        config,
-                    )
-                    adapt_time = perf_counter() - start
                 start = perf_counter()
                 # A grown region can be unavailable, for example when a hull refit fails its
                 # consistency check. Stop with the last accepted regions, as for a grown
@@ -926,15 +984,6 @@ def optimize_components(
                 grow_time = perf_counter() - start
             else:
                 before_regions = regions
-            requested = config.sample_count(phase, iteration)
-            if phase_cap is not None and phase_evaluations + requested > phase_cap:
-                termination_reason = SsoTerminationReason.EVALUATION_LIMIT
-                break
-            if config.maximum_function_evaluations is not None:
-                remaining = config.maximum_function_evaluations - total_evaluations
-                if requested > remaining:
-                    termination_reason = SsoTerminationReason.EVALUATION_LIMIT
-                    break
             # Measure the grown regions before any model evaluation.
             # If their measure cannot be estimated, stop with the last accepted regions.
             try:
@@ -1030,7 +1079,7 @@ def optimize_components(
                 break
             evaluate_time = perf_counter() - start
             total_evaluations += requested
-            phase_evaluations += samples.shape[0]
+            phase_evaluations[phase] += samples.shape[0]
             termination_reason = SsoTerminationReason.ITERATION_LIMIT
             start = perf_counter()
             labels = label_evaluation(
@@ -1067,12 +1116,35 @@ def optimize_components(
                 or (config.adaptive_growth and purity < config.minimum_purity_reset)
             )
             invalid_sample = phase is OptimizationPhase.CONSOLIDATION and joint_count == 0
+            # Growth-rate policy, once per exploration batch, right after the rollback
+            # decision. The update compares the products of the component measures of the
+            # grown and the accepted regions.
+            next_rate = rate
+            growth_rate_update: GrowthRateUpdate | None = None
+            growth_rate_after_rollback: float | None = None
+            if phase is OptimizationPhase.EXPLORATION:
+                start = perf_counter()
+                next_rate, growth_rate_update = _update_growth_rate(
+                    rate,
+                    rollback,
+                    purity,
+                    float(np.prod(before_measure)),
+                    current_measure,
+                    design_space.dimension,
+                    config,
+                )
+                if growth_rate_update is GrowthRateUpdate.REDUCED_AFTER_ROLLBACK:
+                    growth_rate_after_rollback = next_rate
+                adapt_time = perf_counter() - start
             if (rollback or invalid_sample) and config.allows_logging(logging.WARNING):
                 _LOGGER.warning(
                     "component SSO %s iteration %d kept the prior regions because "
-                    "the sample was unsuitable for trimming",
+                    "the sample was unsuitable for trimming%s",
                     phase.value,
                     iteration + 1,
+                    ""
+                    if growth_rate_after_rollback is None
+                    else f"; the growth rate is reduced to {growth_rate_after_rollback:g}",
                 )
             purity_satisfied = (
                 phase is OptimizationPhase.CONSOLIDATION
@@ -1092,7 +1164,12 @@ def optimize_components(
             padding_used = np.empty((0, design_space.dimension), dtype=float)
             shape_samples = np.empty((0, design_space.dimension), dtype=float)
             trim = None
-            performed_trim = not rollback and not invalid_sample and not purity_satisfied
+            pure_lean_work: _TrimWork | None = None
+            reused_count = 0
+            # An accepted batch replaces the regions: a trimmed batch, or a pure
+            # consolidation batch whose regions iteration leanness may make leaner.
+            accepted = not rollback and not invalid_sample
+            performed_trim = accepted and not purity_satisfied
             if performed_trim:
                 try:
                     prepared = _prepare_component_trim(
@@ -1126,6 +1203,7 @@ def optimize_components(
                             error,
                         )
                     break
+                reused_count = prepared.considered_samples.shape[0] - samples.shape[0]
                 trimming_samples = prepared.samples
                 trimming_acceptable = prepared.acceptable
                 trimming_useful = prepared.useful
@@ -1154,9 +1232,12 @@ def optimize_components(
                 trim_time = max(perf_counter() - start - order_time, 0.0)
                 after_regions, after_measure = trim.regions, trim.component_measure
                 trimming_diagnostics = trim.diagnostics
+                # Iteration leanness follows every trim with available regions, also a search
+                # that stopped at maximum_trimming_passes, as in box SSO. A trim
+                # with unavailable geometry keeps its regions unchanged.
                 if (
                     config.apply_leanness is LeannessPolicy.ALWAYS
-                    and trim.search_complete is not False
+                    and not trim.trimming_geometry_evidence
                 ):
                     start = perf_counter()
                     lean_work = _TrimWork(
@@ -1215,16 +1296,59 @@ def optimize_components(
                 if phase is OptimizationPhase.CONSOLIDATION and config.reuse_previous_samples:
                     previous_samples = prepared.considered_samples
                     previous_labels = prepared.considered_labels
-            elif purity_satisfied and not invalid_sample:
-                # This sample evaluates the retained candidate and remains valid
-                # final leanness evidence even though no trimming was needed.
+            elif purity_satisfied:
+                # Purity skips ordinary trimming, not leanness. The considered rows (reused
+                # earlier rows, then this batch) evaluate the retained candidate, so they stay
+                # evidence for later reuse, iteration leanness, final leanness, and the
+                # witness check.
+                considered_samples = samples
+                considered_labels = labels
+                if config.reuse_previous_samples and previous_labels is not None:
+                    considered_samples = np.vstack((previous_samples, samples))
+                    considered_labels = _concatenate_labels(previous_labels, labels)
+                reused_count = considered_samples.shape[0] - samples.shape[0]
+                considered_padding = np.zeros(considered_samples.shape[0], dtype=bool)
                 last_trimming_data = (
-                    samples,
-                    labels.is_acceptable,
-                    labels.is_useful,
-                    np.zeros(samples.shape[0], dtype=bool),
-                    labels.score,
+                    considered_samples,
+                    considered_labels.is_acceptable,
+                    considered_labels.is_useful,
+                    considered_padding,
+                    considered_labels.score,
                 )
+                if config.reuse_previous_samples:
+                    previous_samples = considered_samples
+                    previous_labels = considered_labels
+                if config.apply_leanness is LeannessPolicy.ALWAYS:
+                    start = perf_counter()
+                    pure_lean_work = _TrimWork(config.save_trimming_diagnostics)
+                    after_regions, lean_measure, lean_diagnostics, measure_time = (
+                        _apply_component_leanness(
+                            *last_trimming_data,
+                            regions,
+                            component_layout,
+                            config,
+                            generator,
+                            pure_lean_work,
+                        )
+                    )
+                    leanness_time = max(perf_counter() - start - measure_time, 0.0)
+                    if lean_measure is not None:
+                        after_measure = lean_measure
+                    trimming_diagnostics = lean_diagnostics
+                    if pure_lean_work.trimming_unavailable:
+                        # The leaner regions are unavailable; the run keeps the measured
+                        # regions and reports the incomplete search.
+                        geometry_unavailable = incomplete_trim_reason is (
+                            SsoTerminationReason.GEOMETRY_UNAVAILABLE
+                        ) or any(
+                            item.status != "work-limit"
+                            for item in pure_lean_work.trimming_unavailable
+                        )
+                        incomplete_trim_reason = (
+                            SsoTerminationReason.GEOMETRY_UNAVAILABLE
+                            if geometry_unavailable
+                            else SsoTerminationReason.WORK_LIMIT
+                        )
             before_box = sampling_box_before
             after_box = _combined_sampling_box(after_regions, component_layout)
             start = perf_counter()
@@ -1295,11 +1419,10 @@ def optimize_components(
                     geometry_evidence=geometry_evidence,
                     sampler_proposals=sampler_counts.proposals - prior_proposals,
                     sampler_batches=sampler_counts.batches - prior_batches,
-                    reused_samples=(
-                        prepared.considered_samples.shape[0] - samples.shape[0]
-                        if performed_trim
-                        else 0
-                    ),
+                    reused_samples=reused_count,
+                    growth_rate_update=growth_rate_update,
+                    growth_rate_after_rollback=growth_rate_after_rollback,
+                    leanness_work=pure_lean_work,
                 )
             )
             if config.allows_logging(logging.INFO):
@@ -1308,19 +1431,17 @@ def optimize_components(
                     phase.value,
                     iteration + 1,
                     purity,
-                    float(np.prod(after_measure)) if performed_trim else current_measure,
+                    float(np.prod(after_measure)) if accepted else current_measure,
                 )
-            previous_purity = purity
-            previous_pre_growth_measure = current_measure
-            previous_grown_measure = float(np.prod(before_measure))
-            if performed_trim:
+            rate = next_rate
+            if accepted:
                 regions = after_regions
                 current_measure = float(np.prod(after_measure))
                 if phase is OptimizationPhase.EXPLORATION:
                     previous_samples = samples
                     previous_labels = labels
             if invalid_sample:
-                termination_reason = SsoTerminationReason.INVALID_SAMPLE
+                termination_reason = SsoTerminationReason.NO_VALID_SAMPLE
                 break
             if converged:
                 termination_reason = SsoTerminationReason.CONVERGED
@@ -1385,18 +1506,32 @@ def optimize_components(
         if any(value is None for value in final_values)
         else np.asarray(final_values, dtype=float)
     )
-    # An incomplete trim does not stop the search. A run that then reaches its
-    # iteration or evaluation limit reports the incomplete trim instead of that limit.
+    # Retained-evidence check: a witness is an acceptable and useful evaluated row of the
+    # latest accepted evidence, not a padding or shape row, inside every returned component
+    # region. It is sampled evidence, not a proof of feasibility at unsampled designs.
+    has_useful_retained_evidence = False
+    if last_trimming_data is not None:
+        witness_samples, witness_acceptable, witness_useful, witness_padding, _ = last_trimming_data
+        witness = witness_acceptable & witness_useful & ~witness_padding
+        for final_region, indices in zip(regions, component_layout.indices, strict=True):
+            witness = witness & final_region.classify(witness_samples[:, indices]).is_inside
+        has_useful_retained_evidence = bool(np.any(witness))
+    # A missing witness takes precedence over every limit and convergence. An incomplete trim
+    # does not stop the search; a run that then reaches its iteration or evaluation limit
+    # reports the incomplete trim instead of that limit. A run that ends at its iteration
+    # limit reports an exhausted or refusing evaluation cap.
     termination_reason = _reconcile_termination(
         termination_reason,
         config,
-        total_evaluations,
-        exploration_iterations,
-        consolidation_iterations,
+        phase_evaluations[OptimizationPhase.EXPLORATION],
+        phase_evaluations[OptimizationPhase.CONSOLIDATION],
+        consolidation_iterations > 0,
+        total_cap_refused=total_cap_refused,
         incomplete_trim_reason=incomplete_trim_reason,
+        has_useful_retained_evidence=has_useful_retained_evidence,
     )
     if (
-        termination_reason is SsoTerminationReason.INVALID_SAMPLE
+        termination_reason is SsoTerminationReason.NO_VALID_SAMPLE
         and all(record.number_acceptable_designs == 0 for record in records)
         and config.allows_logging(logging.WARNING)
     ):
@@ -1410,6 +1545,7 @@ def optimize_components(
         options=config,
         initial_rng_state=initial_state,
         model_work=model_ledger.summary(),
+        has_useful_retained_evidence=has_useful_retained_evidence,
         iterations=tuple(records),
         candidate_regions=tuple(regions),
         component_indices=component_layout.indices,
