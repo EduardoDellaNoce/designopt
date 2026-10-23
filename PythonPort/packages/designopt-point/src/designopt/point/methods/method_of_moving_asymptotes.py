@@ -17,9 +17,16 @@ Algorithm
    motion and relax them by ``(1 / asymptote_update)**asymptote_relaxation_exponent`` for motion
    with unchanged sign. Then clip each distance to ``asymptote_distance_bounds`` design widths.
 3. Approximate the objective and each inequality by ``r + sum(p / (U - x) + q / (x - L))`` with
-   ``p, q >= 0``. Positive derivative parts select upper terms and negative parts lower terms. Each
-   approximation matches the value and gradient at the current design, and it is separable (each
-   term uses one coordinate) and convex between the asymptotes.
+   the coefficients of Svanberg (2007), for each coordinate j::
+
+       p_j = (U_j - x_j)**2 * (1.001 * df_plus + 0.001 * df_minus + raa0 / w_j)
+       q_j = (x_j - L_j)**2 * (0.001 * df_plus + 1.001 * df_minus + raa0 / w_j)
+       r   = f - sum(p / (U - x) + q / (x - L))
+
+   Here df is the derivative at the current design x, ``df_plus = max(df, 0)``,
+   ``df_minus = max(-df, 0)``, and w_j is the design width. Each approximation matches the value
+   and gradient at the current design, and it is separable (each term uses one coordinate) and
+   strictly convex between the asymptotes for ``raa0 > 0``.
 4. Linearize each equality h at the current design and write ``h_lin(x) = 0`` as the two
    inequalities ``h_lin(x) <= 0`` and ``-h_lin(x) <= 0``.
 5. Solve the subproblem with artificial variables ``y >= 0`` (Svanberg's form with ``a0 = 1``,
@@ -78,16 +85,47 @@ subproblem then trades constraint violation against objective decrease, and the 
 infeasible design, which the final feasibility signal reports. The default ``c = 1000`` assumes
 objective and constraint values of order 1 to 100; scale the problem, or raise c, when multipliers
 are larger. The interior-point solver uses absolute residual tolerances with the same scaling
-assumption. Each reciprocal approximation of a coordinate is monotone: a positive derivative
-selects only the upper term and a negative derivative only the lower term. A coordinate whose
-optimum lies strictly inside its move bounds can therefore oscillate around the optimum with a step
-of at least about 0.9 times the smallest asymptote distance. The objective change can then become
-small at a nonstationary design; the final stationarity check reports that stop as STALLED. The
-interior-point subproblem keeps its design a small distance inside a move bound (about
-``subproblem_tolerance`` divided by the bound multiplier), so the check counts a bound as active
-within ``active_set_tolerance`` times the design width (see :class:`StationarityOptions`). The
-approximations describe local behavior and do not certify global optimality (Svanberg, 1987 and
-2007).
+assumption. The interior-point subproblem keeps its design a small distance inside a move bound
+(about ``subproblem_tolerance`` divided by the bound multiplier), so the check counts a bound as
+active within ``active_set_tolerance`` times the design width (see :class:`StationarityOptions`).
+The approximations describe local behavior and do not certify global optimality (Svanberg, 1987
+and 2007).
+
+Coefficients of step 3 (Svanberg, 2007). The derivative of ``p / (U - x) + q / (x - L)`` at the
+current design is ``p / (U - x)**2 - q / (x - L)**2``. With ``rho = raa0 / w``, the coefficients of
+step 3 make it ``(1.001 df_plus + 0.001 df_minus + rho) - (0.001 df_plus + 1.001 df_minus + rho)``,
+which is ``df_plus - df_minus = df``. So the gradient matches for every raa0, and r matches the
+value. The common part ``0.001 * abs(df) + rho`` is in both p and q. It cancels in the gradient and
+only adds curvature: the second derivative ``2 p / (U - x)**3 + 2 q / (x - L)**3`` is positive for
+``raa0 > 0``, also where ``df = 0``. The approximation of each coordinate thus has its minimizer
+strictly between the asymptotes, and a step can stop inside its move bounds. The 1987 form
+(Svanberg, 1987) has ``p = 0`` or ``q = 0``, so it is monotone in each coordinate, and a coordinate
+that no active constraint holds always steps to a move bound. The added terms change every iterate
+slightly compared with the 1987 form.
+
+Interior optima. Near a design where ``df = 0``, the approximation curvature of a coordinate tends
+to ``2 * rho * (1 / (U - x) + 1 / (x - L))``, about ``4 * rho / d`` for asymptotes at distance d.
+The step is then about df divided by this curvature. With objective (or Lagrangian) curvature H, the
+distance to the optimum shrinks only when ``4 * rho / d > H / 2``, that is, when
+``d < 8 * raa0 / (H * w)``. The asymptote distance can contract to
+``asymptote_distance_bounds[0] * w``, so convergence to an interior optimum needs approximately
+``raa0 > asymptote_distance_bounds[0] * H * w**2 / 8``. Otherwise the coordinate keeps
+oscillating around the interior optimum with a step of about the smallest asymptote distance. The
+final stationarity check then reports STALLED, or the run reaches MAX_ITERATIONS. With the default
+bound 0.01, the default ``raa0 = 1e-2`` meets this condition for ``H * w**2`` up to about 8. That
+range covers normally scaled problems. Example: ``(x - 0.3)**2`` on ``[0, 1]`` has
+``H * w**2 = 2`` and converges with the default. Svanberg's value ``raa0 = 1e-5`` meets the
+condition only for ``H * w**2 < 8e-3``, and this example then does not converge. This default is a
+deliberate departure from Svanberg's value. Its tradeoff: steps are slightly more conservative. A
+larger raa0 adds curvature only where ``abs(df)`` is comparable to rho, so steps far from a
+stationary point stay almost unchanged; near one they become shorter. For a problem with larger
+``H * w**2``, raise raa0, or multiply the objective values by a positive factor ``c < 1``, which
+turns ``H * w**2`` into ``c * H * w**2``. Tolerances in objective units then act on the scaled
+values. When constraint curvature dominates the Lagrangian, scale those constraint values too; a
+scaled constraint is then compared with its tolerance in its new units. A linear change of design
+units does not help. Under ``x = a * z + b``, the curvature becomes ``a**2 * H`` and the bound
+width becomes ``w / abs(a)``, so ``H * w**2`` does not change. ``rho = raa0 / w`` and the
+asymptote distances also scale with w, so the condition above does not change.
 
 Examples
 --------
@@ -163,7 +201,8 @@ class MmaOptions(ImmutableArrayRecord):
     asymptote_update=0.7 to shrink changing-sign motion and its inverse power for relaxation.
     Default asymptote_relaxation_exponent=0.5 controls that relaxation. move_limit_fraction=0.1
     keeps move bounds strictly inside asymptotes, and asymptote_distance_bounds=(0.01, 10) keeps
-    each asymptote between these multiples of the design width from the design. The artificial
+    each asymptote between these multiples of the design width from the design. raa0=1e-2 adds
+    the curvature of Svanberg (2007) to every reciprocal approximation. The artificial
     variables cost artificial_linear_cost=1000 and artificial_quadratic_cost=1. The native
     interior-point subproblem solver stops at the barrier parameter subproblem_tolerance=1e-7 with
     at most subproblem_max_iterations=200 Newton steps per barrier parameter.
@@ -214,6 +253,14 @@ class MmaOptions(ImmutableArrayRecord):
         Smallest and largest asymptote distance from the design, in design widths, default
         ``(0.01, 10.0)``. Two positive finite values in ascending order. The clamp prevents
         extreme reciprocal curvature and nearly linear models.
+    raa0 : float
+        Regularization of the reciprocal approximations, default 1e-2. Finite and nonnegative.
+        Each coordinate adds ``raa0 / w`` (w is the design width) to the derivative weights of
+        both its upper and its lower term (module Algorithm step 3). A larger value adds
+        curvature where the derivative is small; it lets an interior optimum converge (see the
+        module theory). The default is larger than Svanberg's 1e-5, so interior optima of
+        normally scaled problems converge, at the cost of slightly more conservative steps. The
+        value 0 keeps only the 0.001 terms.
     artificial_linear_cost : float
         Positive finite linear cost c of each artificial variable, default 1000 (Svanberg's
         ``c_i``). It must exceed the subproblem multipliers for the subproblem to keep ``y = 0``.
@@ -241,6 +288,7 @@ class MmaOptions(ImmutableArrayRecord):
     asymptote_relaxation_exponent: float = 0.5
     move_limit_fraction: float = 0.1
     asymptote_distance_bounds: tuple[float, float] = (0.01, 10.0)
+    raa0: float = 1e-2
     artificial_linear_cost: float = 1000.0
     artificial_quadratic_cost: float = 1.0
     subproblem_tolerance: float = 1e-7
@@ -252,10 +300,11 @@ class MmaOptions(ImmutableArrayRecord):
 
         Require a positive initial span, a nonnegative finite relaxation exponent, a shrink
         factor in (0, 1], a move fraction in (0, 1), ascending positive asymptote distance
-        bounds, and positive artificial costs and subproblem controls. These limits control
-        reciprocal curvature, keep steps away from the model's poles, and keep the subproblem an
-        exact penalty problem. The update is defined at both ends of its domains: a shrink factor
-        of 1 keeps the asymptote distances fixed, and an exponent of 0 disables relaxation.
+        bounds, a nonnegative finite raa0, and positive artificial costs and subproblem controls.
+        These limits control reciprocal curvature, keep every reciprocal coefficient nonnegative,
+        keep steps away from the model's poles, and keep the subproblem an exact penalty problem.
+        The update is defined at both ends of its domains: a shrink factor of 1 keeps the
+        asymptote distances fixed, and an exponent of 0 disables relaxation.
 
         Raises
         ------
@@ -301,6 +350,8 @@ class MmaOptions(ImmutableArrayRecord):
                 "asymptote_distance_bounds must be two positive finite ascending values."
             )
         object.__setattr__(self, "asymptote_distance_bounds", (float(smallest), float(largest)))
+        if self.raa0 < 0.0 or not np.isfinite(self.raa0):
+            raise ValueError("raa0 must be finite and nonnegative.")
         for name in ("artificial_linear_cost", "artificial_quadratic_cost", "subproblem_tolerance"):
             value = getattr(self, name)
             if value <= 0.0 or not np.isfinite(value):
@@ -626,6 +677,7 @@ def method_of_moving_asymptotes(
                 equality_jacobian[:, free],
                 lower_asymptote[free],
                 upper_asymptote[free],
+                width[free],
                 options,
             )
             # 5-6. Solve the subproblem with artificial variables.
@@ -810,14 +862,19 @@ def _mma_model(
     equality_gradients: FloatArray,
     lower_asymptote: FloatArray,
     upper_asymptote: FloatArray,
+    width: FloatArray,
     options: MmaOptions,
 ) -> _MmaModel:
     """Build the MMA approximations at the current design in the free coordinates.
 
-    Each objective and inequality row gets ``p = max(df, 0) * (U - x)**2`` and
-    ``q = max(-df, 0) * (x - L)**2`` from its derivative df, and the constant
-    ``r = f - sum(p / (U - x) + q / (x - L))``. The approximation then matches the value and the
-    gradient at x, and it is convex between the asymptotes.
+    Each objective and inequality row gets the coefficients of Svanberg (2007) from its
+    derivative df: ``p = (U - x)**2 * (max(df, 0) + common)`` and
+    ``q = (x - L)**2 * (max(-df, 0) + common)`` with the common weight
+    ``common = 0.001 * abs(df) + raa0 / width``, and the constant
+    ``r = f - sum(p / (U - x) + q / (x - L))``. The common weight cancels in the gradient, so the
+    approximation matches the value and the gradient at x. It adds curvature, so the
+    approximation is strictly convex between the asymptotes for ``raa0 > 0`` (see the module
+    theory).
 
     Parameters
     ----------
@@ -833,8 +890,10 @@ def _mma_model(
         Equality Jacobian, free columns only, shape (n_equalities, n).
     lower_asymptote, upper_asymptote : FloatArray
         Asymptotes of the free coordinates, shape (n,).
+    width : FloatArray
+        Positive design widths of the free coordinates, shape (n,).
     options : MmaOptions
-        Source of the artificial-variable costs.
+        Source of raa0 and of the artificial-variable costs.
 
     Returns
     -------
@@ -843,8 +902,11 @@ def _mma_model(
     """
     upper_distance = upper_asymptote - point
     lower_distance = point - lower_asymptote
-    positive = np.maximum(derivatives, 0.0) * upper_distance**2
-    negative = np.maximum(-derivatives, 0.0) * lower_distance**2
+    derivative_plus = np.maximum(derivatives, 0.0)
+    derivative_minus = np.maximum(-derivatives, 0.0)
+    common = 0.001 * (derivative_plus + derivative_minus) + options.raa0 / width
+    positive = (derivative_plus + common) * upper_distance**2
+    negative = (derivative_minus + common) * lower_distance**2
     constant = values - np.sum(positive / upper_distance + negative / lower_distance, axis=1)
     return _assemble_model(
         positive,
@@ -1292,7 +1354,8 @@ def mma_subproblem(
     options : MmaOptions | None
         Source of ``artificial_linear_cost``, ``artificial_quadratic_cost``,
         ``subproblem_tolerance``, and ``subproblem_max_iterations``. ``None`` uses the
-        :class:`MmaOptions` defaults, 1000, 1, 1e-7, and 200.
+        :class:`MmaOptions` defaults, 1000, 1, 1e-7, and 200. ``raa0`` is not used, because the
+        caller supplies the coefficients.
     subproblem_solver : MmaSubproblemSolver | None
         Optional replacement solver with the call of the ``subproblem_solver`` argument of
         :func:`method_of_moving_asymptotes`, in the variables ``w = [x, y]``.

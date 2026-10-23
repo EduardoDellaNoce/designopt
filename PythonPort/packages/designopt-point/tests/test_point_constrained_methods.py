@@ -35,6 +35,7 @@ from designopt.point.methods.differential_evolution import (
     differential_evolution,
 )
 from designopt.point.methods.method_of_moving_asymptotes import (
+    MmaIteration,
     MmaOptions,
     MmaSubproblemResult,
     method_of_moving_asymptotes,
@@ -1329,6 +1330,30 @@ def test_mma_fixed_coordinate_matches_the_free_problem_without_invalid_arithmeti
     assert b.status is a.status
 
 
+def test_mma_interior_optimum_converges_with_regularized_approximation() -> None:
+    """Reach an optimum strictly inside the move bounds.
+
+    Minimize ``(x - 0.3)**2`` subject to the inactive ``x - 0.9 <= 0`` on [0, 1] from x = 0.8. The
+    coefficients of Svanberg (2007) give each coordinate an upper and a lower reciprocal term, so a
+    step can stop inside its move bounds. Near the optimum the approximation curvature is about
+    ``4 * raa0 / (w * d)`` for the asymptote distance d and the design width w = 1. The error
+    shrinks when this exceeds half the objective curvature 2. The distance d can contract to 0.01,
+    so convergence needs raa0 above ``0.01 * 2 / 8 = 2.5e-3`` (see the module theory). The test
+    uses the default ``raa0 = 1e-2``. The run must converge with a passed stationarity check.
+    """
+    problem = OptimizationProblem(
+        lambda x: (x[:, 0] - 0.3) ** 2,
+        [[0.8]],
+        Bounds([0.0], [1.0]),
+        NonlinearConstraints(inequality=lambda x: x[:, :1] - 0.9),
+    )
+    result = method_of_moving_asymptotes(problem)
+    assert result.status is OptimizationStatus.CONVERGED
+    assert result.converged
+    np.testing.assert_allclose(result.point, [0.3], atol=1e-4)
+    assert result.objective_value == pytest.approx(0.0, abs=1e-8)
+
+
 def test_mma_all_fixed_coordinates_have_a_finite_stationary_result() -> None:
     """A fully fixed model is a legitimate bounded optimization problem."""
     problem = OptimizationProblem(
@@ -1383,8 +1408,14 @@ def test_mma_asymptote_controls_accept_both_endpoints_of_their_domains() -> None
 def test_mma_impossible_constraint_keeps_a_feasible_subproblem() -> None:
     """A constraint that no design satisfies does not stop the run at its first subproblem.
 
-    The artificial variable absorbs the constant violation 1, so every subproblem is feasible and
-    the objective x**2 still decreases. The final feasibility signal reports the violation.
+    The artificial variable y absorbs the constant violation 1, so every subproblem is feasible
+    and the objective x**2 still decreases. The final feasibility signal reports the violation.
+
+    The constraint g = 1 has zero gradient, so the Svanberg 2007 coefficients reduce to
+    p = rho * (U - x_k)**2 and q = rho * (x_k - L)**2 with rho = raa0 / w. The approximation
+    equals 1 at the expansion point x_k and rises away from it by
+    rho * (x - x_k)**2 * (U - L) / ((U - x) * (x - L)). The cost 1000 * y makes y equal this
+    approximated value at the subproblem design, slightly above the true violation 1.
     """
     problem = OptimizationProblem(
         lambda x: x[:, 0] ** 2,
@@ -1392,11 +1423,25 @@ def test_mma_impossible_constraint_keeps_a_feasible_subproblem() -> None:
         Bounds([0.0], [1.0]),
         NonlinearConstraints(inequality=lambda x: np.ones((len(x), 1))),
     )
-    result = method_of_moving_asymptotes(problem, options=MmaOptions(max_iterations=5))
+    options = MmaOptions(max_iterations=5)
+    result = method_of_moving_asymptotes(problem, options=options)
     assert result.status is OptimizationStatus.MAX_ITERATIONS
     assert not result.feasible
     assert result.objective_value < result.initial_objective_value
-    assert result.history[-1].subproblem.artificial_variables[0] == pytest.approx(1.0, abs=1e-6)
+    expansion_point = result.history[-2].point[0]
+    last = result.history[-1]
+    assert isinstance(last, MmaIteration)
+    assert last.subproblem is not None
+    design = last.subproblem.point[0]
+    lower, upper = last.lower_asymptote[0], last.upper_asymptote[0]
+    rho = options.raa0 / 1.0  # The design width w is 1.
+    approximated_violation = 1.0 + rho * (design - expansion_point) ** 2 * (upper - lower) / (
+        (upper - design) * (design - lower)
+    )
+    # The curvature excess is about 1.2e-5, well above the subproblem accuracy of about 1e-10.
+    assert last.subproblem.artificial_variables[0] == pytest.approx(
+        approximated_violation, abs=1e-8
+    )
 
 
 def test_mma_subproblem_reaches_the_analytic_constrained_minimum() -> None:
