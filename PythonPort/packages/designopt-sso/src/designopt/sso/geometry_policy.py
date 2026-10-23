@@ -1,7 +1,7 @@
 """Limit geometry enumeration and optional convex comparison solve work.
 
-Read-only policies carry a positive integer limit for each comparison.
-Comparisons check cell limits before enumeration. The optional solve limit
+Read-only policies carry a positive integer limit for each comparison and its rounding precision.
+Comparisons check cell and combination limits before enumeration. The optional solve limit
 applies before linear-program construction. None leaves that limit disabled.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -50,7 +50,7 @@ class GeometryEvidence:
 
 @dataclass(frozen=True, slots=True)
 class GeometryWorkPolicy:
-    """Bound geometry cells and optional convex comparison work.
+    """Bound geometry cells and optional convex comparison work, and set the comparison precision.
 
     Geometry cells are coordinate intervals and their multidimensional combinations used to compare
     region membership.
@@ -58,32 +58,49 @@ class GeometryWorkPolicy:
     Parameters
     ----------
     maximum_cells : int, default=100000
-        Positive hard cap on a geometry comparison's cell enumeration.
+        Positive hard cap on a geometry comparison's cell enumeration: corner partition cells
+        and points, and the corners of a box compared with convex geometry.
     maximum_linear_programs : int | None, default=None
         Optional cap on the total convex-distance solves for one comparison.
         A symmetric comparison counts both directed solves.
         Limits produce unavailable proof; they do not select a cheaper proof.
+    precision_digits : int, default=12
+        Decimal places, from 0 to 15, to which every comparison description is rounded in
+        normalized domain coordinates: box endpoints, convex vertices, and corner faces.
+    maximum_combinations : int, default=1000000
+        Positive hard cap on the plane-intersection candidates of one planar reconstruction.
 
     Raises
     ------
     ValueError
-        A required limit is not positive, or an optional limit is neither
-        positive nor None. Boolean values are not accepted as integer limits.
+        A required limit is not positive, an optional limit is neither positive nor None, or
+        ``precision_digits`` is not an integer from 0 to 15. Boolean values are not accepted as
+        integer limits.
+
+    Notes
+    -----
+    Rounding gives every description path one resolution. Rows that differ only by
+    floating-point error then become one row, so equal sets compare as zero change. A
+    movement smaller than about ``0.5 * 10**-precision_digits`` of a domain width can round to
+    zero. Fifteen digits is the largest count that a float64 value in ``[0, 1]`` resolves.
     """
 
     maximum_cells: int = 100_000
     maximum_linear_programs: int | None = None
+    precision_digits: int = 12
+    maximum_combinations: int = 1_000_000
 
     def __post_init__(self) -> None:
         """Require positive non-Boolean limits, or None for optional controls."""
-        if (
-            isinstance(self.maximum_cells, bool)
-            or not isinstance(self.maximum_cells, int)
-            or self.maximum_cells < 1
-        ):
-            raise ValueError("maximum_cells must be a positive integer")
+        for name in ("maximum_cells", "maximum_combinations"):
+            limit = getattr(self, name)
+            if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+                raise ValueError(f"{name} must be a positive integer")
         value = self.maximum_linear_programs
         if value is not None and (
             isinstance(value, bool) or not isinstance(value, int) or value < 1
         ):
             raise ValueError("maximum_linear_programs must be a positive integer or None")
+        digits = self.precision_digits
+        if isinstance(digits, bool) or not isinstance(digits, int) or not 0 <= digits <= 15:
+            raise ValueError("precision_digits must be an integer from 0 to 15")

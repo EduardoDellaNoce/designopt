@@ -3,6 +3,8 @@
 The hull fits retained inside samples. Classification checks each facet and the outer design bounds.
 Each facet equation defines a half-space. Their intersection contains the hull.
 Optional unit-domain fitting improves scaling before equations return to physical coordinates.
+A hull initialized from a box is pending: it is that box until the first evidence arrives, and
+its first fit uses the box corners as prior inside evidence.
 Supported numeric domain: ordinary engineering magnitudes in double precision, with plain
 formulas. The package README section "Supported numeric domain" lists the errors outside it.
 
@@ -20,6 +22,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
+from designopt.core.evaluation import DeficitScoringPolicy
 from designopt.core.geometry import (
     Box,
     ConvexPolytope,
@@ -29,7 +32,7 @@ from designopt.core.geometry import (
 )
 
 from ..geometry_policy import GeometryUnavailableError
-from ._planar_geometry import unit_directions
+from ._planar_geometry import face_limited_steps, unit_directions
 from .base import (
     RegionClassification,
     RegionDefinition,
@@ -44,6 +47,12 @@ from .base import (
 )
 from .planar import planar_trimming_candidates
 from .trimming import PlanarTrimmingOptions
+
+_MAXIMUM_BOX_CORNERS = 100_000
+"""Largest number of box corners that the first fit of a pending hull enumerates.
+
+A box in d coordinates has 2**d corners, so the limit admits at most 16 coordinates.
+"""
 
 
 def _spans_every_coordinate(rows: FloatArray, scale: FloatArray) -> bool:
@@ -78,7 +87,10 @@ class ConvexHullRegion(ImmutableArrayRecord):
     """Convex candidate region represented by vertices and facet equations.
 
     Facet rows follow SciPy's ``normal @ point + offset <= 0`` convention.
-    ``vertices/equations/volume=None`` together denote an uninitialized region.
+    ``vertices/equations/volume=None`` together denote an unfitted region. An unfitted region
+    with ``sampling_bounds`` is pending: it is that box. Its membership is the box, its measure
+    is the box measure, and growth moves the box faces. Without ``sampling_bounds`` it is
+    uninitialized: membership is the domain and the measure is unavailable.
     When ``normalize_variables`` is true, fitting occurs in unit-domain
     coordinates but stored equations are transformed back to physical space.
     A convex hull is the smallest convex set containing its vertices.
@@ -113,9 +125,18 @@ class ConvexHullRegion(ImmutableArrayRecord):
         this is a physical distance only for a unit normal. Outer bounds remain
         hard. Copies retain this membership policy.
     sampling_bounds : Box | None
-        Explicit proposal envelope before a hull exists. ``None`` uses the outer domain.
+        Pending box before a hull exists. ``None`` uses the outer domain.
     trimming_options : PlanarTrimmingOptions
         Read-only validated removal-proposal settings owned by this region.
+    compute_variant_score : bool
+        If false, the default, the hull score is the largest facet deficit. If true, the
+        facet deficits go to ``variant_score_policy``: by default, inside rows score the
+        negative geometric mean of their facet margins and outside rows the Euclidean norm of
+        their positive facet deficits. Labels do not change; only the ranking does.
+    variant_score_policy : DeficitScoringPolicy | None
+        Weights and scorers of the variant score, used only when ``compute_variant_score`` is
+        true. ``None``, the default, selects ``DeficitScoringPolicy()``, the default geometric
+        mean and violation norm. A per-requirement weight vector needs one weight per facet.
     """
 
     bounds: Box
@@ -129,6 +150,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
     sampling_bounds: Box | None = None
     classification_tolerance: float | None = None
     trimming_options: PlanarTrimmingOptions = field(default_factory=PlanarTrimmingOptions)
+    compute_variant_score: bool = False
+    variant_score_policy: DeficitScoringPolicy | None = None
     _classification_hull: ConvexPolytope | None = field(
         init=False,
         default=None,
@@ -158,6 +181,15 @@ class ConvexHullRegion(ImmutableArrayRecord):
         )
         object.__setattr__(self, "normalize_variables", normalize_variables)
         object.__setattr__(self, "normalize_growth_direction", normalize_growth)
+        object.__setattr__(
+            self,
+            "compute_variant_score",
+            _strict_logical(self.compute_variant_score, "compute_variant_score"),
+        )
+        if self.variant_score_policy is not None and not isinstance(
+            self.variant_score_policy, DeficitScoringPolicy
+        ):
+            raise TypeError("variant_score_policy must be DeficitScoringPolicy or None")
         if self.vertices is None or self.equations is None or self.volume is None:
             if not (self.vertices is None and self.equations is None and self.volume is None):
                 raise ValueError("vertices, equations, and volume must be supplied together")
@@ -206,6 +238,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
         classification_tolerance: float | None = None,
         normalize_variables: bool = False,
         normalize_growth_direction: bool = False,
+        compute_variant_score: bool = False,
+        variant_score_policy: DeficitScoringPolicy | None = None,
     ) -> ConvexHullRegion:
         """Fit a full-dimensional convex hull to labeled inside samples.
 
@@ -234,6 +268,10 @@ class ConvexHullRegion(ImmutableArrayRecord):
             normals, so the tolerance need not represent a physical distance.
         trimming_options : PlanarTrimmingOptions | None
             Owned proposal settings; None selects the default read-only record.
+        compute_variant_score : bool, default=False
+            Score rows with ``variant_score_policy`` instead of the largest facet deficit.
+        variant_score_policy : DeficitScoringPolicy | None, default=None
+            Variant scoring policy; ``None`` selects ``DeficitScoringPolicy()``.
 
         Returns
         -------
@@ -325,6 +363,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
                 trimming_options=PlanarTrimmingOptions()
                 if trimming_options is None
                 else trimming_options,
+                compute_variant_score=compute_variant_score,
+                variant_score_policy=variant_score_policy,
             )
         except HullConsistencyError as error:
             raise GeometryUnavailableError(
@@ -338,8 +378,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
         Zero slack uses the tight inside-evidence box. One uses the relaxed
         evidence box. Without definition evidence, interpolate the vertex box
-        toward outer bounds. Before fitting, use ``sampling_bounds`` when set;
-        otherwise use the outer domain.
+        toward outer bounds. Before fitting, use the pending box ``sampling_bounds``
+        when set; otherwise use the outer domain.
 
         Returns
         -------
@@ -388,14 +428,54 @@ class ConvexHullRegion(ImmutableArrayRecord):
         return self.sampling_box if self.equations is None else self.bounds
 
     @property
+    def plot_envelope(self) -> Box:
+        """Return the box that the candidate-space plotters cover with their grid.
+
+        Before fitting, return :attr:`sampling_box`: the pending box, or the outer ``bounds``
+        of an uninitialized region. A fitted hull returns the relaxed evidence box of
+        :func:`_definition_boxes`, clipped to ``bounds``, or ``bounds`` without definition
+        evidence.
+
+        Returns
+        -------
+        Box
+            Plotting box inside ``bounds`` that contains the region, up to the classification
+            tolerance (see Notes).
+
+        Notes
+        -----
+        A fitted hull uses the relaxed evidence box of :func:`_definition_boxes`. The hull
+        vertices are inside evidence, so the relaxed box contains the hull. It reaches to the
+        nearest outside evidence, so a grid over it also shows the nearby excluded evidence.
+        The classification tolerance can accept points slightly outside the vertex box (see
+        :attr:`membership_box`); the plot does not show such points beyond the relaxed box.
+        Before fitting, classification is the inclusive test of :attr:`sampling_box`, so that
+        box contains the region exactly.
+        """
+        if self.equations is None:
+            return self.sampling_box
+        if self.definition is None:
+            return self.bounds
+        _, relaxed = _definition_boxes(self.definition, self.bounds)
+        return relaxed
+
+    @property
     def measure(self) -> float | None:
-        """Return hull volume, or ``None`` for an uninitialized region.
+        """Return the hull volume, the pending box measure, or ``None`` for an uninitialized region.
 
         Returns
         -------
         float | None
-            Geometric measure. If unavailable, return ``None``.
+            Volume of a fitted hull. Before fitting, the exact measure of the pending box
+            ``sampling_bounds``, zero for a flat box. ``None`` when neither exists.
+
+        Notes
+        -----
+        Before fitting, :meth:`classify` is the inclusive test of the pending box, so the box
+        measure is the exact measure of the region.
         """
+        if self.volume is None and self.sampling_bounds is not None:
+            return self.sampling_bounds.measure
         return self.volume
 
     @property
@@ -442,6 +522,43 @@ class ConvexHullRegion(ImmutableArrayRecord):
             normalize_variables=self.normalize_variables,
             normalize_growth_direction=self.normalize_growth_direction,
             classification_tolerance=self.classification_tolerance,
+            compute_variant_score=self.compute_variant_score,
+            variant_score_policy=self.variant_score_policy,
+        )
+
+    def _with_pending_box_evidence(self) -> ConvexHullRegion:
+        """Return this region with the corners of its pending box as prior inside evidence.
+
+        A pending hull, unfitted with ``sampling_bounds`` and no definition, is its box. Its first
+        fit merges new evidence with the ``2**dimension`` box corners, so labels that agree with
+        the box never shrink it. A flat box has no full-dimensional hull, so it adds no corners;
+        only the new evidence then defines the hull. Other regions are returned unchanged.
+
+        Returns
+        -------
+        ConvexHullRegion
+            This region, or a copy whose definition holds the box corners labeled inside.
+
+        Raises
+        ------
+        GeometryUnavailableError
+            Status ``work-limit``: the box has more than 100,000 corners (more than 16
+            coordinates). The corner fit is then unavailable within the fixed limit.
+        """
+        box = self.sampling_bounds
+        if self.vertices is not None or self.definition is not None or box is None:
+            return self
+        if np.any(box.lengths == 0):
+            return self
+        if 2**box.dimension > _MAXIMUM_BOX_CORNERS:
+            raise GeometryUnavailableError(
+                "a pending hull box needs 2**dimension corner points, "
+                "which exceeds the fixed limit of 100,000",
+                status="work-limit",
+            )
+        corners = np.asarray(list(product(*zip(box.lower, box.upper, strict=True))), dtype=float)
+        return replace(
+            self, definition=RegionDefinition(corners, np.ones(corners.shape[0], dtype=bool))
         )
 
     def update_candidate_space(
@@ -455,6 +572,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         When new evidence contains both inside and outside labels, its fitted
         geometry restricts prior inside evidence before refitting the merged
         definition. Object options remain attached to the new region.
+        A pending full-width box contributes its corners as prior inside evidence.
 
         Parameters
         ----------
@@ -470,18 +588,26 @@ class ConvexHullRegion(ImmutableArrayRecord):
         -------
         ConvexHullRegion
             Newly generated read-only hull fitted to the supplied samples.
+
+        Raises
+        ------
+        GeometryUnavailableError
+            Status ``work-limit``: the pending box has more than 100,000 corners. Other
+            statuses: the fit is unavailable; :meth:`fit` states them.
         """
 
         del trimming_information
-        points, labels = _merge_labeled_evidence(self, samples, is_inside)
+        points, labels = _merge_labeled_evidence(
+            self._with_pending_box_evidence(), samples, is_inside
+        )
         return self.generated(points, labels)
 
     def classify(self, samples: ArrayLike) -> RegionClassification:
-        """Classify points by adjusted facet violations and hard outer bounds.
+        """Classify points by facet deficits and hard outer bounds.
 
-        Subtract an explicit classification tolerance from the largest facet
-        residual. Clamp positive roundoff accepted by the hull test to zero.
-        Return the maximum of this adjusted score and the outer-box score.
+        The hull score is the largest facet deficit: the facet residual minus its
+        tolerance, the explicit classification tolerance or the inferred local
+        roundoff. Return the maximum of this score and the outer-box score.
         Membership requires both the hull test and the hard outer bounds.
         Before fitting, use the sampling-box classification.
 
@@ -493,7 +619,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Returns
         -------
         RegionClassification
-            Hull-and-box membership mask and one adjusted ranking score per row.
+            Hull-and-box membership mask and one ranking score per row.
             Nonpositive scores identify accepted rows; positive scores identify
             violations. Scores need not be raw residuals or physical distances.
 
@@ -502,35 +628,66 @@ class ConvexHullRegion(ImmutableArrayRecord):
         A facet inequality retains one side of a plane, a half-space. Their
         intersection defines the convex hull. Stored normal length sets the
         projection scale. A unit normal gives signed physical distance before
-        score adjustments. Normalized fitting transforms normals without
+        the tolerance. Normalized fitting transforms normals without
         renormalizing them, and the final box maximum adds its own score scale.
+        :meth:`~designopt.core.geometry.ConvexPolytope.classify` already
+        includes the tolerance in each deficit, so an accepted row has a
+        nonpositive hull score without a further adjustment.
+
+        With ``compute_variant_score=True``, the facet deficits of
+        :meth:`~designopt.core.geometry.ConvexPolytope.facet_deficits` go to
+        ``variant_score_policy`` (see :class:`~designopt.core.evaluation.DeficitScoringPolicy`).
+        The labels still require every facet deficit to be zero or negative, so membership is
+        unchanged. The score then combines all facets, so it ranks rows by more than the closest
+        facet.
         """
         points = _points(samples, self.bounds.dimension)
         if self.equations is None:
             return RegionClassification(*self.sampling_box.classify(points))
         if self._classification_hull is None:
             raise RuntimeError("initialized hull is missing classification geometry")
-        is_inside, score = self._classification_hull.classify(
-            points, tolerance=self.classification_tolerance
-        )
-        if self.classification_tolerance is not None:
-            score = score - self.classification_tolerance
-        score = np.where(is_inside, np.minimum(score, 0.0), score)
+        if self.compute_variant_score:
+            policy = (
+                DeficitScoringPolicy()
+                if self.variant_score_policy is None
+                else self.variant_score_policy
+            )
+            is_inside, score = policy.score(
+                self._classification_hull.facet_deficits(
+                    points, tolerance=self.classification_tolerance
+                )
+            )
+        else:
+            is_inside, score = self._classification_hull.classify(
+                points, tolerance=self.classification_tolerance
+            )
         bounds_inside, bounds_score = self.bounds.classify(points)
         return RegionClassification(is_inside & bounds_inside, np.maximum(score, bounds_score))
 
     def initialize_from_box(self, initial_box: Box) -> ConvexHullRegion:
-        """Initialize a separate region from a bounded local proposal box.
+        """Initialize a separate pending region that is exactly a bounded local box.
+
+        The region stores the box as ``sampling_bounds`` and no hull. Until evidence arrives,
+        membership is the box, the measure is the box measure (zero for a flat box), and growth
+        moves the box faces. The first update or trimming fits the hull to the new evidence
+        merged with the box corners as prior inside evidence.
 
         Parameters
         ----------
         initial_box : Box
-            Initial local envelope contained within the outer design domain.
+            Initial local box contained within the outer design domain. A zero-width interval,
+            such as a point seed, is allowed.
 
         Returns
         -------
         ConvexHullRegion
-            Region initialized from the envelope, retaining all object options.
+            Pending region with the box, retaining all object options.
+
+        Notes
+        -----
+        A convex hull needs points with full affine rank, so a flat box has no hull. The pending
+        form represents every box, flat or not, with the same truthful membership and measure,
+        and it defers the ``2**dimension`` corner enumeration to the first fit.
         """
         _validate_contained_box(self.bounds, initial_box, "initial_box")
         return replace(
@@ -605,27 +762,32 @@ class ConvexHullRegion(ImmutableArrayRecord):
         TrimmingGeometryUnavailableError
             Remaining inside evidence cannot span a full-dimensional hull.
         GeometryUnavailableError
-            The refit hull is unavailable. :meth:`fit` states the statuses.
+            Status ``work-limit``: the pending box has more than 100,000 corners. Other
+            statuses: the refit hull is unavailable; :meth:`fit` states them.
 
         Notes
         -----
         Plane masks select sample removals. Their equations do not become hull facets.
         The convex hull of merged inside evidence defines the returned region.
         A mixed-label update also restricts prior inside evidence through the new fitted hull.
+        A pending full-width box supplies its corners as the prior inside evidence, so a
+        refresh with labels that agree with the box keeps the box instead of shrinking it to
+        the sample hull. Only outside labels can remove volume.
         """
         points = _points(samples, self.bounds.dimension)
         labels = _binary_labels(is_inside, points.shape[0])
         fit_scale = (
             self.bounds.lengths if self.normalize_variables else np.ones(self.bounds.dimension)
         )
+        prior = self._with_pending_box_evidence()
         # Mixed labels make the merge fit a hull to the new inside rows alone. Check those rows
         # first, so that a degenerate fit reports unavailable trimming geometry.
-        needs_fresh_fit = self.definition is None or (np.any(labels) and np.any(~labels))
+        needs_fresh_fit = prior.definition is None or (np.any(labels) and np.any(~labels))
         if needs_fresh_fit and not _spans_every_coordinate(points[labels], fit_scale):
             raise TrimmingGeometryUnavailableError(
                 "hull trimming needs full-dimensional inside evidence"
             )
-        points, labels = _merge_labeled_evidence(self, points, labels)
+        points, labels = _merge_labeled_evidence(prior, points, labels)
         if not _spans_every_coordinate(points[labels], fit_scale):
             raise TrimmingGeometryUnavailableError(
                 "hull trimming needs full-dimensional inside evidence"
@@ -635,10 +797,15 @@ class ConvexHullRegion(ImmutableArrayRecord):
     def expanded(self, growth_rate: float) -> ConvexHullRegion:
         """Move hull vertices outward, clip to bounds, and refit the hull.
 
+        A pending region has no hull. It grows its box faces instead, as a box region does, and
+        stays pending without a fit. An uninitialized region, without ``sampling_bounds``, is the
+        whole domain and is returned unchanged, so its measure stays unavailable.
+
         Parameters
         ----------
         growth_rate : float
-            Nonnegative step in unit-domain coordinates along each normalized vertex direction.
+            Nonnegative step in unit-domain coordinates along each normalized vertex direction,
+            or the face growth of the pending box as a fraction of the domain widths.
 
         Returns
         -------
@@ -650,8 +817,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         GeometryUnavailableError
             The refit hull is unavailable. :meth:`fit` states the statuses.
         ValueError
-            An unfitted region grows from its proposal box, whose ``2**dimension`` corners would
-            exceed the fixed limit of 100,000 points (more than 16 coordinates).
+            ``growth_rate`` is negative or not finite.
 
         Notes
         -----
@@ -661,20 +827,19 @@ class ConvexHullRegion(ImmutableArrayRecord):
         nonzero directions and large physical directions from becoming zero.
         The vertex centroid supplies each direction. Each step stops at its first domain face.
         Refitting includes original and moved vertices, so the new hull contains the prior hull.
+        A pending box grows by :func:`~designopt.core.geometry.grow_box`: each face moves outward
+        by ``growth_rate`` times the domain width and is clipped to the domain. The corner fit
+        waits for the first evidence, so growth enumerates no ``2**dimension`` corners.
         """
         if not np.isfinite(growth_rate) or growth_rate < 0:
             raise ValueError("growth_rate must be nonnegative and finite")
         if self.vertices is None:
-            box = grow_box(self.sampling_box, self.bounds, growth_rate)
-            if np.any(box.lengths == 0):
-                return replace(self, sampling_bounds=box)
-            if 2**box.dimension > 100_000:
-                raise ValueError(
-                    "hull growth from a box needs 2**dimension corner points, "
-                    "which exceeds the fixed limit of 100,000"
-                )
-            points = np.asarray(list(product(*zip(box.lower, box.upper, strict=True))))
-            return self.generated(points)
+            if self.sampling_bounds is None:
+                # An uninitialized region is the whole domain, which cannot grow.
+                return self
+            return replace(
+                self, sampling_bounds=grow_box(self.sampling_box, self.bounds, growth_rate)
+            )
         coordinates = self.bounds.unit_coordinates(self.vertices)
         center_unit = np.mean(coordinates, axis=0)
         if self.normalize_growth_direction:
@@ -682,17 +847,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         else:
             center = self.bounds.interpolate(center_unit[None, :])[0]
             unit = unit_directions(self.vertices - center)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            distance = np.where(
-                unit > 0,
-                (1.0 - coordinates) / unit,
-                np.where(
-                    unit < 0,
-                    -coordinates / unit,
-                    np.inf,
-                ),
-            )
-        steps = np.minimum(growth_rate, np.min(distance, axis=1))
+        steps = face_limited_steps(coordinates, unit, growth_rate)
         expanded = self.bounds.interpolate(np.clip(coordinates + steps[:, None] * unit, 0.0, 1.0))
         expanded = np.unique(np.vstack((self.vertices, expanded)), axis=0)
         return ConvexHullRegion.fit(
@@ -704,4 +859,6 @@ class ConvexHullRegion(ImmutableArrayRecord):
             normalize_variables=self.normalize_variables,
             normalize_growth_direction=self.normalize_growth_direction,
             classification_tolerance=self.classification_tolerance,
+            compute_variant_score=self.compute_variant_score,
+            variant_score_policy=self.variant_score_policy,
         )

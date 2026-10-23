@@ -178,6 +178,35 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         return self.bounds if self.box is None else self.box
 
     @property
+    def plot_envelope(self) -> Box:
+        """Return the box that the candidate-space plotters cover with their grid.
+
+        Without definition evidence or without a fitted ``box``, return the outer ``bounds``.
+        Otherwise return the relaxed evidence box of :func:`_definition_boxes`, clipped to
+        ``bounds`` and enlarged where needed to contain the fitted ``box``.
+
+        Returns
+        -------
+        Box
+            Plotting box inside ``bounds`` that contains the region.
+
+        Notes
+        -----
+        The relaxed box reaches
+        from the inside evidence to the nearest outside evidence, so a grid over it shows the
+        region and the nearby excluded evidence. An uninitialized region accepts the whole
+        domain, so it uses ``bounds``. A fitted box is the box of its inside evidence, so the
+        enlargement changes nothing for a region made by :meth:`fit`. It keeps the whole
+        region visible when a caller constructs a box that its evidence does not span.
+        """
+        if self.definition is None or self.box is None:
+            return self.bounds
+        _, relaxed = _definition_boxes(self.definition, self.bounds)
+        return Box(
+            np.minimum(relaxed.lower, self.box.lower), np.maximum(relaxed.upper, self.box.upper)
+        )
+
+    @property
     def measure(self) -> float | None:
         """Return candidate hypervolume, or ``None`` before generation.
 

@@ -39,8 +39,9 @@ class AnalyticalRegion(ImmutableArrayRecord):
     ``consider_sampling_box`` is true.
     If this option is false, the score alone determines membership, including outside ``bounds``.
     Declared bounds then guide proposals rather than imposing a membership condition, and the
-    region has no membership box (see :class:`RegionQuery`). A product-family search then needs
-    another region with a membership box to bound its search box.
+    region has no membership box (see :class:`RegionQuery`). A product-family search still
+    requires a shared design inside the declared bounds of every member, because a product's
+    solution space lies inside its declared design space.
 
     This class cannot update or expand its geometry. Do not use it in component solution space
     optimization (SSO).
@@ -121,6 +122,25 @@ class AnalyticalRegion(ImmutableArrayRecord):
         return self.sampling_box if self.consider_sampling_box else None
 
     @property
+    def plot_envelope(self) -> Box:
+        """Return the box that the candidate-space plotters cover with their grid.
+
+        Returns
+        -------
+        Box
+            :attr:`sampling_box` when ``consider_sampling_box`` is true, otherwise ``bounds``.
+            Retained ``definition`` evidence never changes the envelope.
+
+        Notes
+        -----
+        With the box check, membership requires :attr:`sampling_box`, which construction clips
+        to ``bounds``. Without it, the score function alone decides membership, which can
+        reach any point of the domain. Evidence does not determine the analytical geometry,
+        so an evidence box could cut the drawn region short.
+        """
+        return self.sampling_box if self.consider_sampling_box else self.bounds
+
+    @property
     def measure(self) -> None:
         """Return ``None`` because analytical test-region measure is unavailable.
 
@@ -145,10 +165,21 @@ class AnalyticalRegion(ImmutableArrayRecord):
         RegionClassification
             Inclusive membership and one signed score per sample row.
 
+        Raises
+        ------
+        ValueError
+            ``score_function`` returns a result that is not real and numeric, such as a complex
+            or text array, a score that is NaN, or not one score per sample. Positive and
+            negative infinity are valid scores.
+
         Notes
         -----
         Nonpositive scores define the analytical set. When enabled, box membership intersects that
         set with the clipped proposal envelope. This intersection keeps boundary rules visible.
+        A NaN score means that the callback did not evaluate its requirement. Labeling that row
+        outside would turn a failed evaluation into a membership claim, so the region raises
+        instead. An infinite
+        score is a definite signal: ``-inf`` is inside and ``+inf`` is outside.
         """
 
         points = _points(samples, self.bounds.dimension)
@@ -156,12 +187,15 @@ class AnalyticalRegion(ImmutableArrayRecord):
             score = np.zeros(points.shape[0], dtype=float)
             inside = np.ones(points.shape[0], dtype=bool)
         else:
-            score = np.asarray(
-                self.score_function(points, *self.score_parameters),
-                dtype=float,
-            ).reshape(-1)
+            raw = np.asarray(self.score_function(points, *self.score_parameters))
+            # Check the type before the float conversion, which would drop an imaginary part.
+            if np.iscomplexobj(raw) or not np.issubdtype(raw.dtype, np.number):
+                raise ValueError("score_function must return real scores without NaN")
+            score = raw.astype(float).reshape(-1)
             if score.shape != (points.shape[0],):
                 raise ValueError("score_function must return one score per sample")
+            if np.any(np.isnan(score)):
+                raise ValueError("score_function must return real scores without NaN")
             inside = score <= 0
         if self.consider_sampling_box:
             inside_box, score_box = self.sampling_box.classify(points)

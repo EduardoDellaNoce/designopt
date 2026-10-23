@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import pickle
 from collections.abc import Callable
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
+from designopt.core.evaluation import DeficitScoringPolicy
 from designopt.core.geometry import Box
 from designopt.sso import (
     AnalyticalRegion,
@@ -418,6 +420,85 @@ def test_normalized_hull_apply_preserves_a_full_dimensional_tiny_span() -> None:
         trial.classify([[0.25e-18, 0.25], [0.75e-18, 0.75]]).is_inside, [True, False]
     )
     assert trial.measure == pytest.approx(5e-19, rel=1e-12, abs=0.0)
+
+
+def test_pending_hull_is_its_box_and_a_consistent_refresh_keeps_the_box() -> None:
+    """A hull initialized from [0.3, 0.7]^2 is that box until evidence removes volume.
+
+    Its measure is the box area 0.16, and growth by 0.1 moves each face to [0.2, 0.8]^2 with
+    area 0.36. Interior samples that are all inside fit the box corners too, so the refreshed
+    hull keeps the area 0.36 instead of shrinking to the sample hull.
+    """
+    bounds = Box([0.0, 0.0], [1.0, 1.0])
+    region = ConvexHullRegion(bounds).initialize_from_box(Box([0.3, 0.3], [0.7, 0.7]))
+    assert region.measure == pytest.approx(0.16, abs=1e-12)
+    grown = region.expanded(0.1)
+    assert grown.vertices is None
+    np.testing.assert_allclose(grown.sampling_box.as_array(), [[0.2, 0.2], [0.8, 0.8]])
+    assert grown.measure == pytest.approx(0.36, abs=1e-12)
+    samples = np.random.default_rng(3).uniform(0.4, 0.6, (30, 2))
+    refreshed = grown.apply_trimming(samples, np.ones(30, dtype=bool), ())
+    assert refreshed.measure == pytest.approx(0.36, abs=1e-12)
+    assert refreshed.classify([[0.2, 0.2], [0.8, 0.8]]).is_inside.all()
+
+
+def test_flat_pending_hull_has_flat_box_membership_and_zero_measure() -> None:
+    """A point seed is the point: it accepts only itself and has measure zero."""
+    region = ConvexHullRegion(Box([0.0, 0.0], [1.0, 1.0])).initialize_from_box(
+        Box([0.4, 0.5], [0.4, 0.5])
+    )
+    np.testing.assert_array_equal(
+        region.classify([[0.4, 0.5], [0.2, 0.5]]).is_inside, [True, False]
+    )
+    assert region.measure == 0.0
+
+
+def test_pending_hull_fit_beyond_the_corner_limit_reports_work_limit() -> None:
+    """A 17-variable box has 2**17 = 131,072 corners, more than the limit of 100,000."""
+    bounds = Box(np.zeros(17), np.ones(17))
+    region = ConvexHullRegion(bounds).initialize_from_box(bounds)
+    with pytest.raises(GeometryUnavailableError) as unavailable:
+        region.apply_trimming(np.full((1, 17), 0.5), [True], ())
+    assert unavailable.value.status == "work-limit"
+
+
+def test_hull_variant_score_policy_changes_the_score_but_not_the_labels() -> None:
+    """The point (1.2, 0.5) violates only the facet x <= 1 of the unit square, by 0.2.
+
+    The default variant score is the Euclidean norm of the facet violations, 0.2. With weight
+    three, the norm becomes 0.6. Inside rows score the negative geometric mean of their margins.
+    """
+    square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+    domain = Box([-1.0, -1.0], [2.0, 2.0])
+    plain = ConvexHullRegion.fit(domain, square, [True] * 4, classification_tolerance=0.0)
+    variant = replace(plain, compute_variant_score=True)
+    weighted = replace(
+        plain, compute_variant_score=True, variant_score_policy=DeficitScoringPolicy(3.0)
+    )
+    probes = [[1.2, 0.5], [0.5, 0.5]]
+    np.testing.assert_array_equal(variant.classify(probes).is_inside, [False, True])
+    np.testing.assert_array_equal(weighted.classify(probes).is_inside, [False, True])
+    assert variant.classify(probes).score[0] == pytest.approx(0.2, abs=1e-12)
+    assert weighted.classify(probes).score[0] == pytest.approx(0.6, abs=1e-12)
+    assert variant.classify(probes).score[1] == pytest.approx(-0.5, abs=1e-12)
+    with pytest.raises(TypeError, match="variant_score_policy"):
+        replace(plain, variant_score_policy="max")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("scores", [[np.nan, -1.0], [1j, -1.0], ["low", "high"]])
+def test_analytical_scores_that_are_not_real_numbers_raise(scores: list[object]) -> None:
+    """A NaN, complex, or text score is a failed evaluation, not an outside label."""
+    region = AnalyticalRegion(Box([0.0], [1.0]), score_function=lambda samples: scores)
+    with pytest.raises(ValueError, match="real scores without NaN"):
+        region.classify([[0.2], [0.8]])
+
+
+def test_analytical_infinite_scores_keep_their_labels() -> None:
+    """Negative infinity is inside and positive infinity is outside."""
+    region = AnalyticalRegion(
+        Box([0.0], [1.0]), score_function=lambda samples: np.array([-np.inf, np.inf])
+    )
+    np.testing.assert_array_equal(region.classify([[0.2], [0.8]]).is_inside, [True, False])
 
 
 def test_analytical_region_supports_queries_but_rejects_mutation() -> None:
