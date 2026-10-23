@@ -75,7 +75,7 @@
   `final_checkpoint` is the record of the final model update. Before, the cadence tested the one-based round number,
   `FULL_MODELS` copied an unchanged model into the record of every empty round, `CHECKPOINTS` kept other rounds than
   the cadence whenever rounds were skipped or empty, and with a cadence above 1 no initial model was kept. Reason: each
-  retained copy belongs to one model change, and a round without an update copies no unchanged model.
+  retained copy belongs to one model change, and a round without an update copies no unchanged model (R3-05).
   Tradeoff: `FULL_MODELS` uses less memory in runs with empty rounds; `CHECKPOINTS`
   keeps the initial model, the models before updates k, 2k, ..., and the final update (about `k / cadence + 2`
   copies). Rounds without a novel design can end the run after any update, and the trainer cannot know this before the

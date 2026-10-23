@@ -1006,7 +1006,8 @@ The region class owns the envelope: a box or fitted hull region uses its relaxed
 The membership labels decide the side of each grid node, and the signed scores locate the boundary between nodes by linear interpolation.
 A score that is NaN or disagrees in sign with its label gets a tiny score of the label's sign, so the drawn region equals the membership at every grid node.
 One-dimensional slices draw the inside intervals, two-dimensional slices a filled region (`contourf`), and three-dimensional slices one triangulated surface (`Poly3DCollection`), closed at the envelope.
-The boundary is exact for an affine score; when scores carry no magnitude, it falls at the midpoints between nodes of different labels.
+In two and three dimensions, the boundary is exact for an affine score when no grid node has an exact zero score; when scores carry no magnitude, it falls at the midpoints between nodes of different labels.
+An accepted zero score is replaced by `-e`, with `e = numpy.spacing(max(1, max |finite score|))`, so a neighbor score near `e` or smaller can move that crossing by up to one grid step, for example for an affine score whose values are all far below one.
 Features narrower than the grid spacing can be missed. A smaller `step_size` adds resolution, evaluations, and memory.
 `maximum_grid_points`, default 2,000,000, caps the queried grid nodes, `(ceil(1 / step_size) + 1) ** k` for k displayed coordinates, and raises `ValueError` before any allocation. Increase `step_size`, or pass `None` to remove the cap.
 The default admits the default steps (0.001 in one and two dimensions, 0.01 in three) and rejects a two-dimensional step below 1/1413 (about 0.00071) or a three-dimensional step below 1/124 (about 0.0081).

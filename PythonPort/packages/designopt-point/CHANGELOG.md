@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Behavior change and new option: `method_of_moving_asymptotes` uses the approximation coefficients of Svanberg
+  (2007), `p = (U - x)**2 * (1.001 * max(df, 0) + 0.001 * max(-df, 0) + raa0 / w)` and
+  `q = (x - L)**2 * (0.001 * max(df, 0) + 1.001 * max(-df, 0) + raa0 / w)`, instead of the 1987 form with `p` or `q`
+  zero. New field `MmaOptions.raa0` (finite, nonnegative, default `1e-2`). The value and gradient still
+  match; the common part adds curvature, so each approximation is strictly convex and a step can stop inside its move
+  bounds. MMA iterates and results change slightly everywhere. Asymptote updates, artificial variables, and the
+  interior-point subproblem solver do not change. An interior optimum converges only for about
+  `raa0 > asymptote_distance_bounds[0] * H * w**2 / 8` (curvature `H`); otherwise the iterate oscillates and the run
+  ends in `STALLED` or `MAX_ITERATIONS`. The default `1e-2` departs from Svanberg's `1e-5` and covers normally scaled
+  problems (`H * w**2` up to about 8), for example `(x - 0.3)**2` on `[0, 1]`, which does not converge with `1e-5`.
+  Tradeoff: steps are slightly more conservative. (R3-01)
+
+- Behavior change: under a finite `evaluation_budget`, the callback accounting boundary also records an objective
+  batch with a non-finite value (NaN or an infinity) as feasibility evidence, when its constraint rows were observed.
+  The finiteness filter now applies only to incumbent selection: only a feasible row with a finite raw scalar
+  objective can become the incumbent. Before, one non-finite value removed the whole batch from the evidence, so a
+  noisy or stateful constraint that violated the returned design in that batch was ignored, and the earlier feasible
+  observation certified the design. Effect on budgeted row counts: such a batch can add or remove the final check, one
+  constraint query at the returned design. It certifies a design that it alone observed, so no query runs; or it
+  conflicts with another observation, so the query runs or ends in `MAX_EVALUATIONS` with `feasible=None`. A completed
+  query costs one constraint row per nonlinear callback: one for a `combined` callback, two for separate `inequality`
+  and `equality` callbacks. The budget can deny the equality callback after the inequality callback has spent its row.
+  Objective rows and runs without a budget do not change. (R3-03)
 - Interface change (breaking, no alias): `AugmentedLagrangianOptions.feasibility_tolerance` is renamed
   `constraint_tolerance` (default `1e-6`), the name of the constraint tolerance of the other point methods.
   It still sets only the feasibility check of the KKT test; the final `feasible` verdict

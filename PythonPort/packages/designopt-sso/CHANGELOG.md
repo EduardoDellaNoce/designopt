@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Documentation (R3-06): the `plot_candidate_space_3d` docstring states that the drawn surface is exact for an affine
+  score when the score preprocessing keeps the affine values, and that for any score each vertex lies within one grid
+  step of a membership change in each coordinate, also on the cut edges where the boundary meets an envelope face.
+  The exception is the zero-score replacement: an accepted zero score becomes `-numpy.spacing(max(1, max |score|))`,
+  so a neighbor score near that spacing or smaller can move an affine crossing by up to one grid step, for example for
+  an affine score whose values are all far below one. The `plot_candidate_space_2d` docstring and the README state the
+  same exception. No behavior change.
 - Behavior change and breaking change (candidate-regions:CR01): a region initialized from a box is that box until
   evidence arrives. `ConvexHullRegion`, `PlanarRegion`, and `CornerRemovalRegion` report the exact box measure;
   before, `None`. A pending hull grows by box faces, and its first fit uses the box corners as prior inside evidence,

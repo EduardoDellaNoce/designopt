@@ -108,6 +108,11 @@ Limited-memory BFGS also accepts them: its Armijo backtracking starts at the uni
 SLP and SQP accept them: the default relative SLP move box is finite for every design, and an infinite-width QP coordinate is free with scale one. Absolute SLP move limits scale by the design-box width, so an infinite width raises the move-box `ValueError`.
 The augmented Lagrangian passes them to its inner solver; the default `quasi_newton` accepts them. `penalty_barrier` leaves them to its base optimizer: the default `differential_evolution` needs a finite box, and `quasi_newton` accepts outward infinite bounds.
 MMA needs a finite box, because its asymptotes lie a multiple of the design width from the design.
+Its reciprocal approximations use the coefficients of Svanberg (2007) with `MmaOptions.raa0=1e-2`, so MMA results differ slightly from the 1987 form everywhere.
+An interior optimum converges only for about `raa0 > asymptote_distance_bounds[0] * H * w**2 / 8` (curvature `H`, design width `w`).
+The default `1e-2` departs from Svanberg's `1e-5` and meets this condition for `H * w**2` up to about 8, which covers normally scaled problems; for example, `(x - 0.3)**2` on `[0, 1]` converges with the default but not with `1e-5`.
+Its tradeoff is slightly more conservative steps.
+For a larger `H * w**2`, raise `raa0` or multiply the objective values by a positive factor below one; a linear change of design units leaves `H * w**2` unchanged and does not help.
 For infinite bounds with another local method, choose a compatible SciPy local method.
 Dispatch rejects unsupported bound or constraint capabilities before objective evaluation.
 
@@ -952,7 +957,7 @@ A Bayesian or sampling result qualifies its design from the row of `selected_obs
 Under a finite budget, other results take the witness in this order:
 
 1. The result's own record of the returned design: `final_constraints` of a constrained, pattern-search, `nelder_mead`, or `covariance_matrix_adaptation` result.
-2. The recorded observations of the returned design, when they all agree on one feasibility verdict. A recorded observation is a row of an objective batch with finite values whose constraint rows were also observed, from any batch of the run and for any number of objective columns. The incumbent observation (the best feasible design seen) is one of them.
+2. The recorded observations of the returned design, when they all agree on one feasibility verdict. A recorded observation is a row of an objective batch whose constraint rows were also observed, from any batch of the run, for any number of objective columns, and also when the batch contains a non-finite objective value (NaN or an infinity). The incumbent observation (the best feasible design seen) is one of them; only a row with one finite raw scalar objective can become the incumbent, so the finiteness filter applies only to incumbent selection.
 
 In both cases the final check needs no new row.
 `nelder_mead` keeps the witness with each retained vertex, and `covariance_matrix_adaptation` keeps it with its incumbent, so rule 1 qualifies the accepted observation.
@@ -961,6 +966,9 @@ It matches the returned point by coordinate equality alone, so it does not know 
 Observations of one design with conflicting verdicts occur only for a noisy or stateful callback, for example when such a callback gives repeated population members different residuals.
 Then rule 2 certifies nothing, and the final check queries the constraints again, because any choice could borrow the verdict of an observation that the solver did not accept.
 When the verdicts agree, the verdict is the same for every recorded observation, but the reported objective can still come from another observation of the same design.
+A batch with a non-finite objective value can add or remove the final check, one constraint query at the returned design: it can supply the only observation of the returned design, so no query runs, or it can conflict with another observation, so the query runs or ends in the budget stop below.
+A completed query costs one constraint row per nonlinear callback: one row for a `combined` callback, and two rows for separate `inequality` and `equality` callbacks.
+Each callback reserves its own row, so the budget can deny the equality callback after the inequality callback has spent its row. Objective rows do not change.
 Without a budget, the final check queries the constraints again, because a noisy or stateful callback can return another value.
 When the budget denies the final feasibility check, the accounting boundary returns the design with `feasible=None`, `success=False`, and `MAX_EVALUATIONS`; `solver_status` keeps the nominal solver termination.
 
