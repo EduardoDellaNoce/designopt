@@ -1,23 +1,78 @@
-"""Solve smooth constrained problems through bounded sequential linear programming (SLP) steps.
+"""Solve smooth constrained problems with steered l1 exact-penalty sequential linear programming.
 
 Accept one continuous initial design, finite bounds, configured constraints, and optional
-derivative/solver callbacks. Return accepted designs, evaluator objectives, actual residuals,
-counts, and sequential-model history. Solve a move-limited linear program (LP) and check its
-candidate against the original constraints. If the solve or feasibility check fails, shrink the move
-allowance and retry. The default LP solver is SciPy HiGHS; a caller-supplied linear_solver can
-replace it. An optional golden-section search shortens the feasible proposal. Use the searched
-endpoint only when its original constraints are feasible; otherwise retain the full feasible
-proposal.
+derivative and subproblem callbacks. Return the last accepted design, its objective and actual
+residuals, counts, and one record per iteration. Each iteration linearizes the objective and the
+constraints, solves a linear program (LP) of the linearized merit function inside a move box, and
+accepts the trial step when the actual merit decrease is large enough compared with the predicted
+decrease. The ratio of the two decreases also adapts the move limit. The default LP solver is the
+Python dense two-phase :func:`simplex`; a caller-supplied ``linear_solver`` can replace it. This is
+steered l1 exact-penalty sequential linear programming (SLP).
 
-Linearize the objective and constraints at the current point in displacement coordinates. Move
-limits control the region where these first-order models are used. Relative allowances use
-max(abs(current_coordinate), 1); absolute allowances use direct coordinate units. Finite differences
-stay within design bounds; analytic callbacks can replace them. Inequalities use c(x) <= 0, and
-equalities use zero residuals. Objective stagnation triggers final feasibility and, by default, a
-linearized-cone stationarity check. The cone contains directions satisfying active linearized
-inequalities and equalities. Stationarity excludes significant first-order objective decrease along
-those directions. The result remains a local calculation dependent on model smoothness and
-derivative accuracy.
+Algorithm
+---------
+The merit function is the objective plus the penalty weight nu times the l1 constraint violation::
+
+    phi(x) = f(x) + nu * (sum(max(0, c(x))) + sum(abs(h(x))))
+
+This is the l1 exact penalty function. Inequalities use ``c(x) <= 0``, equalities ``h(x) = 0``.
+
+1. Estimate the objective gradient g and the constraint Jacobians Jc and Jh inside the bounds.
+2. Build the move box. Inside it, minimize the linearized merit
+   ``g @ d + nu * (sum(max(0, c + Jc @ d)) + sum(abs(h + Jh @ d)))``. Elastic variables
+   ``t, u, v >= 0`` turn the absolute values into linear rows ``c + Jc @ d <= t`` and
+   ``h + Jh @ d = u - v``. This elastic LP is always feasible, so an inconsistent linearization
+   cannot stop the run.
+3. If the current design violates the constraints (an l1 violation above the constraint
+   tolerance), steer the penalty weight: multiply nu by ten
+   (at most ten times per subproblem) until the step removes the linearized violation when a
+   feasible linearization exists in the move box (or removes at least 0.1 of the largest
+   possible reduction otherwise), and until the predicted merit decrease is at least
+   ``0.05 * nu`` times that violation reduction. A second LP without the objective gives the
+   largest possible reduction.
+4. The predicted decrease is the decrease of the linearized merit. If it is zero within
+   rounding, or the step is negligible, the design is stationary for the linear model: take a
+   zero step and let the stopping rule decide at the unchanged design.
+5. Otherwise evaluate the trial. The ratio rho of actual to predicted merit decrease measures
+   how well the linear model predicts the problem. Accept the trial when ``rho >= 0.1``. Divide
+   the move limit by ``move_limit_update`` (up to ``move_limit``) when ``rho >= 0.75``, and
+   multiply it by that factor when ``rho < 0.25``.
+6. After a rejected trial, solve the subproblem again in the smaller move box. When a rejected
+   trial takes the move limit below ``minimum_move_limit``, compare the slope of the last
+   subproblem, the predicted decrease divided by the largest step coordinate, with
+   ``optimality_tolerance * max(1, first slope of the run)``. A smaller slope means the design
+   is stationary at the resolution of the move limit: take a zero step. Otherwise stop with
+   NO_FEASIBLE_STEP at the last accepted design.
+7. If an LP subproblem does not report an optimum, stop with its status at the last accepted
+   design.
+8. Apply the stopping rule. Convergence also requires feasibility of the original constraints.
+   A zero step that does not converge would repeat at the same design, so the run stops: with
+   INFEASIBLE when the stopping rule passed at an infeasible design, else with
+   NO_FEASIBLE_STEP.
+
+When the evaluation budget denies a callback batch, the run stops with MAX_EVALUATIONS at the last
+accepted design; a denied initial evaluation returns the initial design with a NaN objective and no
+residuals (the budget-stop contract in :mod:`designopt.point.methods.constrained`).
+
+Theory and limitations
+----------------------
+Linear models omit curvature. On a curved constraint, a trial step d violates the constraint by
+about the curvature times ``norm(d)**2``. A move-limit policy that requires every trial to be
+feasible can stall there. The merit function instead trades objective decrease against violation,
+so intermediate designs can be infeasible, and the method can restore feasibility from an
+infeasible start. Feasibility is a reported outcome of the run, not a condition for accepting a
+step. For a weight nu larger than every constraint multiplier, a local minimizer of the
+constrained problem is a local minimizer of phi; this makes the penalty exact. The steering rule
+raises nu until the steps make linearized feasibility progress, so the weight does not need to be
+known in advance (Byrd, Nocedal, and Waltz, 2008). A large weight makes the method favor
+feasibility and can slow objective progress; nu never decreases in a run. Shrinking move limits
+resolve curvature near a solution, at the cost of more trials. The ratio test needs one model
+evaluation per trial; the steering LPs need no model evaluation. Dense simplex tableaus suit small
+or moderate subproblems; the elastic variables add one column per inequality and two per equality.
+Move limits are dimensionless: relative limits scale by ``max(abs(x_i), 1)``, absolute limits by
+the design-box width. Objective stagnation at a feasible design triggers the default final
+stationarity check (see :class:`StationarityOptions`). The result remains a local calculation that
+depends on model smoothness and derivative accuracy (Fletcher and Sainz de la Maza, 1989).
 
 Examples
 --------
@@ -55,13 +110,12 @@ from designopt.point.differentiation import (
     DerivativePolicy,
     is_negligible_step,
 )
-from designopt.point.line_search import GoldenSectionOptions, golden_section_search
 from designopt.point.methods._gradient import (
     GradientFunction,
-    LineSearch,
+    _budget_message,
     _gradient,
+    _require_finite_bounds,
     _single_initial_point,
-    _validated_line_search,
 )
 from designopt.point.methods.constrained import (
     ConstraintConvergence,
@@ -73,10 +127,9 @@ from designopt.point.methods.constrained import (
     _objective_evaluator,
     _required_constraints,
 )
-from designopt.point.methods.linear_program import LPBackendOptions, solve_linear_program
+from designopt.point.methods.simplex import SimplexOptions, simplex
 from designopt.point.problem import (
     Bounds,
-    ConstraintValues,
     OptimizationProblem,
     _normalize_real_fields,
 )
@@ -84,6 +137,7 @@ from designopt.point.program_models import LinearProgram
 from designopt.point.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
+    EvaluationBudgetExceededError,
     OptimizationResult,
     OptimizationStatus,
     StopCallback,
@@ -93,14 +147,16 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SlpOptions(ImmutableArrayRecord):
-    """Configure sequential linear programming (SLP) models, retries, and final verification.
+    """Configure steered l1 exact-penalty sequential linear programming (SLP).
 
-    Default to 100 iterations, objective tolerance=1e-6, and move_limit=0.5. Use
-    move_limit_update=0.9, minimum_move_limit=0.05, and at most ten subproblem attempts per
-    iteration. Enable line_search by default and leave normalize_direction false. Use
-    LPBackendOptions for the HiGHS linear programming (LP) solver. StationarityOptions enables final
-    linearized feasible-descent verification by default. Move limits keep first-order approximations
-    local; reducing them cannot guarantee a feasible nonlinear step.
+    Default to 100 iterations, objective tolerance 1e-6, move_limit=0.5, move_limit_update=0.5,
+    minimum_move_limit=1e-6, initial_penalty_weight=1, and optimality_tolerance=1e-6. Solve each
+    elastic linear program (LP) with the Python dense simplex, ``SimplexOptions(tolerance=1e-6)``.
+    StationarityOptions enables the final linearized feasible-descent verification by default.
+
+    The move limit bounds the step of each subproblem, where the linear model is trusted. The
+    ratio test adapts it: a poor trial shrinks it and a very good trial enlarges it. The penalty
+    weight converts constraint violation into objective units in the merit function.
 
     Attributes
     ----------
@@ -117,31 +173,29 @@ class SlpOptions(ImmutableArrayRecord):
         Positive optional limit on retained records. Keep the latest selected records.
         Retention does not change counts or completed iterations.
     max_iterations : int
-        Maximum number of algorithm iterations. A nonnegative integer.
+        Maximum number of linearizations. Rejected trials inside one iteration do not count.
+        A nonnegative integer; zero evaluates and classifies the initial design.
     tolerance : float
-        Absolute objective-change convergence tolerance.
+        Finite nonnegative absolute objective-change tolerance of the default stopping rule.
     move_limit : float
-        Initial per-variable move allowance. Relative mode scales it by
-        max(abs(current_coordinate), 1); absolute mode uses it directly.
-        Both modes clip the resulting local bounds to the problem box.
+        Positive finite initial and largest move limit parameter, dimensionless. Relative mode
+        allows ``move_limit * max(abs(x_i), 1)`` per coordinate; absolute mode allows
+        ``move_limit * (upper_i - lower_i)``. Both modes clip the move box to the design box.
     move_limit_update : float
-        Factor applied after failed feasibility attempts and after each completed iteration.
-        In the interval (0, 1].
+        Move limit factor in the open interval (0, 1), default 0.5. A poor trial
+        (``rho < 0.25``) multiplies the move limit by it; a very good trial (``rho >= 0.75``)
+        divides the move limit by it, up to ``move_limit``.
     minimum_move_limit : float
-        Positive floor on the move parameter during retries and later iterations.
-    max_feasibility_retries : int
-        Maximum subproblem attempts, including the first attempt,
-        before returning NO_FEASIBLE_STEP for the iteration. A positive integer.
-    line_search : bool
-        Whether a golden-section line search is performed along each accepted
-        step direction.
-    normalize_direction : bool
-        Whether the search direction is rescaled to unit norm before the line search.
-    line_search_options : GoldenSectionOptions
-        Controls for the golden-section line search along the descent direction.
-    linear_program_options : LPBackendOptions
-        Controls for the HiGHS LP adapter used on each linearized subproblem;
-        method, iteration limit and validated solver settings are forwarded.
+        Positive finite smallest move limit parameter, default 1e-6. A rejected trial below it
+        ends the inner trial loop with the slope test of ``optimality_tolerance``.
+    initial_penalty_weight : float
+        Positive finite initial merit weight nu, default 1, in objective units per residual unit.
+        Steering multiplies it by ten when needed; it never decreases.
+    optimality_tolerance : float
+        Positive finite relative slope tolerance at a collapsed move limit, default 1e-6.
+    simplex_options : SimplexOptions
+        Pivot budget, tolerance, and pivot rule of each elastic LP, default
+        ``SimplexOptions(tolerance=1e-6)``.
     stop_callback : StopCallback | None
         Optional callback called after each iteration. Return true to request termination.
     """
@@ -153,28 +207,25 @@ class SlpOptions(ImmutableArrayRecord):
     max_iterations: int = 100
     tolerance: float = 1e-6
     move_limit: float = 0.5
-    move_limit_update: float = 0.9
-    minimum_move_limit: float = 0.05
-    max_feasibility_retries: int = 10
-    line_search: bool = True
-    normalize_direction: bool = False
-    line_search_options: GoldenSectionOptions = field(default_factory=GoldenSectionOptions)
-    linear_program_options: LPBackendOptions = field(default_factory=LPBackendOptions)
+    move_limit_update: float = 0.5
+    minimum_move_limit: float = 1e-6
+    initial_penalty_weight: float = 1.0
+    optimality_tolerance: float = 1e-6
+    simplex_options: SimplexOptions = field(default_factory=lambda: SimplexOptions(tolerance=1e-6))
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
-        """Validate local move limits, retry budgets, and the supplied solver policies.
+        """Validate move limits, merit controls, and the supplied solver policies.
 
-        Require positive move allowances, a valid shrink factor, and the documented policy types.
-        Move limits keep the linear model local.
-        Retries reduce its range after a failed nonlinear check.
+        Require positive finite move limits, a move factor in (0, 1), a positive finite penalty
+        weight and slope tolerance, and the documented policy types.
 
         Raises
         ------
         TypeError
-            If counts, policy objects, Boolean switches, or stop_callback have invalid types.
+            If counts, policy objects, or stop_callback have invalid types.
         ValueError
-            If counts, tolerances, or move controls violate their declared limits.
+            If counts, tolerances, move controls, or the penalty weight violate their limits.
         """
         _normalize_real_fields(self)
         if not isinstance(self.derivative_policy, DerivativePolicy):
@@ -185,29 +236,71 @@ class SlpOptions(ImmutableArrayRecord):
         if self.history_limit is not None:
             validate_integer(self.history_limit, "history_limit", minimum=1)
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
-        validate_integer(self.max_feasibility_retries, "max_feasibility_retries", minimum=1)
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("tolerance must be finite and nonnegative.")
-        if self.move_limit <= 0.0 or not np.isfinite(self.move_limit):
-            raise ValueError("move_limit must be finite and positive.")
-        if not 0.0 < self.move_limit_update <= 1.0:
-            raise ValueError("move_limit_update must lie in (0, 1].")
-        if self.minimum_move_limit <= 0.0 or not np.isfinite(self.minimum_move_limit):
-            raise ValueError("minimum_move_limit must be finite and positive.")
-        if self.minimum_move_limit > self.move_limit:
-            raise ValueError("minimum_move_limit must not exceed move_limit.")
-        if not isinstance(self.line_search, bool) or not isinstance(self.normalize_direction, bool):
-            raise TypeError("line_search and normalize_direction must be booleans.")
-        if not isinstance(self.line_search_options, GoldenSectionOptions):
-            raise TypeError("line_search_options must be GoldenSectionOptions.")
-        if not isinstance(self.linear_program_options, LPBackendOptions):
-            raise TypeError("linear_program_options must be LPBackendOptions.")
+        for name in (
+            "move_limit",
+            "minimum_move_limit",
+            "initial_penalty_weight",
+            "optimality_tolerance",
+        ):
+            value = getattr(self, name)
+            if value <= 0.0 or not np.isfinite(value):
+                raise ValueError(f"{name} must be finite and positive.")
+        if not 0.0 < self.move_limit_update < 1.0:
+            raise ValueError("move_limit_update must lie in (0, 1).")
+        if not isinstance(self.simplex_options, SimplexOptions):
+            raise TypeError("simplex_options must be SimplexOptions.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
         ImmutableArrayRecord.__post_init__(self)
 
 
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class SlpIteration(ConstrainedIteration):
+    """Record one sequential linear programming (SLP) iteration.
+
+    ``point``, ``objective_value``, and ``constraints`` describe the design after the iteration:
+    the accepted trial, or the unchanged design after a zero step. The merit fields use the penalty
+    weight of the iteration after steering.
+
+    Attributes
+    ----------
+    move_limit : float
+        Move limit parameter after the ratio-test updates of this iteration.
+    penalty_weight : float
+        Merit penalty weight nu after steering.
+    merit_value : float
+        Merit ``f + nu * violation`` at ``point``.
+    predicted_merit_reduction : float
+        Decrease of the linearized merit from the last subproblem, in objective units.
+    actual_merit_reduction : float
+        Measured merit decrease of the accepted trial; zero after a zero step.
+    rejected_trials : int
+        Number of evaluated trials that the ratio test rejected in this iteration.
+    step : FloatArray
+        Applied design change, shape (n_variables,); zero after a zero step.
+    subproblem_result : OptimizationResult
+        Result of the last elastic LP. Its point holds the step followed by the elastic variables
+        ``t``, ``u``, and ``v``.
+    """
+
+    move_limit: float
+    penalty_weight: float
+    merit_value: float
+    predicted_merit_reduction: float
+    actual_merit_reduction: float
+    rejected_trials: int
+    step: FloatArray
+    subproblem_result: OptimizationResult
+
+
 LinearSubproblemSolver = Callable[[LinearProgram], OptimizationResult]
+"""Elastic LP solver ``(linear_program) -> OptimizationResult``.
+
+The program has the variables ``[d, t, u, v]``: the step d, then one elastic variable per
+inequality and two per equality. A successful result holds them in this order in ``point``.
+"""
 
 
 MoveLimitFunction = Callable[[FloatArray, "FloatArray | float", FloatArray, FloatArray], Bounds]
@@ -223,39 +316,35 @@ def sequential_linear_programming(
     gradient_function: GradientFunction | None = None,
     jacobian_function: JacobianFunction | None = None,
     linear_solver: LinearSubproblemSolver | None = None,
-    line_search_function: LineSearch | None = None,
     convergence_function: ConstraintConvergence | None = None,
 ) -> ConstrainedOptimizationResult:
-    """Solve a constrained objective through feasible sequential linear programming (SLP) proposals.
+    """Minimize a constrained objective with steered l1 exact-penalty SLP.
 
-    Use one continuous initial point and finite bounds. Construct a move-limited linear program from
-    current objective and residual derivatives. Retry with smaller moves until the original
-    constraints accept a proposal. If optional line-search motion is infeasible, retain the full
-    feasible proposal. Return accepted endpoints, residuals, counts, and sequential-model history.
-    Objective-change convergence is qualified by final feasibility and default first-order
-    verification.
-
-    Linearization uses the current value and first derivatives to approximate nearby objective and
-    residual changes. Move bounds limit the range where that approximation is used. Stationarity
-    verification checks for remaining feasible first-order descent.
+    Use one continuous initial design and finite bounds. In each iteration, linearize the objective
+    and the constraints, solve the elastic linear program (LP) of the linearized merit function in
+    a move box, steer the penalty weight at an infeasible design, and accept the trial when the
+    ratio of actual to predicted merit decrease is at least 0.1. A rejected trial shrinks the move
+    box and solves the subproblem again. Intermediate designs can be infeasible. Return the last
+    accepted design with its objective and actual residuals, counts, and one :class:`SlpIteration`
+    per iteration. The module docstring lists the algorithm steps and the theory.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Problem containing the objective, constraints, bounds, and initial design.
+        Problem containing the objective, constraints, bounds, and initial design. The bounds
+        must be finite.
     options : SlpOptions | None
-        Move bounds, feasibility retries, line search, subproblem budgets,
-        convergence, and outer iterations. If omitted, use :class:`SlpOptions` defaults.
+        Move limits, merit controls, simplex settings, stopping tolerance, and iteration limit. If
+        omitted, use :class:`SlpOptions` defaults.
     relative_move_limit : bool
-        Scale the move allowance by ``max(abs(x), 1)`` instead of using an
-        absolute allowance at every coordinate. Ignored when
-        ``move_limit_function`` is supplied.
+        True (default) uses :func:`relative_move_limits`, which scales the move limit by
+        ``max(abs(x), 1)``. False uses :func:`absolute_move_limits`, which scales it by the
+        design-box width. Ignored when ``move_limit_function`` is supplied.
     move_limit_function : MoveLimitFunction | None
-        Custom callback ``(point, move_limit, lower, upper) -> Bounds``. The solver passes
-        ``point``, ``lower``, and ``upper`` as float vectors and ``move_limit`` as the current
-        allowance.
-        If omitted, select :func:`relative_move_limits` or :func:`absolute_move_limits`
-        with relative_move_limit.
+        Custom callback ``(point, move_limit, lower, upper) -> Bounds``. The solver passes copies
+        of the current design and of the design bounds and the current move limit parameter. It
+        calls the callback again with a smaller move limit after a rejected trial. Return finite
+        ordered bounds inside the design bounds; otherwise ValueError.
     gradient_function : GradientFunction | None
         Optional ``(scalar, copied_point) -> gradient`` callback for the
         supplied scalar objective. Return one finite real component per variable;
@@ -267,156 +356,263 @@ def sequential_linear_programming(
         one variable per column. An absent family has shape ``(0, n_variables)``.
         If omitted, use bound-aware finite differences under derivative_policy.
     linear_solver : LinearSubproblemSolver | None
-        Optional ``(linear_program) -> OptimizationResult`` callback for each
-        bounded linearized subproblem. The program uses displacement coordinates.
-        A successful result's point is the displacement, not the absolute design.
-        If omitted, use the package linear-program solver.
-    line_search_function : LineSearch | None
-        Optional ``(merit_scalar, point, direction, maximum_step)`` callback.
-        Return LineSearchResult. Treat design vectors as read-only.
-        Return a finite step_size within ``[0, maximum_step]``.
-        The selected multiplier is used even if the search reports nonconvergence.
+        Optional ``(linear_program) -> OptimizationResult`` callback for each elastic LP, also
+        for the steering LPs. The program has the variables ``[d, t, u, v]``: the step d in
+        displacement coordinates, then the elastic variables. A successful result holds them in
+        this order in ``point``; an unsuccessful result stops the run with its status. If
+        omitted, use :func:`simplex` with ``options.simplex_options``.
     convergence_function : ConstraintConvergence | None
         Optional ``(previous, next, constraints, iteration, tolerance) -> bool``
         callback. previous and next are consecutive scalar objective values;
         constraints contains the next design's actual residuals in one row.
-        Iteration starts at one. A true decision triggers final verification.
+        Iteration starts at one. A true decision at a feasible design triggers final
+        verification.
 
     Returns
     -------
     ConstrainedOptimizationResult
-        Final design/objective/constraint residuals, termination status,
-        evaluation counts, and sequential linearization history.
+        Final design, objective, constraint residuals, status, evaluation counts, and the
+        retained :class:`SlpIteration` records. ``counts.subproblems`` counts every LP, including
+        steering LPs. Status: CONVERGED (stopping rule and feasibility, then the final
+        stationarity check; STALLED when that check fails), NO_FEASIBLE_STEP (no descent at the
+        smallest move limit, or a non-converging zero step), INFEASIBLE (the stopping rule passed
+        at an infeasible design), the LP status of a failed subproblem, STOPPED,
+        MAX_ITERATIONS, or MAX_EVALUATIONS (the evaluation budget denied a batch, also one of
+        the stationarity check). A budget stop keeps the last accepted design; a denied initial
+        evaluation gives the initial design, a NaN objective, and ``final_constraints=None``.
+
+    Raises
+    ------
+    ValueError
+        The bounds are infinite, a move box is not finite, ordered, and inside the design bounds,
+        or a linear solver returns a point with another shape or with nonfinite values.
     """
 
     options = SlpOptions() if options is None else options
     constraints = _required_constraints(problem)
     evaluator = _objective_evaluator(problem)
+    _require_finite_bounds(problem)
     current = _single_initial_point(problem)
-    initial_objective_value = evaluator.scalar(current)
+    try:
+        initial_objective_value = evaluator.scalar(current)
+        current_constraints = constraints(current)
+    except EvaluationBudgetExceededError as error:
+        # The start has no complete evaluation, so no design is accepted.
+        return _constrained_result(
+            problem,
+            current,
+            float("nan"),
+            float("nan"),
+            None,
+            [],
+            OptimizationStatus.MAX_EVALUATIONS,
+            _budget_message(error),
+            evaluator,
+        )
     current_objective_value = initial_objective_value
-    current_constraints = constraints(current)
     move_limit = options.move_limit
+    penalty_weight = options.initial_penalty_weight
+    reference_slope: float | None = None
+    initial_gradient: FloatArray | None = None
     history: list[ConstrainedIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
-    for iteration in range(1, options.max_iterations + 1):
-        evaluator.gradient_evaluations += 1
-        objective_gradient = _gradient(
-            evaluator.scalar,
-            current,
-            options.derivative_policy.gradient_relative_step,
-            gradient_function,
-            problem.bounds,
-            value_at_point=current_objective_value,
+
+    def solve_elastic(program: LinearProgram) -> OptimizationResult:
+        """Count and solve one elastic LP with the configured solver."""
+        evaluator.subproblem_evaluations += 1
+        if linear_solver is not None:
+            return linear_solver(program)
+        return simplex(
+            program.linear,
+            program.constant,
+            program.inequality_matrix,
+            program.inequality_rhs,
+            program.equality_matrix,
+            program.equality_rhs,
+            program.bounds.lower,
+            program.bounds.upper,
+            options=options.simplex_options,
         )
-        inequality_jacobian, equality_jacobian = _jacobians(
-            problem, current, jacobian_function, options.derivative_policy
-        )
-        feasible_step: FloatArray | None = None
-        next_constraints: ConstraintValues | None = None
-        trial_move = move_limit
-        for _ in range(options.max_feasibility_retries):
-            if move_limit_function is not None:
-                move_bounds = move_limit_function(
-                    current, trial_move, problem.bounds.lower, problem.bounds.upper
-                )
-            else:
-                move_bounds = (
-                    relative_move_limits(
-                        current, trial_move, problem.bounds.lower, problem.bounds.upper
-                    )
-                    if relative_move_limit
-                    else absolute_move_limits(
-                        current, trial_move, problem.bounds.lower, problem.bounds.upper
-                    )
-                )
-            delta_bounds = Bounds(move_bounds.lower - current, move_bounds.upper - current)
-            lp = LinearProgram(
-                linear=objective_gradient,
-                constant=current_objective_value,
-                bounds=delta_bounds,
-                inequality_matrix=inequality_jacobian,
-                inequality_rhs=-current_constraints.inequality.reshape(-1),
-                equality_matrix=equality_jacobian,
-                equality_rhs=-current_constraints.equality.reshape(-1),
+
+    try:
+        for iteration in range(1, options.max_iterations + 1):
+            # 1. Linearize the objective and the constraints at the current design.
+            objective_gradient = _gradient(
+                evaluator.scalar,
+                current,
+                options.derivative_policy.gradient_relative_step,
+                gradient_function,
+                problem.bounds,
+                value_at_point=current_objective_value,
             )
-            evaluator.subproblem_evaluations += 1
-            lp_result = (
-                solve_linear_program(lp, options=options.linear_program_options)
-                if linear_solver is None
-                else linear_solver(lp)
+            evaluator.gradient_evaluations += 1
+            if initial_gradient is None:
+                initial_gradient = objective_gradient.copy()
+            inequality_jacobian, equality_jacobian = _jacobians(
+                problem, current, jacobian_function, options.derivative_policy
             )
-            if lp_result.success:
-                candidate = problem.bounds.clip(current + lp_result.point)[0]
-                candidate_constraints = constraints(candidate)
-                if bool(candidate_constraints.feasible()[0]):
-                    feasible_step = candidate - current
-                    next_constraints = candidate_constraints
+            model = _LinearModel(
+                objective=current_objective_value,
+                gradient=objective_gradient,
+                inequality=current_constraints.inequality.reshape(-1),
+                inequality_jacobian=inequality_jacobian,
+                equality=current_constraints.equality.reshape(-1),
+                equality_jacobian=equality_jacobian,
+            )
+            current_violation = _violation(model.inequality, model.equality)
+            # Steer only at an infeasible design: an l1 violation above the constraint tolerance,
+            # the same measure that the steering rule compares with that tolerance.
+            steer = current_violation > problem.constraint_tolerance
+
+            # 2-6. Solve move-limited merit subproblems until a trial is accepted or the step is
+            # zero.
+            rejected_trials = 0
+            accepted = zero_step = no_descent = False
+            actual_reduction = 0.0
+            while True:
+                move_bounds = _move_bounds(
+                    current, move_limit, problem.bounds, relative_move_limit, move_limit_function
+                )
+                step_bounds = Bounds(move_bounds.lower - current, move_bounds.upper - current)
+                # 2-3. Minimize the linearized merit function and steer the penalty weight.
+                merit_step = _solve_merit_subproblem(
+                    model,
+                    step_bounds,
+                    penalty_weight,
+                    steer=steer,
+                    constraint_tolerance=problem.constraint_tolerance,
+                    solve=solve_elastic,
+                )
+                if merit_step.step is None:
                     break
-            trial_move = max(options.minimum_move_limit, trial_move * options.move_limit_update)
-        if feasible_step is None or next_constraints is None:
-            status = OptimizationStatus.NO_FEASIBLE_STEP
-            message = "No feasible linearized step was found within the retry budget."
-            break
-        candidate = current + feasible_step
-        if options.line_search:
-            negligible, norm, _ = is_negligible_step(
-                feasible_step, np.concatenate((current, candidate))
-            )
-            if not negligible:
-                direction = feasible_step / norm if options.normalize_direction else feasible_step
-                maximum = norm if options.normalize_direction else 1.0
-                search = (
-                    golden_section_search(
-                        evaluator.scalar,
-                        current,
-                        direction,
-                        maximum,
-                        options=options.line_search_options,
-                    )
-                    if line_search_function is None
-                    else line_search_function(evaluator.scalar, current, direction, maximum)
+                penalty_weight = merit_step.penalty_weight
+                current_merit = current_objective_value + penalty_weight * current_violation
+                step = merit_step.step
+
+                # 4. A step without predicted merit decrease leaves the design unchanged.
+                zero_step = (
+                    is_negligible_step(step, np.vstack((current, current + step)))[0]
+                    or merit_step.reduction
+                    <= 10.0 * float(np.finfo(np.float64).eps) * merit_step.scale
                 )
-                search = _validated_line_search(search, maximum)
-                line_candidate = problem.bounds.clip(current + search.step_size * direction)[0]
-                line_constraints = constraints(line_candidate)
-                if bool(line_constraints.feasible()[0]):
-                    candidate = line_candidate
-                    next_constraints = line_constraints
-        next_objective_value = evaluator.scalar(candidate)
-        history.append(
-            ConstrainedIteration(
-                iteration=iteration,
-                point=candidate.copy(),
-                objective_value=next_objective_value,
-                constraints=next_constraints,
+                slope = 0.0 if zero_step else merit_step.reduction / float(np.max(np.abs(step)))
+                if reference_slope is None:
+                    reference_slope = slope
+                if zero_step:
+                    break
+
+                # 5. Evaluate the trial and compare actual with predicted merit decrease.
+                trial = problem.bounds.clip(current + step)[0]
+                trial_objective_value = evaluator.scalar(trial)
+                trial_constraints = constraints(trial)
+                trial_merit = trial_objective_value + penalty_weight * _violation(
+                    trial_constraints.inequality.reshape(-1), trial_constraints.equality.reshape(-1)
+                )
+                actual_reduction = current_merit - trial_merit
+                ratio = actual_reduction / merit_step.reduction
+                accepted = ratio >= 0.1
+                if ratio >= 0.75:
+                    move_limit = min(move_limit / options.move_limit_update, options.move_limit)
+                elif ratio < 0.25:
+                    move_limit *= options.move_limit_update
+                if accepted:
+                    break
+
+                # 6. A rejected trial retries in a smaller move box, down to minimum_move_limit.
+                rejected_trials += 1
+                actual_reduction = 0.0
+                if move_limit < options.minimum_move_limit:
+                    # A small slope of the linearized merit at the smallest move box means that the
+                    # design is stationary at that resolution.
+                    zero_step = slope <= options.optimality_tolerance * max(1.0, reference_slope)
+                    no_descent = not zero_step
+                    break
+
+            # 7. A failed subproblem keeps the last accepted design and stops.
+            if merit_step.step is None:
+                status = merit_step.result.status
+                message = "SLP subproblem failed: " + merit_step.result.message
+                break
+            if no_descent:
+                status = OptimizationStatus.NO_FEASIBLE_STEP
+                message = (
+                    "SLP found no merit descent: a trial was rejected below minimum_move_limit, "
+                    "and the slope of the linearized merit exceeds the optimality tolerance."
+                )
+                break
+            if accepted:
+                next_point = trial
+                next_objective_value = trial_objective_value
+                next_constraints = trial_constraints
+            else:
+                # A zero step keeps the design and its known evaluations.
+                step = np.zeros_like(current)
+                next_point = current.copy()
+                next_objective_value = current_objective_value
+                next_constraints = current_constraints
+
+            # 8. Apply the stopping rule; convergence also requires original feasibility.
+            criterion_passed = _constrained_has_converged(
+                current_objective_value,
+                next_objective_value,
+                next_constraints,
+                iteration,
+                options.tolerance,
+                convergence_function,
+                require_feasible=False,
             )
-        )
-        converged = _constrained_has_converged(
-            current_objective_value,
-            next_objective_value,
-            next_constraints,
-            iteration,
-            options.tolerance,
-            convergence_function,
-            require_feasible=False,
-        )
-        current, current_objective_value, current_constraints = (
-            candidate,
-            next_objective_value,
-            next_constraints,
-        )
-        _retain_history(history, options.history_stride, options.history_limit)
-        if options.stop_callback is not None and options.stop_callback(history[-1]):
-            status = OptimizationStatus.STOPPED
-            message = "Stopped by callback."
-            break
-        move_limit = max(options.minimum_move_limit, move_limit * options.move_limit_update)
-        if converged:
-            status = OptimizationStatus.CONVERGED
-            message = "Objective change is within tolerance."
-            break
+            converged = criterion_passed and bool(next_constraints.feasible()[0])
+            history.append(
+                SlpIteration(
+                    iteration=iteration,
+                    point=next_point.copy(),
+                    objective_value=next_objective_value,
+                    constraints=next_constraints,
+                    move_limit=move_limit,
+                    penalty_weight=penalty_weight,
+                    merit_value=current_objective_value
+                    + penalty_weight * current_violation
+                    - actual_reduction,
+                    predicted_merit_reduction=merit_step.reduction,
+                    actual_merit_reduction=actual_reduction,
+                    rejected_trials=rejected_trials,
+                    step=step.copy(),
+                    subproblem_result=merit_step.result,
+                )
+            )
+            current, current_objective_value, current_constraints = (
+                next_point,
+                next_objective_value,
+                next_constraints,
+            )
+            _retain_history(history, options.history_stride, options.history_limit)
+            if options.stop_callback is not None and options.stop_callback(history[-1]):
+                status = OptimizationStatus.STOPPED
+                message = "Stopped by callback."
+                break
+            if converged:
+                status = OptimizationStatus.CONVERGED
+                message = "Objective change and feasibility tolerances are satisfied."
+                break
+            if zero_step:
+                # The same linearization would give the same zero step again, so stop.
+                if criterion_passed:
+                    status = OptimizationStatus.INFEASIBLE
+                    message = (
+                        "The stopping rule passed at an infeasible design, and the zero step "
+                        "would repeat."
+                    )
+                else:
+                    status = OptimizationStatus.NO_FEASIBLE_STEP
+                    message = (
+                        "The linearized merit predicts no decrease, and the zero step would repeat."
+                    )
+                break
+    except EvaluationBudgetExceededError as error:
+        # A budget stop keeps the last accepted design, its residuals, and its history.
+        status = OptimizationStatus.MAX_EVALUATIONS
+        message = _budget_message(error)
     return _constrained_result(
         problem,
         current,
@@ -431,64 +627,375 @@ def sequential_linear_programming(
         jacobian_function=jacobian_function,
         derivative_policy=options.derivative_policy,
         stationarity=options.stationarity,
+        initial_gradient=initial_gradient,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _LinearModel:
+    """Hold the linearization of the objective and the constraints at the current design.
+
+    Attributes
+    ----------
+    objective : float
+        Objective value f at the design.
+    gradient : FloatArray
+        Objective gradient g, shape (n_variables,).
+    inequality, equality : FloatArray
+        Residuals c and h, shapes (n_inequalities,) and (n_equalities,).
+    inequality_jacobian, equality_jacobian : FloatArray
+        Jacobians Jc and Jh with one residual per row.
+    """
+
+    objective: float
+    gradient: FloatArray
+    inequality: FloatArray
+    inequality_jacobian: FloatArray
+    equality: FloatArray
+    equality_jacobian: FloatArray
+
+
+@dataclass(frozen=True, slots=True)
+class _MeritStep:
+    """Hold the step of one merit subproblem and its prediction.
+
+    Attributes
+    ----------
+    step : FloatArray | None
+        Step d, shape (n_variables,), or None after a failed LP.
+    penalty_weight : float
+        Steered penalty weight, at least the input weight.
+    reduction : float
+        Predicted merit decrease ``nu * v0 - (g @ d + nu * v(d))``, with the l1 violation v.
+    scale : float
+        Magnitude of the summed prediction terms, for the rounding test of a zero decrease.
+    result : OptimizationResult
+        Result of the last merit LP, or of the failed LP.
+    """
+
+    step: FloatArray | None
+    penalty_weight: float
+    reduction: float
+    scale: float
+    result: OptimizationResult
+
+
+def _violation(inequality: FloatArray, equality: FloatArray) -> float:
+    """Return the l1 violation ``sum(max(0, c)) + sum(abs(h))``; empty families give zero."""
+    return float(np.sum(np.maximum(inequality, 0.0)) + np.sum(np.abs(equality)))
+
+
+def _linearized_violation(model: _LinearModel, step: FloatArray) -> float:
+    """Return the l1 violation of the linearized constraints ``c + Jc @ d`` and ``h + Jh @ d``."""
+    return _violation(
+        model.inequality + model.inequality_jacobian @ step,
+        model.equality + model.equality_jacobian @ step,
+    )
+
+
+def _elastic_program(model: _LinearModel, step_bounds: Bounds, weight: float) -> LinearProgram:
+    """Return the elastic LP of the linearized merit function in a move box.
+
+    Minimize ``g @ d + w * (sum(t) + sum(u) + sum(v))`` subject to ``c + Jc @ d <= t``,
+    ``h + Jh @ d = u - v``, ``t, u, v >= 0``, and the move box. With ``w = inf``, minimize the
+    violation ``sum(t) + sum(u) + sum(v)`` alone. The elastic variables can always absorb the
+    linearized violation, so the program is feasible. The finite move box bounds d, and the
+    nonnegative costs bound the elastic variables, so the program has a finite optimum.
+
+    Parameters
+    ----------
+    model : _LinearModel
+        Linearization at the current design.
+    step_bounds : Bounds
+        Finite move box in step coordinates.
+    weight : float
+        Positive penalty weight, or ``inf`` for the violation-only program.
+
+    Returns
+    -------
+    LinearProgram
+        Program in the variables ``[d, t, u, v]`` with constant zero.
+    """
+    dimension = step_bounds.dimension
+    inequality_count = model.inequality.size
+    equality_count = model.equality.size
+    elastic_count = inequality_count + 2 * equality_count
+    linear = (
+        np.concatenate((np.zeros(dimension), np.ones(elastic_count)))
+        if np.isinf(weight)
+        else np.concatenate((model.gradient, np.full(elastic_count, weight)))
+    )
+    inequality_matrix = np.hstack(
+        (
+            model.inequality_jacobian,
+            -np.eye(inequality_count),
+            np.zeros((inequality_count, 2 * equality_count)),
+        )
+    )
+    equality_matrix = np.hstack(
+        (
+            model.equality_jacobian,
+            np.zeros((equality_count, inequality_count)),
+            -np.eye(equality_count),
+            np.eye(equality_count),
+        )
+    )
+    return LinearProgram(
+        linear=linear,
+        constant=0.0,
+        bounds=Bounds(
+            np.concatenate((step_bounds.lower, np.zeros(elastic_count))),
+            np.concatenate((step_bounds.upper, np.full(elastic_count, np.inf))),
+        ),
+        inequality_matrix=inequality_matrix,
+        inequality_rhs=-model.inequality,
+        equality_matrix=equality_matrix,
+        equality_rhs=-model.equality,
+    )
+
+
+def _elastic_step(
+    model: _LinearModel,
+    step_bounds: Bounds,
+    weight: float,
+    solve: Callable[[LinearProgram], OptimizationResult],
+) -> tuple[FloatArray | None, OptimizationResult]:
+    """Solve one elastic LP and return its step, or None when the LP reports no optimum.
+
+    Parameters
+    ----------
+    model : _LinearModel
+        Linearization at the current design.
+    step_bounds : Bounds
+        Finite move box in step coordinates.
+    weight : float
+        Positive penalty weight, or ``inf`` for the violation-only program.
+    solve : Callable[[LinearProgram], OptimizationResult]
+        Counting LP solver.
+
+    Returns
+    -------
+    tuple[FloatArray | None, OptimizationResult]
+        The step d and the LP result; None and the result when ``success`` is False.
+
+    Raises
+    ------
+    ValueError
+        A successful result holds a point with another length or with nonfinite values.
+    """
+    program = _elastic_program(model, step_bounds, weight)
+    result = solve(program)
+    if not result.success:
+        return None, result
+    point = as_float_array(result.point, name="linear_solver point").reshape(-1)
+    if point.size != program.linear.size or not np.all(np.isfinite(point)):
+        raise ValueError("linear_solver must return one finite value per elastic LP variable.")
+    return point[: step_bounds.dimension].copy(), result
+
+
+def _solve_merit_subproblem(
+    model: _LinearModel,
+    step_bounds: Bounds,
+    penalty_weight: float,
+    *,
+    steer: bool,
+    constraint_tolerance: float,
+    solve: Callable[[LinearProgram], OptimizationResult],
+) -> _MeritStep:
+    """Minimize the linearized l1 merit function in a move box and steer its weight.
+
+    Solve the elastic LP for the penalty weight. If the current design is infeasible, also solve
+    the LP of the violation alone, which gives the largest possible linearized violation
+    reduction. Then multiply the weight by ten, at most ten times, until the step removes the
+    linearized violation when a feasible linearization exists in the move box (or removes at
+    least 0.1 of the largest possible reduction otherwise), and until the predicted merit decrease
+    is at least ``0.05 * nu`` times that violation reduction. This is the steering rule of Byrd,
+    Nocedal, and Waltz (2008).
+
+    Parameters
+    ----------
+    model : _LinearModel
+        Linearization at the current design.
+    step_bounds : Bounds
+        Finite move box in step coordinates.
+    penalty_weight : float
+        Current positive finite penalty weight.
+    steer : bool
+        True when the l1 violation of the current design exceeds ``constraint_tolerance``; only
+        then is the weight steered.
+    constraint_tolerance : float
+        Nonnegative tolerance below which a linearized violation counts as removed.
+    solve : Callable[[LinearProgram], OptimizationResult]
+        Counting LP solver.
+
+    Returns
+    -------
+    _MeritStep
+        Step, steered weight, predicted merit decrease and its rounding scale, and the last LP
+        result. ``step`` is None when an LP reports no optimum.
+    """
+    current_violation = _violation(model.inequality, model.equality)
+    step, result = _elastic_step(model, step_bounds, penalty_weight, solve)
+    if step is None:
+        return _MeritStep(None, penalty_weight, 0.0, 0.0, result)
+    if steer:
+        # The violation-only program gives the largest linearized violation reduction.
+        best_step, best_result = _elastic_step(model, step_bounds, np.inf, solve)
+        if best_step is None:
+            return _MeritStep(None, penalty_weight, 0.0, 0.0, best_result)
+        best_violation = _linearized_violation(model, best_step)
+        for _ in range(10):
+            violation = _linearized_violation(model, step)
+            if best_violation <= constraint_tolerance:
+                enough_feasibility = violation <= constraint_tolerance
+            else:
+                enough_feasibility = current_violation - violation >= 0.1 * (
+                    current_violation - best_violation
+                )
+            reduction = penalty_weight * current_violation - (
+                float(model.gradient @ step) + penalty_weight * violation
+            )
+            enough_decrease = reduction >= 0.05 * penalty_weight * (current_violation - violation)
+            if enough_feasibility and enough_decrease:
+                break
+            penalty_weight = 10.0 * penalty_weight
+            step, result = _elastic_step(model, step_bounds, penalty_weight, solve)
+            if step is None:
+                return _MeritStep(None, penalty_weight, 0.0, 0.0, result)
+    violation = _linearized_violation(model, step)
+    reduction = penalty_weight * current_violation - (
+        float(model.gradient @ step) + penalty_weight * violation
+    )
+    scale = (
+        abs(model.objective)
+        + float(np.abs(model.gradient) @ np.abs(step))
+        + penalty_weight * (current_violation + violation)
+    )
+    return _MeritStep(step, penalty_weight, reduction, scale, result)
+
+
+def _move_bounds(
+    point: FloatArray,
+    move_limit: float,
+    bounds: Bounds,
+    relative: bool,
+    move_limit_function: MoveLimitFunction | None,
+) -> Bounds:
+    """Return the validated move box of the current move limit.
+
+    Use ``move_limit_function`` when supplied, otherwise :func:`relative_move_limits` or
+    :func:`absolute_move_limits`. The box must be finite, ordered, and inside the design bounds,
+    because the elastic LP needs a finite step domain.
+
+    Parameters
+    ----------
+    point : FloatArray
+        Current design, shape (n_variables,).
+    move_limit : float
+        Current positive move limit parameter.
+    bounds : Bounds
+        Design bounds.
+    relative : bool
+        True selects the relative helper when no callback is supplied.
+    move_limit_function : MoveLimitFunction | None
+        Custom move box callback.
+
+    Returns
+    -------
+    Bounds
+        Move box in design coordinates.
+
+    Raises
+    ------
+    TypeError
+        The callback does not return Bounds.
+    ValueError
+        The box is not finite, has another dimension, or leaves the design bounds.
+    """
+    if move_limit_function is not None:
+        box = move_limit_function(
+            point.copy(), move_limit, bounds.lower.copy(), bounds.upper.copy()
+        )
+    elif relative:
+        box = relative_move_limits(point, move_limit, bounds.lower, bounds.upper)
+    else:
+        box = absolute_move_limits(point, move_limit, bounds.lower, bounds.upper)
+    if not isinstance(box, Bounds):
+        raise TypeError("move_limit_function must return Bounds.")
+    if (
+        box.dimension != bounds.dimension
+        or not np.all(np.isfinite(box.lower))
+        or not np.all(np.isfinite(box.upper))
+        or np.any(box.lower < bounds.lower)
+        or np.any(box.upper > bounds.upper)
+    ):
+        raise ValueError("the move box must be finite, ordered, and inside the design bounds.")
+    return box
 
 
 def absolute_move_limits(
     point: ArrayLike, move_limit: FloatArray | float, lower: ArrayLike, upper: ArrayLike
 ) -> Bounds:
-    """Return direct coordinate move bounds intersected with the global design box.
+    """Return move bounds of a fixed fraction of the design-box width, inside the design box.
 
-    Subtract move_limit from point for lower bounds and add it for upper bounds.
-    Accept a broadcast scalar or per-coordinate allowance in design units.
-    Return Bounds after intersection with lower and upper.
-    These limits do not multiply the allowance by the global bound width.
+    Use the coordinate distance ``move_limit * (upper - lower)`` on each side of point, then
+    intersect the box with the design bounds. The distance does not depend on the current
+    design: "absolute" means a fixed fraction of the design-box width. The parameter is
+    dimensionless, so each coordinate moves in proportion to its own design interval.
 
     Parameters
     ----------
     point : array_like
         Current design, shape (n_variables,), the center of the move bounds.
     move_limit : FloatArray | float
-        Nonnegative direct coordinate allowance in design units, scalar or one value per
-        variable. A negative allowance crosses the bounds and raises ValueError.
+        Nonnegative dimensionless fraction of the design-box width, scalar or one value per
+        variable. A negative value crosses the bounds and raises ValueError.
     lower : array_like
         Per-variable lower bounds.
     upper : array_like
-        Per-variable upper bounds.
+        Per-variable upper bounds. An infinite width gives an infinite distance and an infinite
+        move bound, which the SLP move-box check rejects.
 
     Returns
     -------
     Bounds
-        Lower and upper bounds after applying the requested move limits.
+        Lower and upper move bounds, clipped to the design bounds.
+
+    Examples
+    --------
+    >>> box = absolute_move_limits([5.0], 0.1, [2.0], [8.0])
+    >>> box.lower.tolist(), box.upper.tolist()
+    ([4.4], [5.6])
     """
 
     current_point = as_float_array(point, name="point").reshape(-1)
-    move_limit = as_float_array(move_limit, name="move_limit")
+    fraction = as_float_array(move_limit, name="move_limit")
     global_lower = as_float_array(lower, name="lower").reshape(-1)
     global_upper = as_float_array(upper, name="upper").reshape(-1)
+    distance = fraction * (global_upper - global_lower)
     return Bounds(
-        np.maximum(current_point - move_limit, global_lower),
-        np.minimum(current_point + move_limit, global_upper),
+        np.maximum(current_point - distance, global_lower),
+        np.minimum(current_point + distance, global_upper),
     )
 
 
 def relative_move_limits(
     point: ArrayLike, move_limit: FloatArray | float, lower: ArrayLike, upper: ArrayLike
 ) -> Bounds:
-    """Return relative coordinate move bounds intersected with the global design box.
+    """Return move bounds relative to the coordinate magnitude, inside the design box.
 
-    Multiply move_limit by max(abs(point), 1) before applying absolute_move_limits.
-    The unit floor permits motion from zero or small coordinates.
-    Return the intersected Bounds; allowances depend on current coordinate
-    magnitudes rather than global bound widths.
+    Use the coordinate distance ``move_limit * max(abs(point), 1)`` on each side of point, then
+    intersect the box with the design bounds. The minimum scale of one gives zero and small
+    coordinates a nonzero move distance. The parameter is dimensionless; the distance follows
+    the current coordinate magnitude, not the design-box width.
 
     Parameters
     ----------
     point : array_like
         Current design, shape (n_variables,), the center of the move bounds.
     move_limit : FloatArray | float
-        Nonnegative relative coordinate allowance, scalar or one value per variable. The
-        allowance in design units is ``move_limit * max(abs(point), 1)``.
+        Nonnegative dimensionless relative move limit, scalar or one value per variable. A
+        negative value crosses the bounds and raises ValueError.
     lower : array_like
         Per-variable lower bounds.
     upper : array_like
@@ -497,10 +1004,15 @@ def relative_move_limits(
     Returns
     -------
     Bounds
-        Lower and upper bounds after applying the requested move limits.
+        Lower and upper move bounds, clipped to the design bounds.
     """
 
     current_point = as_float_array(point, name="point").reshape(-1)
-    move_limit = as_float_array(move_limit, name="move_limit")
-    absolute_allowance = move_limit * np.maximum(np.abs(current_point), 1.0)
-    return absolute_move_limits(current_point, absolute_allowance, lower, upper)
+    fraction = as_float_array(move_limit, name="move_limit")
+    global_lower = as_float_array(lower, name="lower").reshape(-1)
+    global_upper = as_float_array(upper, name="upper").reshape(-1)
+    distance = fraction * np.maximum(np.abs(current_point), 1.0)
+    return Bounds(
+        np.maximum(current_point - distance, global_lower),
+        np.minimum(current_point + distance, global_upper),
+    )
