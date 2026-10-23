@@ -1,0 +1,1135 @@
+//! Sparse direct-stiffness analysis and material-independent rigidity checks.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use std::time::Instant;
+
+use faer::dyn_stack::{MemBuffer, MemStack};
+use faer::linalg::solvers::Solve;
+use faer::sparse::linalg::qr::{QrSymbolicParams, factorize_symbolic_qr};
+use faer::sparse::linalg::solvers::Llt;
+use faer::sparse::linalg::{LltError, SupernodalThreshold};
+use faer::sparse::{SparseColMat, Triplet};
+use faer::{Mat, Par, Side};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use serde::Serialize;
+
+/// Distinguish malformed input, numerical range failure, and rejected structures.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum TrussError {
+    /// An input shape or mechanical domain is invalid.
+    #[error("invalid truss input: {0}")]
+    InvalidInput(String),
+    /// Arithmetic or a backend resource failed; this is not a physical rejection.
+    #[error("truss numerical failure: {0}")]
+    Numerical(String),
+    /// Geometry, rigidity, or equilibrium has no accepted mechanical response.
+    #[error("truss design rejected: {0}")]
+    DesignRejected(String),
+}
+
+/// A truss value or a typed failure. Only `DesignRejected` permits batch row rejection.
+pub type TrussAnalysisResult<T> = std::result::Result<T, TrussError>;
+
+impl From<TrussError> for designopt_core::DesignOptError {
+    /// Convert native failures to the shared error contract without hiding numerical failures.
+    fn from(value: TrussError) -> Self {
+        match value {
+            TrussError::InvalidInput(message) => Self::InvalidInput(message),
+            TrussError::Numerical(message) => Self::Numerical(message),
+            TrussError::DesignRejected(message) => Self::Evaluation(message),
+        }
+    }
+}
+
+/// A positive finite scalar or one positive finite value per element.
+#[derive(Debug, Clone)]
+pub enum ElementValues {
+    /// Repeat this value for every element. Validate it even for an empty element set.
+    Scalar(f64),
+    /// Use one value per element in connectivity order.
+    PerElement(Array1<f64>),
+}
+
+impl From<f64> for ElementValues {
+    /// Store a scalar for later validation and broadcasting to the element count.
+    fn from(value: f64) -> Self {
+        Self::Scalar(value)
+    }
+}
+
+impl From<Array1<f64>> for ElementValues {
+    /// Store an element vector for later shape and positive-domain validation.
+    fn from(value: Array1<f64>) -> Self {
+        Self::PerElement(value)
+    }
+}
+
+impl ElementValues {
+    /// Expand positive finite values to `count` elements or return a named input error.
+    pub(crate) fn expand(&self, count: usize, name: &str) -> TrussAnalysisResult<Array1<f64>> {
+        let values = match self {
+            Self::Scalar(value) if value.is_finite() && *value > 0.0 => {
+                return Ok(Array1::from_elem(count, *value));
+            }
+            Self::Scalar(_) => {
+                return Err(TrussError::InvalidInput(format!(
+                    "{name} must be positive and finite"
+                )));
+            }
+            Self::PerElement(values) => values,
+        };
+        if values.len() != count
+            || values
+                .iter()
+                .any(|value| !value.is_finite() || *value <= 0.0)
+        {
+            return Err(TrussError::InvalidInput(format!(
+                "{name} requires one positive finite value per element"
+            )));
+        }
+        Ok(values.clone())
+    }
+}
+
+/// Validated geometry, properties, nodal loads, and prescribed displacements.
+///
+/// Arrays have shape `(nodes, dimension)`. Connectivity has shape `(elements, 2)`.
+/// Coordinates and forces are finite. Areas and moduli are positive and finite.
+/// A finite displacement prescribes a coordinate. NaN leaves that coordinate free.
+/// The model assumes pin joints, axial elasticity, and small displacements.
+#[derive(Debug, Clone)]
+pub struct TrussModel {
+    node_positions: Array2<f64>,
+    connectivity: Array2<usize>,
+    cross_section_areas: Array1<f64>,
+    young_moduli: Array1<f64>,
+    node_forces: Array2<f64>,
+    prescribed_displacements: Array2<f64>,
+}
+
+impl TrussModel {
+    /// Validate a truss in any positive spatial dimension and return its owned data.
+    ///
+    /// Use zero-based endpoint indices. Self-connected elements are invalid.
+    /// Scalar areas and moduli repeat per element. Numeric NaN supports mark free coordinates.
+    /// Geometry failures such as coincident endpoints are checked during preparation.
+    pub fn new(
+        node_positions: Array2<f64>,
+        connectivity: Array2<usize>,
+        cross_section_areas: impl Into<ElementValues>,
+        young_moduli: impl Into<ElementValues>,
+        node_forces: Array2<f64>,
+        prescribed_displacements: Array2<f64>,
+    ) -> TrussAnalysisResult<Self> {
+        validate_source(&node_positions, &connectivity, false)?;
+        validate_boundary_data(&node_positions, &node_forces, &prescribed_displacements)?;
+        let count = connectivity.nrows();
+        Ok(Self {
+            node_positions,
+            connectivity,
+            cross_section_areas: cross_section_areas
+                .into()
+                .expand(count, "cross_section_areas")?,
+            young_moduli: young_moduli.into().expand(count, "young_moduli")?,
+            node_forces,
+            prescribed_displacements,
+        })
+    }
+
+    /// Return finite Cartesian coordinates with shape `(nodes, dimension)`.
+    pub fn node_positions(&self) -> &Array2<f64> {
+        &self.node_positions
+    }
+
+    /// Return zero-based endpoint pairs with shape `(elements, 2)`.
+    pub fn connectivity(&self) -> &Array2<usize> {
+        &self.connectivity
+    }
+
+    /// Return the positive finite undeformed area of every element.
+    pub fn cross_section_areas(&self) -> &Array1<f64> {
+        &self.cross_section_areas
+    }
+
+    /// Return the positive finite Young's modulus of every element.
+    pub fn young_moduli(&self) -> &Array1<f64> {
+        &self.young_moduli
+    }
+
+    /// Return finite applied nodal forces with the coordinate array's shape.
+    pub fn node_forces(&self) -> &Array2<f64> {
+        &self.node_forces
+    }
+
+    /// Return finite prescribed displacements and NaN free-coordinate markers.
+    pub fn prescribed_displacements(&self) -> &Array2<f64> {
+        &self.prescribed_displacements
+    }
+
+    /// Replace areas, moduli, and forces while retaining geometry and prescribed supports.
+    ///
+    /// Positive finite properties and finite forces are validated again.
+    /// The returned model can reuse the original `TrussGeometry`; stiffness is rebuilt per solve.
+    pub fn with_properties_and_loads(
+        &self,
+        cross_section_areas: impl Into<ElementValues>,
+        young_moduli: impl Into<ElementValues>,
+        node_forces: Array2<f64>,
+    ) -> TrussAnalysisResult<Self> {
+        Self::new(
+            self.node_positions.clone(),
+            self.connectivity.clone(),
+            cross_section_areas,
+            young_moduli,
+            node_forces,
+            self.prescribed_displacements.clone(),
+        )
+    }
+}
+
+/// Convert a Boolean support mask to numeric supports with the same shape.
+/// `true` prescribes zero displacement. `false` marks a free coordinate with NaN.
+pub fn prescribed_displacements_from_mask(mask: ArrayView2<'_, bool>) -> Array2<f64> {
+    mask.mapv(|fixed| if fixed { 0.0 } else { f64::NAN })
+}
+
+/// Material-independent evidence from column-scaled sparse QR factorization.
+///
+/// The compatibility matrix maps displacement to first-order bar extension.
+/// An accepted matrix has no unresolved free motion with zero extension.
+/// QR writes this matrix as an orthogonal factor Q times an upper triangular factor R.
+/// Small R diagonals indicate dependent displacement columns.
+#[derive(Debug, Clone, Serialize)]
+pub struct RigidityEvidence {
+    /// Number of free displacement coordinates checked.
+    pub free_coordinates: usize,
+    /// Smallest absolute QR diagonal after compatibility-column normalization.
+    /// No value is needed when every coordinate is prescribed.
+    pub minimum_scaled_qr_diagonal: Option<f64>,
+    /// Largest `epsilon * max(component bars, component free coordinates)` threshold.
+    pub largest_rank_tolerance: f64,
+    /// Stored nonzeros in the free-coordinate compatibility matrix.
+    pub compatibility_nonzeros: usize,
+}
+
+/// Prepared lengths, unit projections, and optional cached support rigidity.
+///
+/// This record owns immutable source geometry. Areas, moduli, and loads remain per-design data.
+/// Every analysis rebuilds material stiffness and its factorization.
+#[derive(Debug, Clone)]
+pub struct TrussGeometry {
+    node_positions: Array2<f64>,
+    connectivity: Array2<usize>,
+    lengths: Array1<f64>,
+    directions: Array2<f64>,
+    element_dofs: Array2<usize>,
+    projections: Array2<f64>,
+    fixed_dofs: Option<Array1<bool>>,
+    rigidity: Option<RigidityEvidence>,
+}
+
+impl TrussGeometry {
+    /// Prepare finite coordinates and endpoint pairs, optionally checking a flattened support mask.
+    ///
+    /// Reject element lengths unresolved at endpoint precision and supported structural mechanisms.
+    /// A supplied mask has one Boolean per coordinate in node-row order.
+    /// The Euclidean norm uses `hypot` to avoid premature square overflow.
+    pub fn new(
+        node_positions: Array2<f64>,
+        connectivity: Array2<usize>,
+        fixed_dofs: Option<Array1<bool>>,
+    ) -> TrussAnalysisResult<Self> {
+        validate_source(&node_positions, &connectivity, false)?;
+        if fixed_dofs
+            .as_ref()
+            .is_some_and(|fixed| fixed.len() != node_positions.len())
+        {
+            return Err(TrussError::InvalidInput(
+                "fixed_dofs requires one Boolean per nodal coordinate".into(),
+            ));
+        }
+        let dimension = node_positions.ncols();
+        let elements = connectivity.nrows();
+        let mut lengths = Array1::zeros(elements);
+        let mut directions = Array2::zeros((elements, dimension));
+        let mut element_dofs = Array2::zeros((elements, 2 * dimension));
+        let mut projections = Array2::zeros((elements, 2 * dimension));
+        for element in 0..elements {
+            let first = connectivity[[element, 0]];
+            let second = connectivity[[element, 1]];
+            let mut length = 0.0_f64;
+            let mut resolution = 0.0_f64;
+            for axis in 0..dimension {
+                let start = node_positions[[first, axis]];
+                let end = node_positions[[second, axis]];
+                let difference = end - start;
+                if !difference.is_finite() {
+                    return Err(TrussError::Numerical(
+                        "element coordinate difference is not finite".into(),
+                    ));
+                }
+                directions[[element, axis]] = difference;
+                length = length.hypot(difference);
+                if difference != 0.0 {
+                    let scale = start.abs().max(end.abs());
+                    let spacing = scale.next_up() - scale;
+                    resolution = resolution.hypot(spacing);
+                }
+                element_dofs[[element, axis]] = first * dimension + axis;
+                element_dofs[[element, dimension + axis]] = second * dimension + axis;
+            }
+            if !length.is_finite() {
+                return Err(TrussError::Numerical("element length is not finite".into()));
+            }
+            if length <= resolution {
+                return Err(TrussError::DesignRejected(
+                    "every element must exceed the numerical length tolerance".into(),
+                ));
+            }
+            lengths[element] = length;
+            for axis in 0..dimension {
+                let direction = directions[[element, axis]] / length;
+                directions[[element, axis]] = direction;
+                projections[[element, axis]] = -direction;
+                projections[[element, dimension + axis]] = direction;
+            }
+        }
+        let mut prepared = Self {
+            node_positions,
+            connectivity,
+            lengths,
+            directions,
+            element_dofs,
+            projections,
+            fixed_dofs,
+            rigidity: None,
+        };
+        if let Some(fixed) = &prepared.fixed_dofs {
+            prepared.rigidity = Some(require_rigidity(&prepared, fixed)?);
+        }
+        Ok(prepared)
+    }
+
+    /// Return undeformed positive finite element lengths in connectivity order.
+    pub fn lengths(&self) -> &Array1<f64> {
+        &self.lengths
+    }
+
+    /// Return unit element directions from the first endpoint to the second endpoint.
+    pub fn directions(&self) -> &Array2<f64> {
+        &self.directions
+    }
+
+    /// Return source coordinates used to validate geometry reuse.
+    pub fn node_positions(&self) -> &Array2<f64> {
+        &self.node_positions
+    }
+
+    /// Return source endpoint pairs used to validate geometry reuse.
+    pub fn connectivity(&self) -> &Array2<usize> {
+        &self.connectivity
+    }
+
+    /// Return a cached support-rigidity certificate, or `None` when supports were not supplied.
+    pub fn rigidity_evidence(&self) -> Option<&RigidityEvidence> {
+        self.rigidity.as_ref()
+    }
+}
+
+/// Prepare a validated model's geometry and material-independent support-rigidity certificate.
+/// Reuse the returned geometry for exactly matching coordinates and connectivity.
+pub fn prepare_truss_geometry(model: &TrussModel) -> TrussAnalysisResult<TrussGeometry> {
+    TrussGeometry::new(
+        model.node_positions.clone(),
+        model.connectivity.clone(),
+        Some(Array1::from_iter(
+            model
+                .prescribed_displacements
+                .iter()
+                .map(|value| !value.is_nan()),
+        )),
+    )
+}
+
+/// Controls optional analysis evidence. Sparse solving and equilibrium checks always remain active.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TrussAnalysisOptions {
+    /// Retain timing, sparse storage counts, individual residuals, and rigidity evidence.
+    pub keep_diagnostics: bool,
+}
+
+/// Identifies whether the inverse one-norm used every basis vector or deterministic probes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum ConditionEstimateKind {
+    /// At most 32 free coordinates; the one-norm is exact up to rounding.
+    ExactOneNorm,
+    /// Larger systems use fixed unit-one-norm probes; the estimate is a lower bound.
+    DeterministicLowerBound,
+}
+
+/// Optional evidence from one native sparse analysis.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrussDiagnostics {
+    /// Elapsed analysis time, including preparation when no geometry was supplied.
+    pub elapsed_seconds: f64,
+    /// Number of explicitly stored entries in the free-coordinate stiffness matrix.
+    pub stiffness_nonzeros: usize,
+    /// Scaled stiffness-equation componentwise backward error.
+    pub stiffness_backward_error: f64,
+    /// Componentwise backward error from recovered axial-force equilibrium.
+    pub recovered_force_backward_error: f64,
+    /// One correction is applied using the same sparse factorization when coordinates are free.
+    pub refinement_steps: usize,
+    /// Material-independent support-rigidity evidence, reused only for matching supports.
+    pub rigidity: RigidityEvidence,
+    /// Whether this solve reused a support-rigidity certificate from caller-supplied geometry.
+    pub rigidity_reused: bool,
+}
+
+/// Finite mechanical response with tension-positive axial forces, strains, and stresses.
+///
+/// Reactions equal internal minus applied force at prescribed coordinates and zero elsewhere.
+/// Constitutive strain satisfies `stress = modulus * strain` and `stress = force / area`.
+/// `truss_strain` separately computes geometric length-change strain.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrussResult {
+    /// Nodal displacements, shape `(nodes, dimension)`.
+    pub displacements: Array2<f64>,
+    /// Nodal support reactions, shape `(nodes, dimension)`.
+    pub reactions: Array2<f64>,
+    /// Axial element forces. Positive means tension; negative means compression.
+    pub axial_force: Array1<f64>,
+    /// Linear constitutive element strain.
+    pub strain: Array1<f64>,
+    /// Tensile-positive element stress in force-per-area units.
+    pub stress: Array1<f64>,
+    /// Estimated unscaled stiffness one-norm condition number; one for no free coordinates.
+    pub conditioning_estimate: f64,
+    /// Interpretation of `conditioning_estimate`.
+    pub condition_estimate_kind: ConditionEstimateKind,
+    /// True when the condition estimate exceeds `1e12`; accepted equilibrium can remain sensitive.
+    pub conditioning_warning: bool,
+    /// Maximum of stiffness and recovered-force componentwise backward errors, at most `1e-8`.
+    pub equilibrium_backward_error: f64,
+    /// Optional timing and numerical evidence.
+    pub diagnostics: Option<TrussDiagnostics>,
+}
+
+/// Solve one validated pin-jointed truss using native sparse Cholesky and default evidence settings.
+///
+/// `geometry` optionally reuses exactly matching coordinates, connectivity, and matching support checks.
+/// Each call rebuilds stiffness from current areas and moduli and applies current loads and supports.
+/// Return finite nodal and element responses or a typed geometry, rigidity, or numerical failure.
+pub fn analyze_truss(
+    model: &TrussModel,
+    geometry: Option<&TrussGeometry>,
+) -> TrussAnalysisResult<TrussResult> {
+    analyze_truss_with_options(model, geometry, &TrussAnalysisOptions::default())
+}
+
+/// Solve supported linear equilibrium and optionally retain detailed evidence.
+///
+/// Each bar contributes `k = E*A/L` and `k c^T c`, with projection `c = [-d, d]`.
+/// Partition prescribed and free coordinates to solve `K_ff u_f = f_f - K_fp u_p`.
+/// Diagonal scaling balances the free equations. Sparse Cholesky factors the positive-definite system.
+/// One iterative-refinement correction reduces the residual using the same factors.
+/// Both stiffness equations and recovered bar forces must satisfy a componentwise error of `1e-8`.
+/// No dense fallback, diagonal regularization, Python, or external numerical solver is used.
+pub fn analyze_truss_with_options(
+    model: &TrussModel,
+    geometry: Option<&TrussGeometry>,
+    options: &TrussAnalysisOptions,
+) -> TrussAnalysisResult<TrussResult> {
+    let started = Instant::now();
+    let owned_geometry;
+    let prepared = if let Some(prepared) = geometry {
+        if prepared.node_positions != model.node_positions
+            || prepared.connectivity != model.connectivity
+        {
+            return Err(TrussError::InvalidInput(
+                "geometry must match model positions and connectivity".into(),
+            ));
+        }
+        prepared
+    } else {
+        owned_geometry = prepare_truss_geometry(model)?;
+        &owned_geometry
+    };
+    let fixed = Array1::from_iter(
+        model
+            .prescribed_displacements
+            .iter()
+            .map(|value| !value.is_nan()),
+    );
+    let (free, free_index) = free_coordinates(&fixed);
+    let rigidity_cached =
+        prepared.fixed_dofs.as_ref() == Some(&fixed) && prepared.rigidity.is_some();
+    let rigidity = if rigidity_cached {
+        prepared
+            .rigidity
+            .clone()
+            .expect("matching prepared certificate exists")
+    } else {
+        require_rigidity(prepared, &fixed)?
+    };
+    let mut element_stiffness = Array1::zeros(prepared.lengths.len());
+    for element in 0..element_stiffness.len() {
+        let stiffness = model.young_moduli[element] * model.cross_section_areas[element]
+            / prepared.lengths[element];
+        if !stiffness.is_finite() || stiffness <= 0.0 {
+            return Err(TrussError::Numerical(
+                "element stiffness E*A/L is outside the floating-point range".into(),
+            ));
+        }
+        element_stiffness[element] = stiffness;
+    }
+    let force: Vec<f64> = model.node_forces.iter().copied().collect();
+    let mut displacement: Vec<f64> = model
+        .prescribed_displacements
+        .iter()
+        .map(|value| if value.is_nan() { 0.0 } else { *value })
+        .collect();
+    let mut conditioning_estimate = 1.0;
+    let mut stiffness_error = 0.0;
+    let mut stiffness_nonzeros = 0;
+    if !free.is_empty() {
+        let (stiffness, rhs) = assemble_free_stiffness(
+            prepared,
+            &element_stiffness,
+            &free,
+            &free_index,
+            &force,
+            &displacement,
+        )?;
+        stiffness_nonzeros = stiffness.val().len();
+        let mut scale = vec![0.0_f64; free.len()];
+        for (column, value) in scale.iter_mut().enumerate() {
+            for index in stiffness.col_ptr()[column]..stiffness.col_ptr()[column + 1] {
+                if stiffness.row_idx()[index] == column {
+                    *value = stiffness.val()[index].sqrt();
+                }
+            }
+            if !value.is_finite() || *value <= 0.0 {
+                return Err(TrussError::Numerical(
+                    "free diagonal stiffness is outside the positive floating-point range".into(),
+                ));
+            }
+        }
+        let mut scaled_entries = Vec::with_capacity(stiffness.val().len());
+        for column in 0..free.len() {
+            for index in stiffness.col_ptr()[column]..stiffness.col_ptr()[column + 1] {
+                let row = stiffness.row_idx()[index];
+                let value = (stiffness.val()[index] / scale[row]) / scale[column];
+                if !value.is_finite() {
+                    return Err(TrussError::Numerical(
+                        "scaled stiffness is not finite".into(),
+                    ));
+                }
+                scaled_entries.push(Triplet::new(row, column, value));
+            }
+        }
+        let scaled = sparse_matrix(free.len(), free.len(), &scaled_entries)?;
+        let scaled_rhs: Vec<f64> = rhs
+            .iter()
+            .zip(&scale)
+            .map(|(value, scale)| value / scale)
+            .collect();
+        require_finite(&scaled_rhs, "scaled equilibrium load")?;
+        let factor = scaled.sp_cholesky(Side::Lower).map_err(|error| match error {
+            LltError::Numeric(_) => TrussError::DesignRejected("free stiffness is not numerically positive definite; check supports and mechanisms".into()),
+            LltError::Generic(error) => TrussError::Numerical(format!("sparse Cholesky backend: {error:?}")),
+        })?;
+        let mut scaled_solution = factor_solve(&factor, &scaled_rhs)?;
+        let image = sparse_action(&scaled, &scaled_solution, false);
+        let residual: Vec<f64> = scaled_rhs
+            .iter()
+            .zip(&image)
+            .map(|(load, value)| load - value)
+            .collect();
+        let correction = factor_solve(&factor, &residual)?;
+        for (value, correction) in scaled_solution.iter_mut().zip(correction) {
+            *value += correction;
+        }
+        require_finite(&scaled_solution, "refined scaled displacement")?;
+        stiffness_error = stiffness_backward_error(&scaled, &scaled_solution, &scaled_rhs)?;
+        if stiffness_error > 1e-8 {
+            return Err(TrussError::DesignRejected(
+                "stiffness solve did not satisfy equilibrium".into(),
+            ));
+        }
+        conditioning_estimate = condition_estimate(&stiffness, &scale, &factor)?;
+        for (index, global) in free.iter().copied().enumerate() {
+            displacement[global] = scaled_solution[index] / scale[index];
+        }
+        require_finite(&displacement, "nodal displacement")?;
+    }
+    let mut axial_force = Array1::zeros(element_stiffness.len());
+    let mut stress = Array1::zeros(element_stiffness.len());
+    let mut strain = Array1::zeros(element_stiffness.len());
+    let mut internal = vec![0.0; displacement.len()];
+    let mut recovery_scale = vec![0.0; displacement.len()];
+    for element in 0..element_stiffness.len() {
+        let mut extension = 0.0;
+        let mut magnitude = 0.0;
+        // Compute relative endpoint motion first. This preserves translation cancellation.
+        for axis in 0..model.node_positions.ncols() {
+            let first = prepared.element_dofs[[element, axis]];
+            let second = prepared.element_dofs[[element, axis + model.node_positions.ncols()]];
+            let direction = prepared.directions[[element, axis]];
+            extension += direction * (displacement[second] - displacement[first]);
+            magnitude += direction.abs() * (displacement[first].abs() + displacement[second].abs());
+        }
+        axial_force[element] = element_stiffness[element] * extension;
+        stress[element] = axial_force[element] / model.cross_section_areas[element];
+        strain[element] = stress[element] / model.young_moduli[element];
+        let element_scale = element_stiffness[element] * magnitude;
+        for local in 0..prepared.element_dofs.ncols() {
+            let global = prepared.element_dofs[[element, local]];
+            let projection = prepared.projections[[element, local]];
+            internal[global] += projection * axial_force[element];
+            recovery_scale[global] += projection.abs() * element_scale;
+        }
+    }
+    for (values, name) in [
+        (&axial_force, "axial force"),
+        (&stress, "stress"),
+        (&strain, "constitutive strain"),
+    ] {
+        if values.iter().any(|value| !value.is_finite()) {
+            return Err(TrussError::Numerical(format!("{name} is not finite")));
+        }
+    }
+    require_finite(&internal, "internal nodal force")?;
+    let mut recovered_error = 0.0_f64;
+    for global in &free {
+        let denominator = recovery_scale[*global] + force[*global].abs();
+        if !denominator.is_finite() {
+            return Err(TrussError::Numerical(
+                "recovered equilibrium force scale is not finite".into(),
+            ));
+        }
+        recovered_error = recovered_error.max(relative_residual(
+            internal[*global] - force[*global],
+            denominator,
+        ));
+    }
+    if recovered_error > 1e-8 {
+        return Err(TrussError::DesignRejected(
+            "recovered axial forces did not satisfy equilibrium".into(),
+        ));
+    }
+    let reactions: Vec<f64> = fixed
+        .iter()
+        .enumerate()
+        .map(|(index, fixed)| {
+            if *fixed {
+                internal[index] - force[index]
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    require_finite(&reactions, "support reaction")?;
+    let shape = model.node_positions.dim();
+    let displacements = Array2::from_shape_vec(shape, displacement)
+        .map_err(|error| TrussError::Numerical(error.to_string()))?;
+    let reactions = Array2::from_shape_vec(shape, reactions)
+        .map_err(|error| TrussError::Numerical(error.to_string()))?;
+    Ok(TrussResult {
+        displacements,
+        reactions,
+        axial_force,
+        stress,
+        strain,
+        conditioning_estimate,
+        condition_estimate_kind: if free.len() <= 32 {
+            ConditionEstimateKind::ExactOneNorm
+        } else {
+            ConditionEstimateKind::DeterministicLowerBound
+        },
+        conditioning_warning: conditioning_estimate > 1e12,
+        equilibrium_backward_error: stiffness_error.max(recovered_error),
+        diagnostics: options.keep_diagnostics.then(|| TrussDiagnostics {
+            elapsed_seconds: started.elapsed().as_secs_f64(),
+            stiffness_nonzeros,
+            stiffness_backward_error: stiffness_error,
+            recovered_force_backward_error: recovered_error,
+            refinement_steps: usize::from(!free.is_empty()),
+            rigidity,
+            rigidity_reused: geometry.is_some() && rigidity_cached,
+        }),
+    })
+}
+
+/// Compute geometric engineering strain `(deformed_length - original_length) / original_length`.
+///
+/// Coordinates and displacements must be finite and equally shaped. Endpoint pairs are zero-based.
+/// Return one finite strain per nonzero-length element. Positive strain denotes extension.
+/// This geometric measure includes transverse displacement effects omitted by the linear constitutive strain.
+pub fn truss_strain(
+    node_positions: ArrayView2<'_, f64>,
+    node_displacements: ArrayView2<'_, f64>,
+    connectivity: ArrayView2<'_, usize>,
+) -> TrussAnalysisResult<Array1<f64>> {
+    validate_source(&node_positions.to_owned(), &connectivity.to_owned(), false)?;
+    if node_positions.dim() != node_displacements.dim()
+        || node_displacements.iter().any(|value| !value.is_finite())
+    {
+        return Err(TrussError::InvalidInput(
+            "displacements must be finite and match node_positions".into(),
+        ));
+    }
+    let mut result = Array1::zeros(connectivity.nrows());
+    for element in 0..connectivity.nrows() {
+        let first = connectivity[[element, 0]];
+        let second = connectivity[[element, 1]];
+        let mut original = 0.0_f64;
+        let mut deformed = 0.0_f64;
+        for axis in 0..node_positions.ncols() {
+            let difference = node_positions[[second, axis]] - node_positions[[first, axis]];
+            original = original.hypot(difference);
+            deformed = deformed.hypot(
+                difference + node_displacements[[second, axis]] - node_displacements[[first, axis]],
+            );
+        }
+        if original == 0.0 {
+            return Err(TrussError::InvalidInput(
+                "geometric strain requires nonzero original element lengths".into(),
+            ));
+        }
+        let value = (deformed - original) / original;
+        if !value.is_finite() {
+            return Err(TrussError::Numerical(
+                "geometric strain is not finite".into(),
+            ));
+        }
+        result[element] = value;
+    }
+    Ok(result)
+}
+
+/// Divide finite tensile-positive axial forces by positive finite undeformed areas.
+/// Scalar areas repeat per element. Return finite engineering stress, or a typed input/range failure.
+pub fn truss_stress(
+    axial_force: ArrayView1<'_, f64>,
+    cross_section_areas: impl Into<ElementValues>,
+) -> TrussAnalysisResult<Array1<f64>> {
+    if axial_force.iter().any(|value| !value.is_finite()) {
+        return Err(TrussError::InvalidInput(
+            "axial_force must be finite".into(),
+        ));
+    }
+    let areas = cross_section_areas
+        .into()
+        .expand(axial_force.len(), "cross_section_areas")?;
+    let stress = &axial_force / &areas;
+    if stress.iter().any(|value| !value.is_finite()) {
+        return Err(TrussError::Numerical("stress is not finite".into()));
+    }
+    Ok(stress)
+}
+
+/// Validate nonempty coordinate dimensions and endpoint domains, optionally allowing movable NaN coordinates.
+pub(crate) fn validate_source(
+    positions: &Array2<f64>,
+    connectivity: &Array2<usize>,
+    movable: bool,
+) -> TrussAnalysisResult<()> {
+    if positions.is_empty()
+        || positions
+            .iter()
+            .any(|value| value.is_infinite() || (!movable && value.is_nan()))
+    {
+        return Err(TrussError::InvalidInput(
+            "node_positions must be nonempty and finite, except movable NaN placeholders".into(),
+        ));
+    }
+    if connectivity.ncols() != 2
+        || connectivity.rows().into_iter().any(|pair| {
+            pair[0] >= positions.nrows() || pair[1] >= positions.nrows() || pair[0] == pair[1]
+        })
+    {
+        return Err(TrussError::InvalidInput(
+            "connectivity requires two distinct in-range zero-based node indices per element"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Check matching nodal arrays, finite loads, and finite-or-free-NaN prescribed displacements.
+pub(crate) fn validate_boundary_data(
+    positions: &Array2<f64>,
+    forces: &Array2<f64>,
+    prescribed: &Array2<f64>,
+) -> TrussAnalysisResult<()> {
+    if forces.dim() != positions.dim()
+        || prescribed.dim() != positions.dim()
+        || forces.iter().any(|value| !value.is_finite())
+        || prescribed.iter().any(|value| value.is_infinite())
+    {
+        return Err(TrussError::InvalidInput("forces and supports must match positions; loads are finite and supports are finite or free NaN".into()));
+    }
+    Ok(())
+}
+
+/// Return global free indices and their inverse map; fixed coordinates map to `usize::MAX`.
+fn free_coordinates(fixed: &Array1<bool>) -> (Vec<usize>, Vec<usize>) {
+    let free: Vec<usize> = fixed
+        .iter()
+        .enumerate()
+        .filter_map(|(index, fixed)| (!fixed).then_some(index))
+        .collect();
+    let mut inverse = vec![usize::MAX; fixed.len()];
+    for (local, global) in free.iter().copied().enumerate() {
+        inverse[global] = local;
+    }
+    (free, inverse)
+}
+
+/// Build a compressed sparse column matrix and sum repeated triplets; report backend resource failures.
+fn sparse_matrix(
+    rows: usize,
+    columns: usize,
+    entries: &[Triplet<usize, usize, f64>],
+) -> TrussAnalysisResult<SparseColMat<usize, f64>> {
+    SparseColMat::try_new_from_triplets(rows, columns, entries)
+        .map_err(|error| TrussError::Numerical(format!("sparse assembly: {error:?}")))
+}
+
+/// Reject unresolved free motions using sparse QR of column-normalized compatibility.
+///
+/// Per-component rank tolerances prevent unrelated added bars from changing a local rank decision.
+/// Faer uses a fill-reducing column permutation, not numerical column pivoting.
+/// Rank decisions close to the roundoff threshold can therefore differ from pivoted dense QR.
+fn require_rigidity(
+    geometry: &TrussGeometry,
+    fixed: &Array1<bool>,
+) -> TrussAnalysisResult<RigidityEvidence> {
+    let (free, inverse) = free_coordinates(fixed);
+    if free.is_empty() {
+        return Ok(RigidityEvidence {
+            free_coordinates: 0,
+            minimum_scaled_qr_diagonal: None,
+            largest_rank_tolerance: 0.0,
+            compatibility_nonzeros: 0,
+        });
+    }
+    let reject = || {
+        TrussError::DesignRejected(
+            "free-coordinate compatibility is rank deficient; truss has a mechanism".into(),
+        )
+    };
+    if geometry.lengths.len() < free.len() {
+        return Err(reject());
+    }
+    let mut entries = Vec::new();
+    let mut column_norm = vec![0.0_f64; free.len()];
+    let mut parent: Vec<usize> = (0..free.len()).collect();
+    for element in 0..geometry.lengths.len() {
+        let mut first = None;
+        for local in 0..geometry.element_dofs.ncols() {
+            let column = inverse[geometry.element_dofs[[element, local]]];
+            let value = geometry.projections[[element, local]];
+            if column == usize::MAX || value == 0.0 {
+                continue;
+            }
+            column_norm[column] = column_norm[column].hypot(value);
+            entries.push(Triplet::new(element, column, value));
+            if let Some(first) = first {
+                let a = find_root(&mut parent, first);
+                let b = find_root(&mut parent, column);
+                parent[b] = a;
+            } else {
+                first = Some(column);
+            }
+        }
+    }
+    if column_norm.contains(&0.0) {
+        return Err(reject());
+    }
+    let mut component_columns = vec![0usize; free.len()];
+    let mut component_rows = vec![0usize; free.len()];
+    let mut roots = vec![0; free.len()];
+    for (column, root) in roots.iter_mut().enumerate() {
+        *root = find_root(&mut parent, column);
+        component_columns[*root] += 1;
+    }
+    let mut previous_row = usize::MAX;
+    for entry in &mut entries {
+        if entry.row != previous_row {
+            component_rows[roots[entry.col]] += 1;
+            previous_row = entry.row;
+        }
+        entry.val /= column_norm[entry.col];
+    }
+    if (0..free.len()).any(|root| component_rows[root] < component_columns[root]) {
+        return Err(reject());
+    }
+    let compatibility = sparse_matrix(geometry.lengths.len(), free.len(), &entries)?;
+    let symbolic = factorize_symbolic_qr(
+        compatibility.symbolic(),
+        QrSymbolicParams {
+            supernodal_flop_ratio_threshold: SupernodalThreshold::FORCE_SIMPLICIAL,
+            ..Default::default()
+        },
+    )
+    .map_err(|error| TrussError::Numerical(format!("sparse rigidity symbolic QR: {error:?}")))?;
+    let mut indices = vec![0usize; symbolic.len_idx()];
+    let mut values = vec![0.0_f64; symbolic.len_val()];
+    let scratch = symbolic.factorize_numeric_qr_scratch::<f64>(Par::Seq, Default::default());
+    let mut memory = MemBuffer::try_new(scratch)
+        .map_err(|error| TrussError::Numerical(format!("sparse QR workspace: {error:?}")))?;
+    symbolic.factorize_numeric_qr(
+        &mut indices,
+        &mut values,
+        compatibility.as_ref(),
+        Par::Seq,
+        MemStack::new(&mut memory),
+        Default::default(),
+    );
+    // Faer 0.24.4's forced-simplicial layout starts with R column pointers, row indices,
+    // and R values. Reading our owned buffers avoids unsafe access to private factors.
+    // The exact version is pinned because this low-level storage contract can change.
+    let r_count = indices[free.len()];
+    let r_rows = &indices[free.len() + 1..free.len() + 1 + r_count];
+    let permutation = symbolic.col_perm();
+    let (forward, _) = permutation.arrays();
+    let mut smallest = f64::INFINITY;
+    let mut largest_tolerance = 0.0_f64;
+    for column in 0..free.len() {
+        let root = roots[forward[column]];
+        let tolerance = f64::EPSILON * component_rows[root].max(component_columns[root]) as f64;
+        largest_tolerance = largest_tolerance.max(tolerance);
+        let diagonal = (indices[column]..indices[column + 1])
+            .find(|index| r_rows[*index] == column)
+            .map_or(0.0, |index| values[index].abs());
+        if !diagonal.is_finite() {
+            return Err(TrussError::Numerical(
+                "normalized rigidity QR diagonal is not finite".into(),
+            ));
+        }
+        if diagonal <= tolerance {
+            return Err(reject());
+        }
+        smallest = smallest.min(diagonal);
+    }
+    Ok(RigidityEvidence {
+        free_coordinates: free.len(),
+        minimum_scaled_qr_diagonal: Some(smallest),
+        largest_rank_tolerance: largest_tolerance,
+        compatibility_nonzeros: entries.len(),
+    })
+}
+
+/// Return a disjoint-set root and compress the visited path; indices stay inside the parent array.
+fn find_root(parent: &mut [usize], mut index: usize) -> usize {
+    while parent[index] != index {
+        parent[index] = parent[parent[index]];
+        index = parent[index];
+    }
+    index
+}
+
+/// Assemble only free stiffness and prescribed-displacement load terms from positive finite bar stiffness.
+/// No full nodal dense matrix is allocated. Return finite sparse coefficients and a finite load vector.
+fn assemble_free_stiffness(
+    geometry: &TrussGeometry,
+    element_stiffness: &Array1<f64>,
+    free: &[usize],
+    inverse: &[usize],
+    force: &[f64],
+    prescribed: &[f64],
+) -> TrussAnalysisResult<(SparseColMat<usize, f64>, Vec<f64>)> {
+    let mut entries = Vec::new();
+    let mut rhs: Vec<f64> = free.iter().map(|index| force[*index]).collect();
+    for element in 0..element_stiffness.len() {
+        let stiffness = element_stiffness[element];
+        let mut prescribed_extension = 0.0;
+        for local in 0..geometry.element_dofs.ncols() {
+            let global = geometry.element_dofs[[element, local]];
+            if inverse[global] == usize::MAX {
+                prescribed_extension += geometry.projections[[element, local]] * prescribed[global];
+            }
+        }
+        for local_row in 0..geometry.element_dofs.ncols() {
+            let row = inverse[geometry.element_dofs[[element, local_row]]];
+            let row_projection = geometry.projections[[element, local_row]];
+            if row == usize::MAX || row_projection == 0.0 {
+                continue;
+            }
+            rhs[row] -= stiffness * row_projection * prescribed_extension;
+            for local_column in 0..geometry.element_dofs.ncols() {
+                let column = inverse[geometry.element_dofs[[element, local_column]]];
+                let column_projection = geometry.projections[[element, local_column]];
+                if column != usize::MAX && column_projection != 0.0 {
+                    entries.push(Triplet::new(
+                        row,
+                        column,
+                        stiffness * row_projection * column_projection,
+                    ));
+                }
+            }
+        }
+    }
+    let matrix = sparse_matrix(free.len(), free.len(), &entries)?;
+    require_finite(matrix.val(), "assembled stiffness")?;
+    require_finite(&rhs, "free equilibrium load")?;
+    Ok((matrix, rhs))
+}
+
+/// Multiply a sparse matrix by a matching vector, optionally using absolute values of both factors.
+fn sparse_action(matrix: &SparseColMat<usize, f64>, vector: &[f64], absolute: bool) -> Vec<f64> {
+    let mut output = vec![0.0; matrix.nrows()];
+    for (column, component) in vector.iter().copied().enumerate() {
+        for index in matrix.col_ptr()[column]..matrix.col_ptr()[column + 1] {
+            let value = matrix.val()[index];
+            output[matrix.row_idx()[index]] += if absolute {
+                value.abs() * component.abs()
+            } else {
+                value * component
+            };
+        }
+    }
+    output
+}
+
+/// Solve with an existing sparse Cholesky factor and return a finite vector of matching length.
+fn factor_solve(factor: &Llt<usize, f64>, rhs: &[f64]) -> TrussAnalysisResult<Vec<f64>> {
+    let mut matrix = Mat::<f64>::from_fn(rhs.len(), 1, |row, _| rhs[row]);
+    factor.solve_in_place(&mut matrix);
+    let solution: Vec<f64> = (0..rhs.len()).map(|row| matrix[(row, 0)]).collect();
+    require_finite(&solution, "sparse solve displacement")?;
+    Ok(solution)
+}
+
+/// Return maximum `|A x-b| / (|A| |x|+|b|)` for finite matching inputs and a finite denominator.
+fn stiffness_backward_error(
+    matrix: &SparseColMat<usize, f64>,
+    solution: &[f64],
+    rhs: &[f64],
+) -> TrussAnalysisResult<f64> {
+    let image = sparse_action(matrix, solution, false);
+    let magnitude = sparse_action(matrix, solution, true);
+    let mut error = 0.0_f64;
+    for index in 0..rhs.len() {
+        let denominator = magnitude[index] + rhs[index].abs();
+        if !denominator.is_finite() || !image[index].is_finite() {
+            return Err(TrussError::Numerical(
+                "stiffness equilibrium evidence is not finite".into(),
+            ));
+        }
+        error = error.max(relative_residual(image[index] - rhs[index], denominator));
+    }
+    Ok(error)
+}
+
+/// Divide a residual magnitude by a nonnegative scale; zero over zero means exact equilibrium.
+fn relative_residual(residual: f64, denominator: f64) -> f64 {
+    if denominator == 0.0 {
+        if residual == 0.0 { 0.0 } else { f64::INFINITY }
+    } else {
+        residual.abs() / denominator
+    }
+}
+
+/// Estimate unscaled stiffness sensitivity using existing factors, without forming an inverse.
+/// Use every basis vector through size 32; otherwise use five Hager steps and an alternating probe.
+fn condition_estimate(
+    matrix: &SparseColMat<usize, f64>,
+    scale: &[f64],
+    factor: &Llt<usize, f64>,
+) -> TrussAnalysisResult<f64> {
+    let normalization = matrix
+        .val()
+        .iter()
+        .fold(0.0_f64, |value, entry| value.max(entry.abs()));
+    let diagnostic_scale: Vec<f64> = scale
+        .iter()
+        .map(|value| value / normalization.sqrt())
+        .collect();
+    let inverse_action = |point: &[f64]| -> TrussAnalysisResult<Vec<f64>> {
+        let scaled: Vec<f64> = point
+            .iter()
+            .zip(&diagnostic_scale)
+            .map(|(value, scale)| value / scale)
+            .collect();
+        require_finite(&scaled, "condition probe")?;
+        let mut image = factor_solve(factor, &scaled)?;
+        for (value, scale) in image.iter_mut().zip(&diagnostic_scale) {
+            *value /= scale;
+        }
+        require_finite(&image, "inverse condition probe")?;
+        Ok(image)
+    };
+    let dimension = matrix.ncols();
+    let matrix_norm = (0..dimension)
+        .map(|column| {
+            (matrix.col_ptr()[column]..matrix.col_ptr()[column + 1])
+                .map(|index| matrix.val()[index].abs() / normalization)
+                .sum::<f64>()
+        })
+        .fold(0.0_f64, f64::max);
+    let mut estimate = 0.0_f64;
+    let mut point = vec![0.0; dimension];
+    if dimension <= 32 {
+        for index in 0..dimension {
+            point.fill(0.0);
+            point[index] = 1.0;
+            estimate = estimate.max(
+                inverse_action(&point)?
+                    .iter()
+                    .map(|value| value.abs())
+                    .sum(),
+            );
+        }
+    } else {
+        point.fill(1.0 / dimension as f64);
+        let mut previous = usize::MAX;
+        for _ in 0..5 {
+            let image = inverse_action(&point)?;
+            estimate = estimate.max(image.iter().map(|value| value.abs()).sum());
+            let signs: Vec<f64> = image
+                .iter()
+                .map(|value| if *value >= 0.0 { 1.0 } else { -1.0 })
+                .collect();
+            let dual = inverse_action(&signs)?;
+            let index = (0..dimension)
+                .max_by(|first, second| dual[*first].abs().total_cmp(&dual[*second].abs()))
+                .expect("free dimension is positive");
+            if index == previous {
+                break;
+            }
+            previous = index;
+            point.fill(0.0);
+            point[index] = 1.0;
+        }
+        for (index, value) in point.iter_mut().enumerate() {
+            *value = if index % 2 == 0 { 1.0 } else { -1.0 };
+        }
+        estimate = estimate.max(
+            inverse_action(&point)?
+                .iter()
+                .map(|value| value.abs())
+                .sum::<f64>()
+                / dimension as f64,
+        );
+    }
+    let condition = (matrix_norm * estimate).max(1.0);
+    if !condition.is_finite() {
+        return Err(TrussError::Numerical(
+            "stiffness condition estimate is not finite".into(),
+        ));
+    }
+    Ok(condition)
+}
+
+/// Accept finite numerical response values or return a named range failure.
+fn require_finite(values: &[f64], name: &str) -> TrussAnalysisResult<()> {
+    if values.iter().any(|value| !value.is_finite()) {
+        return Err(TrussError::Numerical(format!("{name} is not finite")));
+    }
+    Ok(())
+}

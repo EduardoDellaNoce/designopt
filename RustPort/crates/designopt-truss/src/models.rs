@@ -1,0 +1,741 @@
+//! Parametric tube and movable-node truss models.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use std::f64::consts::PI;
+use std::time::Instant;
+
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
+
+use crate::analysis::{validate_boundary_data, validate_source};
+use crate::{
+    ElementValues, TrussAnalysisOptions, TrussAnalysisResult, TrussError, TrussModel, TrussResult,
+    analyze_truss_with_options, prepare_truss_geometry,
+};
+
+/// Shared truss geometry, prescribed supports, and applied nodal loads.
+///
+/// Coordinates are finite or movable NaN placeholders. Loads are finite.
+/// Supports use finite prescribed displacements or NaN free-coordinate markers.
+/// Endpoint pairs use zero-based indices and must contain at least one element.
+#[derive(Debug, Clone)]
+pub struct TrussApplicationDefinition {
+    node_positions: Array2<f64>,
+    prescribed_displacements: Array2<f64>,
+    node_forces: Array2<f64>,
+    connectivity: Array2<usize>,
+}
+
+impl TrussApplicationDefinition {
+    /// Validate shared data, including NaN movable-coordinate placeholders, and return owned arrays.
+    /// All nodal arrays must have matching nonempty shapes. Connectivity contains distinct in-range endpoints.
+    pub fn new(
+        node_positions: Array2<f64>,
+        prescribed_displacements: Array2<f64>,
+        node_forces: Array2<f64>,
+        connectivity: Array2<usize>,
+    ) -> TrussAnalysisResult<Self> {
+        validate_source(&node_positions, &connectivity, true)?;
+        validate_boundary_data(&node_positions, &node_forces, &prescribed_displacements)?;
+        if connectivity.nrows() == 0 {
+            return Err(TrussError::InvalidInput(
+                "application connectivity must contain at least one element".into(),
+            ));
+        }
+        Ok(Self {
+            node_positions,
+            prescribed_displacements,
+            node_forces,
+            connectivity,
+        })
+    }
+
+    /// Return coordinates; NaN entries identify coordinates supplied by movable-node design rows.
+    pub fn node_positions(&self) -> &Array2<f64> {
+        &self.node_positions
+    }
+
+    /// Return finite prescribed displacements and NaN free-coordinate markers.
+    pub fn prescribed_displacements(&self) -> &Array2<f64> {
+        &self.prescribed_displacements
+    }
+
+    /// Return finite nodal loads in units consistent with coordinates and moduli.
+    pub fn node_forces(&self) -> &Array2<f64> {
+        &self.node_forces
+    }
+
+    /// Return zero-based element endpoint pairs.
+    pub fn connectivity(&self) -> &Array2<usize> {
+        &self.connectivity
+    }
+
+    /// Combine finite coordinates with positive element properties and shared boundary data.
+    fn model(&self, areas: Array1<f64>, moduli: Array1<f64>) -> TrussAnalysisResult<TrussModel> {
+        TrussModel::new(
+            self.node_positions.clone(),
+            self.connectivity.clone(),
+            areas,
+            moduli,
+            self.node_forces.clone(),
+            self.prescribed_displacements.clone(),
+        )
+    }
+}
+
+/// Positive finite fixed property values with scalar, element-vector, or sample-by-element layout.
+#[derive(Debug, Clone)]
+pub enum SampleElementValues {
+    /// Repeat one positive finite value over all samples and elements.
+    Scalar(f64),
+    /// Repeat one positive finite value per element over all samples.
+    PerElement(Array1<f64>),
+    /// Use a positive finite matrix with one sample per row and one element per column.
+    PerDesign(Array2<f64>),
+}
+
+impl From<f64> for SampleElementValues {
+    /// Store a scalar property for later positive-domain validation and broadcasting.
+    fn from(value: f64) -> Self {
+        Self::Scalar(value)
+    }
+}
+
+impl From<Array1<f64>> for SampleElementValues {
+    /// Store an element property vector for later validation and row broadcasting.
+    fn from(value: Array1<f64>) -> Self {
+        Self::PerElement(value)
+    }
+}
+
+impl From<Array2<f64>> for SampleElementValues {
+    /// Store a sample-by-element property matrix for later validation.
+    fn from(value: Array2<f64>) -> Self {
+        Self::PerDesign(value)
+    }
+}
+
+impl SampleElementValues {
+    /// Expand positive finite data to `(samples, elements)`; validate scalar/vector data for empty batches too.
+    fn expand(
+        &self,
+        samples: usize,
+        elements: usize,
+        name: &str,
+    ) -> TrussAnalysisResult<Array2<f64>> {
+        match self {
+            Self::Scalar(value) => {
+                let values = ElementValues::Scalar(*value).expand(elements, name)?;
+                Ok(Array2::from_shape_fn(
+                    (samples, elements),
+                    |(_, element)| values[element],
+                ))
+            }
+            Self::PerElement(values) => {
+                let values = ElementValues::PerElement(values.clone()).expand(elements, name)?;
+                Ok(Array2::from_shape_fn(
+                    (samples, elements),
+                    |(_, element)| values[element],
+                ))
+            }
+            Self::PerDesign(values) => {
+                if values.dim() != (samples, elements)
+                    || values
+                        .iter()
+                        .any(|value| !value.is_finite() || *value <= 0.0)
+                {
+                    return Err(TrussError::InvalidInput(format!(
+                        "{name} requires a positive finite sample-by-element matrix"
+                    )));
+                }
+                Ok(values.clone())
+            }
+        }
+    }
+}
+
+/// A mutable material model returning one finite physical-feasibility deficit per element.
+/// A nonpositive deficit satisfies the material condition. No thread-safety requirement is imposed.
+pub trait MaterialFeasibilityEstimator {
+    /// Evaluate positive finite modulus and density vectors of equal element length.
+    /// Return one finite deficit per element or a typed callback failure.
+    fn estimate(
+        &mut self,
+        modulus: ArrayView1<'_, f64>,
+        density: ArrayView1<'_, f64>,
+    ) -> TrussAnalysisResult<Array1<f64>>;
+}
+
+impl<F> MaterialFeasibilityEstimator for F
+where
+    F: for<'m, 'd> FnMut(
+        ArrayView1<'m, f64>,
+        ArrayView1<'d, f64>,
+    ) -> TrussAnalysisResult<Array1<f64>>,
+{
+    /// Forward validated material vectors to the mutable callback and return its result.
+    fn estimate(
+        &mut self,
+        modulus: ArrayView1<'_, f64>,
+        density: ArrayView1<'_, f64>,
+    ) -> TrussAnalysisResult<Array1<f64>> {
+        self(modulus, density)
+    }
+}
+
+/// Controls optional per-design responses and rejection explanations for a parametric evaluation.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TrussEvaluationOptions {
+    /// Retain elapsed time, complete accepted responses, numerical evidence, and row rejection reasons.
+    pub keep_diagnostics: bool,
+}
+
+/// Optional batch evidence. A rejected row has no mechanical response.
+#[derive(Debug, Clone)]
+pub struct TrussEvaluationDiagnostics {
+    /// Elapsed batch time, including fixed geometry preparation.
+    pub elapsed_seconds: f64,
+    /// One accepted response per design; rejected rows contain `None`.
+    pub responses: Vec<Option<TrussResult>>,
+    /// One explanation per rejected row; accepted rows contain `None`.
+    pub rejection_reasons: Vec<Option<String>>,
+}
+
+/// Sample-major engineering measures, physical deficits, and aligned column names.
+///
+/// Rejected rows contain positive infinity in every performance column and the structural-rejection column.
+/// Accepted structural-rejection entries are negative infinity, a neutral satisfied deficit.
+/// Numerical range failures return an error instead of masquerading as rejected designs.
+#[derive(Debug, Clone)]
+pub struct TrussMappingResult {
+    /// Engineering responses; column order is documented by each evaluator and `performance_names`.
+    pub performance: Array2<f64>,
+    /// Nonpositive satisfies. The final column always reports structural rejection.
+    pub physical_feasibility: Array2<f64>,
+    /// Names aligned with performance columns, including zero-based element indices.
+    pub performance_names: Vec<String>,
+    /// Optional timing, complete responses, and rejection explanations.
+    pub diagnostics: Option<TrussEvaluationDiagnostics>,
+}
+
+impl TrussMappingResult {
+    /// Consume this engineering record and return shared response groups for core mapping adapters.
+    /// Metadata and optional diagnostic responses remain available only before this conversion.
+    pub fn into_mapping_response(self) -> designopt_core::Result<designopt_core::MappingResponse> {
+        designopt_core::MappingResponse::new(self.performance, self.physical_feasibility)
+    }
+}
+
+/// Fixed positive element properties for movable-node designs.
+/// Optional density enables mass. Optional second moments of area enable Euler buckling ratios.
+#[derive(Debug, Clone)]
+pub struct MovableNodeProperties {
+    /// Positive finite areas, scalar or one per element.
+    pub cross_section_areas: ElementValues,
+    /// Positive finite Young's moduli, scalar or one per element.
+    pub young_moduli: ElementValues,
+    /// Optional positive finite mass densities, scalar or one per element.
+    pub density: Option<ElementValues>,
+    /// Optional positive finite second moments of area, scalar or one per element.
+    pub moments_of_inertia: Option<ElementValues>,
+}
+
+impl MovableNodeProperties {
+    /// Store area and modulus inputs; evaluation validates positive finite values against the element count.
+    /// Mass and buckling columns are omitted until their optional properties are supplied.
+    pub fn new(
+        cross_section_areas: impl Into<ElementValues>,
+        young_moduli: impl Into<ElementValues>,
+    ) -> Self {
+        Self {
+            cross_section_areas: cross_section_areas.into(),
+            young_moduli: young_moduli.into(),
+            density: None,
+            moments_of_inertia: None,
+        }
+    }
+}
+
+/// Return displacement, mass, stress, and buckling names for the definition's element count.
+/// `normalized_stress` selects dimensionless stress-to-yield names rather than physical stress names.
+pub fn truss_performance_names(
+    definition: &TrussApplicationDefinition,
+    normalized_stress: bool,
+) -> Vec<String> {
+    let mut names = vec!["displacement_in_load_direction".into(), "mass".into()];
+    let stress = if normalized_stress {
+        "stress_to_yield_ratio"
+    } else {
+        "stress"
+    };
+    names
+        .extend((0..definition.connectivity.nrows()).map(|element| format!("{stress}[{element}]")));
+    names.extend(
+        (0..definition.connectivity.nrows()).map(|element| format!("buckling_ratio[{element}]")),
+    );
+    names
+}
+
+/// Return the planar two-bar teaching structure under a finite vertical nodal load.
+/// Fixed nodes at `(0,0)` and `(0,1)` connect to the free node at `(1,0.5)`.
+/// A negative load acts downward. Geometry and material inputs must use consistent units.
+pub fn two_bar_definition(load: f64) -> TrussAnalysisResult<TrussApplicationDefinition> {
+    TrussApplicationDefinition::new(
+        array![[0.0, 0.0], [0.0, 1.0], [1.0, 0.5]],
+        array![[0.0, 0.0], [0.0, 0.0], [f64::NAN, f64::NAN]],
+        array![[0.0, 0.0], [0.0, 0.0], [0.0, load]],
+        array![[0, 2], [1, 2]],
+    )
+}
+
+/// Evaluate positive finite `radius, thickness, modulus, density, yield_strength` blocks per element.
+///
+/// `designs` has shape `(samples, 5*elements)`. Geometry must be fixed and finite.
+/// Return load-direction displacement, mass, absolute stress/yield ratios, and compression/Euler-load ratios.
+/// Physical columns hold `thickness-radius`, optional material deficits, and structural rejection.
+/// A wall thicker than its radius rejects its row. Shared invalid geometry rejects the whole call.
+pub fn evaluate_truss_bar_properties(
+    designs: ArrayView2<'_, f64>,
+    definition: &TrussApplicationDefinition,
+    material_feasibility_estimator: Option<&mut dyn MaterialFeasibilityEstimator>,
+) -> TrussAnalysisResult<TrussMappingResult> {
+    evaluate_truss_bar_properties_with_options(
+        designs,
+        definition,
+        material_feasibility_estimator,
+        &TrussEvaluationOptions::default(),
+    )
+}
+
+/// Evaluate five-property tube blocks and optionally retain per-design responses and rejection reasons.
+/// See `evaluate_truss_bar_properties` for finite domains, column layout, and physical rejection behavior.
+pub fn evaluate_truss_bar_properties_with_options(
+    designs: ArrayView2<'_, f64>,
+    definition: &TrussApplicationDefinition,
+    material_feasibility_estimator: Option<&mut dyn MaterialFeasibilityEstimator>,
+    options: &TrussEvaluationOptions,
+) -> TrussAnalysisResult<TrussMappingResult> {
+    let elements = definition.connectivity.nrows();
+    validate_designs(designs, 5 * elements, true)?;
+    let property = |offset| {
+        Array2::from_shape_fn((designs.nrows(), elements), |(sample, element)| {
+            designs[[sample, 5 * element + offset]]
+        })
+    };
+    evaluate_tubes(
+        definition,
+        TubeProperties {
+            radius: property(0),
+            thickness: property(1),
+            modulus: property(2),
+            density: property(3),
+            yield_strength: property(4),
+        },
+        material_feasibility_estimator,
+        options,
+    )
+}
+
+/// Evaluate positive finite `radius, thickness, modulus` blocks with supplied density and yield strength.
+///
+/// Designs have shape `(samples, 3*elements)`. Fixed properties accept scalar, element, or sample-element layouts.
+/// Return the same measures and physical deficits as `evaluate_truss_bar_properties`.
+/// Validate supplied fixed properties even for an empty design batch.
+pub fn evaluate_truss_bar_properties_fixed_material(
+    designs: ArrayView2<'_, f64>,
+    definition: &TrussApplicationDefinition,
+    density: impl Into<SampleElementValues>,
+    yield_strength: impl Into<SampleElementValues>,
+    material_feasibility_estimator: Option<&mut dyn MaterialFeasibilityEstimator>,
+) -> TrussAnalysisResult<TrussMappingResult> {
+    evaluate_truss_bar_properties_fixed_material_with_options(
+        designs,
+        definition,
+        density,
+        yield_strength,
+        material_feasibility_estimator,
+        &TrussEvaluationOptions::default(),
+    )
+}
+
+/// Evaluate three-property tube blocks with optional batch evidence.
+/// All inputs and outputs follow `evaluate_truss_bar_properties_fixed_material`; `options` controls retained diagnostics.
+pub fn evaluate_truss_bar_properties_fixed_material_with_options(
+    designs: ArrayView2<'_, f64>,
+    definition: &TrussApplicationDefinition,
+    density: impl Into<SampleElementValues>,
+    yield_strength: impl Into<SampleElementValues>,
+    material_feasibility_estimator: Option<&mut dyn MaterialFeasibilityEstimator>,
+    options: &TrussEvaluationOptions,
+) -> TrussAnalysisResult<TrussMappingResult> {
+    let elements = definition.connectivity.nrows();
+    validate_designs(designs, 3 * elements, true)?;
+    let property = |offset| {
+        Array2::from_shape_fn((designs.nrows(), elements), |(sample, element)| {
+            designs[[sample, 3 * element + offset]]
+        })
+    };
+    evaluate_tubes(
+        definition,
+        TubeProperties {
+            radius: property(0),
+            thickness: property(1),
+            modulus: property(2),
+            density: density
+                .into()
+                .expand(designs.nrows(), elements, "density")?,
+            yield_strength: yield_strength.into().expand(
+                designs.nrows(),
+                elements,
+                "yield_strength",
+            )?,
+        },
+        material_feasibility_estimator,
+        options,
+    )
+}
+
+/// Replace movable NaN coordinates in node-row order and solve each finite design row independently.
+///
+/// Designs have one column per NaN coordinate. Fixed properties are positive finite scalar or element vectors.
+/// Return load-direction displacement, optional mass, absolute stresses, and optional Euler buckling ratios.
+/// A collapsed or nonrigid geometry rejects only its row with positive-infinity performance and physical rejection.
+pub fn evaluate_movable_node_truss(
+    designs: ArrayView2<'_, f64>,
+    definition: &TrussApplicationDefinition,
+    properties: &MovableNodeProperties,
+) -> TrussAnalysisResult<TrussMappingResult> {
+    evaluate_movable_node_truss_with_options(
+        designs,
+        definition,
+        properties,
+        &TrussEvaluationOptions::default(),
+    )
+}
+
+/// Evaluate movable-node designs and optionally retain responses, evidence, timing, and rejection reasons.
+/// Input domains and column layout follow `evaluate_movable_node_truss`.
+/// Euler loads assume straight elastic bars with pinned ends; they do not model post-buckling behavior.
+pub fn evaluate_movable_node_truss_with_options(
+    designs: ArrayView2<'_, f64>,
+    definition: &TrussApplicationDefinition,
+    properties: &MovableNodeProperties,
+    options: &TrussEvaluationOptions,
+) -> TrussAnalysisResult<TrussMappingResult> {
+    let started = Instant::now();
+    let movable: Vec<(usize, usize)> = definition
+        .node_positions
+        .indexed_iter()
+        .filter_map(|(index, value)| value.is_nan().then_some(index))
+        .collect();
+    validate_designs(designs, movable.len(), false)?;
+    let elements = definition.connectivity.nrows();
+    let areas = properties
+        .cross_section_areas
+        .expand(elements, "cross_section_areas")?;
+    let moduli = properties.young_moduli.expand(elements, "young_moduli")?;
+    let density = properties
+        .density
+        .as_ref()
+        .map(|values| values.expand(elements, "density"))
+        .transpose()?;
+    let moments = properties
+        .moments_of_inertia
+        .as_ref()
+        .map(|values| values.expand(elements, "moments_of_inertia"))
+        .transpose()?;
+    let all_names = truss_performance_names(definition, false);
+    let names: Vec<String> = all_names
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, name)| {
+            ((index != 1 || density.is_some()) && (index < 2 + elements || moments.is_some()))
+                .then_some(name)
+        })
+        .collect();
+    let mut result = empty_mapping(designs.nrows(), names, 1, options.keep_diagnostics);
+    for sample in 0..designs.nrows() {
+        let mut positions = definition.node_positions.clone();
+        for (column, index) in movable.iter().copied().enumerate() {
+            positions[index] = designs[[sample, column]];
+        }
+        let model = TrussModel::new(
+            positions,
+            definition.connectivity.clone(),
+            areas.clone(),
+            moduli.clone(),
+            definition.node_forces.clone(),
+            definition.prescribed_displacements.clone(),
+        )?;
+        let response = (|| {
+            let geometry = prepare_truss_geometry(&model)?;
+            let response = analyze_truss_with_options(
+                &model,
+                Some(&geometry),
+                &TrussAnalysisOptions {
+                    keep_diagnostics: options.keep_diagnostics,
+                },
+            )?;
+            let mut measures = vec![load_direction_displacement(
+                &response.displacements,
+                &definition.node_forces,
+            )?];
+            if let Some(density) = &density {
+                measures.push(
+                    (0..elements)
+                        .map(|element| {
+                            density[element] * geometry.lengths()[element] * areas[element]
+                        })
+                        .sum(),
+                );
+            }
+            measures.extend(response.stress.iter().map(|value| value.abs()));
+            if let Some(moments) = &moments {
+                for element in 0..elements {
+                    let length = geometry.lengths()[element];
+                    let euler_load =
+                        PI * PI * moduli[element] * moments[element] / (length * length);
+                    require_positive_response(euler_load, "Euler buckling load")?;
+                    measures.push((-response.axial_force[element]).max(0.0) / euler_load);
+                }
+            }
+            require_finite_measures(&measures, &result.performance_names)?;
+            Ok((response, measures))
+        })();
+        store_design_response(&mut result, sample, response)?;
+    }
+    if let Some(diagnostics) = &mut result.diagnostics {
+        diagnostics.elapsed_seconds = started.elapsed().as_secs_f64();
+    }
+    Ok(result)
+}
+
+/// Five validated sample-by-element tube properties used by the shared tube evaluation loop.
+struct TubeProperties {
+    radius: Array2<f64>,
+    thickness: Array2<f64>,
+    modulus: Array2<f64>,
+    density: Array2<f64>,
+    yield_strength: Array2<f64>,
+}
+
+/// Prepare fixed geometry once, then rebuild each tube design's section properties and sparse stiffness.
+/// Area is `pi*t*(2*r-t)`. Inertia is `A*(r^2+(r-t)^2)/4`. Euler load is `pi^2*E*I/L^2`.
+/// Return independent accepted/rejected rows; callback and numerical failures abort the call.
+fn evaluate_tubes(
+    definition: &TrussApplicationDefinition,
+    properties: TubeProperties,
+    mut material_estimator: Option<&mut dyn MaterialFeasibilityEstimator>,
+    options: &TrussEvaluationOptions,
+) -> TrussAnalysisResult<TrussMappingResult> {
+    let started = Instant::now();
+    let (samples, elements) = properties.radius.dim();
+    let unit = Array1::ones(elements);
+    let unit_model = definition.model(unit.clone(), unit)?;
+    let geometry = prepare_truss_geometry(&unit_model)?;
+    let material_columns = if material_estimator.is_some() {
+        elements
+    } else {
+        0
+    };
+    let mut result = empty_mapping(
+        samples,
+        truss_performance_names(definition, true),
+        elements + material_columns + 1,
+        options.keep_diagnostics,
+    );
+    for sample in 0..samples {
+        let mut physical_tube = true;
+        for element in 0..elements {
+            let deficit =
+                properties.thickness[[sample, element]] - properties.radius[[sample, element]];
+            result.physical_feasibility[[sample, element]] = deficit;
+            physical_tube &= deficit <= 0.0;
+        }
+        if !physical_tube {
+            if let Some(diagnostics) = &mut result.diagnostics {
+                diagnostics.rejection_reasons[sample] =
+                    Some("tube thickness exceeds its outer radius".into());
+            }
+            continue;
+        }
+        let mut area = Array1::zeros(elements);
+        let mut euler_load = Array1::zeros(elements);
+        let mut mass = 0.0;
+        for element in 0..elements {
+            let radius = properties.radius[[sample, element]];
+            let thickness = properties.thickness[[sample, element]];
+            area[element] = PI * thickness * (2.0 * radius - thickness);
+            require_positive_response(area[element], "tube area")?;
+            let inner_radius = radius - thickness;
+            let inertia = area[element] * (radius * radius + inner_radius * inner_radius) / 4.0;
+            require_positive_response(inertia, "tube second moment of area")?;
+            let length = geometry.lengths()[element];
+            euler_load[element] =
+                PI * PI * properties.modulus[[sample, element]] * inertia / (length * length);
+            require_positive_response(euler_load[element], "Euler buckling load")?;
+            mass += properties.density[[sample, element]] * area[element] * length;
+        }
+        let model = definition.model(area, properties.modulus.row(sample).to_owned())?;
+        let response = analyze_truss_with_options(
+            &model,
+            Some(&geometry),
+            &TrussAnalysisOptions {
+                keep_diagnostics: options.keep_diagnostics,
+            },
+        );
+        let response = response.and_then(|response| {
+            let mut measures = vec![
+                load_direction_displacement(&response.displacements, &definition.node_forces)?,
+                mass,
+            ];
+            measures.extend((0..elements).map(|element| {
+                response.stress[element].abs() / properties.yield_strength[[sample, element]]
+            }));
+            measures
+                .extend((0..elements).map(|element| {
+                    (-response.axial_force[element]).max(0.0) / euler_load[element]
+                }));
+            require_finite_measures(&measures, &result.performance_names)?;
+            Ok((response, measures))
+        });
+        store_design_response(&mut result, sample, response)?;
+    }
+    // Material conditions apply even to rejected tube walls or equilibrium responses.
+    if let Some(estimator) = &mut material_estimator {
+        for sample in 0..samples {
+            let scores = estimator.estimate(
+                properties.modulus.row(sample),
+                properties.density.row(sample),
+            )?;
+            if scores.len() != elements || scores.iter().any(|value| !value.is_finite()) {
+                return Err(TrussError::InvalidInput(
+                    "material estimator must return one finite deficit per element".into(),
+                ));
+            }
+            for element in 0..elements {
+                result.physical_feasibility[[sample, elements + element]] = scores[element];
+            }
+        }
+    }
+    if let Some(diagnostics) = &mut result.diagnostics {
+        diagnostics.elapsed_seconds = started.elapsed().as_secs_f64();
+    }
+    Ok(result)
+}
+
+/// Create sample-major rejection-initialized measures and optional empty diagnostic slots.
+fn empty_mapping(
+    samples: usize,
+    names: Vec<String>,
+    physical_columns: usize,
+    keep_diagnostics: bool,
+) -> TrussMappingResult {
+    TrussMappingResult {
+        performance: Array2::from_elem((samples, names.len()), f64::INFINITY),
+        physical_feasibility: Array2::from_elem((samples, physical_columns), f64::INFINITY),
+        performance_names: names,
+        diagnostics: keep_diagnostics.then(|| TrussEvaluationDiagnostics {
+            elapsed_seconds: 0.0,
+            responses: vec![None; samples],
+            rejection_reasons: vec![None; samples],
+        }),
+    }
+}
+
+/// Store finite accepted measures or a physical rejection. Propagate malformed input and numerical failures.
+fn store_design_response(
+    result: &mut TrussMappingResult,
+    sample: usize,
+    response: TrussAnalysisResult<(TrussResult, Vec<f64>)>,
+) -> TrussAnalysisResult<()> {
+    match response {
+        Ok((response, measures)) => {
+            for (column, value) in measures.into_iter().enumerate() {
+                result.performance[[sample, column]] = value;
+            }
+            let last = result.physical_feasibility.ncols() - 1;
+            result.physical_feasibility[[sample, last]] = f64::NEG_INFINITY;
+            if let Some(diagnostics) = &mut result.diagnostics {
+                diagnostics.responses[sample] = Some(response);
+            }
+        }
+        Err(TrussError::DesignRejected(reason)) => {
+            if let Some(diagnostics) = &mut result.diagnostics {
+                diagnostics.rejection_reasons[sample] = Some(reason);
+            }
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
+/// Validate one finite design per row and its expected width; property designs additionally require positive values.
+fn validate_designs(
+    designs: ArrayView2<'_, f64>,
+    columns: usize,
+    positive: bool,
+) -> TrussAnalysisResult<()> {
+    if designs.ncols() != columns
+        || designs
+            .iter()
+            .any(|value| !value.is_finite() || (positive && *value <= 0.0))
+    {
+        return Err(TrussError::InvalidInput(format!(
+            "designs require {columns} columns of {}finite values",
+            if positive { "positive " } else { "" }
+        )));
+    }
+    Ok(())
+}
+
+/// Return work divided by load magnitude, or zero for zero load; require finite matching nodal arrays.
+/// Normalize load components first to avoid overflowing an otherwise representable force-displacement dot product.
+fn load_direction_displacement(
+    displacements: &Array2<f64>,
+    forces: &Array2<f64>,
+) -> TrussAnalysisResult<f64> {
+    let magnitude = forces
+        .iter()
+        .fold(0.0_f64, |norm, value| norm.hypot(*value));
+    if !magnitude.is_finite() {
+        return Err(TrussError::Numerical("load magnitude is not finite".into()));
+    }
+    if magnitude == 0.0 {
+        return Ok(0.0);
+    }
+    let displacement: f64 = displacements
+        .iter()
+        .zip(forces)
+        .map(|(displacement, force)| displacement * (force / magnitude))
+        .sum();
+    if !displacement.is_finite() {
+        return Err(TrussError::Numerical(
+            "load-direction displacement is not finite".into(),
+        ));
+    }
+    Ok(displacement)
+}
+
+/// Check finite accepted performance values and name the first failed column.
+fn require_finite_measures(values: &[f64], names: &[String]) -> TrussAnalysisResult<()> {
+    for (value, name) in values.iter().zip(names) {
+        if !value.is_finite() {
+            return Err(TrussError::Numerical(format!(
+                "truss performance {name} is not finite"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Require a positive finite derived mechanical property; report range failure rather than physical rejection.
+fn require_positive_response(value: f64, name: &str) -> TrussAnalysisResult<()> {
+    if !value.is_finite() || value <= 0.0 {
+        return Err(TrussError::Numerical(format!(
+            "{name} is outside the positive floating-point range"
+        )));
+    }
+    Ok(())
+}

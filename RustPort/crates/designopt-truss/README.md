@@ -1,0 +1,171 @@
+# Native truss analysis
+
+`designopt-truss` solves pin-jointed trusses in any positive spatial dimension.
+It returns nodal displacements, support reactions, and tension-positive axial force, strain, and stress.
+It also evaluates tube properties and movable-node designs with one design per array row.
+
+All numerical arrays use `ndarray` 0.17 and `f64`.
+Use consistent engineering units throughout a model.
+The mechanical model assumes small displacements, linear axial elasticity, and freely rotating joints.
+Bars carry axial force. They have no bending stiffness.
+
+## Start with one bar
+
+```rust
+use designopt_truss::{TrussModel, analyze_truss};
+use ndarray::array;
+
+let model = TrussModel::new(
+    array![[0.0], [2.0]],       // Cartesian node coordinates.
+    array![[0, 1]],             // Zero-based bar endpoints.
+    2.0,                       // Undeformed area.
+    100.0,                     // Young's modulus.
+    array![[0.0], [10.0]],     // Applied nodal force.
+    array![[0.0], [f64::NAN]], // First coordinate fixed; second coordinate free.
+)?;
+let result = analyze_truss(&model, None)?;
+assert!((result.displacements[[1, 0]] - 0.1).abs() < 1e-12);
+assert!((result.axial_force[0] - 10.0).abs() < 1e-12);
+# Ok::<(), designopt_truss::TrussError>(())
+```
+
+Coordinates and forces must be finite and nonempty in their spatial dimensions.
+Areas and Young's moduli must be positive and finite.
+Supply properties as scalars or as `Array1<f64>` values in element order.
+Finite support entries prescribe a displacement, including nonzero settlement.
+NaN support entries mark free coordinates. Infinite support entries are invalid.
+`prescribed_displacements_from_mask` converts `true` to zero and `false` to NaN.
+
+## Sparse algorithm and evidence
+
+The default and only implemented solve path is sparse. There is no dense fallback.
+The backend is [faer 0.24.4](https://docs.rs/faer/0.24.4/faer/), with `std` and `sparse-linalg` features.
+Its [sparse solver API](https://docs.rs/faer/0.24.4/faer/sparse/linalg/solvers/index.html) supplies native Rust factorization.
+The crate does not call Python, BLAS, LAPACK, or a C/Fortran solver.
+
+The analysis keeps these steps visible in `src/analysis.rs`:
+
+1. Compute bar lengths and unit directions. Reject lengths unresolved at endpoint precision.
+2. Form the free-coordinate compatibility matrix, which maps displacement to first-order bar extension.
+3. Normalize its columns and check sparse QR diagonals for unsupported mechanisms.
+4. Assemble `K_ff` and the prescribed-motion contribution from each bar's `E*A/L` stiffness.
+5. Divide equations by square-root diagonal stiffness scales.
+6. Factor the scaled stiffness with sparse Cholesky. Apply one iterative-refinement correction.
+7. Recover bar force, stress, strain, and support reactions.
+8. Check equilibrium in both the scaled stiffness equations and the recovered axial forces.
+
+Sparse QR uses a fill-reducing column ordering. It does not use numerical column pivoting.
+QR writes compatibility as an orthogonal matrix `Q` times an upper triangular matrix `R`.
+An unresolved diagonal of `R` reveals a displacement column dependent on the other columns.
+Cholesky writes the positive-definite stiffness as `L*L^T`, with lower triangular factor `L`.
+Triangular solves then recover displacement without forming an inverse.
+Each independent compatibility component uses its own `epsilon * max(rows, columns)` rank tolerance.
+Unrelated supported bars therefore do not inflate another component's rank threshold.
+Near the roundoff threshold, rank decisions can differ from Python's pivoted dense QR.
+This difference limits numerical boundary parity. Sparse storage does not guarantee small factor fill for every topology.
+Neither rank checking nor equilibrium solving adds stiffness regularization.
+
+`TrussResult.equilibrium_backward_error` is at most `1e-8` for accepted results.
+The denominator includes magnitudes before bar-force cancellation.
+This permits nearly zero-force bars without hiding an unresolved equilibrium equation.
+Reactions equal internal force minus applied force at prescribed coordinates. Free-coordinate reactions are exactly zero.
+Constitutive strain satisfies `stress = young_modulus * strain` and `stress = axial_force / area`.
+`truss_strain` separately computes geometric length-change strain. Large transverse motion can make these strains differ.
+
+The condition estimate describes stiffness sensitivity, independently of equilibrium error.
+It uses the unscaled stiffness one-norm and reuses the solve factors.
+The one-norm is the largest absolute column sum. The condition number is `norm(K)*norm(inverse(K))`.
+At most 32 free coordinates, every inverse basis column gives the exact norm up to rounding.
+Larger systems use deterministic Hager probes and an alternating probe. The result is a lower bound.
+`condition_estimate_kind` states this distinction. `conditioning_warning` is true above `1e12`.
+A high condition estimate does not automatically reject a response with verified equilibrium.
+
+`analyze_truss_with_options` accepts `TrussAnalysisOptions { keep_diagnostics: true }`.
+Its optional evidence includes elapsed time, sparse entry counts, individual backward errors, and the rigidity certificate.
+Condition and equilibrium result signals remain available when optional diagnostics are disabled.
+
+## Reuse fixed geometry
+
+Call `prepare_truss_geometry(&model)` once.
+Pass the returned geometry to `analyze_truss(&next_model, Some(&geometry))`.
+Coordinates and connectivity must match exactly. Mismatches are input errors.
+Lengths and projections are reused. A rigidity certificate is reused only for the same fixed/free support pattern.
+Changed support values preserve that pattern when their finite/NaN classification stays unchanged.
+Changed support patterns trigger a new rigidity check.
+
+`model.with_properties_and_loads(areas, moduli, forces)` builds a validated next model.
+Every solve rebuilds material stiffness and factorization from its current areas and moduli.
+Every solve uses its current loads and prescribed displacement values.
+Geometry reuse never freezes these per-design inputs.
+
+## Parametric models
+
+`TrussApplicationDefinition` holds geometry, loads, supports, and connectivity.
+It validates these inputs at construction, including workflows with no design rows.
+NaN coordinates identify movable coordinates. Tube evaluators require finite fixed coordinates.
+
+| Function | Design row | Performance columns |
+| --- | --- | --- |
+| `evaluate_truss_bar_properties` | Consecutive radius, thickness, modulus, density, yield strength per element | Load-direction displacement, mass, stress/yield ratios, buckling ratios |
+| `evaluate_truss_bar_properties_fixed_material` | Consecutive radius, thickness, modulus per element | Same columns, with supplied density and yield strength |
+| `evaluate_movable_node_truss` | One replacement per NaN coordinate, in node-row order | Load-direction displacement, optional mass, absolute stress, optional buckling ratios |
+
+The fixed-material evaluator accepts `SampleElementValues` as scalars, element vectors, or sample-by-element matrices.
+Movable-node properties use `MovableNodeProperties`. Optional density enables mass; optional second moments enable buckling ratios.
+Each function has a `_with_options` variant accepting `TrussEvaluationOptions { keep_diagnostics: true }`.
+Optional batch diagnostics retain accepted responses, row rejection reasons, and elapsed time.
+
+Tube formulas use outer radius `r`, wall thickness `t`, and length `L`:
+
+- Area: `A = pi*t*(2*r-t)`.
+- Second moment of area: `I = A*(r*r + (r-t)*(r-t))/4`.
+- Mass: `sum(density*A*L)`.
+- Pinned Euler buckling load: `P = pi*pi*E*I/(L*L)`.
+- Buckling ratio: `max(-axial_force, 0)/P`. Tension has zero buckling demand.
+
+Euler buckling assumes a straight elastic bar with pinned ends. It does not describe post-buckling behavior.
+A wall with `t > r` rejects its design row. A wall with `t == r` is a valid solid bar.
+The material callback receives modulus and density for every row, including rejected walls.
+It returns one finite physical deficit per element. Nonpositive deficits satisfy the material conditions.
+
+`TrussMappingResult` contains `performance`, `physical_feasibility`, and aligned `performance_names`.
+The first measure is total work divided by total load magnitude. Zero load gives zero displacement in load direction.
+Tube physical columns contain `thickness-radius`, optional material deficits, and a final structural-rejection column.
+Movable-node physical output contains only the structural-rejection column.
+Accepted structural entries are negative infinity. Rejected structural entries are positive infinity.
+Rejected performance rows contain positive infinity in every column.
+The physical rejection signal remains decisive when performance limits have any direction.
+Use `into_mapping_response()` to supply the shared core mapping adapters.
+
+## Failure types and numerical limits
+
+`TrussError::InvalidInput` reports malformed shapes, nonfinite source data, or invalid mechanical property domains.
+`TrussError::DesignRejected` reports unresolved lengths, mechanisms, numerical positive-definiteness failure, or failed equilibrium checks.
+`TrussError::Numerical` reports out-of-range derived arithmetic or sparse-backend resource failure.
+Batch evaluators catch only `DesignRejected`. They propagate input and numerical failures.
+Shared tube geometry failure aborts the call because every row uses that geometry.
+Movable geometry failure rejects its own row.
+
+Use ordinary engineering magnitudes in double precision.
+Derived area, stiffness, inertia, Euler load, and responses must remain representable in their required domains.
+No automatic unit conversion or material nonlinearities are included.
+Plotting from the Python component is outside this numerical crate.
+The Rust API has no compatibility aliases for older interfaces.
+
+## Native examples and local checks
+
+From `RustPort`, run:
+
+```text
+cargo run -p designopt-truss --example two_bar_tubes
+cargo run -p designopt-truss --example braced_bridge
+cargo test -p designopt-truss --tests
+cargo clippy -p designopt-truss --all-targets -- -D warnings
+```
+
+Use the repository's compiler and environment paths specified in `../../PORTING.md`.
+The tests use analytic bars, explicit rejected structures, geometry updates, tube measures, and movable-node rejection.
+A heterogeneous 500-node chain checks serial compliance and sparse storage.
+Small braced lattices compare sparse results with an independently assembled native dense reference.
+The dense reference exists only in tests. Production analysis stays sparse.
+No Python execution is needed for any check.

@@ -1,0 +1,20 @@
+[package]
+name = "designopt-truss"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Native sparse linear truss analysis and parametric engineering models"
+
+[dependencies]
+designopt-core = { path = "../designopt-core", version = "0.1.0" }
+ndarray = { version = "0.17", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+faer = { version = "=0.24.4", default-features = false, features = ["std", "sparse-linalg"] }
+
+[dev-dependencies]
+nalgebra = "0.35"
+
+[lints]
+workspace = true
