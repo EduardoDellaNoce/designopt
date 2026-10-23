@@ -28,7 +28,7 @@ from designopt.core.configuration import (
 )
 from designopt.core.geometry import Box
 
-from ._projection import KNOWN_NUMERIC_CHANNELS, _raise_if_cancelled, evaluate_projection_pair
+from ._projection import _raise_if_cancelled, evaluate_projection_pair
 from ._xray_domain import _DEFAULT_SAMPLES_PER_PLOT, XRayDomain, _positive_integer
 from ._xray_export import (
     _export_npz,
@@ -58,8 +58,8 @@ class XRayProjectionResult(ImmutableArrayRecord):
         numeric channels; the ``*_measure`` fields stay None so that the measures are
         stored once.
     work_plan : XRayWorkPlan
-        Estimate admitted before sampling, refined with the numeric channel layout of the
-        first evaluator batch.
+        Counted work admitted before sampling, completed with the numeric channel layout
+        of the first evaluator batch and the retained numeric bytes.
     domain_identity, domain_revision : str, int
         Identity and revision of the producing domain.
     initial_rng_state : Mapping[str, object]
@@ -91,7 +91,7 @@ class XRayOptimizationResult(ImmutableArrayRecord):
     solution_box : Box
         Proposed solution box; ``commit_result`` installs it in the domain.
     work_plan : XRayOptimizationWorkPlan
-        Estimate recorded before the optimizer started.
+        Scheduled work recorded before the optimizer started.
     domain_identity, domain_revision : str, int
         Identity and revision of the producing domain.
     producing_configuration : ConfigurationCapture
@@ -315,7 +315,8 @@ class XRaySession:
         :func:`designopt.sso.plotting.evaluate_selective_projection` does. The
         evaluator is :meth:`XRayDomain.limit_evaluator`, which applies the declared limits of
         every quantity. The evaluator runs in bounded row batches. The first batch fixes the
-        numeric channel layout, which refines the diagnostic memory estimate. Each row
+        numeric channel layout, which the work plan records with the retained numeric
+        bytes; every later batch must have the same layout. Each row
         gets a performance label, a physical-feasibility label, a model-rejection flag,
         and the one-based index of the violated requirement that colors it. The domain's
         ``marker_colors_criterion`` selects that index: ``"worst"`` takes the largest
@@ -345,6 +346,7 @@ class XRaySession:
         marker_colors_criterion = cast(
             Literal["worst", "random"], domain.marker_colors_criterion or "worst"
         )
+        # The total-sample rule rejects an oversized request here, before the first sample.
         base_plan = domain.plan_workload(count)
         generator = np.random.default_rng(rng)
         initial_rng_state = cast(
@@ -354,17 +356,14 @@ class XRaySession:
         active = domain._active_mask()
         solution_box = domain.solution_box
         design_space = domain.design_space
-        previous_numeric_bytes = _retained_numeric_bytes(self.projections)
         work_plan = base_plan
         channel_schema: dict[str, tuple[int, np.dtype[Any]]] | None = None
 
         def admit_channels(schema: Mapping[str, tuple[int, np.dtype[Any]]]) -> None:
-            """Refine the diagnostic memory estimate from the first numeric channel layout.
+            """Record the first numeric channel layout and require it in every later batch.
 
-            Every later batch must have the same layout. The estimate counts four full
-            numeric sets, two returned batches, and the previous result, because batch
-            results, combined arrays, record copies, and the old result can coexist. No
-            limit checks the estimate.
+            The work plan stores the layout and the retained numeric bytes, the bytes per
+            row of the layout times the total sample rows.
             """
             nonlocal work_plan, channel_schema
             if channel_schema is not None:
@@ -373,22 +372,12 @@ class XRaySession:
                 return
             channel_schema = dict(schema)
             numeric_per_row = sum(width * dtype.itemsize for width, dtype in schema.values())
-            numeric_bytes = numeric_per_row * base_plan.sample_count
-            chunk_bytes = numeric_per_row * min(count, batch_size)
             work_plan = replace(
                 base_plan,
-                memory_estimate_bytes=base_plan.memory_estimate_bytes
-                + 4 * numeric_bytes
-                + 2 * chunk_bytes
-                + previous_numeric_bytes,
-                export_byte_estimate=base_plan.export_byte_estimate + 5 * numeric_bytes,
                 numeric_channel_layout=tuple(
                     (name, width, dtype.itemsize) for name, (width, dtype) in schema.items()
                 ),
-                retained_numeric_bytes=numeric_bytes,
-                temporary_numeric_bytes=3 * numeric_bytes
-                + 2 * chunk_bytes
-                + previous_numeric_bytes,
+                retained_numeric_bytes=numeric_per_row * base_plan.sample_count,
             )
 
         projections: list[ProjectionEvaluation] = []
@@ -658,7 +647,7 @@ class XRaySession:
         self,
         options: BoxSsoOptions | None = None,
     ) -> XRayOptimizationWorkPlan:
-        """Estimate the work of one box optimization before it starts.
+        """Count the scheduled work of one box optimization before it starts.
 
         Parameters
         ----------
@@ -668,7 +657,7 @@ class XRaySession:
         Returns
         -------
         XRayOptimizationWorkPlan
-            Evaluator rows, largest batch, and memory estimate of both phases.
+            Iteration limits, evaluator rows, and largest batch of both phases.
 
         Raises
         ------
@@ -682,13 +671,11 @@ class XRaySession:
         A phase schedule shorter than its iteration count repeats its last entry. The
         evaluation caps bound the scheduled rows: exploration rows by the exploration and
         total caps, consolidation rows by the consolidation cap and the rest of the total cap.
-        The bound is an upper estimate, because whole-batch admission can leave part of a cap
-        unused. The memory estimate counts the sample batch, the labels, the trimming copies,
-        and the retained iteration diagnostics. Memory inside the evaluator and retained
-        evaluator metadata (``save_evaluation``, ``save_evaluation_output``) are excluded.
-        The plan is a diagnostic record: no row or memory limit rejects the optimization,
-        and the optimizer's own evaluation caps report the evaluation-limit status. The plan
-        reports no enforced hard deadline: an in-process worker cannot stop evaluator code.
+        The planned row count is an upper bound, because whole-batch admission can leave part
+        of a cap unused. The plan is a diagnostic record: no row or memory limit rejects the
+        optimization, and the optimizer's own evaluation caps report the evaluation-limit
+        status. The plan reports no enforced hard deadline: an in-process worker cannot stop
+        evaluator code.
         """
         selected = self._selected_optimization_options(options)
         exploration, consolidation = selected.phase_iterations()
@@ -728,33 +715,11 @@ class XRaySession:
             consolidation_rows = min(
                 consolidation_rows, selected.maximum_function_evaluations - exploration_rows
             )
-        evaluations = exploration_rows + consolidation_rows
-        largest_batch = max(exploration_batch, consolidation_batch)
-        variables = len(self.domain.variables)
-        quantities = len(self.domain.quantities_of_interest)
-        iterations = exploration + consolidation
-        temporary_bytes = largest_batch * (64 * (variables + quantities + 8))
-        retained_bytes = iterations * (1_024 + 32 * variables)
-        if selected.save_evaluated_samples:
-            retained_bytes += evaluations * variables * 8
-        if any(
-            (
-                selected.save_design_score,
-                selected.save_is_good_performance,
-                selected.save_is_physically_feasible,
-                selected.save_is_acceptable,
-                selected.save_is_useful,
-            )
-        ):
-            retained_bytes += evaluations * 64
-        if selected.save_candidate_box_before_trim or selected.save_candidate_box_after_trim:
-            retained_bytes += iterations * variables * 32
         return XRayOptimizationWorkPlan(
             exploration,
             consolidation,
-            evaluations,
-            largest_batch,
-            temporary_bytes + retained_bytes,
+            exploration_rows + consolidation_rows,
+            max(exploration_batch, consolidation_batch),
             hard_deadline_enforced=False,
         )
 
@@ -880,43 +845,3 @@ class XRaySession:
             freshness status.
         """
         return _session_record(self)
-
-
-def _retained_numeric_bytes(projections: tuple[ProjectionEvaluation, ...]) -> int:
-    """Count the bytes of the retained arrays that coexist with a replacement result.
-
-    Count the samples, scores, labels, requirement indices, model rejections, deficits,
-    and the known numeric channels of the evaluator metadata. Each array object counts
-    once; views of one buffer can still count more than once, which keeps the count
-    conservative. Other metadata and display state are excluded.
-
-    Parameters
-    ----------
-    projections : tuple[ProjectionEvaluation, ...]
-        Retained projections, possibly empty.
-
-    Returns
-    -------
-    int
-        Nonnegative byte count of the distinct retained array objects.
-    """
-    arrays: list[np.ndarray] = []
-    for projection in projections:
-        arrays.extend(
-            np.asarray(getattr(projection, name))
-            for name in ("samples", "score", "is_good", "is_feasible", "requirement_violated")
-        )
-        for name in ("model_rejected", "performance_deficit", "physical_feasibility_deficit"):
-            value = getattr(projection, name)
-            if value is not None:
-                arrays.append(np.asarray(value))
-        metadata = projection.evaluator_output
-        for name in KNOWN_NUMERIC_CHANNELS:
-            value = (
-                metadata.get(name)
-                if isinstance(metadata, Mapping)
-                else getattr(metadata, name, None)
-            )
-            if value is not None:
-                arrays.append(np.asarray(value))
-    return sum(array.nbytes for array in {id(array): array for array in arrays}.values())

@@ -37,6 +37,7 @@ from designopt.core.arrays import (
 )
 from designopt.core.geometry import Box
 from designopt.core.plotting.level_sets import marching_tetrahedra
+from designopt.core.validation import validate_integer
 from designopt.sso.box_plotting import plot_box as plot_box
 from designopt.sso.box_plotting import plot_intervals as plot_intervals
 
@@ -118,21 +119,18 @@ def _slice_coordinates(
     return free, fixed
 
 
-_SLICE_CLASSIFICATION_BATCH_ROWS = 10_000
-"""Largest number of embedded designs passed to one region classification call."""
-
-
 def _classify_slice(
     region: CandidateRegion,
     coordinates: Sequence[FloatArray],
     free: tuple[int, ...],
     fixed: FloatArray,
+    membership_batch_size: int | None,
 ) -> tuple[BoolArray, FloatArray]:
     """Classify grid coordinates in full-dimensional batches.
 
-    Each batch embeds at most ``_SLICE_CLASSIFICATION_BATCH_ROWS`` grid positions
-    into complete designs. The batch size bounds the embedded design matrix.
-    It does not change the membership result.
+    Each batch embeds at most ``membership_batch_size`` grid positions into complete
+    designs. The batch size bounds the embedded design matrix. It does not change the
+    membership result.
 
     Parameters
     ----------
@@ -145,6 +143,9 @@ def _classify_slice(
         Full-design indices occupied by the displayed coordinates.
     fixed : numpy.ndarray
         Fixed full-dimensional coordinate template.
+    membership_batch_size : int | None
+        Positive maximum number of rows of one ``classify`` call, validated by the caller.
+        ``None`` classifies every grid node in one call.
 
     Returns
     -------
@@ -156,8 +157,9 @@ def _classify_slice(
     count = coordinates[0].size
     inside = np.empty(count, dtype=bool)
     score = np.empty(count, dtype=float)
-    for start in range(0, count, _SLICE_CLASSIFICATION_BATCH_ROWS):
-        stop = min(count, start + _SLICE_CLASSIFICATION_BATCH_ROWS)
+    batch_rows = max(1, count) if membership_batch_size is None else membership_batch_size
+    for start in range(0, count, batch_rows):
+        stop = min(count, start + batch_rows)
         points = _complete_slice(tuple(values[start:stop] for values in coordinates), free, fixed)
         classification = region.classify(points)
         inside[start:stop] = classification.is_inside
@@ -167,18 +169,25 @@ def _classify_slice(
     return inside, score
 
 
-def _grid_fractions(step_size: float) -> FloatArray:
-    """Return the unit grid fractions of one plotted interval.
+def _grid_fractions(
+    step_size: float, displayed: int, maximum_grid_points: int | None
+) -> FloatArray:
+    """Return the unit grid fractions of one plotted interval after the grid-node check.
 
-    ``step_size`` is a fraction of the interval length, so the grid has
+    ``step_size`` is a fraction of the interval length in ``(0, 1]``, so the grid has
     ``ceil(1 / step_size)`` equal segments and always includes both endpoints. Every
-    spacing is therefore at most ``step_size``.
+    spacing is therefore at most ``step_size``. Each displayed coordinate uses these
+    fractions, so a slice queries ``(ceil(1 / step_size) + 1) ** displayed`` grid nodes.
+    The check of that count runs before any grid array is allocated.
 
     Parameters
     ----------
     step_size : float
-        Finite positive fraction of the interval length per segment. A value of one or more
-        gives one segment.
+        Fraction of the interval length per segment, in ``(0, 1]``.
+    displayed : int
+        Number of displayed coordinates, 1, 2, or 3.
+    maximum_grid_points : int | None
+        Positive cap on the queried grid nodes. ``None`` removes the cap.
 
     Returns
     -------
@@ -187,13 +196,54 @@ def _grid_fractions(step_size: float) -> FloatArray:
 
     Raises
     ------
+    TypeError
+        If ``maximum_grid_points`` is neither ``None`` nor an integer.
     ValueError
-        If ``step_size`` is not finite and positive.
+        If ``step_size`` is not a finite value in ``(0, 1]``, ``maximum_grid_points`` is
+        not positive, or the queried grid nodes exceed ``maximum_grid_points``.
+
+    Notes
+    -----
+    A step above one has no meaning beyond one segment and most likely comes from a step in
+    physical units, so it raises instead of drawing one segment. Python integers count
+    the nodes without overflow.
     """
-    if not np.isfinite(step_size) or step_size <= 0:
-        raise ValueError("step_size must be finite and positive")
-    segments = max(1, int(np.ceil(1.0 / step_size)))
-    return np.linspace(0.0, 1.0, segments + 1)
+    if not np.isfinite(step_size) or not 0 < step_size <= 1:
+        raise ValueError("step_size must lie in (0, 1]")
+    nodes = int(np.ceil(1.0 / step_size)) + 1
+    if maximum_grid_points is not None:
+        cap = validate_integer(maximum_grid_points, "maximum_grid_points", minimum=1)
+        if nodes**displayed > cap:
+            raise ValueError(
+                f"the requested grid of {nodes**displayed:,} nodes exceeds "
+                f"maximum_grid_points={cap:,}; increase step_size"
+            )
+    return np.linspace(0.0, 1.0, nodes)
+
+
+def _membership_batch_rows(membership_batch_size: int | None) -> int | None:
+    """Return the validated rows per membership query, or ``None`` for one query.
+
+    Parameters
+    ----------
+    membership_batch_size : int | None
+        Positive integer, or ``None`` for one query of every grid node.
+
+    Returns
+    -------
+    int | None
+        ``membership_batch_size`` as a built-in integer, or ``None``.
+
+    Raises
+    ------
+    TypeError
+        If the value is neither ``None`` nor an integer.
+    ValueError
+        If the value is an integer below one.
+    """
+    if membership_batch_size is None:
+        return None
+    return validate_integer(membership_batch_size, "membership_batch_size", minimum=1)
 
 
 def _slice_envelope(region: CandidateRegion, free: tuple[int, ...]) -> Box:
@@ -418,6 +468,8 @@ def plot_candidate_space_1d(
     fixed_variables: object | None = None,
     dimensions: tuple[int, ...] | None = None,
     y_value: float = 0.0,
+    maximum_grid_points: int | None = 2_000_000,
+    membership_batch_size: int | None = 10_000,
     **kwargs: object,
 ) -> tuple[object, ...]:
     """Plot the inside intervals of a one-dimensional candidate-space slice.
@@ -435,9 +487,9 @@ def plot_candidate_space_1d(
         Candidate region that supplies labels and signed scores (``classify``) and the
         plotted interval (``plot_envelope``).
     step_size : float
-        Positive fraction of the plotted interval. The grid uses ``ceil(1 / step_size)``
-        equal segments, with at least one segment, so every spacing is at most
-        ``step_size`` times the interval length.
+        Fraction of the plotted interval, in ``(0, 1]``. The grid uses ``ceil(1 / step_size)``
+        equal segments, so every spacing is at most ``step_size`` times the interval length
+        and both endpoints are nodes.
     fixed_variables : object | None
         One value per region coordinate. Use NaN for the one displayed
         coordinate and finite in-bounds values for all fixed coordinates.
@@ -447,6 +499,14 @@ def plot_candidate_space_1d(
         ``fixed_variables``. ``None`` takes it from ``fixed_variables``.
     y_value : float
         Vertical coordinate used to display the one-dimensional region.
+    maximum_grid_points : int | None
+        Positive cap on the queried grid nodes, ``ceil(1 / step_size) + 1``, default
+        2,000,000. A larger count raises ``ValueError`` before any allocation; increase
+        ``step_size``. ``None`` removes the cap.
+    membership_batch_size : int | None
+        Positive maximum number of rows of one membership query, default 10,000. ``None``
+        classifies every grid node in one query. The batch size changes only time and
+        memory, not the drawn intervals.
     **kwargs : object
         Matplotlib line properties for every inside interval; supplied
         values override the default black color and two-point line width.
@@ -456,6 +516,16 @@ def plot_candidate_space_1d(
     tuple[object, ...]
         Line artists for the inside intervals. The tuple is empty when
         no grid node is classified inside.
+
+    Raises
+    ------
+    ValueError
+        If ``step_size`` lies outside ``(0, 1]``, the queried grid nodes exceed
+        ``maximum_grid_points``, an integer option is below one, or ``fixed_variables`` or
+        ``dimensions`` is invalid.
+    TypeError
+        If ``maximum_grid_points`` or ``membership_batch_size`` is neither ``None`` nor an
+        integer.
 
     Notes
     -----
@@ -474,9 +544,12 @@ def plot_candidate_space_1d(
     """
 
     free, fixed = _slice_coordinates(region, 1, fixed_variables, dimensions)
+    # The grid-node cap rejects a request before the envelope and the grid exist.
+    fractions = _grid_fractions(step_size, 1, maximum_grid_points)
+    batch_rows = _membership_batch_rows(membership_batch_size)
     envelope = _slice_envelope(region, free)
-    values = envelope.interpolate(_grid_fractions(step_size)[:, None])[:, 0]
-    inside, score = _classify_slice(region, (values,), free, fixed)
+    values = envelope.interpolate(fractions[:, None])[:, 0]
+    inside, score = _classify_slice(region, (values,), free, fixed, batch_rows)
     transitions = np.diff(np.pad(inside.astype(int), (1, 1)))
     starts = np.flatnonzero(transitions == 1)
     stops = np.flatnonzero(transitions == -1) - 1
@@ -513,6 +586,8 @@ def plot_candidate_space_2d(
     step_size: float = 0.001,
     fixed_variables: object | None = None,
     dimensions: tuple[int, ...] | None = None,
+    maximum_grid_points: int | None = 2_000_000,
+    membership_batch_size: int | None = 10_000,
     **kwargs: object,
 ) -> object:
     """Plot the filled region of a two-dimensional candidate-space slice.
@@ -529,9 +604,9 @@ def plot_candidate_space_2d(
         Candidate region that supplies labels and signed scores (``classify``) and the
         plotted box (``plot_envelope``).
     step_size : float
-        Positive fraction of each plotted interval. The grid uses ``ceil(1 / step_size)``
-        equal segments per axis, with at least one segment, so every spacing is at most
-        ``step_size`` times the interval length.
+        Fraction of each plotted interval, in ``(0, 1]``. The grid uses
+        ``ceil(1 / step_size)`` equal segments per axis, so every spacing is at most
+        ``step_size`` times the interval length and both endpoints are nodes.
     fixed_variables : object | None
         One value per region coordinate. Use NaN for the two displayed
         coordinates and finite in-bounds values for all fixed coordinates.
@@ -539,6 +614,15 @@ def plot_candidate_space_2d(
     dimensions : tuple[int, ...] | None
         The displayed coordinates in axis order: horizontal, then vertical. They must be
         the NaN coordinates of ``fixed_variables``. ``None`` uses increasing index order.
+    maximum_grid_points : int | None
+        Positive cap on the queried grid nodes, ``(ceil(1 / step_size) + 1) ** 2``, default
+        2,000,000. A larger count raises ``ValueError`` before any allocation; increase
+        ``step_size``. The outside layer of the contour step is not queried and does not
+        count. ``None`` removes the cap.
+    membership_batch_size : int | None
+        Positive maximum number of rows of one membership query, default 10,000. ``None``
+        classifies every grid node in one query. The batch size changes only time and
+        memory, not the drawn region.
     **kwargs : object
         Matplotlib ``contourf`` properties. Without ``colors``, ``color``, or ``cmap``, the
         fill uses the color ``"C0"``. Without ``alpha``, the fill opacity is 0.25.
@@ -548,6 +632,16 @@ def plot_candidate_space_2d(
     object
         The filled contour set (:class:`matplotlib.contour.QuadContourSet`), or an empty
         tuple when no grid node is inside.
+
+    Raises
+    ------
+    ValueError
+        If ``step_size`` lies outside ``(0, 1]``, the queried grid nodes exceed
+        ``maximum_grid_points``, an integer option is below one, or ``fixed_variables`` or
+        ``dimensions`` is invalid.
+    TypeError
+        If ``maximum_grid_points`` or ``membership_batch_size`` is neither ``None`` nor an
+        integer.
 
     Notes
     -----
@@ -565,15 +659,22 @@ def plot_candidate_space_2d(
 
     A zero-width envelope interval gives a zero-area fill. Features and gaps narrower than
     the spacing can be missed. Finer spacing increases resolution, classification work, and
-    rendering allocations.
+    rendering allocations. The default ``maximum_grid_points`` admits the default step 0.001
+    (1,002,001 nodes) and rejects a step below 1/1413, about 0.00071.
+    ``plot_candidate_space_2d`` extracts the same zero-level loops and triangulates them
+    into one patch.
     """
 
     free, fixed = _slice_coordinates(region, 2, fixed_variables, dimensions)
+    # The grid-node cap rejects a request before the envelope and the grid exist.
+    fractions = _grid_fractions(step_size, 2, maximum_grid_points)
+    batch_rows = _membership_batch_rows(membership_batch_size)
     envelope = _slice_envelope(region, free)
-    fractions = _grid_fractions(step_size)
     x, y = envelope.interpolate(np.column_stack((fractions, fractions))).T
     x_grid, y_grid = np.meshgrid(x, y)
-    inside, score = _classify_slice(region, (x_grid.ravel(), y_grid.ravel()), free, fixed)
+    inside, score = _classify_slice(
+        region, (x_grid.ravel(), y_grid.ravel()), free, fixed, batch_rows
+    )
     if not np.any(inside):
         return ()
     prepared, border = _contour_scores(inside, score)
@@ -596,6 +697,8 @@ def plot_candidate_space_3d(
     step_size: float = 0.01,
     fixed_variables: object | None = None,
     dimensions: tuple[int, ...] | None = None,
+    maximum_grid_points: int | None = 2_000_000,
+    membership_batch_size: int | None = 10_000,
     **kwargs: object,
 ) -> Poly3DCollection:
     """Plot the closed boundary surface of a three-dimensional candidate-space slice.
@@ -613,9 +716,9 @@ def plot_candidate_space_3d(
         Candidate region that supplies labels and signed scores (``classify``) and the
         plotted box (``plot_envelope``).
     step_size : float
-        Positive fraction of each plotted interval. The grid uses ``ceil(1 / step_size)``
-        equal segments per axis, with at least one segment, so every spacing is at most
-        ``step_size`` times the interval length.
+        Fraction of each plotted interval, in ``(0, 1]``. The grid uses
+        ``ceil(1 / step_size)`` equal segments per axis, so every spacing is at most
+        ``step_size`` times the interval length and both endpoints are nodes.
     fixed_variables : object | None
         One value per region coordinate. Use NaN for the three displayed
         coordinates and finite in-bounds values for all fixed coordinates.
@@ -623,6 +726,16 @@ def plot_candidate_space_3d(
     dimensions : tuple[int, ...] | None
         The displayed coordinates in axis order: x, y, then z. They must be the NaN
         coordinates of ``fixed_variables``. ``None`` uses increasing index order.
+    maximum_grid_points : int | None
+        Positive cap on the queried grid nodes, ``(ceil(1 / step_size) + 1) ** 3``, default
+        2,000,000. A larger count raises ``ValueError`` before any allocation; increase
+        ``step_size``. The outside layer of the surface step is not queried and does not
+        count; it gives ``(ceil(1 / step_size) + 3) ** 3`` padded nodes. ``None`` removes
+        the cap.
+    membership_batch_size : int | None
+        Positive maximum number of rows of one membership query, default 10,000. ``None``
+        classifies every grid node in one query. The batch size changes only time and
+        memory, not the drawn surface.
     **kwargs : object
         Matplotlib ``Poly3DCollection`` properties. Supplied face color, edge color, or
         alpha overrides the translucent defaults: face color ``"C0"``, no edges, and
@@ -636,6 +749,16 @@ def plot_candidate_space_3d(
         A planar envelope, with one zero-width interval, gives one sheet at its fixed
         coordinate.
 
+    Raises
+    ------
+    ValueError
+        If ``step_size`` lies outside ``(0, 1]``, the queried grid nodes exceed
+        ``maximum_grid_points``, an integer option is below one, or ``fixed_variables`` or
+        ``dimensions`` is invalid.
+    TypeError
+        If ``maximum_grid_points`` or ``membership_batch_size`` is neither ``None`` nor an
+        integer.
+
     Notes
     -----
     The labels decide the side of each grid node. The scores locate the boundary between
@@ -648,16 +771,21 @@ def plot_candidate_space_3d(
 
     Features and gaps thinner than the spacing can be missed. The work is the classification
     of ``(ceil(1 / step_size) + 1) ** 3`` grid nodes plus a loop over the grid cells that the
-    surface crosses.
-    cubes.
+    surface crosses. The default ``maximum_grid_points`` admits the default step 0.01
+    (1,030,301 nodes) and rejects a step below 1/124, about 0.0081.
+    ``plot_candidate_space_3d`` applies the same rule with marching cubes.
     """
 
     free, fixed = _slice_coordinates(region, 3, fixed_variables, dimensions)
+    # The grid-node cap rejects a request before the envelope and the grid exist.
+    fractions = _grid_fractions(step_size, 3, maximum_grid_points)
+    batch_rows = _membership_batch_rows(membership_batch_size)
     envelope = _slice_envelope(region, free)
-    fractions = _grid_fractions(step_size)
     axis_values = envelope.interpolate(np.column_stack((fractions, fractions, fractions))).T
     grids = np.meshgrid(*axis_values, indexing="ij")
-    inside, score = _classify_slice(region, tuple(grid.ravel() for grid in grids), free, fixed)
+    inside, score = _classify_slice(
+        region, tuple(grid.ravel() for grid in grids), free, fixed, batch_rows
+    )
     vertices, faces = _closed_surface(
         envelope, fractions, inside.reshape(grids[0].shape), score.reshape(grids[0].shape)
     )
@@ -679,6 +807,8 @@ def plot_region(
     dimensions: tuple[int, ...] | None = None,
     fixed_variables: object | None = None,
     step_size: float | None = None,
+    maximum_grid_points: int | None = 2_000_000,
+    membership_batch_size: int | None = 10_000,
     **kwargs: object,
 ) -> object:
     """Plot a one-, two-, or three-dimensional candidate-space slice.
@@ -700,8 +830,16 @@ def plot_region(
         coordinate values, in increasing index order. ``None`` uses midpoint defaults
         when coordinates are omitted, or displays the full one-to-three-dimensional region.
     step_size : float | None
-        Positive fraction of each plotted interval of ``region.plot_envelope``. The grid
-        uses ``ceil(1 / step_size)`` equal segments, with at least one segment.
+        Fraction of each plotted interval of ``region.plot_envelope``, in ``(0, 1]``. The
+        grid uses ``ceil(1 / step_size)`` equal segments per axis.
+    maximum_grid_points : int | None
+        Positive cap on the queried grid nodes, ``(ceil(1 / step_size) + 1) ** k`` for k
+        displayed coordinates, default 2,000,000. A larger count raises ``ValueError``
+        before any allocation; increase ``step_size``. ``None`` removes the cap.
+    membership_batch_size : int | None
+        Positive maximum number of rows of one membership query, default 10,000. ``None``
+        classifies every grid node in one query. The batch size changes only time and
+        memory.
     **kwargs : object
         Artist properties forwarded unchanged to the selected one-, two-, or
         three-dimensional candidate-space renderer.
@@ -712,6 +850,15 @@ def plot_region(
         The selected renderer's artists: a tuple of line artists in one dimension, a
         filled contour set or an empty tuple in two dimensions, or one triangle collection
         in three dimensions. The function draws into the supplied axes.
+
+    Raises
+    ------
+    ValueError
+        If the slice selection is invalid, ``step_size`` lies outside ``(0, 1]``, or the
+        queried grid nodes exceed ``maximum_grid_points``.
+    TypeError
+        If ``maximum_grid_points`` or ``membership_batch_size`` is neither ``None`` nor an
+        integer.
 
     Notes
     -----
@@ -769,6 +916,8 @@ def plot_region(
             step_size=0.001 if step_size is None else step_size,
             fixed_variables=fixed_variables,
             dimensions=dimensions,
+            maximum_grid_points=maximum_grid_points,
+            membership_batch_size=membership_batch_size,
             **style,
         )
     if plot_dimension == 2:
@@ -779,6 +928,8 @@ def plot_region(
             step_size=0.001 if step_size is None else step_size,
             fixed_variables=fixed_variables,
             dimensions=dimensions,
+            maximum_grid_points=maximum_grid_points,
+            membership_batch_size=membership_batch_size,
             **style,
         )
     if plot_dimension == 3:
@@ -789,6 +940,8 @@ def plot_region(
             step_size=0.01 if step_size is None else step_size,
             fixed_variables=fixed_variables,
             dimensions=dimensions,
+            maximum_grid_points=maximum_grid_points,
+            membership_batch_size=membership_batch_size,
             **style,
         )
     raise ValueError("candidate-space plotting supports one to three free dimensions")

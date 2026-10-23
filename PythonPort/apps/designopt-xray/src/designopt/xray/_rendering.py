@@ -1,8 +1,9 @@
-"""Check X-Ray canvas and export size before allocating raster buffers.
+"""Set the X-Ray canvas sizes and resolutions, and validate them before drawing or export.
 
-A raster buffer stores image pixels in memory before display or file export. Estimate its size
-from the physical dimensions and the resolution of each canvas. Apply these limits separately
-from the numeric engine limits.
+A raster buffer stores image pixels in memory before display or file export. The render plan
+records the size of one buffer, computed exactly from the physical dimensions and the
+resolution of a canvas. No panel, raster, or memory limit rejects a canvas: Matplotlib errors
+and ``MemoryError`` remain.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -16,19 +17,13 @@ from math import ceil, isfinite
 
 @dataclass(frozen=True, slots=True)
 class XRayRenderPolicy:
-    """Limit projection panels and estimated raster memory for the application.
+    """Set the canvas sizes and resolutions of the application windows and exports.
 
-    Check the panel count and physical canvas size before drawing or exporting. Resolution is
-    measured in dots per inch (DPI). Raster memory stores image pixels. Pixel estimates
-    include temporary rendering copies.
+    Validate the panel count, the physical canvas size, and the resolution before drawing or
+    exporting. Resolution is measured in dots per inch (DPI).
 
     Parameters
     ----------
-    maximum_panels : int, default=64
-        Positive maximum projection-panel count in one window. Select fewer domain pairs when
-        the grid exceeds this bound.
-    maximum_raster_bytes : int, default=268_435_456
-        Positive limit of the peak raster-buffer estimate (256 MiB).
     render_dpi : float, default=100.0
         Positive finite resolution of new canvases, in pixels per inch.
     export_dpi : float, default=300.0
@@ -44,18 +39,16 @@ class XRayRenderPolicy:
     Raises
     ------
     ValueError
-        If a panel or byte limit is not a positive integer, or a resolution or dimension is
-        not a positive finite number.
+        If a resolution or dimension is not a positive finite number.
 
     Notes
     -----
-    Estimates cover red, green, blue, and alpha (RGBA) pixel buffers and conservative rendering
-    copies. Alpha is each pixel's opacity, from transparent to opaque. Internal rendering code,
-    desktop windows, and configured-function allocations are excluded.
+    The policy has no panel, raster, or memory limit, because a
+    pixel estimate is not a measured diagnostic. The projection request already applies the
+    one admission rule of X-Ray work, at most 2,000,000 total samples. A canvas that does not
+    fit in memory raises the Matplotlib error or ``MemoryError``.
     """
 
-    maximum_panels: int = 64
-    maximum_raster_bytes: int = 256 * 1024 * 1024
     render_dpi: float = 100.0
     export_dpi: float = 300.0
     panel_width_inches: float = 4.2
@@ -63,11 +56,7 @@ class XRayRenderPolicy:
     controls_height_inches: float = 3.2
 
     def __post_init__(self) -> None:
-        """Reject invalid physical size, resolution and resource controls."""
-        for name in ("maximum_panels", "maximum_raster_bytes"):
-            value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-                raise ValueError(f"{name} must be a positive integer")
+        """Reject a resolution or physical size that is not a positive finite number."""
         for name in (
             "render_dpi",
             "export_dpi",
@@ -86,9 +75,8 @@ class XRayRenderPolicy:
         height: float,
         *,
         dpi: float,
-        current_raster_bytes: int = 0,
     ) -> XRayRenderPlan:
-        """Check canvas dimensions and estimated peak memory before drawing or export.
+        """Validate canvas dimensions and resolution, and record the raster size of one buffer.
 
         A raster buffer stores the image pixels before display or export.
 
@@ -100,19 +88,18 @@ class XRayRenderPolicy:
             Positive finite physical dimensions in inches.
         dpi : float
             Positive finite current or export resolution, in dots per inch (DPI).
-        current_raster_bytes : int, default=0
-            Nonnegative bytes of an existing canvas that coexists with an export buffer.
 
         Returns
         -------
         XRayRenderPlan
-            Accepted red, green, blue, and alpha (RGBA) buffer size and peak memory estimate.
+            Panel count, size, resolution, and the bytes of one red, green, blue, and alpha
+            (RGBA) buffer. Alpha is each pixel's opacity, from transparent to opaque.
 
         Raises
         ------
         ValueError
-            If an argument is outside its domain, the panel count exceeds ``maximum_panels``,
-            or the peak estimate exceeds ``maximum_raster_bytes``.
+            If ``panels`` is not a nonnegative integer, or a dimension or ``dpi`` is not a
+            positive finite number.
         OverflowError
             If ``width * dpi`` or ``height * dpi`` exceeds the floating-point range, so the
             pixel count has no integer value.
@@ -120,54 +107,40 @@ class XRayRenderPolicy:
         Notes
         -----
         Round each pixel dimension upward and use four bytes per RGBA pixel, so one buffer
-        holds ``ceil(width * dpi) * ceil(height * dpi) * 4`` bytes. The peak estimate is three
-        such buffers plus ``current_raster_bytes``. The two extra buffers are a conservative
-        allowance for temporary rendering copies.
+        holds ``ceil(width * dpi) * ceil(height * dpi) * 4`` bytes. This count is exact for
+        the image buffer of the canvas. Matplotlib can allocate temporary copies beyond it;
+        no limit reads the count.
         """
         if isinstance(panels, bool) or not isinstance(panels, int) or panels < 0:
             raise ValueError("panels must be a nonnegative integer")
-        if (
-            isinstance(current_raster_bytes, bool)
-            or not isinstance(current_raster_bytes, int)
-            or current_raster_bytes < 0
-        ):
-            raise ValueError("current_raster_bytes must be a nonnegative integer")
-        if panels > self.maximum_panels:
-            raise ValueError("X-Ray renderer panel limit exceeded; select fewer projection pairs")
         if any(not isfinite(value) or value <= 0 for value in (width, height, dpi)):
             raise ValueError("X-Ray renderer dimensions and dpi must be positive finite scalars")
         raster = ceil(width * dpi) * ceil(height * dpi) * 4
-        peak = current_raster_bytes + 3 * raster
-        if peak > self.maximum_raster_bytes:
-            raise ValueError("X-Ray renderer raster allocation exceeds maximum_raster_bytes")
-        return XRayRenderPlan(panels, width, height, dpi, raster, peak)
+        return XRayRenderPlan(panels, width, height, dpi, raster)
 
 
 @dataclass(frozen=True, slots=True)
 class XRayRenderPlan:
-    """Record an accepted canvas size and its estimated raster memory.
+    """Record a validated canvas size and the raster size of one pixel buffer.
 
     Store panel count, dimensions in inches, and resolution in dots per inch (DPI). The raster
-    size uses four bytes per red, green, blue, and alpha (RGBA) pixel. The peak estimate also
-    includes temporary raster copies.
+    size uses four bytes per red, green, blue, and alpha (RGBA) pixel.
 
     Attributes
     ----------
     panels : int
-        Number of projection panels or editor panels admitted for this canvas.
+        Number of projection panels or editor panels of this canvas.
     width_inches, height_inches : float
         Positive physical canvas dimensions.
     dpi : float
         Positive resolution in pixels per inch.
     raster_bytes : int
-        Estimated bytes for one rounded-up RGBA pixel buffer.
-    memory_estimate_bytes : int
-        Estimated peak bytes including temporary buffers and an existing canvas, when supplied.
+        Bytes of one RGBA pixel buffer with rounded-up pixel dimensions.
 
     Notes
     -----
-    The policy calculates this estimate before drawing. It bounds controlled pixel buffers, not
-    all Matplotlib internals, window-system allocations, or model-function storage.
+    The plan is a diagnostic record of the canvas. It counts one controlled pixel buffer, not
+    Matplotlib internals, window-system allocations, or model-function storage.
     """
 
     panels: int
@@ -175,22 +148,22 @@ class XRayRenderPlan:
     height_inches: float
     dpi: float
     raster_bytes: int
-    memory_estimate_bytes: int
 
     def __post_init__(self) -> None:
-        """Require nonnegative panel counts and consistent positive raster evidence.
+        """Require a nonnegative panel count, a positive finite size, and positive bytes.
 
         The inputs are the record fields. Return None. Raise ValueError if ``panels`` is not
-        a nonnegative integer, a dimension or ``dpi`` is not positive and finite, a byte count
-        is not a positive integer, or ``memory_estimate_bytes`` is below ``raster_bytes``.
+        a nonnegative integer, a dimension or ``dpi`` is not positive and finite, or
+        ``raster_bytes`` is not a positive integer.
         """
         if isinstance(self.panels, bool) or not isinstance(self.panels, int) or self.panels < 0:
             raise ValueError("panels must be a nonnegative integer")
         for value in (self.width_inches, self.height_inches, self.dpi):
             if isinstance(value, bool) or not isfinite(value) or value <= 0:
                 raise ValueError("render plan dimensions and dpi must be positive finite scalars")
-        for value in (self.raster_bytes, self.memory_estimate_bytes):
-            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-                raise ValueError("render plan byte counts must be positive integers")
-        if self.memory_estimate_bytes < self.raster_bytes:
-            raise ValueError("render plan memory estimate must cover the raster")
+        if (
+            isinstance(self.raster_bytes, bool)
+            or not isinstance(self.raster_bytes, int)
+            or self.raster_bytes <= 0
+        ):
+            raise ValueError("render plan raster_bytes must be a positive integer")

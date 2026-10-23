@@ -142,8 +142,8 @@ class XRayController:
     job_service : XRayJobService, optional
         Worker service owned and shut down by this controller. The default creates one.
     render_policy : XRayRenderPolicy, optional
-        Canvas and export admission policy, separate from numerical engine limits. The
-        default is ``XRayRenderPolicy()``.
+        Canvas sizes and the window and export resolutions. The default is
+        ``XRayRenderPolicy()``.
     synchronous_initial : bool, default=True
         Whether direct controller construction completes its first evaluation before
         returning. :func:`create_xray_gui` selects its default from its ``show`` argument
@@ -259,7 +259,8 @@ class XRayController:
         Raises
         ------
         ValueError
-            If the domain has no design variables or the canvas exceeds its limits.
+            If the domain has no design variables or the canvas size is not a positive
+            finite number.
         TypeError
             If ``render_policy`` is not an ``XRayRenderPolicy``.
         RuntimeError
@@ -415,7 +416,7 @@ class XRayController:
         Raises
         ------
         ValueError
-            If the current canvas exceeds the panel or raster limits of ``render_policy``.
+            If the current canvas size or resolution is not a positive finite number.
         RuntimeError
             If ``evaluate`` is true while a background job runs.
 
@@ -836,7 +837,7 @@ class XRayController:
             If the directory, image, table, or archive cannot be written.
         ValueError
             If retained evidence is stale, the figure does not show the retained projection
-            result, or the raster limit of ``render_policy`` rejects an export image.
+            result, or an export image has a size that is not a positive finite number.
 
         Notes
         -----
@@ -844,10 +845,12 @@ class XRayController:
         records which projection result the figure shows; a missing or different stamp,
         for example after a rendering failure, rejects the save before anything is written.
 
-        Admission checks the export raster buffers before writing. No byte limit applies to
-        the written files. The writers fill a staged folder, which is renamed
-        into the destination only when every writer finished. Failed writers remove their
-        staging folder and do not publish an incomplete export.
+        The save validates the size of every export image before writing. No pixel or byte
+        limit applies to the images or the written files; an image that does
+        not fit in memory raises the Matplotlib error or ``MemoryError``. The writers fill a
+        staged folder, which is renamed into the destination only when every writer
+        finished. Failed writers remove their staging folder and do not publish an
+        incomplete export.
         """
 
         self.runtime.validate_export()
@@ -910,21 +913,20 @@ class XRayController:
         self._set_status("Previous optimization discarded; current projections preserved")
 
     def _admit_save_canvases(self) -> None:
-        """Check the export raster buffers of a save before allocating them.
+        """Validate the size and resolution of every export image of a save before writing.
 
         Raises
         ------
         ValueError
-            If the current canvas, the full export canvas, or a cropped projection exceeds the
-            panel or raster limits of ``render_policy``.
+            If the current canvas, the full export canvas, or a cropped projection has a size
+            or resolution that is not a positive finite number.
 
         Notes
         -----
-        Each export image needs one pixel buffer at the export resolution while the current
-        canvas exists. Checking every buffer first means a save that cannot render fails
-        before any file is written.
+        Validating every image first means that a save with an invalid image size fails
+        before any file is written. No pixel or memory limit applies.
         """
-        current_plan = self._admit_canvas()
+        self._admit_canvas()
         dpi = self.render_policy.export_dpi
         figure_size = self.figure.get_size_inches()
         self.render_policy.plan(
@@ -932,7 +934,6 @@ class XRayController:
             float(figure_size[0]),
             float(figure_size[1]),
             dpi=dpi,
-            current_raster_bytes=current_plan.raster_bytes,
         )
         if self.axes:
             self.figure.canvas.draw()
@@ -942,13 +943,7 @@ class XRayController:
                 if bbox is None:
                     continue
                 extent = bbox.transformed(self.figure.dpi_scale_trans.inverted())
-                self.render_policy.plan(
-                    1,
-                    extent.width,
-                    extent.height,
-                    dpi=dpi,
-                    current_raster_bytes=current_plan.raster_bytes,
-                )
+                self.render_policy.plan(1, extent.width, extent.height, dpi=dpi)
 
     def _save_axis_images(self, folder: Path) -> None:
         """Save one cropped Portable Network Graphics (PNG) image for each projection.
@@ -964,10 +959,12 @@ class XRayController:
 
         Raises
         ------
-        ValueError
-            If a cropped image exceeds the raster limit of ``render_policy``.
         OSError
             If an image cannot be written.
+
+        Notes
+        -----
+        :meth:`save` validates every cropped image size first, in ``_admit_save_canvases``.
         """
 
         if not self.axes:
@@ -993,13 +990,6 @@ class XRayController:
                     filename = f"{candidate}_{suffix}.png"
                     suffix += 1
             used_filenames.add(filename.casefold())
-            self.render_policy.plan(
-                1,
-                extent.width,
-                extent.height,
-                dpi=self.render_policy.export_dpi,
-                current_raster_bytes=self._admit_canvas().raster_bytes,
-            )
             self.figure.savefig(
                 folder / filename, dpi=self.render_policy.export_dpi, bbox_inches=extent
             )
@@ -1241,7 +1231,8 @@ class XRayController:
         Raises
         ------
         ValueError
-            If the session rejects the result or the canvas exceeds its limits.
+            If the session rejects the result or the canvas size is not a positive finite
+            number.
         """
         self.runtime.commit_result(result)
         if isinstance(result, XRayProjectionResult):
@@ -1269,14 +1260,14 @@ class XRayController:
         """Create projection axes, status text, controls, and input-event callbacks.
 
         Use ``domain.desired_pairs`` and the maximum plots per row to size the grid. Hide
-        unused cells. Check the render plan before figure creation. The controller keeps every
-        figure and axes reference. A callback is a function that Matplotlib calls when an
-        input event, such as a mouse press, occurs.
+        unused cells. Validate the render plan before figure creation. The controller keeps
+        every figure and axes reference. A callback is a function that Matplotlib calls when
+        an input event, such as a mouse press, occurs.
 
         Raises
         ------
         ValueError
-            If the planned window exceeds the panel or raster memory limits.
+            If the planned window size or resolution is not a positive finite number.
         """
 
         pairs = self.domain.desired_pairs
@@ -1329,20 +1320,20 @@ class XRayController:
         self.figure.canvas.mpl_connect("key_press_event", self._on_key_press)
 
     def _admit_canvas(self) -> XRayRenderPlan:
-        """Check the current canvas size and resolution before drawing.
+        """Validate the current canvas size and resolution before drawing.
 
-        Build a render plan from inches and dots per inch (DPI), then apply the panel and
-        raster limits of ``render_policy``. Store the accepted plan in :attr:`last_render_plan`.
+        Build a render plan from inches and dots per inch (DPI) with ``render_policy``. Store
+        the validated plan in :attr:`last_render_plan`.
 
         Returns
         -------
         XRayRenderPlan
-            Accepted plan of the current main-window canvas.
+            Plan of the current main-window canvas.
 
         Raises
         ------
         ValueError
-            If the canvas exceeds the panel or raster memory limits.
+            If the canvas size or resolution is not a positive finite number.
         """
         width, height = self.figure.get_size_inches()
         self.last_render_plan = self.render_policy.plan(
@@ -1966,26 +1957,20 @@ class XRayController:
         Raises
         ------
         ValueError
-            If kind is unknown, page is negative, or the editor exceeds rendering limits.
+            If kind is unknown or page is negative.
 
         Notes
         -----
         Retire earlier editor widgets before replacing a page. Text fields propose complete
         records; applying a row validates it before installing domain state. This avoids invalid
         intermediate intervals when both outer bounds and solution bounds move together.
+        The editor window has the fixed size 11 x 5.5 inches at ``render_policy.render_dpi``.
         """
         if kind not in {"Design", "QoI", "Parameters", "Output"}:
             raise ValueError("unknown editor kind")
         if page < 0:
             raise ValueError("editor page must be nonnegative")
         if self.editor_figure is None or not plt.fignum_exists(self.editor_figure.number):
-            self.render_policy.plan(
-                1,
-                11,
-                5.5,
-                dpi=self.render_policy.render_dpi,
-                current_raster_bytes=self._admit_canvas().raster_bytes,
-            )
             self.editor_figure = plt.figure(figsize=(11, 5.5), dpi=self.render_policy.render_dpi)
             self.editor_figure.canvas.mpl_connect("key_press_event", self._on_editor_key)
             manager = self.editor_figure.canvas.manager
@@ -2232,9 +2217,9 @@ def create_xray_gui(
         ``ready``, ``active_job`` and ``last_error``; asynchronous callers without a display
         apply queue messages with ``poll_jobs``.
     render_policy : XRayRenderPolicy or None, default=None
-        Application panel, physical-size, dots-per-inch (DPI), and raster-memory limits.
-        Raster memory holds image pixels. ``None`` uses the bounded default policy. The raster
-        allocation check runs before a canvas is created or exported.
+        Panel sizes and the window and export resolutions in dots per inch (DPI). ``None``
+        uses the default policy. The size and resolution check runs before a canvas is
+        created or exported; no panel or raster-memory limit applies.
 
     Returns
     -------

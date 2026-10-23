@@ -1,16 +1,13 @@
-"""Check X-Ray rendering options, violation colors, raster limits, and status-text wrapping.
+"""Check X-Ray rendering options, violation colors, render plans, and status-text wrapping.
 
 Domain plotting options reach the drawn artists. A bad design takes the color of its worst
-violated requirement. The render policy estimates raster memory before it creates a canvas or
-an export, so an oversized request fails before allocation.
+violated requirement. The render plan records the bytes of the canvas pixel buffer.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
-
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -113,26 +110,14 @@ def test_default_violation_color_uses_worst_configured_requirement() -> None:
         controller.close()
 
 
-def test_frontend_admission_rejects_canvas_larger_than_raster_limit() -> None:
-    """A red, green, blue, and alpha (RGBA) window canvas above the raster limit is not created."""
-    policy = XRayRenderPolicy(maximum_raster_bytes=16_384)
-    with pytest.raises(ValueError, match="renderer raster"):
-        create_xray_gui(constant_measure_domain(), show=False, render_policy=policy)
-
-
-def test_frontend_policy_admits_controlled_canvas_and_rejects_export_before_creation(
-    tmp_path: Path,
-) -> None:
-    """Separate current/export dots-per-inch (DPI) estimates are enforced before raster export."""
-    policy = XRayRenderPolicy(render_dpi=40, export_dpi=300, maximum_raster_bytes=2_000_000)
+def test_render_plan_counts_the_red_green_blue_alpha_canvas_buffer() -> None:
+    """The plan of the window canvas covers its red, green, blue, and alpha (RGBA) pixels."""
+    policy = XRayRenderPolicy(render_dpi=40)
     controller = create_xray_gui(constant_measure_domain(), show=False, render_policy=policy)
     try:
         plan = controller.last_render_plan
-        assert plan.raster_bytes <= policy.maximum_raster_bytes
+        assert plan is not None
         pixels = np.asarray(controller.figure.canvas.buffer_rgba())
         assert pixels.nbytes <= plan.raster_bytes
-        with pytest.raises(ValueError, match="renderer raster"):
-            controller.save(tmp_path / "uncreated")
-        assert not (tmp_path / "uncreated").exists()
     finally:
         controller.close()

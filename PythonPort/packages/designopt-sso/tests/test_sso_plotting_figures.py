@@ -578,6 +578,73 @@ def test_fractional_step_size_queries_equal_segments() -> None:
     np.testing.assert_allclose(np.vstack(queried)[:, 0], [0, 0.25, 0.5, 0.75, 1], atol=1e-12)
 
 
+class _RecordingInsideRegion:
+    """Accept every row of the unit domain and record the row count of each query."""
+
+    def __init__(self, dimension: int) -> None:
+        """Set the unit domain of ``dimension`` coordinates and an empty query record."""
+        self.bounds = Box(np.zeros(dimension), np.ones(dimension))
+        self.plot_envelope = self.bounds
+        self.query_rows: list[int] = []
+
+    def classify(self, samples: np.ndarray) -> SimpleNamespace:
+        """Record the row count and return inside labels with the score -1."""
+        self.query_rows.append(len(samples))
+        return SimpleNamespace(
+            is_inside=np.ones(len(samples), dtype=bool), score=-np.ones(len(samples))
+        )
+
+
+@pytest.mark.parametrize("step_size", [0.0, -0.1, np.nan, 2.0])
+def test_candidate_plot_step_size_must_lie_in_the_unit_interval(step_size: float) -> None:
+    """A step outside (0, 1] raises before any query; a step of 2 is not one segment."""
+    region = _RecordingInsideRegion(1)
+    _, axes = plt.subplots()
+    with pytest.raises(ValueError, match="step_size"):
+        plot_candidate_space_1d(axes, cast(Any, region), step_size=step_size)
+    assert region.query_rows == []
+
+
+@pytest.mark.parametrize(
+    "dimension,plotter,projection",
+    [
+        (1, plot_candidate_space_1d, None),
+        (2, plot_candidate_space_2d, None),
+        (3, plot_candidate_space_3d, "3d"),
+    ],
+)
+def test_grid_point_cap_counts_the_queried_nodes_in_every_dimension(
+    dimension: int, plotter: Callable[..., object], projection: str | None
+) -> None:
+    """Step 0.5 queries 3 nodes per displayed coordinate: 3, 9, or 27 nodes in total.
+
+    A cap equal to that count draws the plot. One node less raises before any query.
+    ``test_grid_limit_counts_queried_nodes_in_every_dimension`` checks the same counts.
+    """
+    nodes = 3**dimension
+    region = _RecordingInsideRegion(dimension)
+    axes = plt.figure().add_subplot(projection=projection)
+    with pytest.raises(ValueError, match="maximum_grid_points"):
+        plotter(axes, region, step_size=0.5, maximum_grid_points=nodes - 1)
+    assert region.query_rows == []
+    plotter(axes, region, step_size=0.5, maximum_grid_points=nodes)
+    assert sum(region.query_rows) == nodes
+
+
+@pytest.mark.parametrize(("batch_size", "rows"), [(2, [2, 2, 1]), (None, [5])])
+def test_membership_batch_size_splits_the_grid_queries(
+    batch_size: int | None, rows: list[int]
+) -> None:
+    """Step 0.25 gives 5 nodes; batches of 2 query 2, 2, and 1 rows, and None one query."""
+    region = _RecordingInsideRegion(1)
+    _, axes = plt.subplots()
+    (line,) = plot_candidate_space_1d(
+        axes, cast(Any, region), step_size=0.25, membership_batch_size=batch_size
+    )
+    assert region.query_rows == rows
+    np.testing.assert_allclose(line.get_xdata(), [0.0, 1.0], atol=1e-12)
+
+
 def _assert_saved_figures(folder: Path, formats: tuple[str, ...] = ("png",)) -> None:
     """Decode saved raster images and parse vector images from the controlled output folder.
 

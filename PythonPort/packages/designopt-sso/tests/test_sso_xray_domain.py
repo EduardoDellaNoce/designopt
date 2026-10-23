@@ -80,9 +80,9 @@ def test_xray_records_survive_pickle_round_trip() -> None:
     restored = pickle.loads(pickle.dumps(variable))
     assert restored == variable
     assert type(restored) is facade.DesignVariable
-    plan = facade.XRayWorkPlan(((0, 1),), 2, 2, 2, 1, 128, 2, 256)
+    plan = facade.XRayWorkPlan(((0, 1),), 2, 2, 2, 1)
     assert pickle.loads(pickle.dumps(plan)) == plan
-    optimization_plan = facade.XRayOptimizationWorkPlan(1, 2, 30, 10, 4_096)
+    optimization_plan = facade.XRayOptimizationWorkPlan(1, 2, 30, 10)
     assert pickle.loads(pickle.dumps(optimization_plan)) == optimization_plan
 
 
@@ -424,13 +424,14 @@ def test_every_option_input_form_owns_nested_values(form: str, option: str) -> N
 
 
 @pytest.mark.parametrize("automatic", [None, ""])
-def test_automatic_sample_setting_checks_proposed_work_and_retains_previous_count(
+def test_configuration_above_the_total_sample_rule_stays_editable_and_the_request_rejects_it(
     automatic: object,
 ) -> None:
-    """A small old count cannot admit an automatic count above the total-sample rule.
+    """The domain stores an automatic count above the total-sample rule; the work plan raises.
 
     38 variables give 703 pairs. Two samples each are 1,406 rows; the automatic 3,000 samples
-    each would be 2,109,000 rows, above the limit of 2,000,000.
+    each are 2,109,000 rows, above the limit of 2,000,000. The rule belongs to the projection
+    request. Selecting fewer pairs next therefore admits the same sample setting.
     """
     domain = XRayDomain(
         lambda samples: samples[:, :1],
@@ -439,10 +440,12 @@ def test_automatic_sample_setting_checks_proposed_work_and_retains_previous_coun
         number_samples_per_plot=2,
     )
     assert domain.plan_workload().sample_count == 1_406
-    with pytest.raises(ValueError, match="samples"):
-        domain.configure(number_samples_per_plot=automatic)
-    assert domain.number_samples_per_plot == 2
-    assert domain.plan_workload().samples_per_pair == 2
+    domain.configure(number_samples_per_plot=automatic)
+    assert domain.number_samples_per_plot is None
+    with pytest.raises(ValueError, match="total projection samples"):
+        domain.plan_workload()
+    domain.set_plot_desired_pairs(((0, 1), (2, 3)))
+    assert domain.plan_workload().sample_count == 6_000
 
 
 @pytest.mark.parametrize("automatic", [None, ""])

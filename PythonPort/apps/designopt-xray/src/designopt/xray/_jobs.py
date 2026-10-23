@@ -233,7 +233,9 @@ class XRayJobService:
         Raises
         ------
         ValueError
-            If the projection work plan exceeds the domain limits.
+            If the pairs times the samples per pair exceed 2,000,000 (the total-sample rule
+            of :meth:`designopt.sso.xray.XRayDomain.plan_workload`). The check runs before
+            the job is queued, so no worker starts.
         RuntimeError
             If the service is shut down or another job is running.
 

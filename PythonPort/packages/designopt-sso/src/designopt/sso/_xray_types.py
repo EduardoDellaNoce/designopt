@@ -1,17 +1,18 @@
 """Define the read-only Box X-Ray records, work plans, and resource limits.
 
 A design variable, a quantity of interest, and a constant parameter are each one frozen
-record. A work plan estimates the rows, memory, and output of one request before any
-array is allocated. The one admission rule of projection work is the total sample count,
-pairs times samples per pair, at most 2,000,000. ``XRayResourceLimits`` bounds the
-background-job time and the workbook structure.
+record. A work plan counts the pairs, sample rows, evaluator rows, and panels of one
+request before any array is allocated. The one admission rule of projection work is the
+total sample count, pairs times samples per pair, at most 2,000,000. The projection
+request applies it. ``XRayResourceLimits`` bounds the background-job time and the
+structure of an untrusted workbook.
 
 Notes
 -----
 Each record validates its own values at construction, so every stored record is valid.
-Each resource limit is a positive finite number that the caller sets directly. The memory
-and output estimates of a work plan are diagnostic records: no limit rejects work on them,
-and a request larger than the available memory raises ``MemoryError``.
+Each resource limit is a positive finite number that the caller sets directly. A work plan
+holds exact counts only, not memory or output estimates. A request larger than the
+available memory raises ``MemoryError``.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -53,11 +54,12 @@ class XRayEvaluationCancelledError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class XRayWorkPlan:
-    """Store the estimated work of one projection request.
+    """Store the counted work of one projection request.
 
-    The plan counts the selected pairs, the sample and evaluator rows, the display panels,
-    the memory that X-Ray arrays use, and the size of a table and archive export.
-    A numeric channel is a named output array, such as raw measures or normalized deficits.
+    The plan counts the selected pairs, the sample and evaluator rows, and the display
+    panels. After the first evaluator batch, it also records the numeric channel layout and
+    the bytes of the retained numeric channels. A numeric channel is a named output array,
+    such as raw measures or normalized deficits.
 
     Attributes
     ----------
@@ -66,34 +68,26 @@ class XRayWorkPlan:
     samples_per_pair : int
         Samples requested for each selected projection.
     sample_count : int
-        Total sample rows across all selected projections.
+        Total sample rows across all selected projections. A projection-table export has
+        one data row per sample row.
     evaluation_count : int
         Total evaluator rows. It equals ``sample_count``, because every sample row is
         evaluated once. The separate field states the evaluator work directly.
     figure_count : int
         Projection panels that a display renders, one per pair.
-    memory_estimate_bytes : int
-        Conservative estimate of the arrays that X-Ray retains and temporarily allocates.
-        Arrays that the evaluator owns in its metadata, apart from the known numeric
-        channels, are excluded.
-    export_row_count : int
-        Data rows of a projection-table export, excluding its header.
-    export_byte_estimate : int
-        Conservative combined size of a table and a compressed NumPy archive export.
-        Arbitrary evaluator metadata is excluded.
     numeric_channel_layout : tuple[tuple[str, int, int], ...]
         Name, column count, and bytes per element of each numeric channel. The first
         validated evaluator batch supplies this layout. Empty before that batch.
-    retained_numeric_bytes, temporary_numeric_bytes : int
-        Bytes of the retained numeric channels and of their combination working set.
-        Samples and labels belong to the base estimate. Zero before the first batch.
+    retained_numeric_bytes : int
+        Bytes of the retained numeric channels of all sample rows: the bytes per row of the
+        layout times ``sample_count``. Zero before the first batch.
 
     Notes
     -----
-    Every count derives from the pairs and the samples per pair. Construction rejects a
-    plan whose counts disagree. ``validate`` applies the one admission rule, the total
-    sample count. The memory and export estimates are diagnostic records of the planned
-    work; no limit checks them.
+    Every count derives from the pairs, the samples per pair, and the channel layout.
+    Construction rejects a plan whose counts disagree. ``validate`` applies the one
+    admission rule, the total sample count. The plan holds no memory or export estimates,
+    because no limit reads them and a heuristic estimate is not a measured diagnostic.
     """
 
     pairs: tuple[tuple[int, int], ...]
@@ -101,12 +95,8 @@ class XRayWorkPlan:
     sample_count: int
     evaluation_count: int
     figure_count: int
-    memory_estimate_bytes: int
-    export_row_count: int
-    export_byte_estimate: int
     numeric_channel_layout: tuple[tuple[str, int, int], ...] = ()
     retained_numeric_bytes: int = 0
-    temporary_numeric_bytes: int = 0
 
     def __post_init__(self) -> None:
         """Require nonnegative counts that agree with the pairs and samples per pair.
@@ -114,7 +104,7 @@ class XRayWorkPlan:
         Notes
         -----
         Total sample and evaluator rows must equal the pair count times the samples per
-        pair. The panel count equals the pair count. The export rows equal the samples.
+        pair. The panel count equals the pair count.
         """
         normalized_pairs = tuple(tuple(pair) for pair in self.pairs)
         if any(
@@ -148,8 +138,6 @@ class XRayWorkPlan:
             raise ValueError("sample and evaluation counts must match pairs x samples_per_pair")
         if self.figure_count != len(self.pairs):
             raise ValueError("figure_count must match the number of selected pairs")
-        if self.export_row_count != self.sample_count:
-            raise ValueError("export_row_count must match sample_count")
 
     def validate(self) -> XRayWorkPlan:
         """Return this plan when its total sample count is at most 2,000,000.
@@ -169,8 +157,10 @@ class XRayWorkPlan:
         The total sample count bounds the evaluator rows and the retained arrays directly,
         and the check runs before any sample is drawn. This is the one admission rule of
         projection work, the default ``maximum_total_samples`` of
-        :func:`designopt.sso.plotting.evaluate_selective_projection`. Select fewer pairs or fewer
-        samples per pair for a larger study.
+        :func:`designopt.sso.plotting.evaluate_selective_projection`. The rule belongs to the
+        projection request, not to the configuration: a domain accepts a larger
+        configuration, so that its settings can change in any order, and the request
+        rejects it. Select fewer pairs or fewer samples per pair for a larger study.
         """
         if self.sample_count > _MAXIMUM_TOTAL_PROJECTION_SAMPLES:
             raise ValueError(
@@ -184,7 +174,7 @@ class XRayWorkPlan:
 
 @dataclass(frozen=True, slots=True)
 class XRayOptimizationWorkPlan:
-    """Store the estimated work of one box solution space optimization.
+    """Store the scheduled work of one box solution space optimization.
 
     Attributes
     ----------
@@ -194,8 +184,6 @@ class XRayOptimizationWorkPlan:
         Maximum evaluator rows across both phases.
     largest_batch_size : int
         Largest sample batch of either phase.
-    memory_estimate_bytes : int
-        Conservative estimate of the arrays that the optimizer retains and allocates.
     hard_deadline_enforced : bool
         Whether the execution boundary can stop arbitrary evaluator code. The
         in-process application worker reports ``False``: its deadline only stops work at
@@ -205,15 +193,15 @@ class XRayOptimizationWorkPlan:
     -----
     The plan is a diagnostic record of the scheduled work; no limit rejects an optimization
     on it. The optimizer's own evaluation caps, such as ``maximum_function_evaluations``,
-    stop the work and report the evaluation-limit status. Memory that the evaluator
-    allocates itself is outside the estimate.
+    stop the work and report the evaluation-limit status. The plan holds no memory
+    estimate: no limit reads it, and a request larger than the available memory raises
+    ``MemoryError``.
     """
 
     exploration_iterations: int
     consolidation_iterations: int
     evaluation_count: int
     largest_batch_size: int
-    memory_estimate_bytes: int
     hard_deadline_enforced: bool = False
 
     def __post_init__(self) -> None:
@@ -469,7 +457,8 @@ class XRayResourceLimits:
     -----
     Workbooks are untrusted input, so the workbook limits bound the structure that the
     parser reads. ``None`` and environment variables cannot disable a limit. The limits do
-    not sandbox evaluator code.
+    not sandbox evaluator code. They are input-security validation of the OpenPyXL and
+    ``defusedxml`` parsing, not resource caps on the work.
 
     Projection work has one admission rule, the fixed total of 2,000,000 samples (see
     :meth:`XRayWorkPlan.validate`). No domain-size, memory, row, or output

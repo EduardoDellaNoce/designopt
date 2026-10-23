@@ -10,7 +10,8 @@ Results stay bound to the inputs that produced them. The domain declares those i
 ``configuration_snapshot``: its identity, its revision counter, the records, the
 collaborators, and the computation options. A session compares two such declarations to
 decide whether a result is current. ``plan_workload`` checks the total projection sample
-count, the one admission rule of projection work, before any array is allocated.
+count of a projection request, the one admission rule of projection work, before any array
+is allocated. The configuration itself accepts any size.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -184,7 +185,8 @@ class XRayDomain:
         Additional Matplotlib options of the selection patches.
     resource_limits : XRayResourceLimits
         Background-job deadline and workbook-structure limits. Projection work has one
-        fixed admission rule instead: at most 2,000,000 total samples.
+        fixed admission rule instead: a projection request admits at most 2,000,000 total
+        samples.
     performance_deficit_options, physical_deficit_options : MeasureDeficitOptions
         Conversion of raw measures into normalized deficits. An ``evaluate`` method owns
         its own conversion and ignores these options.
@@ -246,7 +248,8 @@ class XRayDomain:
         -----
         Each assignment below passes through ``__setattr__``, so construction counts as
         revisions of the new domain. Assigning each option its own value runs the option
-        check of ``__setattr__``. The final work plan checks the total sample count.
+        check of ``__setattr__``. Construction does not check the total sample count; the
+        projection request checks it.
         """
         if not isinstance(self.resource_limits, XRayResourceLimits):
             raise TypeError("resource_limits must be XRayResourceLimits")
@@ -265,7 +268,6 @@ class XRayDomain:
         self.desired_pairs = _normalize_pairs(self.desired_pairs, self.variables)
         for option in _VALIDATED_OPTIONS:
             setattr(self, option, getattr(self, option))
-        self.plan_workload()
         _validate_physical_limits(self.physical_lower, self.physical_upper)
 
     def __setattr__(self, name: str, value: object) -> None:
@@ -435,10 +437,12 @@ class XRayDomain:
 
         Notes
         -----
-        Every value, the resulting sample plan, and the physical interval are validated
-        before the first assignment, so a rejected call changes nothing. Workbook option
-        names, such as ``NumberOfSamplesPerPlot``, are rejected here. Only the workbook
-        reader translates them, because the workbook stores its options under those names.
+        Every value and the physical interval are validated before the first assignment, so
+        a rejected call changes nothing. The total sample count is not checked here: the
+        projection request checks it, so that the samples and the pairs can change in any
+        order. Workbook option names, such as ``NumberOfSamplesPerPlot``, are rejected here.
+        Only the workbook reader translates them, because the workbook stores its options
+        under those names.
         """
         proposed: dict[str, object] = {}
         for source in (() if options is None else options.items(), kwargs.items()):
@@ -446,13 +450,6 @@ class XRayDomain:
                 if name not in _VALIDATED_OPTIONS:
                     raise ValueError(f"unknown or non-settable Box X-Ray option {name!r}")
                 proposed[name] = self._validated_option(name, value)
-        if "number_samples_per_plot" in proposed:
-            configured_count = proposed["number_samples_per_plot"]
-            self.plan_workload(
-                _DEFAULT_SAMPLES_PER_PLOT
-                if configured_count is None
-                else cast(int, configured_count)
-            )
         _validate_physical_limits(
             proposed.get("physical_lower", self.physical_lower),
             proposed.get("physical_upper", self.physical_upper),
@@ -474,14 +471,14 @@ class XRayDomain:
         Notes
         -----
         Pairs that stay valid are kept; otherwise every two-variable combination is
-        selected. The work plan of the replacement is validated before anything is stored.
+        selected. The records and the pairs are validated before anything is stored. The
+        projection request checks the total-sample rule.
         """
         normalized = _records(variables, DesignVariable, _variable_from_mapping, "design-variable")
         try:
             pairs = _normalize_pairs(self.desired_pairs, normalized)
         except ValueError:
             pairs = _normalize_pairs((), normalized)
-        self.plan_workload(variables=normalized, pairs=pairs)
         self.variables = normalized
         self.desired_pairs = pairs
 
@@ -489,7 +486,7 @@ class XRayDomain:
         self,
         quantities: Sequence[QuantityOfInterest | Mapping[str, object]],
     ) -> None:
-        """Replace all quantities of interest after validating their records and work plan.
+        """Replace all quantities of interest after validating their records.
 
         Parameters
         ----------
@@ -499,7 +496,6 @@ class XRayDomain:
         normalized = _records(
             quantities, QuantityOfInterest, _quantity_from_mapping, "quantity-of-interest"
         )
-        self.plan_workload(quantities=normalized)
         self.quantities_of_interest = normalized
 
     def set_system_parameters(
@@ -529,11 +525,10 @@ class XRayDomain:
         Notes
         -----
         A pair needs two distinct valid variables. A repeated ordered pair is rejected.
-        A reversed pair is a different plot, because it swaps the axes.
+        A reversed pair is a different plot, because it swaps the axes. The projection
+        request checks the total-sample rule.
         """
-        normalized = _normalize_pairs(pairs, self.variables)
-        self.plan_workload(pairs=normalized)
-        self.desired_pairs = normalized
+        self.desired_pairs = _normalize_pairs(pairs, self.variables)
 
     def set_solution_box(self, box: Box | ArrayLike) -> None:
         """Replace all solution-box bounds with a box inside the design space.
@@ -687,29 +682,22 @@ class XRayDomain:
             physical_deficit_options=self.physical_deficit_options,
         )
 
-    def plan_workload(
-        self,
-        number_samples: int | None = None,
-        *,
-        variables: Sequence[DesignVariable] | None = None,
-        quantities: Sequence[QuantityOfInterest] | None = None,
-        pairs: Sequence[tuple[int, int]] | None = None,
-    ) -> XRayWorkPlan:
-        """Estimate the work of one projection request and check its total sample count.
+    def plan_workload(self, number_samples: int | None = None) -> XRayWorkPlan:
+        """Count the work of one projection request and check its total sample count.
+
+        A projection request calls this method before it draws the first sample. A caller
+        can also call it to check a planned request without evaluating it.
 
         Parameters
         ----------
         number_samples : int | None
             Samples per projection. ``None`` uses ``number_samples_per_plot`` and then the
             automatic count 3,000.
-        variables, quantities, pairs : sequence, optional
-            Proposed records of an edit. ``None`` uses the stored records. The ``set_*``
-            methods pass their proposals here, so a rejected edit changes nothing.
 
         Returns
         -------
         XRayWorkPlan
-            Pairs, sample and evaluator rows, panels, memory, and export estimates.
+            Stored pairs, sample and evaluator rows, and panels.
 
         Raises
         ------
@@ -723,41 +711,22 @@ class XRayDomain:
         -----
         The rows are the pair count times the samples per pair. This total is the one
         admission rule; the counts of variables, quantities, and pairs have no
-        separate limit. The memory estimate counts 16 bytes per variable and quantity value
-        of each retained sample row plus 80 bytes of labels and working space. A table row
-        uses about 32 UTF-8 bytes per numeric field; an archive row stores 8-byte values.
-        These estimates are diagnostic; no limit checks them. Python integers avoid
-        overflow. Arrays that the evaluator allocates itself are outside the estimate.
+        separate limit. The rule belongs to the request, not to the configuration, so a
+        configuration above it stays editable: for example, raise the samples first and
+        select fewer pairs next. Python integers avoid overflow.
         """
-        selected_variables = self.variables if variables is None else variables
-        selected_quantities = self.quantities_of_interest if quantities is None else quantities
-        selected_pairs = tuple(self.desired_pairs if pairs is None else pairs)
+        pairs = self.desired_pairs
         count = self.number_samples_per_plot if number_samples is None else number_samples
         if count is None:
             count = _DEFAULT_SAMPLES_PER_PLOT
         count = _positive_integer(count, "number_samples")
-        total = count * len(selected_pairs)
-        columns = len(selected_variables) + len(selected_quantities)
-
-        # Retained samples, deficits, labels, and a temporary working set. The multipliers
-        # leave room for internal copies beyond the bytes of the current NumPy dtypes.
-        memory_bytes = total * (16 * columns + 80) + len(selected_pairs) * 64 * (columns + 1)
-        # A table row uses about 32 UTF-8 bytes per numeric field. The archive stores the
-        # numeric arrays. The fixed terms cover headers and archive member records.
-        csv_bytes_per_row = 32 * columns + 16
-        npz_bytes_per_row = 8 * (columns + 3) + 2
-        export_bytes = (
-            total * (csv_bytes_per_row + npz_bytes_per_row) + 64 * 1024 + len(selected_pairs) * 1024
-        )
+        total = count * len(pairs)
         return XRayWorkPlan(
-            pairs=selected_pairs,
+            pairs=pairs,
             samples_per_pair=count,
             sample_count=total,
             evaluation_count=total,
-            figure_count=len(selected_pairs),
-            memory_estimate_bytes=memory_bytes,
-            export_row_count=total,
-            export_byte_estimate=export_bytes,
+            figure_count=len(pairs),
         ).validate()
 
     def _validated_option(self, name: str, value: object) -> object:
