@@ -294,7 +294,8 @@ def _design_standardization(designs: FloatArray) -> tuple[FloatArray, FloatArray
     The sample standard deviation (divisor ``n - 1``) is the unit of every other column.
     The absolute threshold keeps rounding noise of a constant column from becoming a
     unit spread. The exact-constant test keeps that rule also for large constant values,
-    whose mean can round by more than ``sqrt(eps)``. Limit: the threshold is in design
+    whose mean can round by more than ``sqrt(eps)``. A spread test alone would scale such
+    a column by the rounding spread of its mean. Limit: the threshold is in design
     units, so a
     coordinate whose genuine spread is below about ``1.5e-8`` is not rescaled; rescale
     such a coordinate before fitting. The plain formulas apply (no rescue arithmetic),
@@ -671,9 +672,17 @@ def _profile_fit(
     least-squares coefficients ``beta = argmin ||L^-1 (y - H beta)||``. Whitening by
     ``L^-1`` turns this into an ordinary least-squares problem. Inserting these
     coefficients removes ``beta`` from the optimization; this is a profile likelihood.
-    A rank-deficient whitened basis
-    gets the minimum-norm coefficients. The zero basis has no coefficients, so its prior
-    mean is zero in response units.
+    The zero basis has no coefficients, so its prior mean is zero in response units.
+
+    Rank-deficient basis. A whitened basis can be rank deficient, for example a linear
+    or pure-quadratic basis with a constant design column. The fit then returns the
+    minimum-norm coefficients of :func:`numpy.linalg.lstsq`, the rule of every other
+    least-squares model of this package. The fitted values at the training rows do not
+    depend on this choice, because every least-squares solution gives the same fitted
+    values. Predictions that change the
+    unidentified direction, such as a query that changes a constant coordinate,
+    differ: the trend along that direction is not identified by the data. Remove such
+    columns, or use the ``"zero"`` or ``"constant"`` basis.
     """
     factor = cholesky(covariance, lower=True, check_finite=False)
     whitened_response = solve_triangular(factor, response, lower=True, check_finite=False)
@@ -1096,11 +1105,14 @@ class GaussianProcessSurrogate:
     the negative profiled log marginal likelihood, available in closed form for the built-in
     kernels. A finite-difference gradient can be wrong by as much as the gradient near
     the maximum, because it divides the rounding error of the likelihood by a small step.
-    A callable kernel still uses finite differences. A start counts as converged when
-    the optimizer reports success, or when L-BFGS-B stops with an ``ABNORMAL`` line-search
-    message at an iterate whose value is lower than at its start. That iterate cannot be
-    improved at the available precision, so the fit keeps it. Iteration and evaluation
-    limits count as nonconvergence. When no start converges, ``fit_failure_action`` applies.
+    A callable kernel still uses finite differences. The fit uses one convergence
+    rule. Optimizer success counts as converged. A line-search stop counts as converged:
+    here, an L-BFGS-B ``ABNORMAL`` line-search stop at an iterate whose value is lower
+    than at its start, because that iterate cannot be improved at the available
+    precision. An iteration or evaluation limit is a recognized nonconvergence failure,
+    because the length scales, the noise, and the predictive variance are then not the
+    maximum-likelihood estimate. When no start converges, ``fit_failure_action``
+    applies, and ``fit_failure_kinds`` records ``"convergence"``.
 
     Returned deviations describe conditional model uncertainty given the observations,
     fitted trend coefficients, and fitted covariance settings. Prediction holds these
@@ -1362,7 +1374,8 @@ class GaussianProcessSurrogate:
         ------
         ValueError
             If the scoring fits plus the final fit exceed ``maximum_model_selection_fits``,
-            or if the scoring policy is invalid.
+            if the scoring policy is invalid, or if a held-out prediction or the selection
+            loss is not finite (see Notes).
 
         Notes
         -----
@@ -1393,6 +1406,17 @@ class GaussianProcessSurrogate:
         would store that kernel's score under the candidate's name. A candidate whose
         scoring fit fails therefore scores infinity. The final fit keeps the configured
         ``fit_failure_action``.
+
+        Nonfinite loss. A fit failure is a failure of one candidate inside ordinary
+        magnitudes, so it scores infinity. A nonfinite held-out prediction or squared
+        error is different: it occurs only outside ordinary engineering magnitudes, for
+        example for responses near ``1e154`` and above, whose squares overflow. Every
+        candidate then overflows together, and a comparison of infinite scores would
+        select nothing. The held-out prediction then raises the owned :class:`Prediction`
+        error ``"prediction mean is not finite: ..."``, and an overflowing squared error
+        raises the ``model_selection_policy`` error ``"model_selection loss must be
+        finite"``. Both are ``ValueError`` and end the fit; they are not caught as fit
+        failures. Scale the responses before fitting.
 
         Cross-validation scores the prediction of held-out rows, so it compares bases
         with different coefficient counts fairly. The marginal likelihood of a larger
@@ -1783,6 +1807,8 @@ class GaussianProcessSurrogate:
         at its start: the value cannot decrease further at the precision of the
         likelihood and its gradient. A line-search stop without improvement, an iteration
         or evaluation limit, and every other unsuccessful stop count as nonconvergence.
+        An iteration or evaluation limit is a recognized nonconvergence failure, because the
+        fitted settings are then not the maximum-likelihood estimate.
         """
         n_samples, n_dimensions = xs.shape
         spread = float(_sample_standard_deviation(response[:, None])[0])
@@ -2089,8 +2115,11 @@ class GaussianProcessSurrogate:
             pair is kept for the final fit.
         ValueError
             If an option is invalid, no training row is finite, a design column mean or
-            standard deviation leaves the finite float64 range during standardization, or
-            the discrete search exceeds ``maximum_model_selection_fits``.
+            standard deviation leaves the finite float64 range during standardization, the
+            discrete search exceeds ``maximum_model_selection_fits``, or a held-out
+            prediction or selection loss of the family selection is not finite. The last
+            case occurs only outside ordinary engineering magnitudes, for example for
+            responses near ``1e154`` and above; scale the responses before fitting.
 
         Notes
         -----
@@ -2300,7 +2329,9 @@ class GaussianProcessSurrogate:
             If the model has not been fitted.
         ValueError
             If ``uncertainty_kind`` is invalid, the queries are not finite or have another
-            width, or ``measure_index`` is invalid.
+            width, or ``measure_index`` is invalid. A posterior mean that overflows float64
+            raises the owned :class:`Prediction` message ``"prediction mean is not
+            finite: ..."``; the NumPy overflow warning is suppressed.
         IndexError
             If ``measure_index`` names an unavailable output.
 
@@ -2361,16 +2392,19 @@ class GaussianProcessSurrogate:
                     fit.rational_quadratic_alpha,
                     fit.signal_standard_deviation,
                 )
-                mean[start:stop, column] = (
-                    _basis_matrix(query_block, fit.basis) @ fit.basis_coefficients
-                    + cross_covariance @ fit.representer_weights
-                )
-                solved = cho_solve(factor, cross_covariance.T, check_finite=False)
-                variance = np.maximum(
-                    _prior_variance(query_block, fit)
-                    - np.einsum("ij,ji->i", cross_covariance, solved),
-                    0.0,
-                )
+                # Prediction raises the owned nonfinite-mean error when a product overflows,
+                # so the NumPy overflow warning is suppressed.
+                with np.errstate(over="ignore", invalid="ignore"):
+                    mean[start:stop, column] = (
+                        _basis_matrix(query_block, fit.basis) @ fit.basis_coefficients
+                        + cross_covariance @ fit.representer_weights
+                    )
+                    solved = cho_solve(factor, cross_covariance.T, check_finite=False)
+                    variance = np.maximum(
+                        _prior_variance(query_block, fit)
+                        - np.einsum("ij,ji->i", cross_covariance, solved),
+                        0.0,
+                    )
                 if kind == "response":
                     variance += fit.noise_standard_deviation**2
                 deviation[start:stop, column] = np.sqrt(variance)

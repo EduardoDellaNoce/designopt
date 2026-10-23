@@ -10,6 +10,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Literal, Self
@@ -319,6 +320,28 @@ def test_polynomial_model_applies_its_feature_byte_budget_before_fitting() -> No
     model = PolynomialSurrogate(degree=2, maximum_feature_bytes=8)
     with pytest.raises(ValueError, match="maximum_feature_bytes"):
         model.fit(design, design.sum(axis=1))
+
+
+def test_polynomial_feature_overflow_raises_an_owned_error_in_fit_and_predict() -> None:
+    """The square of 1e200 overflows float64; fit and predict name it without NumPy warnings."""
+    design = np.array([[0.0], [1.0], [2.0], [1e200]])
+    with warnings.catch_warnings():
+        # A NumPy RuntimeWarning would become an error and fail the ValueError checks.
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError, match="polynomial features overflow"):
+            PolynomialSurrogate(degree=2).fit(design, np.arange(4.0))
+        model = PolynomialSurrogate(degree=2).fit(design[:3], np.array([1.0, 2.0, 5.0]))
+        with pytest.raises(ValueError, match="polynomial features overflow"):
+            model.predict(np.array([[1e200]]))
+
+
+def test_linear_prediction_overflow_raises_an_owned_error() -> None:
+    """Slope two at the largest double overflows the mean; the owned error is the only signal."""
+    model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([0.0, 2.0]))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError, match="prediction mean is not finite"):
+            model.predict(np.array([[np.finfo(np.float64).max]]))
 
 
 def test_constant_and_linear_bases_preserve_affine_column_meaning() -> None:

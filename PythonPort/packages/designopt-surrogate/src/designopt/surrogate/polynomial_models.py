@@ -108,6 +108,47 @@ def _require_feature_byte_budget(
         )
 
 
+def _finite_polynomial_features(samples: FloatArray, exponents: IntArray) -> FloatArray:
+    """Evaluate the monomial features of a fit or a prediction and reject an overflow.
+
+    Parameters
+    ----------
+    samples : ndarray of shape (n_samples, n_dimensions)
+        Finite sample-major design coordinates.
+    exponents : ndarray of int, shape (n_terms, n_dimensions)
+        Exponent rows of the basis, from :func:`polynomial_exponents`.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, n_terms)
+        Finite monomial feature matrix.
+
+    Raises
+    ------
+    ValueError
+        If a feature is not finite. The message names the float64 overflow and the
+        remedy.
+
+    Notes
+    -----
+    A power of a large coordinate can leave the float64 range (about ``1.8e308``), for
+    example ``(1e200)**2``. The public :func:`polynomial_features` then returns an
+    infinite feature, as documented. A fit or a prediction cannot use such a feature:
+    least squares would fail with an unrelated singular-value error, and a product would
+    give an infinite mean. The NumPy overflow warning is suppressed, so the owned error
+    is the only signal. Policy: data outside ordinary magnitudes get an owned error,
+    not rescue arithmetic.
+    """
+    with np.errstate(over="ignore", invalid="ignore"):
+        features = polynomial_features(samples, exponents)
+    if not np.all(np.isfinite(features)):
+        raise ValueError(
+            "polynomial features overflow float64; scale the design coordinates before "
+            "polynomial expansion"
+        )
+    return features
+
+
 def polynomial_exponents(
     n_dimensions: int,
     degree: int,
@@ -363,15 +404,17 @@ class PolynomialSurrogate:
         Raises
         ------
         ValueError
-            If no training row is finite, the basis exceeds ``maximum_terms``, or the
+            If no training row is finite, the basis exceeds ``maximum_terms``, the
             estimated feature arrays of the finite training rows exceed
-            ``maximum_feature_bytes``.
+            ``maximum_feature_bytes``, or a monomial feature overflows float64
+            (``"polynomial features overflow float64; ..."``).
 
         Notes
         -----
         Construct the total-degree monomial basis and solve multi-output least squares
         for its coefficients. Check the term budget first and the byte budget second,
         both before the exponent enumeration and the feature allocation.
+        Reject an overflowing feature before the least-squares solve.
 
         A monomial multiplies coordinates raised to integer powers. Total degree is the
         sum of those powers.
@@ -381,7 +424,7 @@ class PolynomialSurrogate:
         n_terms = _checked_term_count(x.shape[1], self.degree, self.maximum_terms)
         _require_feature_byte_budget(x.shape[0], x.shape[1], n_terms, self.maximum_feature_bytes)
         exponents = polynomial_exponents(x.shape[1], self.degree, maximum_terms=self.maximum_terms)
-        features = polynomial_features(x, exponents)
+        features = _finite_polynomial_features(x, exponents)
         self.coefficients = np.linalg.lstsq(features, y, rcond=None)[0]
         self.exponents = exponents
         self.design_samples = x.copy()
@@ -433,21 +476,30 @@ class PolynomialSurrogate:
         RuntimeError
             If the model has not been fitted.
         ValueError
-            If the queries are not finite, their width differs from the fitted width, or
-            the estimated feature arrays of the query rows exceed ``maximum_feature_bytes``.
+            If the queries are not finite, their width differs from the fitted width, the
+            estimated feature arrays of the query rows exceed ``maximum_feature_bytes``, a
+            monomial feature overflows float64 (``"polynomial features overflow float64;
+            ..."``), or the product of finite features and coefficients overflows
+            (``"prediction mean is not finite: ..."``).
 
         Notes
         -----
         The byte check covers this whole call before the features are allocated. Split a
-        larger query into row batches when it exceeds the budget.
+        larger query into row batches when it exceeds the budget. A feature overflow and a
+        prediction overflow each raise an owned ``ValueError``. NumPy overflow warnings are
+        suppressed, so the owned error is the only
+        signal.
         """
         if self.coefficients is None or self.exponents is None or self.design_samples is None:
             raise RuntimeError("the surrogate has not been fitted")
         x = _matrix(design_samples, "design_samples")
         n_terms, n_dimensions = self.exponents.shape
         _require_feature_byte_budget(x.shape[0], n_dimensions, n_terms, self.maximum_feature_bytes)
-        features = polynomial_features(x, self.exponents)
-        return Prediction(features @ self.coefficients)
+        features = _finite_polynomial_features(x, self.exponents)
+        # Prediction raises the owned nonfinite-mean error when the product overflows.
+        with np.errstate(over="ignore", invalid="ignore"):
+            mean = features @ self.coefficients
+        return Prediction(mean)
 
 
 __all__ = ["PolynomialSurrogate", "polynomial_exponents", "polynomial_features"]

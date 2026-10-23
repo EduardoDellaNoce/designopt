@@ -267,12 +267,15 @@ class LinearSurrogate:
         RuntimeError
             If the model has not been fitted.
         ValueError
-            If the queries are not finite or their width differs from the fitted width.
+            If the queries are not finite, their width differs from the fitted width, or
+            the product overflows float64 (``"prediction mean is not finite: ..."``).
 
         Notes
         -----
         Multiply the query design matrix, including any fitted intercept column, by the
-        fitted coefficient matrix. Linear predictions do not supply uncertainty.
+        fitted coefficient matrix. Linear predictions do not supply uncertainty. The
+        NumPy overflow warning of the product is suppressed, so the owned error of
+        :class:`Prediction` is the only overflow signal.
         """
         if self.coefficients is None or self.design_samples is None:
             raise RuntimeError("the surrogate has not been fitted")
@@ -280,7 +283,10 @@ class LinearSurrogate:
         if x.shape[1] != self.design_samples.shape[1]:
             raise ValueError("design dimension does not match the fitted model")
         design = np.column_stack((np.ones(x.shape[0]), x)) if self._fitted_include_intercept else x
-        return Prediction(design @ self.coefficients)
+        # Prediction raises the owned nonfinite-mean error when the product overflows.
+        with np.errstate(over="ignore", invalid="ignore"):
+            mean = design @ self.coefficients
+        return Prediction(mean)
 
 
 __all__ = ["LinearSurrogate"]
