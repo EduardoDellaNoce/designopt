@@ -22,6 +22,10 @@ from designopt.point import StationarityOptions
 from designopt.point.differentiation import DerivativePolicy
 from designopt.point.evaluation import inverse_barrier, logarithmic_barrier
 from designopt.point.line_search import backtracking_search
+from designopt.point.methods.active_set import (
+    QuadraticProgrammingResult,
+    solve_quadratic_program,
+)
 from designopt.point.methods.augmented_lagrangian import (
     AugmentedLagrangianOptions,
     augmented_lagrangian,
@@ -61,7 +65,9 @@ from designopt.point.problem import (
     NonlinearConstraints,
     OptimizationProblem,
 )
+from designopt.point.program_models import QuadraticProgram
 from designopt.point.results import (
+    ConstrainedOptimizationResult,
     EvaluationCounts,
     LineSearchResult,
     OptimizationResult,
@@ -108,13 +114,60 @@ def _active_boundary_problem() -> OptimizationProblem:
 
 
 def test_equality_solution_and_multiplier_match_analytic_optimum() -> None:
-    """The equality optimum has objective one and multiplier two."""
+    """The equality optimum has objective one and multiplier two.
+
+    The objective gradient at the start x = 0 is -4, so the stationarity threshold is the
+    tolerance 1e-5 times max(1, 4).
+    """
     result = augmented_lagrangian(_equality_problem())
     assert result.success
     assert_allclose(result.point, [1.0], atol=1e-6)
     assert_allclose(result.objective_value, 1.0, atol=3e-6)
     assert_allclose(result.history[-1].equality_multipliers, [2.0], atol=1e-5)
-    assert result.history[-1].stationarity <= 1e-5
+    assert result.history[-1].stationarity_threshold == pytest.approx(4e-5, rel=1e-6)
+    assert result.history[-1].stationarity <= result.history[-1].stationarity_threshold
+
+
+def test_augmented_lagrangian_accepts_outward_infinite_bounds() -> None:
+    """An unbounded box is a valid augmented-Lagrangian problem.
+
+    Minimize (x - 2)**2 subject to x = 1 on (-inf, inf). The default inner quasi-Newton solver
+    accepts the unbounded box, and the run converges to the constrained optimum x = 1.
+    """
+    problem = replace(_equality_problem(), bounds=Bounds([-np.inf], [np.inf]))
+    result = augmented_lagrangian(problem)
+    assert result.success
+    assert_allclose(result.point, [1.0], atol=1e-6)
+
+
+def test_augmented_lagrangian_narrow_box_does_not_certify_a_nonstationary_design() -> None:
+    """A box narrower than the tolerance cannot hide a large Lagrangian gradient.
+
+    Minimize -x on [0, 1e-8] with the inactive inequality -1 <= 0. The inner solver returns its
+    start x = 0, where the gradient -1 points into the box. The mapping x - clip(x - g) is only
+    the box width 1e-8 there, below the tolerance. The projected gradient keeps gradient units:
+    its norm is one, so the run must not report convergence.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda points: -points[:, 0],
+        initial_design=[0.0],
+        lower=[0.0],
+        upper=[1e-8],
+        constraints=NonlinearConstraints(
+            inequality=lambda points: np.full((points.shape[0], 1), -1.0)
+        ),
+    )
+    result = augmented_lagrangian(
+        problem,
+        options=AugmentedLagrangianOptions(max_iterations=2),
+        inner_optimizer=lambda subproblem: quasi_newton(
+            subproblem, options=LocalOptions(max_iterations=0)
+        ),
+    )
+    assert result.status is OptimizationStatus.MAX_ITERATIONS
+    assert not result.success
+    assert result.history[-1].stationarity == pytest.approx(1.0, rel=1e-6)
+    assert result.history[-1].stationarity_threshold == pytest.approx(1e-5, rel=1e-6)
 
 
 def test_first_outer_step_records_penalty_used_and_multiplier_update() -> None:
@@ -405,6 +458,41 @@ def test_outer_methods_preserve_unavailable_inner_derivative_counts(
     assert result.status is OptimizationStatus.STOPPED
     assert result.counts.gradient is None
     assert result.counts.hessian is None
+
+
+def test_penalty_stop_request_takes_priority_over_a_failed_inner_solve() -> None:
+    """An outer stop request decides the status of its completed outer iteration.
+
+    The inner solve reports NUMERICAL_ERROR, and the outer stop callback returns True for the same
+    outer record. The run stops with STOPPED, as the augmented Lagrangian method and its
+    stop rule (STOPPED before the failure rule) do.
+    """
+    problem = _bounded_problem(
+        constraints=NonlinearConstraints(inequality=lambda points: -np.ones(points.shape[0])),
+    )
+
+    def failed(subproblem: OptimizationProblem) -> OptimizationResult:
+        """Return a finite design with a reported numerical failure."""
+        return OptimizationResult(
+            problem=subproblem,
+            point=np.array([0.0]),
+            objective_value=0.0,
+            initial_point=np.array([0.0]),
+            initial_objective_value=0.0,
+            status=OptimizationStatus.NUMERICAL_ERROR,
+            success=False,
+            message="controlled failure",
+            n_iterations=0,
+            counts=EvaluationCounts(),
+        )
+
+    result = penalty_barrier(
+        problem,
+        base_optimizer=failed,
+        options=PenaltyOptions(stop_callback=lambda record: True),
+    )
+    assert result.status is OptimizationStatus.STOPPED
+    assert result.n_iterations == 1
 
 
 def test_penalty_controller_composes_with_base_optimizer() -> None:
@@ -821,6 +909,52 @@ def test_absolute_move_limits_use_a_fraction_of_the_design_width() -> None:
     assert_allclose([relative.lower[0], relative.upper[0]], [4.5, 5.5], rtol=0.0, atol=1e-12)
 
 
+def _unbounded_half_plane_problem() -> OptimizationProblem:
+    """Return min (x0 - 2)**2 + (x1 + 1)**2 subject to x0 + x1 <= 0 on an unbounded box.
+
+    The constrained optimum is the projection of (2, -1) onto the line x0 + x1 = 0: (1.5, -1.5).
+    """
+    return OptimizationProblem.from_bounds(
+        objective=lambda points: (points[:, 0] - 2.0) ** 2 + (points[:, 1] + 1.0) ** 2,
+        initial_design=[0.0, 0.0],
+        lower=[-np.inf, -np.inf],
+        upper=[np.inf, np.inf],
+        constraints=NonlinearConstraints(
+            inequality=lambda points: (points[:, 0] + points[:, 1])[:, None]
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "solver",
+    [
+        sequential_linear_programming,
+        sequential_quadratic_programming,
+        augmented_lagrangian,
+        partial(penalty_barrier, base_optimizer=quasi_newton),
+    ],
+    ids=["slp", "sqp", "augmented_lagrangian", "penalty_quasi_newton"],
+)
+def test_constrained_methods_accept_outward_infinite_bounds(
+    solver: Callable[[OptimizationProblem], ConstrainedOptimizationResult],
+) -> None:
+    """SLP, SQP, augmented Lagrangian, and penalty with quasi-Newton solve an unbounded problem.
+
+    Each method needs a finite box only where its steps need one: the SLP relative move box is
+    finite, the SQP subproblem has free coordinates, and the quasi-Newton inner solves accept
+    rays without a bound.
+    """
+    result = solver(_unbounded_half_plane_problem())
+    assert_allclose(result.point, [1.5, -1.5], atol=1e-4)
+    assert result.feasible is True
+
+
+def test_slp_absolute_move_limits_reject_an_infinite_width() -> None:
+    """Absolute move limits scale by the design width, so an infinite width gives no move box."""
+    with pytest.raises(ValueError, match="move box must be finite"):
+        sequential_linear_programming(_unbounded_half_plane_problem(), relative_move_limit=False)
+
+
 def test_slp_restores_an_equality_outside_the_first_move_box() -> None:
     """An infeasible start moves through infeasible designs to the equality x = 2.
 
@@ -1032,6 +1166,52 @@ def test_sqp_rejected_merit_search_keeps_the_design_and_stops() -> None:
     assert_allclose(result.history[0].inequality_weights, [4.0], atol=1e-5)
 
 
+@pytest.mark.parametrize(
+    "qp_status,sqp_status",
+    [
+        (OptimizationStatus.MAX_ITERATIONS, OptimizationStatus.NUMERICAL_ERROR),
+        (OptimizationStatus.UNBOUNDED, OptimizationStatus.NUMERICAL_ERROR),
+        (OptimizationStatus.INFEASIBLE, OptimizationStatus.NO_FEASIBLE_STEP),
+    ],
+)
+def test_sqp_failed_subproblem_keeps_its_result_without_a_budget_signal(
+    qp_status: OptimizationStatus, sqp_status: OptimizationStatus
+) -> None:
+    """A failed step subproblem stops SQP at the start with its own status and evidence.
+
+    The fixture QP solver reports ``qp_status`` without success. An infeasible linearization
+    gives NO_FEASIBLE_STEP. A QP iteration limit or an unbounded QP model is not an SQP budget
+    stop or an unbounded objective, so both give NUMERICAL_ERROR,
+    and ``budget_exhausted`` stays False. The result keeps the failed QP result.
+    """
+    failures: list[QuadraticProgrammingResult] = []
+
+    def failing_solver(program: QuadraticProgram, start: FloatArray) -> QuadraticProgrammingResult:
+        """Solve the step model, then report it as failed with the requested status."""
+        failed = replace(
+            solve_quadratic_program(program, start),
+            status=qp_status,
+            solver_status=qp_status,
+            success=False,
+            message="fixture failure",
+        )
+        failures.append(failed)
+        return failed
+
+    result = sequential_quadratic_programming(
+        _active_boundary_problem(), quadratic_solver=failing_solver
+    )
+    assert result.status is sqp_status
+    assert not result.success
+    assert not result.budget_exhausted
+    assert result.n_iterations == 0
+    assert_allclose(result.point, [0.25], atol=0.0)
+    assert result.subproblem_failure is failures[0]
+    assert result.message == (
+        f"SQP subproblem failed at iteration 1: {qp_status.value}: fixture failure"
+    )
+
+
 def test_sqp_backtracking_restores_a_linear_equality_with_default_subsolver() -> None:
     """Strict merit weights give an infeasible linear start a useful restoring step."""
     problem = OptimizationProblem(
@@ -1182,6 +1362,22 @@ def test_mma_asymptote_distances_stay_within_their_bounds() -> None:
     )
     np.testing.assert_allclose(result.history[0].lower_asymptote, [-0.2], atol=1e-15)
     np.testing.assert_allclose(result.history[0].upper_asymptote, [1.8], atol=1e-15)
+
+
+def test_mma_asymptote_controls_accept_both_endpoints_of_their_domains() -> None:
+    """asymptote_update lies in (0, 1] and asymptote_relaxation_exponent is at least zero.
+
+    The update 1 keeps the asymptote distances fixed, and the exponent 0 disables relaxation;
+    both define valid MMA variants. Values outside the domains raise ValueError.
+    """
+    MmaOptions(asymptote_update=1.0, asymptote_relaxation_exponent=0.0)
+    for name, value in (
+        ("asymptote_update", 0.0),
+        ("asymptote_update", 1.5),
+        ("asymptote_relaxation_exponent", -1.0),
+    ):
+        with pytest.raises(ValueError, match=name):
+            MmaOptions(**{name: value})
 
 
 def test_mma_impossible_constraint_keeps_a_feasible_subproblem() -> None:

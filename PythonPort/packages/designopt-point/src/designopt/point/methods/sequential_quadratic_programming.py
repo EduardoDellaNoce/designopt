@@ -1,11 +1,11 @@
 """Solve constrained problems with sequential quadratic programming (SQP) and a merit search.
 
-Accept one continuous initial point, finite bounds, configured constraints, and optional
-derivative/solver callbacks. Return accepted designs, evaluator objectives, actual residuals,
-counts, and iteration records. Use the Python feasible-start quadratic programming (QP) solver
-unless quadratic_solver replaces it. Search the weighted absolute-residual merit and evaluate
-accepted endpoints with the original objective and constraints. Final feasibility and default
-stationarity verification qualify objective-stagnation convergence. The stationarity check
+Accept one continuous initial point, finite or outward infinite bounds, configured constraints, and
+optional derivative/solver callbacks. Return accepted designs, evaluator objectives, actual
+residuals, counts, and iteration records. Use the Python feasible-start quadratic programming (QP)
+solver unless quadratic_solver replaces it. Search the weighted absolute-residual merit and
+evaluate accepted endpoints with the original objective and constraints. Final feasibility and
+default stationarity verification qualify objective-stagnation convergence. The stationarity check
 searches linearized feasible directions for significant first-order objective decrease.
 
 Minimize g.T*s + 0.5*s.T*B*s with linearized constraints and displacement bounds. Here, g is the
@@ -45,9 +45,20 @@ the evaluator scalar rather than the merit. Local models and derivative accuracy
 convergence conclusions. References: Nocedal and Wright, Numerical Optimization; Boggs and
 Tolle, 1995.
 
+A failed step subproblem stops the run at the last accepted design: an INFEASIBLE QP gives
+NO_FEASIBLE_STEP (the linearization has no feasible step, which does not prove nonlinear
+infeasibility), and every other QP status gives NUMERICAL_ERROR. The QP status is not passed
+through, because a QP iteration limit or an unbounded QP model is not an SQP budget stop or an
+unbounded objective. ``SqpResult.subproblem_failure`` keeps the failed QP result.
+
+Infinite bounds. An outward infinite bound gives a free step coordinate in the QP. The QP and the
+zero-step test scale such a coordinate by one instead of its width.
+
 When the evaluation budget denies a callback batch, the run stops with MAX_EVALUATIONS at the last
-accepted design; a denied initial evaluation returns the initial design with a NaN objective and no
-residuals (the budget-stop contract in :mod:`designopt.point.methods.constrained`).
+accepted design. A denied initial objective batch returns the initial design with a NaN objective
+and no residuals; a denied initial constraint batch keeps the observed start objective with no
+residuals and ``feasible=None`` (the budget-stop contract in
+:mod:`designopt.point.methods.constrained`).
 
 Examples
 --------
@@ -96,7 +107,6 @@ from designopt.point.methods._gradient import (
     LineSearch,
     _budget_message,
     _gradient,
-    _require_finite_bounds,
     _single_initial_point,
     _validated_line_search,
 )
@@ -197,8 +207,10 @@ class SqpOptions(ImmutableArrayRecord):
     quadratic_program_options : ActiveSetOptions
         Controls for the active-set solver used on each quadratic subproblem, including its
         start-repair budget ``feasibility_max_iterations``. A failed subproblem stops the run:
-        INFEASIBLE becomes NO_FEASIBLE_STEP, and another status, such as MAX_ITERATIONS from an
-        exhausted start repair, is kept with the subproblem message. Its ``tolerance`` (default
+        INFEASIBLE becomes NO_FEASIBLE_STEP, and every other status, such as MAX_ITERATIONS from
+        an exhausted start repair, becomes NUMERICAL_ERROR, with the subproblem status and message
+        in the run message and the QP result in ``SqpResult.subproblem_failure``. Its
+        ``tolerance`` (default
         1e-10) also sets the zero-step accuracy ``10 * tolerance * width``.
     stop_callback : StopCallback | None
         Optional callback called after each iteration. Return true to request termination.
@@ -319,7 +331,7 @@ class SqpIteration(ConstrainedIteration):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class SqpResult(ConstrainedOptimizationResult):
-    """Constrained result with the curvature-shift summary of a sequential quadratic program.
+    """Constrained result with the curvature-shift summary and subproblem-failure evidence of SQP.
 
     Attributes
     ----------
@@ -327,10 +339,15 @@ class SqpResult(ConstrainedOptimizationResult):
         Number of iterations whose curvature matrix received a positive diagonal shift.
     maximum_curvature_shift : float
         Largest diagonal shift of the run, zero when no shift occurred.
+    subproblem_failure : QuadraticProgrammingResult | None
+        Result of the step subproblem that failed and stopped the run, with its status, message,
+        and active-set evidence; None when no subproblem failed. The run status is then
+        NO_FEASIBLE_STEP (an INFEASIBLE QP) or NUMERICAL_ERROR (every other QP status).
     """
 
     curvature_modification_count: int = 0
     maximum_curvature_shift: float = 0.0
+    subproblem_failure: QuadraticProgrammingResult | None = None
 
 
 QuadraticSubproblemSolver = Callable[[QuadraticProgram, FloatArray], QuadraticProgrammingResult]
@@ -351,9 +368,10 @@ def sequential_quadratic_programming(
 ) -> SqpResult:
     """Solve a constrained objective with sequential quadratic programming (SQP) and merit search.
 
-    Use one continuous initial point, finite bounds, and analytic or bounded numerical derivatives.
-    Solve a convexified quadratic step model with linearized constraints. Update merit weights from
-    its multipliers and search within the bounded step segment. Return actual objective/residual
+    Use one continuous initial point, finite or outward infinite bounds, and analytic or bounded
+    numerical derivatives. Solve a convexified quadratic step model with linearized constraints.
+    Update merit weights from its multipliers and search within the bounded step segment. Return
+    actual objective/residual
     endpoints, counts, termination evidence, the curvature-shift summary, and retained
     :class:`SqpIteration` records. The quadratic and merit models guide local movement; final
     feasibility and stationarity checks qualify convergence. Stationarity checks for significant
@@ -416,14 +434,18 @@ def sequential_quadratic_programming(
     -------
     SqpResult
         Final design, objective, constraint residuals, status, evaluation counts, the
-        curvature-shift summary, and retained :class:`SqpIteration` records. Status: CONVERGED
-        (stopping rule and feasibility, then the final stationarity check; STALLED when that
-        check fails), NO_FEASIBLE_STEP (a rejected merit search, an infeasible QP subproblem, or
-        a zero step whose stopping rule fails), INFEASIBLE (a zero step whose stopping rule
-        passed at an infeasible design), another QP status, STOPPED, MAX_ITERATIONS, or
+        curvature-shift summary, the failed subproblem result (``subproblem_failure``), and
+        retained :class:`SqpIteration` records. Status: CONVERGED (stopping rule and
+        feasibility, then the final stationarity check; STALLED when that check fails),
+        NO_FEASIBLE_STEP (a rejected merit search, an infeasible QP subproblem, or a zero step
+        whose stopping rule fails), INFEASIBLE (a zero step whose stopping rule passed at an
+        infeasible design), NUMERICAL_ERROR (a QP subproblem failed with another status, for
+        example its iteration limit), STOPPED, MAX_ITERATIONS, or
         MAX_EVALUATIONS (the evaluation budget denied a batch, also one of the stationarity
-        check). A budget stop keeps the last accepted design; a denied initial evaluation gives
-        the initial design, a NaN objective, and ``final_constraints=None``.
+        check). A budget stop keeps the last accepted design. A denied initial objective batch
+        gives the initial design, a NaN objective, and ``final_constraints=None``; a denied
+        initial constraint batch keeps the observed start objective with
+        ``final_constraints=None`` and ``feasible=None``.
 
     Raises
     ------
@@ -438,18 +460,21 @@ def sequential_quadratic_programming(
     options = SqpOptions() if options is None else options
     constraints = _required_constraints(problem)
     evaluator = _objective_evaluator(problem)
-    _require_finite_bounds(problem)
     current = _single_initial_point(problem)
+    # Evaluate the start: the objective batch, then the constraint batch.
+    initial_objective_value = float("nan")
     try:
         initial_objective_value = evaluator.scalar(current)
         current_constraints = constraints(current)
     except EvaluationBudgetExceededError as error:
-        # The start has no complete evaluation, so no design is accepted.
+        # The start has no complete evaluation, so no step is taken. A denied objective batch
+        # leaves the objective NaN. A denied constraint batch keeps the observed objective,
+        # because the budget already charged that row; the residuals stay unavailable.
         unevaluated = _constrained_result(
             problem,
             current,
-            float("nan"),
-            float("nan"),
+            initial_objective_value,
+            initial_objective_value,
             None,
             [],
             OptimizationStatus.MAX_EVALUATIONS,
@@ -491,6 +516,7 @@ def sequential_quadratic_programming(
     initial_gradient: FloatArray | None = None
     curvature_modification_count = 0
     maximum_curvature_shift = 0.0
+    subproblem_failure: QuadraticProgrammingResult | None = None
     try:
         for iteration in range(1, options.max_iterations + 1):
             # 1. Estimate the objective gradient and the constraint Jacobians.
@@ -505,8 +531,9 @@ def sequential_quadratic_programming(
             evaluator.gradient_evaluations += 1
             if initial_gradient is None:
                 initial_gradient = gradient.copy()
+            # The residuals of the current design are the base value of the Jacobian stencil.
             inequality_jacobian, equality_jacobian = _jacobians(
-                problem, current, jacobian_function, options.derivative_policy
+                problem, current, current_constraints, jacobian_function, options.derivative_policy
             )
 
             # 2. Form the objective or Lagrangian curvature matrix.
@@ -602,13 +629,20 @@ def sequential_quadratic_programming(
                 if quadratic_solver is None
                 else quadratic_solver(qp, np.zeros(dimension))
             )
+            # 5. A failed subproblem keeps the last accepted design and stops. An infeasible
+            # linearization has no step. Every other QP status, such as its iteration limit, is a
+            # failure of the step computation, not an SQP budget stop or an unbounded objective.
             if not qp_result.success:
                 status = (
                     OptimizationStatus.NO_FEASIBLE_STEP
                     if qp_result.status is OptimizationStatus.INFEASIBLE
-                    else qp_result.status
+                    else OptimizationStatus.NUMERICAL_ERROR
                 )
-                message = "SQP subproblem failed: " + qp_result.message
+                message = (
+                    f"SQP subproblem failed at iteration {iteration}: "
+                    f"{qp_result.status.value}: {qp_result.message}"
+                )
+                subproblem_failure = qp_result
                 break
             step = qp_result.point
 
@@ -783,6 +817,7 @@ def sequential_quadratic_programming(
         **{item.name: getattr(result, item.name) for item in fields(result) if item.init},
         curvature_modification_count=curvature_modification_count,
         maximum_curvature_shift=maximum_curvature_shift,
+        subproblem_failure=subproblem_failure,
     )
 
 

@@ -1,13 +1,13 @@
 """Solve smooth constrained problems with steered l1 exact-penalty sequential linear programming.
 
-Accept one continuous initial design, finite bounds, configured constraints, and optional
-derivative and subproblem callbacks. Return the last accepted design, its objective and actual
-residuals, counts, and one record per iteration. Each iteration linearizes the objective and the
-constraints, solves a linear program (LP) of the linearized merit function inside a move box, and
-accepts the trial step when the actual merit decrease is large enough compared with the predicted
-decrease. The ratio of the two decreases also adapts the move limit. The default LP solver is the
-Python dense two-phase :func:`simplex`; a caller-supplied ``linear_solver`` can replace it. This is
-steered l1 exact-penalty sequential linear programming (SLP).
+Accept one continuous initial design, finite or outward infinite bounds, configured constraints,
+and optional derivative and subproblem callbacks. Return the last accepted design, its objective
+and actual residuals, counts, and one record per iteration. Each iteration linearizes the
+objective and the constraints, solves a linear program (LP) of the linearized merit function
+inside a move box, and accepts the trial step when the actual merit decrease is large enough
+compared with the predicted decrease. The ratio of the two decreases also adapts the move limit.
+The default LP solver is the Python dense two-phase :func:`simplex`; a caller-supplied
+``linear_solver`` can replace it.
 
 Algorithm
 ---------
@@ -51,8 +51,15 @@ This is the l1 exact penalty function. Inequalities use ``c(x) <= 0``, equalitie
    NO_FEASIBLE_STEP.
 
 When the evaluation budget denies a callback batch, the run stops with MAX_EVALUATIONS at the last
-accepted design; a denied initial evaluation returns the initial design with a NaN objective and no
-residuals (the budget-stop contract in :mod:`designopt.point.methods.constrained`).
+accepted design. A denied initial objective batch returns the initial design with a NaN objective
+and no residuals; a denied initial constraint batch keeps the observed start objective with no
+residuals and ``feasible=None`` (the budget-stop contract in
+:mod:`designopt.point.methods.constrained`).
+
+Infinite bounds. The elastic LP needs a finite step domain, so every move box must be finite. The
+default relative move limits are finite for every design, so outward infinite bounds are allowed.
+Absolute move limits scale by the design-box width, so a coordinate with an infinite width gives an
+infinite move box, and the run raises ValueError.
 
 Theory and limitations
 ----------------------
@@ -114,7 +121,6 @@ from designopt.point.methods._gradient import (
     GradientFunction,
     _budget_message,
     _gradient,
-    _require_finite_bounds,
     _single_initial_point,
 )
 from designopt.point.methods.constrained import (
@@ -320,8 +326,9 @@ def sequential_linear_programming(
 ) -> ConstrainedOptimizationResult:
     """Minimize a constrained objective with steered l1 exact-penalty SLP.
 
-    Use one continuous initial design and finite bounds. In each iteration, linearize the objective
-    and the constraints, solve the elastic linear program (LP) of the linearized merit function in
+    Use one continuous initial design and finite or outward infinite bounds. In each iteration,
+    linearize the objective and the constraints, solve the elastic linear program (LP) of the
+    linearized merit function in
     a move box, steer the penalty weight at an infeasible design, and accept the trial when the
     ratio of actual to predicted merit decrease is at least 0.1. A rejected trial shrinks the move
     box and solves the subproblem again. Intermediate designs can be infeasible. Return the last
@@ -331,15 +338,17 @@ def sequential_linear_programming(
     Parameters
     ----------
     problem : OptimizationProblem
-        Problem containing the objective, constraints, bounds, and initial design. The bounds
-        must be finite.
+        Problem containing the objective, constraints, bounds, and initial design. Outward
+        infinite bounds are allowed when every move box is finite: the default relative move
+        limits are; absolute move limits need finite widths.
     options : SlpOptions | None
         Move limits, merit controls, simplex settings, stopping tolerance, and iteration limit. If
         omitted, use :class:`SlpOptions` defaults.
     relative_move_limit : bool
         True (default) uses :func:`relative_move_limits`, which scales the move limit by
         ``max(abs(x), 1)``. False uses :func:`absolute_move_limits`, which scales it by the
-        design-box width. Ignored when ``move_limit_function`` is supplied.
+        design-box width, so it needs finite bounds. Ignored when ``move_limit_function`` is
+        supplied.
     move_limit_function : MoveLimitFunction | None
         Custom callback ``(point, move_limit, lower, upper) -> Bounds``. The solver passes copies
         of the current design and of the design bounds and the current move limit parameter. It
@@ -378,31 +387,37 @@ def sequential_linear_programming(
         smallest move limit, or a non-converging zero step), INFEASIBLE (the stopping rule passed
         at an infeasible design), the LP status of a failed subproblem, STOPPED,
         MAX_ITERATIONS, or MAX_EVALUATIONS (the evaluation budget denied a batch, also one of
-        the stationarity check). A budget stop keeps the last accepted design; a denied initial
-        evaluation gives the initial design, a NaN objective, and ``final_constraints=None``.
+        the stationarity check). A budget stop keeps the last accepted design. A denied initial
+        objective batch gives the initial design, a NaN objective, and
+        ``final_constraints=None``; a denied initial constraint batch keeps the observed start
+        objective with ``final_constraints=None`` and ``feasible=None``.
 
     Raises
     ------
     ValueError
-        The bounds are infinite, a move box is not finite, ordered, and inside the design bounds,
-        or a linear solver returns a point with another shape or with nonfinite values.
+        A move box is not finite, ordered, and inside the design bounds (for example absolute
+        move limits with an infinite bound), or a linear solver returns a point with another
+        shape or with nonfinite values.
     """
 
     options = SlpOptions() if options is None else options
     constraints = _required_constraints(problem)
     evaluator = _objective_evaluator(problem)
-    _require_finite_bounds(problem)
     current = _single_initial_point(problem)
+    # Evaluate the start: the objective batch, then the constraint batch.
+    initial_objective_value = float("nan")
     try:
         initial_objective_value = evaluator.scalar(current)
         current_constraints = constraints(current)
     except EvaluationBudgetExceededError as error:
-        # The start has no complete evaluation, so no design is accepted.
+        # The start has no complete evaluation, so no step is taken. A denied objective batch
+        # leaves the objective NaN. A denied constraint batch keeps the observed objective,
+        # because the budget already charged that row; the residuals stay unavailable.
         return _constrained_result(
             problem,
             current,
-            float("nan"),
-            float("nan"),
+            initial_objective_value,
+            initial_objective_value,
             None,
             [],
             OptimizationStatus.MAX_EVALUATIONS,
@@ -449,8 +464,9 @@ def sequential_linear_programming(
             evaluator.gradient_evaluations += 1
             if initial_gradient is None:
                 initial_gradient = objective_gradient.copy()
+            # The residuals of the current design are the base value of the Jacobian stencil.
             inequality_jacobian, equality_jacobian = _jacobians(
-                problem, current, jacobian_function, options.derivative_policy
+                problem, current, current_constraints, jacobian_function, options.derivative_policy
             )
             model = _LinearModel(
                 objective=current_objective_value,

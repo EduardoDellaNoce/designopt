@@ -2,7 +2,10 @@
 
 Use one bounded design point, its objective, and its inequality and equality residuals. Return
 validated derivatives, stopping decisions, and final result records. Configured analytic callbacks
-replace the corresponding numerical derivatives.
+replace the corresponding numerical derivatives. The numerical gradient and Jacobians reuse the
+objective and residuals that the solver already holds at the design as their stencil base values,
+so a derivative step evaluates only its probe designs. With an analytic
+callback, a derivative step evaluates no row.
 
 The constraint residuals come from every source of the problem: linear rows and nonlinear
 callbacks, through ``OptimizationProblem.evaluate_constraints``. The objective gradient uses the
@@ -25,8 +28,15 @@ and penalty methods also share the underscore-named helpers of this module.
 
 Budget stops follow one contract. When the evaluation budget denies a callback batch of a
 constrained method, the run returns ``MAX_EVALUATIONS`` with ``success=False`` instead of raising
-``EvaluationBudgetExceededError``. A denial during the initial evaluation leaves no accepted
-design: the result holds the initial design with a NaN objective and ``final_constraints=None``.
+``EvaluationBudgetExceededError``. The initial evaluation has two batches, the objective and then
+the constraints. A denied objective batch leaves no evaluated design: the result holds the initial
+design with a NaN objective and ``final_constraints=None``. When only the constraint batch is
+denied, SLP, SQP, and MMA keep the observed objective of the start as ``objective_value`` and
+``initial_objective_value``, with ``final_constraints=None``: the objective was observed and
+charged to the budget, so NaN would discard true evidence. No residual was observed, so the final
+feasibility check needs a constraint row; the budget denies it, and the result reports
+``feasible=None``. The penalty and augmented-Lagrangian methods return a
+NaN objective for a denial in either batch.
 A later denial, including one in the final stationarity check, keeps the last accepted design with
 its objective, residuals, history, and counts. A denied stationarity check is not convergence
 evidence, so the claimed CONVERGED status becomes ``MAX_EVALUATIONS``.
@@ -227,16 +237,23 @@ def _constraint_jacobians(
 def _jacobians(
     problem: OptimizationProblem,
     point: FloatArray,
+    values: ConstraintValues,
     jacobian_function: JacobianFunction | None,
     policy: DerivativePolicy | None = None,
 ) -> tuple[FloatArray, FloatArray]:
     """Return validated inequality and equality Jacobians for one design.
 
-    Evaluate the residuals at point once. They set the expected row counts, and the numerical route
-    reuses them as its stencil base value. Use a caller-supplied jacobian_function or bound-aware
-    numerical constraint derivatives. Check matrix shapes against the current residual counts and
-    require finite entries. Each row describes one residual's local change with the design
-    coordinates.
+    ``values`` holds the residuals at point, which the calling solver already evaluated. They set
+    the expected row counts, and the numerical route reuses them as its stencil base value, so
+    this function evaluates no constraint row at point itself. Use a caller-supplied
+    jacobian_function or bound-aware numerical constraint derivatives. Check matrix shapes against
+    the residual counts and require finite entries. Each row describes one residual's local change
+    with the design coordinates.
+
+    Reuse of a known evaluation at exactly the same design saves callback rows under the total
+    evaluation budget and keeps deterministic values unchanged. A stateful
+    or noisy constraint callback would give another value at a fresh query; the derivative then
+    uses the value that the solver already holds for that design.
 
     Parameters
     ----------
@@ -244,6 +261,8 @@ def _jacobians(
         Problem with at least one constraint source.
     point : FloatArray
         Design vector inside the bounds, shape (n_variables,).
+    values : ConstraintValues
+        One-row residuals at ``point`` from every constraint source of ``problem``.
     jacobian_function : JacobianFunction | None
         Analytic callback ``(problem, point) -> (inequality, equality)``, or None for finite
         differences.
@@ -262,7 +281,7 @@ def _jacobians(
     ValueError
         A matrix has another shape or holds NaN or infinity, or the problem has no constraints.
     """
-    values = _required_constraints(problem)(point)
+    _required_constraints(problem)
     matrices = (
         _constraint_jacobians(problem, point, values, policy)
         if jacobian_function is None
@@ -475,11 +494,12 @@ def _constrained_result(
         Final design, shape ``(n_variables,)``.
     current_objective_value, initial_objective_value : float
         Evaluator scalars at the final and the initial design. NaN means that the budget denied
-        the initial evaluation.
+        the initial objective batch.
     current_constraints : ConstraintValues | None
         One-row residuals at ``current``, with their source tolerances. None means that the
-        budget denied the initial evaluation, so no residuals exist; the caller then passes
-        MAX_EVALUATIONS and the result reports ``final_constraints=None``.
+        budget denied the initial evaluation or its constraint batch, so no residuals exist; the
+        caller then passes MAX_EVALUATIONS and the result reports ``final_constraints=None``.
+        The objective values can then be finite: the observed start objective.
     history : list[ConstrainedIteration]
         Retained iteration records.
     status : OptimizationStatus
@@ -611,7 +631,9 @@ def _is_stationary(
     """Check whether the linearized feasible cone permits significant first-order descent.
 
     Evaluate the objective gradient and constraint Jacobians with the configured providers or
-    numerical policy. Include the active inequalities and all equality rows. Minimize the
+    numerical policy. The known objective value and residuals at ``point`` are the stencil base
+    values, so the check evaluates only probe designs. Include the active inequalities and all
+    equality rows. Minimize the
     directional derivative over the 1-norm ball of radius ``radius`` in that cone with the Python
     dense simplex. Return True only when the simplex reports an optimum and the descent rate
     ``-(g @ d) / radius`` is at most ``tolerance * scale``. First-order stationarity means no
@@ -655,7 +677,7 @@ def _is_stationary(
     point : FloatArray
         Design vector inside the bounds, shape (n_variables,).
     values : ConstraintValues
-        One-row residuals at ``point``.
+        One-row residuals at ``point``; also the base value of the numerical Jacobian stencil.
     tolerance : float
         Nonnegative constraint tolerance that sets the default descent and activity tolerances.
     objective : Callable[[FloatArray], float]
@@ -716,7 +738,7 @@ def _is_stationary(
         problem.bounds,
         value_at_point=objective_value,
     )
-    inequality, equality = _jacobians(problem, point, jacobian_function, policy)
+    inequality, equality = _jacobians(problem, point, values, jacobian_function, policy)
     active = values.inequality.reshape(-1) >= -active_tolerance
     if inequality_multipliers is not None and inequality.shape[0] > 0:
         multiplier_term = as_float_array(

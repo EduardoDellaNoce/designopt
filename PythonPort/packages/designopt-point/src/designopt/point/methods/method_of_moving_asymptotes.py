@@ -45,8 +45,10 @@ CONVERGED at a feasible design, INFEASIBLE when the rule passed at an infeasible
 or NO_FEASIBLE_STEP when the rule does not pass.
 
 When the evaluation budget denies a callback batch, the run stops with MAX_EVALUATIONS at the last
-accepted design; a denied initial evaluation returns the initial design with a NaN objective and no
-residuals (the budget-stop contract in :mod:`designopt.point.methods.constrained`).
+accepted design. A denied initial objective batch returns the initial design with a NaN objective
+and no residuals; a denied initial constraint batch keeps the observed start objective with no
+residuals and ``feasible=None`` (the budget-stop contract in
+:mod:`designopt.point.methods.constrained`).
 
 Interior-point subproblem solver
 --------------------------------
@@ -195,10 +197,16 @@ class MmaOptions(ImmutableArrayRecord):
         point, as a fraction of the variable's bounded range.
     asymptote_update : float
         Shrink factor for changing motion signs. Otherwise, relax distances
-        by (1/asymptote_update)**asymptote_relaxation_exponent. Strictly between zero and one.
+        by (1/asymptote_update)**asymptote_relaxation_exponent. In the interval (0, 1], default
+        0.7. The value 1 keeps the asymptote distances fixed: this is the classical
+        fixed-asymptote configuration without adaptation. It removes the oscillation damping, so
+        a run can cycle between two designs until max_iterations; the result then reports that
+        iteration limit.
     asymptote_relaxation_exponent : float
         Exponent controlling how aggressively the asymptote distance is
-        relaxed based on the sign-change history of the design variables. Finite and positive.
+        relaxed based on the sign-change history of the design variables. Finite and
+        nonnegative, default 0.5. The value 0 disables relaxation: the distances only contract
+        after oscillation and never grow again.
     move_limit_fraction : float
         Fraction blending each asymptote toward the current point to form a move bound;
         larger fractions give smaller allowable moves. In the open interval (0, 1).
@@ -242,10 +250,12 @@ class MmaOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate asymptote motion, subproblem controls, and final-verification policies.
 
-        Require positive initial spans and relaxation exponents, shrink and move fractions between
-        zero and one, ascending positive asymptote distance bounds, and positive artificial costs
-        and subproblem controls. These limits control reciprocal curvature, keep steps away from
-        the model's poles, and keep the subproblem an exact penalty problem.
+        Require a positive initial span, a nonnegative finite relaxation exponent, a shrink
+        factor in (0, 1], a move fraction in (0, 1), ascending positive asymptote distance
+        bounds, and positive artificial costs and subproblem controls. These limits control
+        reciprocal curvature, keep steps away from the model's poles, and keep the subproblem an
+        exact penalty problem. The update is defined at both ends of its domains: a shrink factor
+        of 1 keeps the asymptote distances fixed, and an exponent of 0 disables relaxation.
 
         Raises
         ------
@@ -270,12 +280,12 @@ class MmaOptions(ImmutableArrayRecord):
             self.initial_asymptote_fraction
         ):
             raise ValueError("initial_asymptote_fraction must be finite and positive.")
-        if not 0.0 < self.asymptote_update < 1.0:
-            raise ValueError("asymptote_update must lie in (0, 1).")
-        if self.asymptote_relaxation_exponent <= 0.0 or not np.isfinite(
+        if not 0.0 < self.asymptote_update <= 1.0:
+            raise ValueError("asymptote_update must lie in (0, 1].")
+        if self.asymptote_relaxation_exponent < 0.0 or not np.isfinite(
             self.asymptote_relaxation_exponent
         ):
-            raise ValueError("asymptote_relaxation_exponent must be finite and positive.")
+            raise ValueError("asymptote_relaxation_exponent must be finite and nonnegative.")
         if not 0.0 < self.move_limit_fraction < 1.0:
             raise ValueError("move_limit_fraction must lie in (0, 1).")
         if not isinstance(self.asymptote_distance_bounds, (tuple, list)) or (
@@ -457,8 +467,10 @@ def method_of_moving_asymptotes(
         fixed; see the module docstring), STOPPED, MAX_ITERATIONS, or MAX_EVALUATIONS (the
         evaluation budget denied a batch, also one of the stationarity check). The subproblem is
         always feasible, so an inconsistent linearization does not stop the run. A budget stop
-        keeps the last accepted design; a denied initial evaluation gives the initial design, a
-        NaN objective, and ``final_constraints=None``.
+        keeps the last accepted design. A denied initial objective batch gives the initial
+        design, a NaN objective, and ``final_constraints=None``; a denied initial constraint
+        batch keeps the observed start objective with ``final_constraints=None`` and
+        ``feasible=None``.
 
     Raises
     ------
@@ -469,18 +481,24 @@ def method_of_moving_asymptotes(
     options = MmaOptions() if options is None else options
     constraints = _required_constraints(problem)
     evaluator = _objective_evaluator(problem)
+    # The asymptotes lie a multiple of the design width from the design, so MMA needs finite
+    # bounds.
     _require_finite_bounds(problem)
     current = _single_initial_point(problem)
+    # Evaluate the start: the objective batch, then the constraint batch.
+    initial_objective_value = float("nan")
     try:
         initial_objective_value = evaluator.scalar(current)
         current_constraints = constraints(current)
     except EvaluationBudgetExceededError as error:
-        # The start has no complete evaluation, so no design is accepted.
+        # The start has no complete evaluation, so no step is taken. A denied objective batch
+        # leaves the objective NaN. A denied constraint batch keeps the observed objective,
+        # because the budget already charged that row; the residuals stay unavailable.
         return _constrained_result(
             problem,
             current,
-            float("nan"),
-            float("nan"),
+            initial_objective_value,
+            initial_objective_value,
             None,
             [],
             OptimizationStatus.MAX_EVALUATIONS,
@@ -555,8 +573,9 @@ def method_of_moving_asymptotes(
             evaluator.gradient_evaluations += 1
             if initial_gradient is None:
                 initial_gradient = objective_gradient.copy()
+            # The residuals of the current design are the base value of the Jacobian stencil.
             inequality_jacobian, equality_jacobian = _jacobians(
-                problem, current, jacobian_function, options.derivative_policy
+                problem, current, current_constraints, jacobian_function, options.derivative_policy
             )
 
             # 2. Adjust the asymptotes from the signs of successive design changes, then clamp

@@ -1,7 +1,10 @@
 """Solve bounded constraint-penalty subproblems with a configurable inner optimizer.
 
-Accept one continuous initial point, finite bounds, and configured constraints. Use differential
-evolution for inner solves by default. Return original evaluator objectives, actual residuals,
+Accept one continuous initial point, finite or outward infinite bounds, and configured
+constraints. Use differential evolution for inner solves by default. The base optimizer decides
+which bounds it accepts: the default differential evolution needs finite bounds and raises
+ValueError for an infinite bound; ``quasi_newton`` accepts
+outward infinite bounds. Return original evaluator objectives, actual residuals,
 counts, and outer records containing the inner result. Require small objective change between
 successive subproblem results and feasibility; in barrier mode also require a duality gap of at
 most ``duality_gap_tolerance``. Then apply the optional final first-order stationarity check, which
@@ -106,7 +109,6 @@ from designopt.point.evaluation import (
 from designopt.point.methods._gradient import (
     GradientFunction,
     _budget_message,
-    _require_finite_bounds,
     _single_initial_point,
 )
 from designopt.point.methods.constrained import (
@@ -443,7 +445,9 @@ def penalty_barrier(
     objective decrease.
 
     An inner STOPPED or NUMERICAL_ERROR status stops the outer loop with that status, because a
-    design from a failed inner solve is not evidence for outer convergence. Other inner statuses,
+    design from a failed inner solve is not evidence for outer convergence. A stop request comes
+    first: when ``options.stop_callback`` returns true for the completed outer record, or the
+    inner result is STOPPED, the status is STOPPED. Other inner statuses,
     such as MAX_ITERATIONS, MAX_EVALUATIONS, STALLED, or NO_FEASIBLE_STEP, do not stop the outer
     loop: an inexact inner solve at its own limit is acceptable for penalty continuation, and the
     outer criteria judge its design. The exception is a denial by the problem
@@ -454,9 +458,11 @@ def penalty_barrier(
     Parameters
     ----------
     problem : OptimizationProblem
-        Problem containing the objective, constraints, bounds, and initial design.
+        Problem containing the objective, constraints, bounds, and initial design. Outward
+        infinite bounds need a base optimizer that accepts them, for example ``quasi_newton``.
     base_optimizer : BaseOptimizer, default=differential_evolution
         Scalar optimizer applied to each penalized or barrier subproblem.
+        The default needs finite bounds.
     options : PenaltyOptions | None
         Initial penalty factor, outer budget, tolerances, penalty and barrier functions, factor
         update, and stop callback. If omitted, use :class:`PenaltyOptions` defaults.
@@ -520,7 +526,7 @@ def penalty_barrier(
         )
     constraints = _required_constraints(problem)
     original_evaluator = ObjectiveEvaluator(problem)
-    _require_finite_bounds(problem)
+    # The base optimizer decides which bounds it accepts; this outer loop needs none.
     initial = _single_initial_point(problem)
     try:
         initial_objective_value = original_evaluator.scalar(initial)
@@ -623,14 +629,18 @@ def penalty_barrier(
                 next_constraints,
             )
             _retain_history(history, options.history_stride, options.history_limit)
-            # A failed or stopped inner solve gives no evidence for outer convergence.
-            if subresult.status in (OptimizationStatus.STOPPED, OptimizationStatus.NUMERICAL_ERROR):
-                status = subresult.status
-                message = "Inner optimizer requested stop or reported numerical failure."
-                break
-            if options.stop_callback is not None and options.stop_callback(history[-1]):
+            # A stop request of the outer or the inner callback ends the run after this completed
+            # outer iteration, before the failure and convergence tests.
+            if (
+                options.stop_callback is not None and options.stop_callback(history[-1])
+            ) or subresult.status is OptimizationStatus.STOPPED:
                 status = OptimizationStatus.STOPPED
-                message = "Stopped by callback."
+                message = "Stopped by outer or inner callback."
+                break
+            # A failed inner solve gives no evidence for outer convergence.
+            if subresult.status is OptimizationStatus.NUMERICAL_ERROR:
+                status = OptimizationStatus.NUMERICAL_ERROR
+                message = "Inner optimizer reported a numerical failure."
                 break
             if converged:
                 status = OptimizationStatus.CONVERGED
