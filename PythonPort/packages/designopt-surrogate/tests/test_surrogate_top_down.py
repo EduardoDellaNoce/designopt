@@ -245,6 +245,38 @@ def test_top_down_skips_rounds_without_a_scheduled_request() -> None:
     assert result.final_checkpoint.iteration == 6
 
 
+def test_top_down_trains_on_finite_rows_and_records_a_rejected_design() -> None:
+    """A mapping that returns +Inf for one new design trains on the other rows.
+
+    The response is 1 + 2x, except +Inf at the rejected design 0.6. The round evaluates
+    0.3 and 0.6. The linear model update leaves the rejected row out, so the training
+    data hold 0, 1, and 0.3. The round record and the ledger keep the rejected design
+    response and drops the row from the fit.
+    """
+
+    def measure(designs: FloatArray) -> FloatArray:
+        """Return 1 + 2x, or +Inf for the rejected design 0.6."""
+        return np.where(np.isclose(designs[:, :1], 0.6), np.inf, 1.0 + 2.0 * designs[:, :1])
+
+    result = train_top_down(
+        LinearSurrogate,
+        measure,
+        np.array([[0.0], [1.0]]),
+        UNIT_BOX,
+        upper_limits=2.0,
+        iterations=1,
+        individual_limit_cadence=np.inf,
+        limit_strategy=lambda request: CandidateSelection(np.array([[0.3], [0.6]]), np.ones(2)),
+    )
+    record = result.iterations[0]
+    assert_allclose(record.selected_designs, [[0.3], [0.6]], atol=1e-12)
+    assert_allclose(record.selected_measures, [[1.6], [np.inf]], atol=1e-12)
+    assert_allclose(result.design_samples, [[0.0], [1.0], [0.3]], atol=1e-12)
+    assert_allclose(result.measures, [[1.0], [3.0], [1.6]], atol=1e-12)
+    assert_allclose(result.evaluation_ledger, [[0.0], [1.0], [0.3], [0.6]], atol=1e-12)
+    assert (result.evaluated_rows, result.completed_rounds) == (4, 1)
+
+
 def test_top_down_reports_the_progress_of_each_requesting_round() -> None:
     """Round 1 warns that it schedules no request; round 2 reports its start and end.
 

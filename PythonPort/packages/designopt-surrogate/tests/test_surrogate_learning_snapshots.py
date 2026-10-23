@@ -1,8 +1,9 @@
 """Test active-learning snapshot retention and final checkpoints in every trainer.
 
 A snapshot is an independent saved copy of model state or of selected model parameters,
-taken before a round updates the model. The snapshot mode and cadence select the rounds
-that keep one, and the final round can keep one as the final checkpoint.
+taken before a round updates the model. The snapshot mode and the cadence, counted in
+completed updates, select the updates that keep one, and the
+final update can keep one as the final checkpoint. A round without an update keeps none.
 The controlled models change in place during updates, so a saved design matrix that
 keeps its earlier rows proves an independent copy.
 
@@ -252,19 +253,20 @@ def uneven_budget_run(
     )
 
 
-def test_snapshot_policy_retention_follows_cadence_and_the_final_round() -> None:
-    """Parameter, checkpoint, and full-model policies retain the documented rounds.
+def test_snapshot_policy_retention_follows_cadence_and_the_final_update() -> None:
+    """Parameter, checkpoint, and full-model policies retain the documented updates.
 
-    With cadence 2 over five rounds, parameters and checkpoints keep rounds 2 and 4,
-    plus the final round 5 unless retain_final is false.
-    A round before its update holds one initial row plus one row per earlier round.
+    With cadence 2 over five updates, parameters and checkpoints keep the first update
+    (the initial model), updates 2 and 4, and the final update 5
+    unless retain_final is false.
+    The model before update k holds one initial row plus one row per earlier update.
     """
     with pytest.raises(ValueError, match="parameter_snapshotter"):
         ActiveLearningSnapshotPolicy(SnapshotMode.PARAMETERS)
     with pytest.raises(ValueError, match="cadence"):
         ActiveLearningSnapshotPolicy(SnapshotMode.CHECKPOINTS, cadence=0)
     no_final = ActiveLearningSnapshotPolicy(SnapshotMode.CHECKPOINTS, cadence=2, retain_final=False)
-    assert [index for index in range(1, 6) if no_final.retains_iteration(index, 5)] == [2, 4]
+    assert [index for index in range(1, 6) if no_final.retains_update(index, 5)] == [1, 2, 4]
 
     def run(**options: object) -> TopDownActiveLearningResult:
         return train_top_down(
@@ -295,7 +297,7 @@ def test_snapshot_policy_retention_follows_cadence_and_the_final_round() -> None
         if record.model_parameters_before_update is None
         else record.model_parameters_before_update["training_rows"]
         for record in parameters.iterations
-    ] == [None, 2, None, 4, 5]
+    ] == [1, 2, None, 4, 5]
     checkpoints = run(
         snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.CHECKPOINTS, cadence=2)
     )
@@ -304,7 +306,7 @@ def test_snapshot_policy_retention_follows_cadence_and_the_final_round() -> None
         if record.model_before_update is None
         else record.model_before_update.design_samples.shape[0]
         for record in checkpoints.iterations
-    ] == [None, 2, None, 4, 5]
+    ] == [1, 2, None, 4, 5]
     assert checkpoints.snapshot_policy.mode is SnapshotMode.CHECKPOINTS
     full = run(snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.FULL_MODELS))
     assert all(record.model_before_update is not None for record in full.iterations)
@@ -333,8 +335,12 @@ def test_default_snapshot_policy_keeps_every_preupdate_model() -> None:
     assert result.options.snapshot_policy.mode is SnapshotMode.FULL_MODELS
 
 
-def test_bayesian_snapshot_cadence_retains_checkpoints_and_final_iteration() -> None:
-    """Checkpoints with cadence 2 over three rounds keep round 2 and the final round 3."""
+def test_bayesian_snapshot_cadence_retains_checkpoints_and_final_update() -> None:
+    """Checkpoints with cadence 2 over three updates keep updates 1, 2, and the final 3.
+
+    The first update holds the initial model, update 2 is on the cadence, and update 3
+    is the final update.
+    """
     result = train_bayesian_uncertainty(
         response,
         UNIT_BOX,
@@ -348,7 +354,7 @@ def test_bayesian_snapshot_cadence_retains_checkpoints_and_final_iteration() -> 
         logging_level="off",
     )
     assert [record.model_before_update is not None for record in result.iterations] == [
-        False,
+        True,
         True,
         True,
     ]
@@ -361,38 +367,42 @@ def test_bayesian_snapshot_cadence_retains_checkpoints_and_final_iteration() -> 
 def test_off_cadence_budget_stop_retains_actual_preupdate_state(
     mode: SnapshotMode, retain_final: bool
 ) -> None:
-    """Snapshot retention follows the completed budget-limited final round.
+    """Snapshot retention follows the completed budget-limited final update.
 
-    The model update changes the live model, so the saved design 0.25 proves a copy.
+    A two-row budget gives two one-design updates. The first update always keeps the
+    initial model. The second update is off the cadence 3, so only retain_final keeps it.
+    The model update changes the live model, so the saved designs prove a copy.
     """
+    starts = iter((np.array([[0.5]]), np.array([[0.75]])))
     result = train_bayesian_uncertainty(
         lambda x: x,
         UNIT_BOX,
         initial_model=ResponseModel().fit(np.array([[0.25]]), np.array([[0.25]])),
         iterations=4,
-        batch_size=2,
-        sampling_function=paired_sampler,
+        batch_size=1,
+        sampling_function=lambda box, count, rng: next(starts),
         optimizer=keep_starts,
-        max_evaluations=1,
+        max_evaluations=2,
         snapshot_policy=snapshot_policy(mode, retain_final=retain_final),
         logging_level="off",
     )
     assert result.stop_reason == "evaluation_budget"
+    assert_allclose(snapshot_designs(result.iterations[0], mode), [[0.25]], atol=1e-12)
     saved = snapshot_designs(result.iterations[-1], mode)
     if retain_final:
-        assert_allclose(saved, [[0.25]], atol=1e-12)
+        assert_allclose(saved, [[0.25], [0.5]], atol=1e-12)
     else:
         assert saved is None
 
 
 @pytest.mark.parametrize("route", ["bayesian", "top_down"])
 @pytest.mark.parametrize("mode", [SnapshotMode.PARAMETERS, SnapshotMode.CHECKPOINTS])
-def test_actual_final_snapshot_covers_empty_final_rounds(route: str, mode: SnapshotMode) -> None:
-    """Both regression trainers preserve the actual final pre-update data.
+def test_rounds_without_an_update_keep_no_snapshot(route: str, mode: SnapshotMode) -> None:
+    """Both regression trainers copy no unchanged model into the record of an empty round.
 
     Every proposal is the known design 0.25. The Bayesian trainer stops at its first
-    empty round. The top-down trainer continues through its four rounds, and the last
-    one is final.
+    empty round. The top-down trainer continues through its four rounds. No round
+    updates the model, so no record holds a snapshot and no final checkpoint exists.
     """
     model = ResponseModel().fit(np.array([[0.25]]), np.array([[0.25]]))
     if route == "bayesian":
@@ -425,15 +435,22 @@ def test_actual_final_snapshot_covers_empty_final_rounds(route: str, mode: Snaps
         expected_stop, expected_rounds = "iterations_completed", 4
     assert result.stop_reason == expected_stop
     assert len(result.iterations) == expected_rounds
-    assert_allclose(snapshot_designs(result.iterations[-1], mode), [[0.25]], atol=1e-12)
+    assert all(snapshot_designs(record, mode) is None for record in result.iterations)
+    assert result.final_checkpoint is None
 
 
 @pytest.mark.parametrize("stop", ["evaluation_budget", "no_novel_designs"])
 @pytest.mark.parametrize("mode", [SnapshotMode.PARAMETERS, SnapshotMode.CHECKPOINTS])
-def test_classifier_sparse_final_snapshot_follows_actual_stop(
+def test_classifier_sparse_final_snapshot_follows_the_last_refit(
     stop: str, mode: SnapshotMode
 ) -> None:
-    """Sparse classifier snapshots retain the actual final pre-update data."""
+    """Sparse classifier snapshots retain the pre-update data of the last refit.
+
+    The only novel candidate is 0.75, so round one refits once. A one-row budget then
+    stops the run. Without a budget, round two finds no novel candidate after the retry,
+    keeps a record without a snapshot, and stops. Both runs keep the classifier before
+    the refit, trained on 0.25, as the final checkpoint.
+    """
     result = train_svm_active(
         lambda x: x,
         UNIT_BOX,
@@ -444,21 +461,95 @@ def test_classifier_sparse_final_snapshot_follows_actual_stop(
         classifier_trainer=fit_boundary_classifier,
         iterations=4,
         candidate_count=2,
-        sampling_function=(lambda box, count, rng: np.full((count, 1), 0.25))
-        if stop == "no_novel_designs"
-        else paired_sampler,
+        sampling_function=paired_sampler,
         max_evaluations=1 if stop == "evaluation_budget" else None,
         snapshot_policy=snapshot_policy(mode),
         logging_level="off",
     )
     assert result.stop_reason == stop
-    assert_allclose(snapshot_designs(result.iterations[-1], mode), [[0.25]], atol=1e-12)
+    assert len(result.iterations) == (1 if stop == "evaluation_budget" else 2)
+    assert result.final_checkpoint is not None
+    assert_allclose(snapshot_designs(result.final_checkpoint, mode), [[0.25]], atol=1e-12)
+    if stop == "no_novel_designs":
+        assert snapshot_designs(result.iterations[-1], mode) is None
 
 
-def test_top_down_empty_final_round_keeps_its_checkpoint() -> None:
-    """An empty last iteration retains final state, and the run completes its iterations.
+@pytest.mark.parametrize("route", ["top_down", "bayesian", "svm"])
+@pytest.mark.parametrize("mode", [SnapshotMode.PARAMETERS, SnapshotMode.CHECKPOINTS])
+def test_final_update_before_a_round_without_a_novel_design_keeps_its_checkpoint(
+    route: str, mode: SnapshotMode
+) -> None:
+    """retain_final keeps an off-cadence final update that an empty round follows.
+
+    Each run resumes from x = 0.25 and proposes 0.5, then 0.75, then the known 0.75.
+    Update one keeps the initial model. Update two is off the cadence 10 and was not
+    known as final when it ran. Round three finds no novel design: the top-down trainer
+    completes its three iterations, and the other trainers stop. The final checkpoint
+    is round two with the model trained on 0.25 and 0.5. The trace records follow the
+    cadence, so only round one holds a snapshot, and the empty round holds none.
+    """
+    proposals = iter(np.array([[[0.5]], [[0.75]], [[0.75]], [[0.75]]]))
+    policy = snapshot_policy(mode, cadence=10)
+    result: Result
+    if route == "top_down":
+        result = train_top_down(
+            ResponseModel,
+            response,
+            np.empty((0, 1)),
+            UNIT_BOX,
+            initial_model=ResponseModel().fit(np.array([[0.25]]), np.array([[0.25]])),
+            upper_limits=0.5,
+            iterations=3,
+            individual_limit_cadence=np.inf,
+            limit_strategy=lambda request: CandidateSelection(next(proposals), [1.0]),
+            snapshot_policy=policy,
+            logging_level=None,
+        )
+    elif route == "bayesian":
+        result = train_bayesian_uncertainty(
+            response,
+            UNIT_BOX,
+            initial_model=ResponseModel().fit(np.array([[0.25]]), np.array([[0.25]])),
+            iterations=4,
+            batch_size=1,
+            sampling_function=lambda box, count, rng: next(proposals),
+            optimizer=keep_starts,
+            snapshot_policy=policy,
+            logging_level="off",
+        )
+    else:
+        # The empty round draws its pool and its larger retry pool from the last entry.
+        result = train_svm_active(
+            response,
+            UNIT_BOX,
+            None,
+            0.5,
+            initial_model=BoundaryClassifier(np.array([[0.25]]), np.array([True])),
+            resume_predicate=AT_MOST_HALF,
+            classifier_trainer=fit_boundary_classifier,
+            iterations=4,
+            candidate_count=1,
+            sampling_function=lambda box, count, rng: np.resize(next(proposals), (count, 1)),
+            snapshot_policy=policy,
+            logging_level="off",
+        )
+    assert result.completed_rounds == 2
+    assert [snapshot_designs(record, mode) is not None for record in result.iterations] == [
+        True,
+        False,
+        False,
+    ]
+    checkpoint = result.final_checkpoint
+    assert checkpoint is not None
+    assert checkpoint.iteration == 2
+    assert_allclose(snapshot_designs(checkpoint, mode), [[0.25], [0.5]], atol=1e-12)
+
+
+def test_top_down_empty_final_round_keeps_a_record_without_a_checkpoint() -> None:
+    """An empty last iteration keeps its record but no model, and the run completes.
 
     The limit strategy is asked for a design and returns none, so the round is empty.
+    It does not update the model, so it holds no snapshot and no final checkpoint.
     """
     result = train_top_down(
         ResponseModel,
@@ -473,33 +564,42 @@ def test_top_down_empty_final_round_keeps_its_checkpoint() -> None:
         snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.CHECKPOINTS, cadence=3),
     )
     assert result.stop_reason == "iterations_completed"
-    assert_allclose(result.iterations[-1].model_before_update.design_samples, [[0.25]], atol=1e-12)
+    assert len(result.iterations) == 1
+    assert result.iterations[-1].model_before_update is None
+    assert result.final_checkpoint is None
 
 
 @pytest.mark.parametrize("route", ["top_down", "bayesian", "svm"])
-@pytest.mark.parametrize(
-    "mode", [SnapshotMode.METRICS_ONLY, SnapshotMode.CHECKPOINTS, SnapshotMode.PARAMETERS]
-)
-def test_modes_without_final_retention_accept_noncopyable_models(
+@pytest.mark.parametrize("mode", [SnapshotMode.METRICS_ONLY, SnapshotMode.PARAMETERS])
+def test_modes_without_model_copies_accept_noncopyable_models(
     route: str, mode: SnapshotMode
 ) -> None:
-    """Metrics and off-cadence retain_final=False modes copy no model state, also when final."""
+    """Metrics and parameter modes never copy the model, also when an update is final.
 
-    def reject_snapshot(_: object) -> object:
-        """Reject an unnecessary parameter snapshot outside its requested cadence."""
-        pytest.fail("off-cadence parameter snapshot was requested")
+    With cadence 10 and retain_final=False, parameter mode calls its snapshotter only
+    for the first update, whose pre-update model holds the one initial row. The second,
+    final update is off the cadence, so it calls nothing. Metrics mode calls nothing.
+    """
+    snapshot_rows: list[int] = []
+
+    def count_snapshot(model: ResponseModel | BoundaryClassifier) -> int:
+        """Record the training-row count of each requested parameter snapshot."""
+        assert model.design_samples is not None
+        snapshot_rows.append(model.design_samples.shape[0])
+        return snapshot_rows[-1]
 
     policy = ActiveLearningSnapshotPolicy(
         mode,
         cadence=10,
         retain_final=False,
-        parameter_snapshotter=reject_snapshot if mode is SnapshotMode.PARAMETERS else None,
+        parameter_snapshotter=count_snapshot if mode is SnapshotMode.PARAMETERS else None,
     )
     events: list[Record] = []
     result = uneven_budget_run(route, policy, events, retain_trace=False, copyable=False)
     assert result.stop_reason == "evaluation_budget"
     assert result.final_checkpoint is None
     assert [event.iteration for event in events] == [1, 2]
+    assert snapshot_rows == ([1] if mode is SnapshotMode.PARAMETERS else [])
     assert_allclose(result.design_samples, [[0.0], [0.3], [0.2], [0.6]], atol=1e-12)
 
 
@@ -513,8 +613,9 @@ def test_uneven_evaluation_budget_ends_with_a_short_final_round_that_keeps_its_s
 
     The budget is not a multiple of the batch size. Truncating the second batch spends
     the budget exactly and never exceeds it. All three trainers apply the same stop rule
-    before the update, so the live event of the final round already carries its
-    pre-update snapshot, and final_checkpoint holds that same round.
+    before the update, so the live event of the final update already carries its
+    pre-update snapshot, and final_checkpoint holds that same round. The first update
+    keeps the initial model.
     """
     events: list[Record] = []
     result = uneven_budget_run(
@@ -526,8 +627,8 @@ def test_uneven_evaluation_budget_ends_with_a_short_final_round_that_keeps_its_s
     assert result.completed_rounds == 2
     assert_allclose(result.design_samples, [[0.0], [0.3], [0.2], [0.6]], atol=1e-12)
     assert [event.iteration for event in events] == [1, 2]
-    # Round one is off cadence and not final, so it keeps no snapshot.
-    assert snapshot_designs(events[0], mode) is None
+    # Round one is the first update, so it keeps the initial model with x = 0 only.
+    assert_allclose(snapshot_designs(events[0], mode), [[0.0]], atol=1e-12)
     # The final round keeps the model fitted before its update: x = 0, 0.3, and 0.2.
     assert_allclose(snapshot_designs(events[1], mode), [[0.0], [0.3], [0.2]], atol=1e-12)
     checkpoint = result.final_checkpoint

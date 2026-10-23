@@ -223,10 +223,8 @@ def _evaluate_bottom_up(
     designs : ndarray of shape (n_samples, n_dimensions)
         Finite designs already validated by the workflow.
     allow_infinite : bool, default=False
-        Retain signed infinite responses in every channel. Classification labels and
-        calibration truth use it. Regression learning also uses it and then requires
-        only the selected channel to be finite, through ``_chosen_measure`` with
-        ``require_finite=True``.
+        Retain signed infinite responses in every channel. Classification labels,
+        calibration truth, and regression learning use it.
 
     Returns
     -------
@@ -248,10 +246,12 @@ def _evaluate_bottom_up(
     A callable is a function or object that supports a function call.
     Each response channel is a response group, such as performance or physical
     feasibility. Signed infinity is an explicit requirement signal, so channels can keep
-    it. A fitted regression model uses only the selected channel, so only that channel
-    must be finite. The unused channel stays unchanged in the records. For the selected
-    channel, ``_chosen_measure`` with ``require_finite=True`` raises for a response that
-    is not finite.
+    it. A mapping returns it, for example, for a design that a failed analysis rejects.
+    A fitted regression model uses only the selected channel. The function passes a
+    selected row with an infinite response to the model fit or update, whose complete-row
+    filter leaves the row out, and keeps the raw value in the records. A fit or a batch
+    without any finite selected row still raises. The function never inspects
+    the unused channel, which stays unchanged in the records.
     """
 
     raw = mapping.response(designs) if hasattr(mapping, "response") else mapping(designs)
@@ -259,12 +259,7 @@ def _evaluate_bottom_up(
     return BottomUpEvaluation(result.performance, result.physical_feasibility, result.metadata)
 
 
-def _chosen_measure(
-    evaluation: BottomUpEvaluation,
-    use_performance: bool,
-    *,
-    require_finite: bool = False,
-) -> FloatArray:
+def _chosen_measure(evaluation: BottomUpEvaluation, use_performance: bool) -> FloatArray:
     """Select the requested response group from a bottom-up evaluation.
 
     Parameters
@@ -273,28 +268,29 @@ def _chosen_measure(
         Validated mapping outputs.
     use_performance : bool
         True selects ``performance``; False selects ``physical_feasibility``.
-    require_finite : bool, default=False
-        Require every selected value to be finite. Regression learning sets it, because
-        a regression model cannot fit an infinite response.
 
     Returns
     -------
     ndarray of shape (n_samples, n_outputs)
-        The selected response matrix.
+        The selected response matrix. It can hold signed infinity, which marks a
+        rejected design; it holds no NaN.
 
     Raises
     ------
     ValueError
-        If the mapping did not return the selected group, or ``require_finite`` is true
-        and the selected group holds an infinite value. An unavailable group is an
+        If the mapping did not return the selected group. An unavailable group is an
         error, not an empty or zero response. The message names the group.
+
+    Notes
+    -----
+    Regression learning passes the selected rows unchanged to the model. A row with an
+    infinite response gives no regression information, so the complete-row filter of
+    the model fit or update leaves it out.
     """
     chosen = evaluation.performance if use_performance else evaluation.physical_feasibility
     name = "performance" if use_performance else "physical-feasibility"
     if chosen is None:
         raise ValueError(f"bottom-up mapping did not return the selected {name} measures")
-    if require_finite and np.any(~np.isfinite(chosen)):
-        raise ValueError(f"the selected {name} measures must be finite for regression learning")
     return chosen
 
 
@@ -317,12 +313,20 @@ def _evaluate_measure(
     Returns
     -------
     ndarray of shape (n_samples, n_outputs)
-        Finite responses. A response vector becomes one output column.
+        Responses without NaN. Signed infinity marks a rejected design. A response
+        vector becomes one output column.
 
     Raises
     ------
     ValueError
-        If the result is not real, has the wrong shape, or is not finite.
+        If the result is not real, has the wrong shape, or holds NaN.
+
+    Notes
+    -----
+    NaN is an unknown response, so it is an error. Signed infinity is a rejection
+    signal. The model fit or update leaves such a row out of the
+    regression and raises only when no finite row remains, so one rejected design does
+    not end the run.
     """
     measures = _real_numeric_array(function(designs), name="measure_function response")
     if measures.ndim == 1:
@@ -331,7 +335,7 @@ def _evaluate_measure(
         measures.ndim != 2
         or measures.shape[0] != designs.shape[0]
         or (columns is not None and measures.shape[1] != columns)
-        or np.any(~np.isfinite(measures))
+        or np.any(np.isnan(measures))
     ):
         raise ValueError("measure_function returned an invalid sample-major measure matrix")
     return measures

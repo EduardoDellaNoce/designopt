@@ -27,7 +27,7 @@ from typing import Any, Protocol, cast
 import numpy as np
 
 from designopt.core import BottomUpMapping
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 from designopt.core.geometry import Box
 from designopt.core.validation import is_binary_label_array, validate_integer
 from designopt.surrogate.active_learning import (
@@ -59,7 +59,6 @@ from designopt.surrogate.learning_boundaries import (
 )
 from designopt.surrogate.learning_snapshots import (
     ActiveLearningSnapshotPolicy,
-    _capture_model_snapshot,
     _resolve_snapshot_policy,
     _RoundHistory,
 )
@@ -277,7 +276,7 @@ class SklearnSvmClassifier:
         Selected Gaussian kernel scale ``s`` in standardized units; the estimator uses
         ``gamma = 1 / s**2``. None when the estimator has no numeric gamma.
     search_score : float, optional
-        Best mean cross-validated balanced accuracy of the hyperparameter search. None
+        Best pooled out-of-fold balanced accuracy of the hyperparameter search. None
         when no search ran.
 
     Raises
@@ -568,6 +567,45 @@ def _fit_standardized_svc(
     return estimator, center, scale
 
 
+def _stratified_folds(target: BoolArray, generator: np.random.Generator) -> IntArray:
+    """Assign each row to one of ``min(5, n_rows)`` stratified cross-validation folds.
+
+    Parameters
+    ----------
+    target : ndarray of bool, shape (n_rows,)
+        Nonempty training labels.
+    generator : numpy.random.Generator
+        Source of the shuffle within each label.
+
+    Returns
+    -------
+    ndarray of int, shape (n_rows,)
+        Zero-based fold of each row, from 0 to ``min(5, n_rows) - 1``. Every fold
+        holds at least one row.
+
+    Notes
+    -----
+    This is a stratified K-fold rule. Shuffle the rows of each label, place the label
+    groups one after the other (False, then True), and deal the whole sequence to the
+    folds in one continuous modulo-K order. The sequence does not restart for each
+    label. Each fold therefore holds about ``n_k / K`` rows of each label ``k``. With
+    fewer than five rows, K equals the row count.
+
+    When every label has at least two rows, K is at least 4. A fold then holds fewer
+    rows of each label than the label has, so every training part keeps both labels.
+    Unlike scikit-learn ``StratifiedKFold``, this rule accepts labels with fewer rows
+    than folds, for example three rows of each label with five folds. Such a label is
+    then absent from some validation folds; the pooled score of the search tolerates
+    that, because it scores all out-of-fold predictions together.
+    """
+    order = np.concatenate(
+        [generator.permutation(np.flatnonzero(target == label)) for label in (False, True)]
+    )
+    folds = np.empty(target.shape[0], dtype=np.int64)
+    folds[order] = np.arange(target.shape[0]) % min(5, target.shape[0])
+    return folds
+
+
 def _search_svc_hyperparameters(
     samples: FloatArray,
     target: BoolArray,
@@ -592,38 +630,42 @@ def _search_svc_hyperparameters(
     Returns
     -------
     box_constraint, kernel_scale, score : float
-        The pair with the largest mean balanced accuracy over the validation folds, and
-        that mean. Ties keep the first trial.
+        The pair with the largest pooled out-of-fold balanced accuracy, and that
+        accuracy. Ties keep the first trial.
 
     Notes
     -----
-    Draw ``C`` and ``s`` independently and log-uniformly from ``[1e-3, 1e3]``.
-    Use stratified folds,
-    ``min(5, minority count)`` of them, so every training and validation fold holds both
-    labels. Fit every trial on the training part of each fold. Each fold fit repeats the
-    class-prior weighting and the standardization on its own rows, so no validation row
-    influences its preprocessing. Score the validation part by balanced accuracy, the
-    mean of the two class recalls. Caller observation weights weight each recall, so a
-    validation row counts with its weight. Balanced accuracy equals one minus the
-    class-balanced error rate, in which each class holds half of the total weight.
+    The function draws ``C`` and ``s`` independently and log-uniformly from
+    ``[1e-3, 1e3]``, six orders of magnitude around the unit values that suit
+    standardized designs. It assigns the rows once to ``min(5, n_rows)`` stratified folds
+    with :func:`_stratified_folds`, so every trial uses the same folds. It fits every
+    trial on the training part of each fold. Each fold fit repeats the class-prior weighting and the
+    standardization on its own rows, so no validation row influences its preprocessing.
+    Each row then has one out-of-fold prediction, from the fit that excluded it.
+
+    Score these pooled predictions once by balanced accuracy, the mean of the two class
+    recalls. Caller observation weights weight each recall, so a row counts with its
+    weight. Balanced accuracy equals one minus the class-balanced error rate, in which
+    each class holds half of the total weight. A pooled score gives each row the same
+    weight. It is steadier than
+    a mean of fold scores when the folds are small, as early in active learning, where
+    one fold of two rows would count as much as a fold of twenty.
     """
     from scipy.stats import loguniform
     from sklearn.metrics import balanced_accuracy_score
-    from sklearn.model_selection import StratifiedKFold
 
     low, high = _SVM_SEARCH_RANGE
     box_constraints = loguniform(low, high).rvs(size=trials, random_state=generator)
     kernel_scales = loguniform(low, high).rvs(size=trials, random_state=generator)
-    minority = int(min(np.count_nonzero(target), np.count_nonzero(~target)))
-    splitter = StratifiedKFold(
-        n_splits=min(5, minority), shuffle=True, random_state=int(generator.integers(2**32))
-    )
-    folds = list(splitter.split(samples, target))
+    folds = _stratified_folds(target, generator)
     rows = samples.shape[0]
     scores = np.empty(trials)
     for trial in range(trials):
-        fold_scores: list[float] = []
-        for train, valid in folds:
+        # Each row is predicted once, by the fit of the folds that exclude it.
+        predicted = np.empty(rows, dtype=bool)
+        for fold in np.unique(folds):
+            train = np.flatnonzero(folds != fold)
+            valid = np.flatnonzero(folds == fold)
             estimator, center, scale = _fit_standardized_svc(
                 samples[train],
                 target[train],
@@ -633,18 +675,9 @@ def _search_svc_hyperparameters(
                 float(box_constraints[trial]),
                 float(kernel_scales[trial]) ** -2.0,
             )
-            predicted = estimator.predict((samples[valid] - center) / scale)
-            # Weighted class recalls: each held-out row counts with its weight.
-            fold_scores.append(
-                float(
-                    balanced_accuracy_score(
-                        target[valid],
-                        predicted,
-                        sample_weight=None if weights is None else weights[valid],
-                    )
-                )
-            )
-        scores[trial] = np.mean(fold_scores)
+            predicted[valid] = estimator.predict((samples[valid] - center) / scale)
+        # Pooled weighted class recalls over all out-of-fold rows.
+        scores[trial] = float(balanced_accuracy_score(target, predicted, sample_weight=weights))
     best = int(np.argmax(scores))
     return float(box_constraints[best]), float(kernel_scales[best]), float(scores[best])
 
@@ -708,9 +741,10 @@ def train_svm_classifier(
         A two-class fit whose smaller class has fewer than two rows also uses the fixed
         values, because stratified folds cannot then keep both labels in every fold.
     rng : numpy.random.Generator, int, or None, default=None
-        Source of the search trials and the fold shuffle. None uses a generator seeded
-        with :data:`SVM_HYPERPARAMETER_SEED`, so repeated default fits select the same
-        hyperparameters. An integer seed creates a new generator.
+        Source of the search trials and the shuffle within each label of the fold
+        assignment. None uses a generator seeded with :data:`SVM_HYPERPARAMETER_SEED`, so
+        repeated default fits select the same hyperparameters. An integer seed creates a
+        new generator.
 
     Returns
     -------
@@ -749,15 +783,18 @@ def train_svm_classifier(
     ``s = sqrt(d)`` keeps typical kernel values of order one as the dimension grows.
 
     Search. Draw ``hyperparameter_trials`` pairs of ``C`` and ``s`` log-uniformly from
-    ``[1e-3, 1e3]``. Score each pair by the mean balanced accuracy over
-    ``min(5, minority count)`` stratified folds, refit the best pair on all rows, and
-    record it. With ``sample_weight``, the balanced accuracy weights each validation
-    row. The search uses fewer than five folds only while the smaller class has fewer
-    than five rows, so every stratified fold holds both labels. scikit-learn has no
+    ``[1e-3, 1e3]``. Assign the rows once to ``K = min(5, n_sample)`` stratified folds
+    by a stratified modulo rule: shuffle the rows of each label, place the label groups
+    one after the other, and deal them to the folds in one continuous modulo-K order.
+    This rule also accepts labels with fewer rows than folds. Score each pair by the
+    balanced accuracy of all its out-of-fold predictions together (the pooled score),
+    refit the best pair on all rows, and record it. With ``sample_weight``, the balanced
+    accuracy weights each row. A pooled score gives each row the same weight, so it is
+    steadier than a mean of fold scores when the folds are small. scikit-learn has no
     Bayesian optimization, so the search draws random trials. Without a search, the fit
-    uses ``C = 1`` and ``s = sqrt(d)``, also for a smaller class of one row. Cost:
-    each two-class fit makes about ``5 * hyperparameter_trials + 1`` SVC fits, about 251
-    with the defaults. Set ``hyperparameter_trials=None`` for one fixed fit when that cost
+    uses ``C = 1`` and ``s = sqrt(d)``, also for a smaller class of one row. Cost: each
+    two-class fit makes ``K * hyperparameter_trials + 1`` SVC fits, 251 with the defaults and at
+    least five rows. Set ``hyperparameter_trials=None`` for one fixed fit when that cost
     matters; the fixed fit can classify worse.
 
     One class. The one-class bootstrap fits before both Boolean labels have been seen.
@@ -874,7 +911,8 @@ def _default_classifier_trainer(
     The function forwards the same arguments to :func:`train_svm_classifier`, with
     unit observation weights, no fit metadata, and the default search: 50 trials with a
     fixed seed, so every model update of a run is reproducible. Each two-class update
-    therefore makes about 251 SVC fits. For another search, pass a ``classifier_trainer``
+    therefore makes ``min(5, n_rows) * 50 + 1`` SVC fits, 251 from five rows on. For
+    another search, pass a ``classifier_trainer``
     that calls :func:`train_svm_classifier` with ``hyperparameter_trials``. The protocol
     is the required calling interface, independent of a particular trainer class.
     """
@@ -959,7 +997,8 @@ class SvmActiveLearningIteration(ImmutableArrayRecord):
     iteration : int
         One-based round number.
     model_before_update : ClassificationModel or None
-        Deep copy of the pre-update classifier when the snapshot policy keeps it.
+        Deep copy of the pre-update classifier when the snapshot policy keeps the refit
+        of this round. None in a round without a refit.
     candidate_designs : ndarray of shape (n_candidates, n_dimensions)
         Candidate pool scored in this round. After a duplicate retry, this is the
         larger retry pool. Empty when ``retain_candidates`` is false.
@@ -980,7 +1019,8 @@ class SvmActiveLearningIteration(ImmutableArrayRecord):
         True when the first pool held no eligible design and the round drew the larger
         retry pool (see :func:`train_svm_active`).
     model_parameters_before_update : object or None
-        Pre-update parameter snapshot when the snapshot policy keeps it.
+        Pre-update parameter snapshot when the snapshot policy keeps the refit of this
+        round. None in a round without a refit.
 
     Notes
     -----
@@ -1139,7 +1179,7 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
         Distinct known coordinates: the training designs and every design evaluated in
         this run.
     final_checkpoint : SvmActiveLearningIteration or None
-        Record of the final round with its pre-update state.
+        Record of the final refit with its pre-update state.
     elapsed_seconds : float or None
         Wall-clock time of the whole call.
     predicate : ClassificationPredicate or None
@@ -1153,12 +1193,17 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
     the random source before training, so a run can be reproduced. The evaluation
     ledger retains evaluated coordinates independently of classifier training data; it
     contains no response measurements. ``final_checkpoint`` holds the record of the
-    final round, with its pre-update state, when final state retention is enabled, as in
+    final refit, with its pre-update state, when final state retention is enabled, as in
     the default full-model policy, including streamed runs. Metrics-only mode,
-    ``retain_final=False``, or a run without learning rounds leaves it None.
+    ``retain_final=False``, or a run without refits leaves it None. When a round without
+    a novel design follows the final refit, a sparse policy keeps the pending pre-update
+    state of that refit, and ``final_checkpoint`` is a copy of its record with that
+    state; the record in ``iterations`` and the streamed event keep the cadence
+    decision.
     ``completed_rounds`` counts rounds that evaluated at least one design and refitted the
     classifier, also when the trace is not retained. A round that found no novel design
-    keeps its record, does not count, and stops the run. ``stop_reason`` names the rule
+    keeps its record without a snapshot, does not count, and stops the run.
+    ``stop_reason`` names the rule
     that stopped the run. ``elapsed_seconds`` is the wall-clock time of the whole call,
     including initialization; it is None only in a record that a caller built directly.
     """
@@ -1452,7 +1497,8 @@ def train_svm_active(
         Store every completed SvmActiveLearningIteration in the result.
     snapshot_policy : ActiveLearningSnapshotPolicy, optional
         Controls full, checkpoint, parameter-only, or absent model snapshots. The default
-        keeps every pre-update classifier.
+        keeps every pre-update classifier. The cadence counts completed refits, and a
+        counts completed refits, and a round without a refit keeps no snapshot.
         :class:`ActiveLearningSnapshotPolicy` states the memory and run-time cost of
         each mode.
     retain_candidates : bool, default=True
@@ -1660,12 +1706,17 @@ def train_svm_active(
         is_final = _is_final_round(
             effective, iteration, evaluated_rows, selected.shape[0], stop_without_progress=True
         )
-        parameters_before, model_before = _capture_model_snapshot(
-            policy, model, iteration, iterations, actual_final=is_final
-        )
         evaluation = BottomUpEvaluation(None, None)
         new_labels = np.empty(0, dtype=bool)
+        parameters_before: object | None = None
+        model_before: ClassificationModel | None = None
         if selected.shape[0]:
+            # Only a refit keeps a snapshot: the cadence counts completed updates.
+            # With retain_final, the history also holds the
+            # state of a refit that the cadence skips, in case an empty round ends the run.
+            parameters_before, model_before = history.snapshot_before_update(
+                policy, model, iterations, actual_final=is_final
+            )
             evaluation = _evaluate_bottom_up(bottom_up_mapping, selected, allow_infinite=True)
             selected_measures = _chosen_measure(evaluation, use_performance)
             lower, upper = _limits_for_width(lower, upper, selected_measures.shape[1])

@@ -183,40 +183,46 @@ def keep_starts(
 
 
 @pytest.mark.parametrize("workflow", ["topdown", "bayesian"])
-def test_regression_workflows_require_only_the_selected_channel_to_be_finite(
-    workflow: str,
-) -> None:
-    """Signed infinities cannot train a regression model, but the unused channel may hold them.
+def test_regression_workflows_fit_only_the_finite_selected_rows(workflow: str) -> None:
+    """A rejected design leaves the fit, and the unused channel may hold signed infinities.
 
-    The selected performance channel with signed infinities fails. With finite performance,
-    signed infinities in the unused physical-feasibility channel stay in the records.
+    The initial designs are 0.25, 0.5, and 0.75. The selected performance is x, except
+    +Inf at the rejected design 0.75. The linear model fits the two finite rows, and the
+    initial records keep +Inf, while the complete-row filter drops the row. The unused
+    physical-feasibility channel keeps its signed infinities. A batch whose selected
+    values are all infinite has no finite row, so the fit raises.
     """
 
     def signed_signals(designs: FloatArray) -> FloatArray:
         return np.where(designs[:, :1] < 0.5, -np.inf, np.inf)
 
-    def finite_performance(designs: FloatArray) -> MappingResult:
-        return MappingResult(designs[:, :1], signed_signals(designs))
+    def rejecting_mapping(designs: FloatArray) -> MappingResult:
+        performance = np.where(designs[:, :1] > 0.6, np.inf, designs[:, :1])
+        return MappingResult(performance, signed_signals(designs))
 
     def run(mapping: Callable[[FloatArray], object]) -> Result:
-        """Fit the two initial designs 0.25 and 0.75 of the selected regression route."""
+        """Fit the three initial designs of the selected regression route."""
         options: dict[str, object] = {
-            "model_factory": lambda **kwargs: FormulaSurrogate(),
-            "number_initial_evaluations": 2,
+            "model_factory": lambda **kwargs: LinearSurrogate(),
+            "number_initial_evaluations": 3,
             "iterations": 0,
-            "initial_sampling_function": lambda box, count, rng: np.array([[0.25], [0.75]]),
+            "initial_sampling_function": lambda box, count, rng: np.array([[0.25], [0.5], [0.75]]),
             "logging_level": "off",
         }
         if workflow == "topdown":
             return train_top_down_mapping(mapping, [0.0], [1.0], **options)  # type: ignore[arg-type]
         return train_bayesian_uncertainty(mapping, UNIT_BOX, **options)  # type: ignore[arg-type]
 
-    with pytest.raises(ValueError, match="performance"):
+    with pytest.raises(ValueError, match="no finite training samples"):
         run(signed_signals)
-    result = run(finite_performance)
-    assert_allclose(result.measures, [[0.25], [0.75]], atol=1e-12)
+    result = run(rejecting_mapping)
+    assert_allclose(result.design_samples, [[0.25], [0.5]], atol=1e-12)
+    assert_allclose(result.measures, [[0.25], [0.5]], atol=1e-12)
+    assert_allclose(result.evaluation_ledger, [[0.25], [0.5], [0.75]], atol=1e-12)
+    assert result.initial_performance is not None
+    assert_allclose(result.initial_performance, [[0.25], [0.5], [np.inf]])
     assert result.initial_physical_feasibility is not None
-    assert_allclose(result.initial_physical_feasibility, [[-np.inf], [np.inf]])
+    assert_allclose(result.initial_physical_feasibility, [[-np.inf], [np.inf], [np.inf]])
 
 
 def test_top_down_preserves_repeated_observations_selected_in_one_batch() -> None:

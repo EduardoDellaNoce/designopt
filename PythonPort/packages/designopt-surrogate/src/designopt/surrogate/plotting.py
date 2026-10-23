@@ -391,7 +391,9 @@ def plot_top_down_iteration_progress(
     -------
     tuple of matplotlib.figure.Figure
         One newly created figure per measure and iteration having a fitted model
-        with retained designs. Absent model snapshots raise ValueError.
+        with retained designs. A round without a model update holds no snapshot, so it
+        has no figure.
+        Absent model snapshots raise ValueError.
 
     Raises
     ------

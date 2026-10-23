@@ -61,7 +61,6 @@ from designopt.surrogate.learning_boundaries import (
 )
 from designopt.surrogate.learning_snapshots import (
     ActiveLearningSnapshotPolicy,
-    _capture_model_snapshot,
     _resolve_snapshot_policy,
     _RoundHistory,
 )
@@ -575,7 +574,8 @@ class ActiveLearningIteration(ImmutableArrayRecord):
     selected_design : ndarray of shape (n_dimensions,)
         Evaluated design.
     selected_measure : ndarray of shape (n_outputs,)
-        Finite measured response of ``selected_design``.
+        Measured response of ``selected_design``. A signed infinite value marks a
+        rejected design, which the refit leaves out.
     acquisition : float
         Acquisition score of ``selected_design``.
     candidate_acquisition : ndarray of shape (candidate_count,) or None
@@ -611,9 +611,10 @@ class ActiveLearningResult(ImmutableArrayRecord):
         initial designs always hold a distinct row. None only in a record that a caller
         built directly.
     design_samples : ndarray of shape (n_samples, n_dimensions)
-        Initial and selected designs in evaluation order.
+        Initial and selected designs in evaluation order, the input of every refit.
     measures : ndarray of shape (n_samples, n_outputs)
-        Measured responses paired with ``design_samples``.
+        Measured responses paired with ``design_samples``. A row with a signed infinite
+        response is a rejected design; each refit leaves it out.
     iterations : tuple of ActiveLearningIteration
         Retained round records. Empty when ``retain_trace`` is false.
     evaluated_rows : int, default=0
@@ -687,8 +688,9 @@ def train_active(
     model_factory : ModelFactory
         Zero-option factory creating a fresh unfitted surrogate for every fit.
     measure_function : callable
-        Vectorized evaluator returning one finite measure row per supplied design;
-        vectors are promoted to one output column.
+        Vectorized evaluator returning one measure row per supplied design; vectors are
+        promoted to one output column. NaN raises ``ValueError``. Signed infinity marks
+        a rejected design: the record keeps it, and the model fit leaves that row out.
     initial_designs : array_like
         Nonempty finite sample-major (one row per sample) starting design matrix inside
         the bounds.
@@ -746,7 +748,8 @@ def train_active(
     Raises
     ------
     ValueError
-        If designs, limits, callback output batches or initialization controls are invalid.
+        If designs, limits, callback output batches or initialization controls are
+        invalid, a measure holds NaN, or no accumulated row is finite.
     TypeError
         If ``retain_trace`` is not bool.
 
@@ -756,7 +759,9 @@ def train_active(
     acquisition score. Evaluate that design, append the observed response, and create a
     fresh fitted model. The iteration count, the evaluation budget, and the first
     all-known candidate pool can each stop the run. ``stop_reason`` names the first of
-    them that applies.
+    them that applies. A selected design whose response is infinite is a rejected
+    design: it is evaluated, counted, and recorded, and each refit leaves it out through
+    the complete-row filter of the model.
 
     The default acquisition subtracts nearest-boundary distance from exploration-scaled
     predictive deviation, then takes the largest score across outputs. On bounded outputs,
@@ -996,19 +1001,23 @@ class BayesianUncertaintyIteration(ImmutableArrayRecord):
     iteration : int
         One-based round number.
     model_before_update : SurrogateModel or None
-        Deep copy of the pre-update model when the snapshot policy keeps it.
+        Deep copy of the pre-update model when the snapshot policy keeps the update of
+        this round. None in a round without an update.
     selections : tuple of BayesianMeasureSelection
         One selection per output, in output order.
     evaluated_designs : ndarray of shape (n_evaluated, n_dimensions)
         Proposals evaluated in this round, after novelty filtering and budget
         truncation.
     performance, physical_feasibility : ndarray or None
-        Bottom-up response groups of the evaluated designs. None when the mapping did
-        not return the group or the round evaluated nothing.
+        Bottom-up response groups of the evaluated designs, as the mapping returned
+        them. A signed infinite value in the selected group marks a rejected design,
+        which the model update left out. None when the mapping did not return the group
+        or the round evaluated nothing.
     mapping_metadata : object or None
         Bottom-up mapping metadata of the evaluation.
     model_parameters_before_update : object or None
-        Pre-update parameter snapshot when the snapshot policy keeps it.
+        Pre-update parameter snapshot when the snapshot policy keeps the update of this
+        round. None in a round without an update.
     skipped_repeated_evaluations : int, default=0
         Distinct proposals that the evaluation ledger already contained and that the
         round skipped. Zero when repeats are allowed.
@@ -1044,9 +1053,10 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
         Final model. :func:`train_bayesian_uncertainty` always returns one; None only in
         a record that a caller built directly.
     design_samples : ndarray of shape (n_samples, n_dimensions)
-        Training designs retained by the final model.
+        Training designs retained by the final model. A rejected design, whose selected
+        response is infinite, is in the records and the ledger, not here.
     measures : ndarray of shape (n_samples, n_outputs)
-        Training responses retained by the final model.
+        Finite training responses retained by the final model.
     initial_designs : ndarray of shape (n_initial, n_dimensions)
         Designs evaluated by initialization. Empty after a resumed model.
     initial_performance, initial_physical_feasibility : ndarray or None
@@ -1074,7 +1084,7 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
         Distinct known coordinates: the training designs and every design evaluated in
         this run.
     final_checkpoint : BayesianUncertaintyIteration or None
-        Record of the final round with its pre-update state.
+        Record of the final model update with its pre-update state.
     elapsed_seconds : float or None
         Wall-clock time of the whole call.
 
@@ -1084,12 +1094,16 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
     designs. The trace stores training-round records, and the saved generator state
     describes the random source before training. ``completed_rounds`` counts rounds
     that evaluated at least one design and updated the model, also when the trace is not
-    retained. A round without a novel proposal keeps its record, does not count, and
-    stops the run.
-    ``final_checkpoint`` holds the record of the final round, with its pre-update state,
-    when final state retention is enabled, as in the default full-model policy. It
-    remains available when iteration history is streamed. Metrics-only mode,
-    ``retain_final=False``, or a run without learning rounds leaves it None.
+    retained. A round without a novel proposal keeps its record without a snapshot, does
+    not count, and stops the run.
+    ``final_checkpoint`` holds the record of the final model update, with its pre-update
+    state, when final state retention is enabled, as in the default full-model policy.
+    It remains available when iteration history is streamed. Metrics-only mode,
+    ``retain_final=False``, or a run without model updates leaves it None. When a round
+    without a novel proposal follows the final update, a sparse policy keeps the pending
+    pre-update state of that update, and ``final_checkpoint`` is a copy of its record
+    with that state; the record in ``iterations`` and the streamed event keep the
+    cadence decision.
     ``stop_reason`` names the rule that stopped the run. ``elapsed_seconds`` is the
     wall-clock time of the whole call, including initialization; it is None only in a
     record that a caller built directly.
@@ -1150,9 +1164,11 @@ def train_bayesian_uncertainty(
     ----------
     bottom_up_mapping : BottomUpMapping or callable
         Evaluator returning performance and/or physical-feasibility measures for
-        sample-major (one row per sample) designs. The selected group must be finite. The
-        other group can hold signed infinite requirement signals; it does not enter the
-        model and stays unchanged in the records. NaN is always an error.
+        sample-major (one row per sample) designs. Signed infinity in the selected group
+        marks a rejected design: it stays in the records and the ledger, and the model
+        fit or update leaves that row out. The other group can hold signed
+        infinite requirement signals; it does not enter the model and stays unchanged in
+        the records. NaN is always an error.
     design_space : Box
         Inclusive domain for initial samples, optimization starts, and selected
         designs.
@@ -1190,7 +1206,8 @@ def train_bayesian_uncertainty(
         Keyword arguments forwarded to ``optimizer``.
     snapshot_policy : ActiveLearningSnapshotPolicy, optional
         Policy for metrics only, parameters, periodic checkpoints, or full models. The
-        default keeps every pre-update model.
+        default keeps every pre-update model. The cadence
+        counts completed model updates, and a round without an update keeps no snapshot.
         ``ActiveLearningSnapshotPolicy(SnapshotMode.METRICS_ONLY)`` keeps no model copy.
         :class:`ActiveLearningSnapshotPolicy` states the memory and run-time cost of each mode.
     logging_level : int, str, or None, default="info"
@@ -1232,7 +1249,9 @@ def train_bayesian_uncertainty(
     Raises
     ------
     ValueError
-        If configuration, designs, predictions or mapping outputs are invalid.
+        If configuration, designs, predictions or mapping outputs are invalid, or a fit
+        or an update batch has no finite selected row.
+        ``:NoValidTrainingSamples`` and ``:NoValidNewSamples``).
     RuntimeError
         If nonconvergence="error" rejects a reported optimizer outcome.
     TypeError
@@ -1247,10 +1266,12 @@ def train_bayesian_uncertainty(
     eligible bounded proposals. Evaluate the selected bottom-up response group and
     update the model with actual observations. Retain round counts even when model
     snapshots or iteration records are omitted. The first round without a novel
-    proposal stops the run with ``no_novel_designs``. A round is final
-    when the iteration count, the evaluation budget, or such an empty round forbids the
-    next round. The snapshot policy uses this decision to keep the final pre-update
-    state.
+    proposal stops the run with ``no_novel_designs``. An update is final
+    when the iteration count or the evaluation budget forbids the next round. The
+    snapshot policy uses this decision to keep the final pre-update state.
+    A rejected design, whose selected response is infinite, gives no regression
+    information. The round evaluates, counts, and records it, and the model fit or
+    update leaves it out.
 
     A Gaussian process models unknown responses using covariance between observed and
     queried designs.
@@ -1318,21 +1339,22 @@ def train_bayesian_uncertainty(
             initial_sampling_options,
             allow_repeated_evaluations,
         )
-        # Signed infinity can remain in the unused group; the fitted group must be finite.
+        # Signed infinity marks a rejected design; the fit leaves that row out.
         initial_evaluation = _evaluate_bottom_up(
             bottom_up_mapping, initial_designs, allow_infinite=True
         )
-        measures = _chosen_measure(initial_evaluation, use_performance, require_finite=True)
+        measures = _chosen_measure(initial_evaluation, use_performance)
         model = model_factory(**model_settings).fit(initial_designs, measures)
-        designs = initial_designs.copy()
         evaluated_rows, fits = initial_designs.shape[0], 1
     else:
         model = initial_model
-        designs, measures = _model_training_data(model)
-        if designs.shape[1] != design_space.dimension:
-            raise ValueError("initial_model design dimension does not match design_space")
-    # In-run ledger: the training rows and every evaluated row.
-    known = _stable_unique_rows(designs)
+    # The result training data are the rows that the model fitted.
+    designs, measures = _model_training_data(model, "model")
+    if designs.shape[1] != design_space.dimension:
+        raise ValueError("initial_model design dimension does not match design_space")
+    # In-run ledger: the training rows and every evaluated row. A
+    # rejected initial design is in the ledger, although the fit left it out.
+    known = _stable_unique_rows(np.vstack((designs, initial_designs)))
 
     history = _RoundHistory[BayesianUncertaintyIteration](
         retain_trace, trace_sink, resolved_snapshot_policy.retain_final
@@ -1451,20 +1473,26 @@ def train_bayesian_uncertainty(
         is_final = _is_final_round(
             effective, iteration, evaluated_rows, proposed.shape[0], stop_without_progress=True
         )
+        parameters_before: object | None = None
+        model_before: SurrogateModel | None = None
         if proposed.shape[0]:
+            # A row with an infinite selected response stays in the record; the update
+            # leaves it out of the fit and raises only when no new row is finite.
             evaluation = _evaluate_bottom_up(bottom_up_mapping, proposed, allow_infinite=True)
-            evaluated_measure = _chosen_measure(evaluation, use_performance, require_finite=True)
+            evaluated_measure = _chosen_measure(evaluation, use_performance)
             known = _stable_unique_rows(np.vstack((known, proposed)))
-        else:
-            evaluation = BottomUpEvaluation(None, None)
-        parameters_before, model_before = _capture_model_snapshot(
-            resolved_snapshot_policy, model, iteration, iterations, actual_final=is_final
-        )
-        if proposed.shape[0]:
+            # Only an update keeps a snapshot: the cadence counts completed updates.
+            # With retain_final, the history also holds the
+            # state of an update that the cadence skips, in case an empty round ends the run.
+            parameters_before, model_before = history.snapshot_before_update(
+                resolved_snapshot_policy, model, iterations, actual_final=is_final
+            )
             model = model.update(proposed, evaluated_measure)
             evaluated_rows += proposed.shape[0]
             fits += 1
-        designs, measures = _model_training_data(model)
+        else:
+            evaluation = BottomUpEvaluation(None, None)
+        designs, measures = _model_training_data(model, "model")
         history.add(
             BayesianUncertaintyIteration(
                 iteration,

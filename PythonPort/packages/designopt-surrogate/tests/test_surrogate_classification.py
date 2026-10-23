@@ -32,7 +32,7 @@ from designopt.surrogate import (
     train_svm_active,
     train_svm_classifier,
 )
-from designopt.surrogate.classification import validate_classification_batch
+from designopt.surrogate.classification import _stratified_folds, validate_classification_batch
 
 UNIT_BOX = Box([0.0], [1.0])
 # Labels of the controlled resumed classifiers: feasible when the response is <= 0.
@@ -161,8 +161,9 @@ def test_constant_coordinate_keeps_unit_scale_under_imbalanced_class_weights() -
 def test_svm_search_selects_reproducible_hyperparameters_in_the_search_range() -> None:
     """The default 50-trial search repeats its choice and stays in [1e-3, 1e3].
 
-    Two rows per class give two stratified folds. The fixed default seed repeats the
-    trials, so two default fits select the same box constraint and kernel scale.
+    Two rows per class give min(5, 4) = 4 stratified folds. The fixed default seed
+    repeats the trials and the fold shuffle, so two default fits select the same box
+    constraint and kernel scale.
     """
     designs = np.array([[0.0], [0.1], [0.9], [1.0]])
     labels = np.array([False, False, True, True])
@@ -185,9 +186,9 @@ def test_svm_search_score_ignores_a_zero_weight_row() -> None:
 
     Five False rows at 0, ..., 4 and ten True rows at 10, ..., 19 are separable. One more
     True row at 2.5 lies among the False rows, so a classifier trained without it predicts
-    False there. Unweighted, that row lowers the True recall of its validation fold, so no
-    trial reaches the mean balanced accuracy 1. With weight zero, the row counts neither
-    in the fold fits nor in the weighted balanced accuracy, so the best trial scores 1.
+    False there. Unweighted, that row lowers the pooled True recall, so no trial reaches
+    the balanced accuracy 1. With weight zero, the row counts neither in the fold fits
+    nor in the weighted pooled balanced accuracy, so the best trial scores 1.
     """
     designs = np.concatenate((np.arange(5.0), np.arange(10.0, 20.0), [2.5]))[:, None]
     labels = np.arange(16) >= 5
@@ -197,6 +198,28 @@ def test_svm_search_score_ignores_a_zero_weight_row() -> None:
     )
     assert unweighted.search_score is not None and unweighted.search_score < 1.0
     assert weighted.search_score == 1.0
+
+
+@pytest.mark.parametrize(("per_label", "fold_count"), [(2, 4), (3, 5)])
+def test_svm_search_folds_follow_a_stratified_partition(
+    per_label: int, fold_count: int
+) -> None:
+    """2+2 and 3+3 rows give min(5, n) nonempty folds with both labels in every training part.
+
+    The rows of each label are shuffled, the label groups follow each other, and one
+    continuous modulo-K sequence deals them to the folds.
+    Three rows per label with five folds is a partition that scikit-learn
+    StratifiedKFold rejects; the search then still runs and records its score.
+    """
+    labels = np.repeat([False, True], per_label)
+    folds = _stratified_folds(labels, np.random.default_rng(0))
+    assert sorted(set(folds.tolist())) == list(range(fold_count))
+    for fold in range(fold_count):
+        training = labels[folds != fold]
+        assert np.any(training) and not np.all(training)
+    designs = np.linspace(0.0, 1.0, 2 * per_label)[:, None]
+    classifier = train_svm_classifier(designs, labels)
+    assert classifier.search_score is not None and 0.0 <= classifier.search_score <= 1.0
 
 
 def test_fitted_svm_returns_no_labels_for_an_empty_query() -> None:

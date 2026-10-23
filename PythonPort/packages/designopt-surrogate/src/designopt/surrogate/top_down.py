@@ -69,7 +69,6 @@ from designopt.surrogate.learning_boundaries import (
 )
 from designopt.surrogate.learning_snapshots import (
     ActiveLearningSnapshotPolicy,
-    _capture_model_snapshot,
     _resolve_snapshot_policy,
     _RoundHistory,
 )
@@ -1294,20 +1293,23 @@ class TopDownIteration(ImmutableArrayRecord):
     selected_designs : ndarray of shape (n_evaluated, n_dimensions)
         Designs evaluated in this round, after novelty filtering and budget truncation.
     selected_measures : ndarray of shape (n_evaluated, n_measures)
-        Evaluated responses of ``selected_designs``.
+        Evaluated responses of ``selected_designs``, as the mapping returned them. A
+        signed infinite value marks a rejected design, which the model update left out.
     acquisition : ndarray of shape (n_evaluated,)
         Acquisition value of each evaluated design. NaN marks a design whose
         selection rule computed no acquisition value, such as a distance ranking.
     candidate_selections : tuple of CandidateSelection
         Every strategy selection of the round, in request order, with its evidence.
     model_before_update : SurrogateModel or None
-        Deep copy of the pre-update model when the snapshot policy keeps it.
+        Deep copy of the pre-update model when the snapshot policy keeps the update of
+        this round. None in a round without an update.
     performance, physical_feasibility : ndarray or None
         Bottom-up response groups of the evaluated designs, from the mapping facade.
     mapping_metadata : object, optional
         Bottom-up mapping metadata of the evaluation, from the mapping facade.
     model_parameters_before_update : object or None
-        Pre-update parameter snapshot when the snapshot policy keeps it.
+        Pre-update parameter snapshot when the snapshot policy keeps the update of this
+        round. None in a round without an update.
     skipped_repeated_evaluations : int, default=0
         Distinct proposals that the evaluation ledger already contained and that the
         round therefore skipped. Zero when repeats are allowed.
@@ -1340,12 +1342,16 @@ class TopDownIteration(ImmutableArrayRecord):
 class TopDownActiveLearningResult(ImmutableArrayRecord):
     """Trained model, full data, initialization data, options, and iterations.
 
-    ``final_checkpoint`` contains the record of the final round, with its pre-update
-    state, when the snapshot policy requests final retention, as the default full-model
-    policy does. It remains available without a retained trace. The live sink receives
-    exactly one event per round that requested proposals, and the event of the final
-    round already carries the same snapshot. Metrics-only mode and retain_final=False
-    leave this field unavailable. It is also None when no learning round runs.
+    ``final_checkpoint`` contains the record of the final model update, with its
+    pre-update state, when the snapshot policy requests final retention, as the default
+    full-model policy does. It remains available without a retained trace. The live sink
+    receives exactly one event per round that requested proposals. When the iteration
+    count or the budget makes the final update known in advance, its event already
+    carries the same snapshot. When rounds without a novel design follow the final
+    update, a sparse policy keeps its pending pre-update state, and
+    ``final_checkpoint`` is a copy of its record with that state; the record in
+    ``iterations`` and the event keep the cadence decision. Metrics-only mode and
+    retain_final=False leave this field unavailable. It is also None when no update runs.
     ``completed_rounds`` counts rounds that evaluated at least one design and updated
     the model, also when the trace is not retained. A round that requested proposals
     but evaluated none keeps its record in ``iterations`` but does not count, and the
@@ -1360,10 +1366,11 @@ class TopDownActiveLearningResult(ImmutableArrayRecord):
     model : SurrogateModel or None
         Final model. None when :func:`train_top_down` received no initial design.
     design_samples : ndarray of shape (n_samples, n_dimensions)
-        All training designs: the initial or resumed rows, then each round's evaluated
-        rows.
+        Training designs that the final model fitted, read from the model: the initial
+        or resumed rows, then each round's evaluated rows. A design whose response is
+        infinite (a rejected design) is in the records and the ledger, not here.
     measures : ndarray of shape (n_samples, n_outputs)
-        Responses paired with ``design_samples``.
+        Finite responses paired with ``design_samples``.
     lower_limits, upper_limits : ndarray of shape (n_outputs,)
         Normalized response limits. An omitted lower limit is negative infinity, an
         omitted upper limit is positive infinity, and NaN becomes an infinite absent
@@ -1401,7 +1408,7 @@ class TopDownActiveLearningResult(ImmutableArrayRecord):
         Distinct known coordinates: the training designs and every design evaluated in
         this run.
     final_checkpoint : TopDownIteration or None
-        Record of the final round with its pre-update state.
+        Record of the final model update with its pre-update state.
     elapsed_seconds : float or None
         Wall-clock time of the whole call.
     """
@@ -1465,7 +1472,9 @@ def train_top_down(
     model_factory : callable
         Zero-argument factory for an unfitted surrogate.
     measure_function : callable
-        Maps ``(n_samples, n_dimensions)`` designs to one or more measure columns.
+        Maps ``(n_samples, n_dimensions)`` designs to one or more measure columns. NaN
+        raises ``ValueError``. Signed infinity marks a rejected design: the round record
+        keeps it, and the model fit or update leaves that row out.
     initial_designs : ndarray of shape (n_initial, n_dimensions)
         Initial bounded designs, ignored when ``initial_model`` is supplied. An empty
         ``(0, n_dimensions)`` matrix returns model None with ``no_novel_designs``.
@@ -1495,6 +1504,8 @@ def train_top_down(
     snapshot_policy : ActiveLearningSnapshotPolicy, optional
         Policy for metrics only, parameters, periodic checkpoints, or full models.
         The default keeps every pre-update model. The cadence counts completed model
+        The cadence counts completed model updates, and a round without an update
+        keeps no snapshot.
         ``ActiveLearningSnapshotPolicy(SnapshotMode.METRICS_ONLY)`` keeps no model copy.
         :class:`ActiveLearningSnapshotPolicy` states the memory and run-time cost of
         each mode.
@@ -1504,9 +1515,10 @@ def train_top_down(
     allow_repeated_evaluations : bool, default=False
         Exclude already observed designs, including duplicate initial rows.
         Set True to collect repeated observations of noisy functions. The run keeps a
-        ledger of the training designs and every evaluated design. A resumed run starts
-        it from the model's retained training rows only, so it can evaluate a design
-        again whose earlier response was not retained.
+        ledger of the training designs and every evaluated design, also a rejected
+        design whose response is infinite. A resumed run starts it from the model's
+        retained training rows only, so it can evaluate a design again whose earlier
+        response was not retained.
     max_evaluations : int, optional
         Limit new expensive evaluations, including initialization rows. Do not count
         resumed observations. Truncate the final batch to the remaining budget.
@@ -1539,7 +1551,9 @@ def train_top_down(
     Raises
     ------
     ValueError
-        If controls, sampling/prediction batches or evaluated measures are invalid.
+        If controls, sampling/prediction batches or evaluated measures are invalid, a
+        measure holds NaN. If a fit or an update batch has no finite row.
+        ``:NoValidTrainingSamples`` and ``:NoValidNewSamples``).
     TypeError
         If ``snapshot_policy`` or ``retain_trace`` has the wrong type.
 
@@ -1550,15 +1564,22 @@ def train_top_down(
     update the current model. Only the iteration count and the evaluation budget stop
     the run.
     A round without a scheduled request is not a learning round. The run skips it with
-    with a warning. The last round that requests proposals is the final round for
-    snapshots.
+    with a warning. An update in the last round that requests proposals is the final
+    update for snapshots.
     A round that requests proposals but finds no novel design keeps its record, which
     shows what was requested, and the run continues. The cadences alternate the
     samplers, and each round draws new starts or pools, so one empty round does not show
     that later rounds are empty; stopping there would end learning early. Such a round
     does not count in ``completed_rounds``, because it changed neither the data nor the
-    model. Each record stores NaN as the acquisition value of a design whose strategy
-    reported none.
+    model, and its record holds no snapshot. Each record stores NaN as the acquisition
+    value of a design whose strategy reported none.
+    Rejected designs. A mapping returns signed infinity for a design that it rejects,
+    for example after a failed analysis. Such a row gives no regression information,
+    but its rejection is an expected result, not malformed data. The round evaluates,
+    counts, and records it and adds it to the ledger. The model fit or update leaves it
+    out through its complete-row filter, so one rejected design does not end the run. A
+    one rejected design does not end the run. A batch without a finite row still
+    raises.
 
     A factory creates a new model. A callable is a function or object supporting a
     function call.
@@ -1642,6 +1663,7 @@ def train_top_down(
                 elapsed_seconds=time.perf_counter() - started,
             )
         measures = _evaluate_measure(measure_function, designs)
+        # The fit leaves out a row whose response is infinite (a rejected design).
         model = model_factory().fit(designs, measures)
         evaluated_rows, fits = designs.shape[0], 1
     else:
@@ -1652,6 +1674,9 @@ def train_top_down(
     # In-run ledger: the training rows and every evaluated row.
     known = _stable_unique_rows(designs)
     initial_design_data = designs
+    # The result training data are the rows that the model fitted, so a rejected design
+    # stays in the ledger and in the records but not in the training data.
+    designs, measures = _model_training_data(model, "model")
     lower, upper = _response_limits(lower_limits, upper_limits, measures.shape[1])
 
     def requests_proposals(round_number: int) -> bool:
@@ -1684,8 +1709,8 @@ def train_top_down(
         return limit_round or exploration_round
 
     # The last requesting round is the final round when no other stop rule ends the run
-    # earlier, so it keeps the final snapshot. Search downward: the scan stops at the
-    # first match, usually the last iteration.
+    # earlier, so its update keeps the final snapshot. Search downward: the scan stops at
+    # the first match, usually the last iteration.
     last_requesting_round = next(
         (number for number in range(iterations, 0, -1) if requests_proposals(number)), 0
     )
@@ -1835,15 +1860,21 @@ def train_top_down(
             )
             or iteration == last_requesting_round
         )
-        parameters_before, model_before = _capture_model_snapshot(
-            resolved_snapshot_policy, model, iteration, iterations, actual_final=is_final
-        )
+        parameters_before: object | None = None
+        model_before: SurrogateModel | None = None
         if proposed.shape[0]:
+            # Only an update keeps a snapshot: the cadence counts completed updates.
+            # With retain_final, the history also holds the
+            # state of an update that the cadence skips, in case empty rounds end the run.
+            parameters_before, model_before = history.snapshot_before_update(
+                resolved_snapshot_policy, model, iterations, actual_final=is_final
+            )
+            # A row with an infinite response stays in the record; the update leaves it
+            # out of the fit and raises only when no new row is finite.
             selected_measures = _evaluate_measure(measure_function, proposed, measures.shape[1])
             known = _stable_unique_rows(np.vstack((known, proposed)))
-            designs = np.vstack((designs, proposed))
-            measures = np.vstack((measures, selected_measures))
             model = model.update(proposed, selected_measures)
+            designs, measures = _model_training_data(model, "model")
             evaluated_rows += proposed.shape[0]
             fits += 1
         else:
@@ -2041,8 +2072,10 @@ def train_top_down_mapping(
     ----------
     bottom_up_mapping : callable
         Maps sample-major (one row per sample) designs to performance and physical-feasibility data.
-        The selected group must be finite. The other group can hold signed infinite
-        requirement signals; it does not enter the model and stays unchanged in the records.
+        NaN raises ``ValueError``. Signed infinity in the selected group marks a rejected
+        design: it stays in the records and the ledger, and the model fit or update leaves
+        that row out. The other group can hold signed infinite requirement
+        signals; it does not enter the model and stays unchanged in the records.
     design_space_lower, design_space_upper : ndarray of shape (n_dimensions,)
         Finite design bounds.
     lower_limits, upper_limits : array_like, optional
@@ -2123,6 +2156,7 @@ def train_top_down_mapping(
     snapshot_policy : ActiveLearningSnapshotPolicy, optional
         Policy for metrics only, parameters, periodic checkpoints, or full models.
         The default keeps every pre-update model. The cadence counts completed model
+        The cadence counts completed model updates, as in :func:`train_top_down`.
         ``ActiveLearningSnapshotPolicy(SnapshotMode.METRICS_ONLY)`` keeps no model copy.
         :class:`ActiveLearningSnapshotPolicy` states the memory and run-time cost of
         each mode.
@@ -2322,24 +2356,27 @@ def train_top_down_mapping(
         Returns
         -------
         ndarray of shape (n_samples, n_measures)
-            Selected performance or physical-feasibility measures, all finite.
+            Selected performance or physical-feasibility measures. Signed infinity
+            marks a rejected design.
 
         Raises
         ------
         ValueError
-            If the selected group is unavailable or not finite, or any group holds NaN.
+            If the selected group is unavailable, or any group holds NaN.
 
         Notes
         -----
-        Only the selected group enters the model, so only it must be finite. Signed
-        infinity in the other group is a requirement signal and stays in the records.
+        Only the selected group enters the model. :func:`train_top_down` passes a row
+        with an infinite selected value to the model, whose complete-row filter leaves
+        it out of the fit. Signed infinity in the other group is a requirement signal and
+        stays in the records.
         """
         nonlocal initial_evaluation_data, latest_evaluation
         evaluation = _evaluate_bottom_up(bottom_up_mapping, designs, allow_infinite=True)
         latest_evaluation = evaluation
         if initial_model is None and initial_evaluation_data is None:
             initial_evaluation_data = evaluation
-        return _chosen_measure(evaluation, use_performance, require_finite=True)
+        return _chosen_measure(evaluation, use_performance)
 
     def enrich_record(record: TopDownIteration) -> TopDownIteration:
         """Attach complete bottom-up channels before retention or streaming.
