@@ -3,19 +3,43 @@
 The solver fills the initial population, moves every particle, and evaluates the resulting designs.
 It updates personal bests only after strict scalar improvements. It returns the best remembered
 design, initial and final populations, status, counts, and retained generations. The default
-convergence test measures the current population objective range.
+convergence test measures the current population objective range (one particle: the change of the
+best objective).
 
-Update each velocity as v = w*v + a*(pbest-x) + b*(gbest-x). The inertia term preserves motion. The
-cognitive and social terms pull toward personal and global best designs. By default, a and b are
-fixed weights. Optional randomization draws signed weights uniformly from [-cognitive, cognitive]
-and [-social, social] for each particle. Each weight is shared across that particle's coordinates.
-Coefficient normalization is optional. The solver clips velocity components, shortens each ray to
-remain inside the box, and projects the design domain. The recorded velocity is the actual
-displacement after projection.
+Each particle i has a position x_i, a velocity v_i, and its best observed position p_i. The swarm
+best position g is the best p_i. Each iteration applies the canonical inertia-weight update:
 
-Each retained ParticleSwarmIteration stores the moved population, displacement, and updated personal
-bests. It also stores the remembered designs used to calculate movement. The global best comes from
-personal memories and can lie outside the current population.
+1. Velocity: v_i = w*v_i + c1*R1*(p_i - x_i) + c2*R2*(g - x_i), where R1 and R2 hold independent
+   uniform draws in [0, 1), one per particle and coordinate, and w, c1, c2 are the inertia,
+   cognitive, and social coefficients.
+2. Velocity clamping: limit each velocity coordinate to its velocity bounds. The bounds are
+   fractions of the design width upper - lower of each coordinate.
+3. Motion: x_i = x_i + v_i. Clip each coordinate that leaves the box to its bound and set that
+   velocity coordinate to zero (an absorbing bound). Round each integer coordinate of the new
+   position to an integer inside its bounds.
+4. Evaluation and memory: evaluate the new positions; update p_i after a strict decrease of its
+   objective and g as the best p_i.
+
+Theory. The inertia term keeps a particle moving. The cognitive and social terms pull it toward the
+best positions observed so far. Independent uniform factors per coordinate make each pull a random
+fraction of the distance in that coordinate, which keeps the search from collapsing onto the line
+through x_i, p_i, and g. The default coefficients w=0.7298 and c1=c2=1.49618 are the constriction
+values of Clerc and Kennedy; they keep the swarm convergent without velocity clamping. Velocity
+limits relative to the box width make the default independent of the problem scale. A negative
+coefficient turns attraction into repulsion and voids the constriction analysis, so the options
+reject it. Bound handling acts on each coordinate separately: a particle that leaves the box stops
+at the bound in that coordinate only and keeps moving in its other coordinates. Its velocity in
+that coordinate becomes zero, so it does not keep pressing on the bound. Rounding an integer
+coordinate is the Euclidean projection onto the integers inside its bounds; it changes only the
+position, so the stored velocity keeps its continuous value and small contributions can add up
+over iterations. Population agreement does not prove a global minimum.
+
+Each retained ParticleSwarmIteration stores the moved population, the displacement of each
+particle, and the updated personal bests. It also stores the remembered designs used to calculate
+movement. The global best comes from personal memories and can lie outside the current population.
+
+Reference: M. Clerc and J. Kennedy, The particle swarm - explosion, stability, and convergence in a
+multidimensional complex space, IEEE Transactions on Evolutionary Computation 6 (2002) 58-73.
 
 Examples
 --------
@@ -53,6 +77,7 @@ from designopt.point.evaluation import ObjectiveEvaluator
 from designopt.point.methods.population import (
     PopulationConvergence,
     PopulationSampler,
+    _denied_initial_population_result,
     _initialize_population,
     _population_has_converged,
     _population_result,
@@ -60,6 +85,7 @@ from designopt.point.methods.population import (
 from designopt.point.options import PopulationOptions
 from designopt.point.problem import OptimizationProblem, _normalize_real_fields
 from designopt.point.results import (
+    EvaluationBudgetExceededError,
     OptimizationStatus,
     PopulationIteration,
     PopulationOptimizationResult,
@@ -71,50 +97,45 @@ from designopt.point.results import (
 class ParticleSwarmOptions(PopulationOptions):
     """Particle swarm controls.
 
-    These controls set the population size, velocity limits, and weights for inertia, personal
-    memory, and global memory. Positive cognitive and social weights pull toward remembered designs.
-    Optional signed randomization can reverse these contributions for a particle.
+    These controls set the population size, the velocity limits, and the coefficients of inertia,
+    personal memory, and global memory. The defaults are the Clerc-Kennedy constriction values.
+    Nonnegative cognitive and social coefficients pull toward remembered designs.
 
     Attributes
     ----------
     population_size : int
-        Number of particles in the swarm. A positive integer.
+        Number of particles in the swarm. A positive integer, default 10.
     inertia : float
-        Weight applied to a particle's previous velocity when updating its velocity.
-        Finite and nonnegative.
+        Inertia weight w, default 0.7298: the fraction of the previous velocity that the
+        particle keeps. Finite and nonnegative.
     cognitive : float
-        Weight applied to the pull toward a particle's own best-known position.
-        Finite and nonnegative.
+        Cognitive coefficient c1, default 1.49618: the scale of the random attraction toward the
+        particle's own best position. Finite and nonnegative.
     social : float
-        Weight applied to the pull toward the swarm's best-known position. Finite and nonnegative.
-    normalize_coefficients : bool
-        Whether the inertia/cognitive/social vector is rescaled to unit
-        Euclidean norm before use.
+        Social coefficient c2, default 1.49618: the scale of the random attraction toward the
+        swarm's best position. Finite and nonnegative.
     velocity_bounds : FloatArray | float
-        Per-dimension (or scalar) absolute velocity magnitude in design-coordinate
-        units, or an explicit two-row [lower; upper] matrix.
-    randomize_coefficients : bool
-        Whether the cognitive/social weights are redrawn per particle per
-        iteration instead of held fixed. The draws are uniform on ``[-cognitive, cognitive]``
-        and ``[-social, social]``, not on ``[0, cognitive]`` and ``[0, social]`` as in the
-        textbook particle swarm. A negative draw pushes the particle away from its remembered
-        design for that iteration (repulsion), which adds exploration.
+        Velocity limits as fractions of the design width, default 0.2. A nonnegative scalar or
+        vector r of shape (n_variables,) limits each velocity coordinate j to
+        ``|v_j| <= r_j * (upper_j - lower_j)``. A matrix of shape (2, n_variables) with rows
+        [lower; upper], lower <= upper, gives the limits
+        ``lower_j * (upper_j - lower_j) <= v_j <= upper_j * (upper_j - lower_j)``; its entries can
+        have either sign. Initial velocities are uniform inside these limits.
     """
 
     population_size: int = 10
-    inertia: float = 0.5
-    cognitive: float = 0.5
-    social: float = 0.5
-    normalize_coefficients: bool = False
-    velocity_bounds: FloatArray | float = 0.3
-    randomize_coefficients: bool = False
+    inertia: float = 0.7298
+    cognitive: float = 1.49618
+    social: float = 1.49618
+    velocity_bounds: FloatArray | float = 0.2
 
     def __post_init__(self) -> None:
-        """Validate swarm weights and velocity limits, then freeze their arrays.
+        """Validate swarm coefficients and velocity limits, then freeze their arrays.
 
-        Accept symmetric scalar/vector magnitudes or ordered two-row velocity limits.
-        These limits bound coordinate movement before the solver shortens each feasible ray.
-        The solver checks velocity width against the problem dimension.
+        Reject negative coefficients: they turn attraction into repulsion and void the
+        constriction analysis. Accept nonnegative scalar or vector fractions, or ordered two-row
+        fraction limits. The solver checks the velocity width against the problem dimension and
+        converts the fractions to design units.
 
         Raises
         ------
@@ -139,10 +160,6 @@ class ParticleSwarmOptions(PopulationOptions):
             raise ValueError("matrix velocity_bounds must contain ordered lower and upper rows.")
         if velocity.ndim < 2 and np.any(velocity < 0.0):
             raise ValueError("scalar or vector velocity_bounds must be nonnegative.")
-        if not isinstance(self.normalize_coefficients, bool):
-            raise TypeError("normalize_coefficients must be a boolean.")
-        if not isinstance(self.randomize_coefficients, bool):
-            raise TypeError("randomize_coefficients must be a boolean.")
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -161,7 +178,11 @@ class ParticleSwarmIteration(PopulationIteration):
     starting_global_best_position : FloatArray
         Global best position used when computing this movement.
     velocities : FloatArray
-        Actual displacement from the preceding population after clipping and projection.
+        Displacement of each particle in this update, ``population - starting_population``: the
+        clamped velocity, shortened to the bound in clipped coordinates and changed by rounding
+        in integer coordinates. The velocity memory of the
+        next update differs: clipped coordinates are zero there, and integer coordinates keep
+        their continuous value.
     personal_best : FloatArray
         Best design remembered by each particle after evaluating this movement.
     personal_best_objectives : FloatArray
@@ -191,8 +212,10 @@ def particle_swarm(
     """Minimize a bounded problem using particle swarm optimization.
 
     Use finite bounds and fill missing initial rows with the selected sampler. Velocity combines
-    inertia with displacement toward personal and global best designs. Projection keeps moved
-    particles inside the design domain, while the returned best design comes from remembered values.
+    inertia with random attraction toward personal and global best designs. Per-coordinate
+    projection keeps moved particles inside the design domain, while the returned best design comes
+    from remembered values. The module docstring lists the four steps of an update and their
+    theory.
 
     A particle is one candidate design.
     Its velocity is a displacement in design coordinates.
@@ -221,16 +244,24 @@ def particle_swarm(
         previous best designs and scalars, and the current and previous populations and
         their scalars. Return true to request convergence. A convergence decision remains
         subject to final feasibility. If omitted, compare the objective range of the
-        current population with ``options.population_tolerance``.
+        current population with ``options.population_tolerance``. A one-particle swarm
+        has no range, so the default then compares successive best objectives with tolerance
+        1e-6 (the rule of :func:`best_objective_change`).
     convergence_options : Mapping[str, object] | None
         Dictionary-like keyword arguments for ``convergence_function``. Omission passes no
-        keywords. The criterion does not receive the method's option record.
+        keywords. The criterion does not receive the method's option record. Without
+        ``convergence_function``, the default criterion receives them. Its only
+        option, ``tolerance``, replaces ``population_tolerance`` or the 1e-6 change tolerance
+        of one particle, and another name raises TypeError.
 
     Returns
     -------
     PopulationOptimizationResult
         Global-best design/objective, initial and final swarm states,
-        termination status, evaluation counts, and particle-best history.
+        termination status, evaluation counts, and particle-best history. When
+        ``problem.evaluation_budget`` denies a position batch, the run stops with status
+        MAX_EVALUATIONS and keeps the last evaluated swarm; the denied update has no record. A
+        denied initial population returns the first planned row with a NaN objective.
     """
 
     options = ParticleSwarmOptions() if options is None else options
@@ -246,7 +277,15 @@ def particle_swarm(
         {} if sampling_options is None else sampling_options,
     )
     initial_population = population.copy()
-    values = evaluator.values(population)
+    # Convert the fractions to design units before any model evaluation, so a shape error
+    # costs no callback rows.
+    velocity_lower, velocity_upper = _velocity_bounds(options.velocity_bounds, problem)
+    try:
+        values = evaluator.values(population)
+    except EvaluationBudgetExceededError as error:
+        return _denied_initial_population_result(
+            problem, initial_population, error, evaluator, initial_rng_state
+        )
     initial_values = values.copy()
     personal_best = population.copy()
     personal_values = values.copy()
@@ -256,42 +295,47 @@ def particle_swarm(
         float(personal_values[best_index]),
     )
     initial_point, initial_objective_value = best_point.copy(), best_objective_value
-    velocity_lower, velocity_upper = _velocity_bounds(options.velocity_bounds, problem)
     velocities = generator.uniform(velocity_lower, velocity_upper, size=population.shape)
     history: list[ParticleSwarmIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
+    lower, upper = problem.bounds.lower, problem.bounds.upper
     for iteration in range(1, options.max_iterations + 1):
         previous_personal_best = personal_best.copy()
         previous_population = population.copy()
         previous_values = values.copy()
         previous_best_point = best_point.copy()
         previous_best_objective_value = best_objective_value
-        if options.randomize_coefficients:
-            cognitive = generator.uniform(
-                -options.cognitive, options.cognitive, (options.population_size, 1)
-            )
-            social = generator.uniform(
-                -options.social, options.social, (options.population_size, 1)
-            )
-        else:
-            cognitive = np.full((options.population_size, 1), options.cognitive)
-            social = np.full((options.population_size, 1), options.social)
-        inertia = np.full((options.population_size, 1), options.inertia)
-        if options.normalize_coefficients:
-            norm = np.sqrt(inertia**2 + cognitive**2 + social**2)
-            norm[norm == 0.0] = 1.0
-            inertia, cognitive, social = inertia / norm, cognitive / norm, social / norm
+
+        # Step 1: Velocity update with independent uniform factors R1 and R2 for each particle
+        # and coordinate.
+        cognitive_factor = generator.random(population.shape)
+        social_factor = generator.random(population.shape)
         velocities = (
-            inertia * velocities
-            + cognitive * (personal_best - population)
-            + social * (best_point - population)
+            options.inertia * velocities
+            + options.cognitive * cognitive_factor * (personal_best - population)
+            + options.social * social_factor * (best_point - population)
         )
+
+        # Step 2: Clamp each velocity coordinate to its velocity bounds.
         velocities = np.clip(velocities, velocity_lower, velocity_upper)
-        maximum = problem.bounds.maximum_step(population, velocities)
-        velocities *= np.minimum(maximum, 1.0)[:, None]
-        population = problem.project(population + velocities)
-        velocities = population - previous_population
-        values = evaluator.values(population)
+
+        # Step 3: Move, then clip each coordinate that leaves the box. A clipped coordinate
+        # stops at its bound and loses its velocity (absorbing bound). Integer coordinates are
+        # rounded; their stored velocity stays continuous.
+        trial = previous_population + velocities
+        clipped = (trial < lower) | (trial > upper)
+        moved = problem.project(trial)
+        velocities[clipped] = 0.0
+        displacement = moved - previous_population
+
+        # Step 4: Evaluate the new positions. A denied batch ends the run, and the swarm keeps
+        # its last evaluated positions and memories.
+        try:
+            values = evaluator.values(moved)
+        except EvaluationBudgetExceededError:
+            status = OptimizationStatus.MAX_EVALUATIONS
+            break
+        population = moved
         improved = values < personal_values
         personal_best[improved] = population[improved]
         personal_values[improved] = values[improved]
@@ -310,7 +354,7 @@ def particle_swarm(
                 population_objectives=values,
                 starting_personal_best_positions=previous_personal_best,
                 starting_global_best_position=previous_best_point,
-                velocities=velocities,
+                velocities=displacement,
                 personal_best=personal_best,
                 personal_best_objectives=personal_values,
                 improved=improved,
@@ -356,38 +400,43 @@ def particle_swarm(
 def _velocity_bounds(
     value: FloatArray | float, problem: OptimizationProblem
 ) -> tuple[FloatArray, FloatArray]:
-    """Convert particle velocity limits to per-variable lower and upper arrays.
+    """Convert velocity fractions of the design width to lower and upper limits in design units.
 
-    Expand a scalar or vector magnitude into symmetric lower and upper velocity limits. Preserve an
-    explicit ordered two-row matrix. These limits constrain individual coordinate displacements
-    before the feasible-ray step is shortened.
+    Expand a nonnegative scalar or vector fraction r into the symmetric fractions [-r; r]. Keep
+    an ordered two-row fraction matrix. Multiply both rows by the design width upper - lower of
+    each coordinate. Fractions of the width make the limits independent of the problem scale.
 
     Parameters
     ----------
     value : FloatArray | float
-        Scalar magnitude, vector of magnitudes with shape (n_variables,), or matrix of shape
-        (2, n_variables) whose first row does not exceed its second row. Signs of magnitudes
-        are ignored.
+        Nonnegative scalar fraction, nonnegative vector of fractions with shape (n_variables,),
+        or fraction matrix of shape (2, n_variables) whose first row does not exceed its second
+        row. ``ParticleSwarmOptions`` has validated the signs and the row order.
     problem : OptimizationProblem
-        Problem that sets n_variables.
+        Problem with finite bounds that sets n_variables and the design widths.
 
     Returns
     -------
     tuple[FloatArray, FloatArray]
-        Lower and upper velocity limits, shape (n_variables,) each, with lower <= upper.
+        Lower and upper velocity limits in design units, shape (n_variables,) each, with
+        lower <= upper.
 
     Raises
     ------
     ValueError
-        The value has another shape or an unordered two-row matrix.
+        The value has another shape, or the limits are not finite.
     """
     array = as_float_array(value, name="velocity_bounds")
-    if array.ndim == 0:
-        magnitude = np.full(problem.bounds.dimension, abs(float(array)))
-        return -magnitude, magnitude
-    if array.shape == (problem.bounds.dimension,):
-        magnitude = np.abs(array)
-        return -magnitude, magnitude
-    if array.shape == (2, problem.bounds.dimension) and np.all(array[0] <= array[1]):
-        return array[0].copy(), array[1].copy()
-    raise ValueError("velocity_bounds must be scalar, dimension-vector, or 2-by-dimension.")
+    dimension = problem.bounds.dimension
+    if array.ndim == 0 or array.shape == (dimension,):
+        fraction_upper = np.broadcast_to(array, (dimension,)).astype(np.float64)
+        fraction_lower = -fraction_upper
+    elif array.shape == (2, dimension):
+        fraction_lower, fraction_upper = array[0], array[1]
+    else:
+        raise ValueError("velocity_bounds must be scalar, dimension-vector, or 2-by-dimension.")
+    width = problem.bounds.upper - problem.bounds.lower
+    lower, upper = fraction_lower * width, fraction_upper * width
+    if not np.all(np.isfinite(lower)) or not np.all(np.isfinite(upper)):
+        raise ValueError("velocity_bounds need finite design bounds to give finite limits.")
+    return lower, upper

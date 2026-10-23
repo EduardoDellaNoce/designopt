@@ -28,7 +28,6 @@ from point_plot_fixtures import (
     sparse_gradient_result,
 )
 
-from designopt.point.methods.differential_evolution import DifferentialEvolutionIteration
 from designopt.point.plotting import (
     AnimationController,
     PlotOptions,
@@ -56,8 +55,8 @@ def _styles(**overrides: dict[str, object]) -> ProgressStyleOptions:
         "donor_vector",
         "selected_donor",
         "trial_vector",
-        "population_not_in_trial",
-        "donor_not_in_trial",
+        "target_vector",
+        "recombination_donor",
         "population_not_maintained",
         "trial_vector_not_maintained",
         "selection_parents",
@@ -377,7 +376,11 @@ def test_static_stage_plot_saves_through_plot_options() -> None:
 
 
 def test_stage_artists_show_the_recorded_donor_and_trial_data() -> None:
-    """Donor vectors and trial-vector splits come from the retained trace."""
+    """Donor vectors, targets, and recorded trial vectors come from the retained trace.
+
+    Binomial crossover mixes target and donor per coordinate, so the recombination panel draws
+    the recorded trials themselves, joined to their targets, instead of a whole-row split.
+    """
 
     result = population_stage_result("differential_evolution")
     plotted = plot_population_progress(
@@ -387,12 +390,20 @@ def test_stage_artists_show_the_recorded_donor_and_trial_data() -> None:
     record = result.history[-1]
     current = result.history[-2].population
     donors = np.asarray(record.donor_vectors)
-    use_donor = np.asarray(record.recombination_mask, dtype=bool)
+    trials = np.asarray(record.trial_vectors)
     assert_xy_data((plotted.axes[1],), "donor_vector", donors)
-    assert_xy_data((plotted.axes[2],), "population_not_in_trial", current[use_donor])
-    assert_xy_data((plotted.axes[2],), "donor_not_in_trial", donors[~use_donor])
+    assert_xy_data((plotted.axes[2],), "target_vector", current)
+    assert_xy_data((plotted.axes[2],), "recombination_donor", donors)
+    assert_xy_data((plotted.axes[2],), "trial_vector", trials)
+    recombination_lines = next(
+        artist for artist in plotted.axes[2].collections if isinstance(artist, LineCollection)
+    ).get_segments()
+    assert len(recombination_lines) == current.shape[0]
+    for row, segment in enumerate(recombination_lines):
+        np.testing.assert_allclose(segment, np.vstack((current[row], trials[row])), atol=1e-12)
     accepted = np.asarray(record.accepted)
     assert_xy_data((plotted.axes[3],), "population_not_maintained", current[accepted])
+    assert_xy_data((plotted.axes[3],), "trial_vector_not_maintained", trials[~accepted])
     segments = next(
         artist for artist in plotted.axes[0].collections if isinstance(artist, LineCollection)
     ).get_segments()
@@ -411,49 +422,6 @@ def test_stage_artists_show_the_recorded_donor_and_trial_data() -> None:
         )
 
 
-def test_recombination_mask_disambiguates_coincidental_donor_equality() -> None:
-    """Use the recorded mask to classify donors even when coordinates coincide.
-
-    A donor that equals a population vector remains unused when its selection mask is false.
-    Coordinate equality does not identify a recombination decision.
-    """
-
-    result = population_stage_result("differential_evolution")
-    current = result.history[-2].population
-    template = result.history[-1]
-    donors = np.asarray(template.donor_vectors, dtype=np.float64).copy()
-    trials = np.asarray(template.trial_vectors, dtype=np.float64).copy()
-    # Set individual 0's donor equal to its population vector.
-    # Keep its recorded recombination decision false.
-    donors[0] = current[0]
-    trials[0] = current[0]
-    recombination_mask = np.asarray(template.recombination_mask, dtype=bool).copy()
-    recombination_mask[0] = False
-    record = DifferentialEvolutionIteration(
-        iteration=template.iteration,
-        point=template.point,
-        objective_value=template.objective_value,
-        population=template.population,
-        population_objectives=template.population_objectives,
-        donor_indices=template.donor_indices,
-        donor_vectors=donors,
-        trial_vectors=trials,
-        recombination_mask=recombination_mask,
-        accepted=template.accepted,
-    )
-    history = (*tuple(result.history[:-1]), record)
-    rebuilt = replace(result, history=history)
-    plotted = plot_population_progress(
-        rebuilt, stage="differential_evolution", show_contour=False, style_options=_styles()
-    )
-    assert not isinstance(plotted, AnimationController)
-    # Individual 0's donor equals its population vector by construction.
-    # Its selection mask is False, so the donor is excluded.
-    # Draw it among excluded donors. Do not classify it as a donor-derived trial.
-    assert_xy_data((plotted.axes[2],), "donor_not_in_trial", donors[~recombination_mask])
-    assert_xy_data((plotted.axes[2],), "donor_vector", donors[recombination_mask])
-
-
 def test_differential_evolution_style_options_override_every_stage_marker() -> None:
     """Caller style options control each differential evolution stage artist."""
 
@@ -467,8 +435,8 @@ def test_differential_evolution_style_options_override_every_stage_marker() -> N
             donor_vector={"color": "orange"},
             selected_donor={"color": "brown"},
             trial_vector={"color": "olive"},
-            population_not_in_trial={"color": "pink"},
-            donor_not_in_trial={"color": "navy"},
+            target_vector={"color": "pink"},
+            recombination_donor={"color": "navy"},
             population_not_maintained={"color": "teal"},
             trial_vector_not_maintained={"color": "gold"},
         ),
@@ -490,11 +458,11 @@ def test_differential_evolution_style_options_override_every_stage_marker() -> N
         matplotlib.colors.to_rgb("brown"),
     )
     np.testing.assert_allclose(
-        _face_color(_scatter_by_id(plotted.axes[2], "population_not_in_trial")),
+        _face_color(_scatter_by_id(plotted.axes[2], "target_vector")),
         matplotlib.colors.to_rgb("pink"),
     )
     np.testing.assert_allclose(
-        _face_color(_scatter_by_id(plotted.axes[2], "donor_not_in_trial")),
+        _face_color(_scatter_by_id(plotted.axes[2], "recombination_donor")),
         matplotlib.colors.to_rgb("navy"),
     )
     np.testing.assert_allclose(

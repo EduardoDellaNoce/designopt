@@ -22,6 +22,7 @@ from numpy.testing import assert_allclose, assert_array_equal
 from designopt.core.arrays import FloatArray
 from designopt.point import (
     DifferentialEvolutionOptions,
+    EvaluationOptions,
     GeneticAlgorithmOptions,
     OptimizationProblem,
     ParticleSwarmOptions,
@@ -33,6 +34,7 @@ from designopt.point import (
     genetic_algorithm,
     heuristic_crossover,
     inverse_fitness,
+    logarithmic_barrier,
     normalized_fitness,
     particle_swarm,
     population_objective_range,
@@ -116,9 +118,13 @@ def _bounded_problem(
 
 
 def test_fitness_transforms_apply_reciprocals_and_normalized_exponents() -> None:
-    """Inverse fitness uses reciprocals. Normalized fitness applies the requested exponent."""
+    """Inverse fitness uses reciprocals scaled by the smallest objective, min(f) / f, without
+    overflow for tiny objectives. Normalized fitness applies the requested exponent, gives
+    barrier-rejected positive infinity zero weight, and gives equal weights at exponent zero.
+    """
 
     assert_allclose(inverse_fitness(np.array([2.0, 4.0, 1.0])), [0.5, 0.25, 1.0])
+    assert_allclose(inverse_fitness(np.array([1e-310, 2e-310])), [1.0, 0.5])
     assert_allclose(
         normalized_fitness(np.array([2.0, 4.0, 1.0])),
         [2.0 / 3.0, 0.0, 1.0],
@@ -128,6 +134,12 @@ def test_fitness_transforms_apply_reciprocals_and_normalized_exponents() -> None
         normalized_fitness(np.array([2.0, 4.0, 1.0]), exponent=2.0),
         np.array([2.0 / 3.0, 0.0, 1.0]) ** 2,
     )
+    assert_allclose(normalized_fitness(np.array([2.0, np.inf, 1.0])), [0.0, 0.0, 1.0])
+    assert_allclose(normalized_fitness(np.array([2.0, np.inf, 1.0]), exponent=0.0), [1, 0, 1])
+    with pytest.raises(ValueError, match="finite value"):
+        normalized_fitness(np.array([np.inf, np.inf]))
+    with pytest.raises(ValueError, match="strictly positive"):
+        inverse_fitness(np.array([1.0, 0.0]))
 
 
 @pytest.mark.parametrize("values", [[0.0, 1e-300, 2e-300], [-1e308, 0.0, 1e308]])
@@ -136,9 +148,9 @@ def test_fitness_preserves_ranking_across_objective_units(values: list[float]) -
     np.testing.assert_allclose(normalized_fitness(values), [1.0, 0.5, 0.0], atol=1e-12)
 
 
-@pytest.mark.parametrize("exponent", [0.0, -1.0, np.inf])
+@pytest.mark.parametrize("exponent", [-1.0, np.inf])
 def test_fitness_rejects_invalid_pressure(exponent: float) -> None:
-    """Selection pressure is finite and strictly positive."""
+    """Selection pressure is finite and nonnegative."""
     with pytest.raises(ValueError, match="exponent"):
         normalized_fitness([0, 1], exponent=exponent)
 
@@ -349,7 +361,8 @@ def test_default_crossover_preserves_the_fitter_parent() -> None:
     """The optimizer defaults to fitness-aware heuristic crossover.
 
     Heuristic crossover retains the fitter parent. The other child follows the parent-
-    difference direction.
+    difference direction. The fitter-parent copies repeat current rows exactly, so they reuse
+    the known values: four initial rows plus the two extrapolated children are evaluated.
     """
 
     result = genetic_algorithm(
@@ -375,6 +388,8 @@ def test_default_crossover_preserves_the_fitter_parent() -> None:
     assert iteration.crossover_factors.shape == (2,)
     assert iteration.mutation_factors.shape == (4,)
     assert iteration.survivor_is_new.shape == (4,)
+    assert_array_equal(iteration.evaluation_is_reused, [True, False, True, False])
+    assert result.counts.objective == 6
 
 
 def test_callback_option_mappings_bind_all_four_operator_payloads() -> None:
@@ -1024,8 +1039,13 @@ def test_population_convergence_distinguishes_stable_and_varying_objectives() ->
     assert not best_objective_change(varying)
 
 
-def test_de_zero_crossover_skips_trial_evaluation_and_reproduces_trace() -> None:
-    """Zero crossover avoids empty evaluations and explicit generators reproduce runs."""
+def test_de_zero_crossover_varies_one_forced_coordinate_and_reproduces_trace() -> None:
+    """Crossover constant zero still takes the forced coordinate of each trial from its donor.
+
+    DE/rand/1/bin forces one donor coordinate per trial, so a trial differs from its target in at
+    most that coordinate. The donor rows of a target exclude the target. Only trials that differ
+    from their target are evaluated, and an explicit generator reproduces the run.
+    """
 
     calls: list[int] = []
 
@@ -1039,34 +1059,36 @@ def test_de_zero_crossover_skips_trial_evaluation_and_reproduces_trace() -> None
         np.array([-1.0, -1.0]),
         np.array([1.0, 1.0]),
     )
-    first = differential_evolution(
-        problem,
-        options=DifferentialEvolutionOptions(
-            max_iterations=1,
-            population_size=4,
-            crossover_probability=0.0,
-            rng=default_rng(31),
-        ),
+    options = DifferentialEvolutionOptions(
+        max_iterations=1, population_size=4, crossover_probability=0.0, rng=31
     )
-    assert calls
+    first = differential_evolution(problem, options=options)
+    record = first.history[0]
+    assert isinstance(record, DifferentialEvolutionIteration)
+    mask = np.asarray(record.recombination_mask)
+    assert mask.shape == (4, 2)
+    assert_array_equal(mask.sum(axis=1), np.ones(4))
+    assert np.all(mask[np.arange(4), record.forced_coordinates])
+    changed = np.asarray(record.trial_vectors) != np.asarray(record.starting_population)
+    assert np.all(~changed | mask)
+    for row, donors in enumerate(np.asarray(record.donor_indices)):
+        assert row not in donors
+        assert len(set(donors)) == 3
     assert all(count > 0 for count in calls)
-    assert sum(calls) == 4
+    assert sum(calls) == 4 + int(np.count_nonzero(np.any(changed, axis=1)))
     assert first.counts.objective == sum(calls)
-    second = differential_evolution(
-        problem,
-        options=DifferentialEvolutionOptions(
-            max_iterations=1,
-            population_size=4,
-            crossover_probability=0.0,
-            rng=default_rng(31),
-        ),
-    )
+    second = differential_evolution(problem, options=options)
     assert_allclose(first.final_population, second.final_population)
 
 
-def test_particle_swarm_velocity_shapes_are_applied_and_validated() -> None:
-    """Scalar, vector, and two-row velocity policies remain supported."""
+def test_particle_swarm_velocity_shapes_are_fractions_of_the_design_width() -> None:
+    """Scalar, vector, and two-row velocity fractions limit displacements in design units.
 
+    The design width is four, so a fraction r limits each displacement to 4 * r. Clipping at a
+    bound only shortens a displacement toward zero. Negative symmetric fractions are rejected.
+    """
+
+    width = 4.0
     for value in (
         0.2,
         np.array([0.2, 0.3]),
@@ -1085,10 +1107,154 @@ def test_particle_swarm_velocity_shapes_are_applied_and_validated() -> None:
             np.full(2, 2.0),
         )
         result = particle_swarm(problem, options=options)
-        lower = -np.asarray(value) if np.asarray(value).ndim < 2 else np.asarray(value)[0]
-        upper = np.asarray(value) if np.asarray(value).ndim < 2 else np.asarray(value)[1]
+        fractions = np.asarray(value)
+        lower = width * (-fractions if fractions.ndim < 2 else fractions[0])
+        upper = width * (fractions if fractions.ndim < 2 else fractions[1])
         for record in result.history:
             assert np.all(record.velocities >= lower - 1e-12)
             assert np.all(record.velocities <= upper + 1e-12)
     with pytest.raises(ValueError):
         ParticleSwarmOptions(velocity_bounds=np.array([[1.0, 0.0], [0.0, -1.0]]))
+    with pytest.raises(ValueError):
+        ParticleSwarmOptions(velocity_bounds=-0.1)
+    with pytest.raises(ValueError, match="cognitive"):
+        ParticleSwarmOptions(cognitive=-1.0)
+
+
+def test_particle_swarm_bound_absorbs_only_the_crossed_coordinate() -> None:
+    """A particle pushed out of the box stops at the bound in that coordinate only.
+
+    With inertia one and no attraction, the velocity keeps its initial value. The fraction limits
+    make the first velocity coordinate point out of the lower bound and the second point inward.
+    The lower bound absorbs the first coordinate (zero displacement), while the second coordinate
+    keeps moving by its velocity in every update.
+    """
+
+    problem = OptimizationProblem.from_bounds(
+        lambda points: points[:, 1], np.array([[-2.0, 0.0]]), np.full(2, -2.0), np.full(2, 2.0)
+    )
+    result = particle_swarm(
+        problem,
+        options=ParticleSwarmOptions(
+            population_size=1,
+            max_iterations=2,
+            inertia=1.0,
+            cognitive=0.0,
+            social=0.0,
+            velocity_bounds=np.array([[-0.5, 0.1], [-0.4, 0.2]]),
+            rng=3,
+        ),
+        convergence_function=_never_converged,
+    )
+    first, second = result.history
+    assert first.velocities[0, 0] == 0.0
+    assert second.velocities[0, 0] == 0.0
+    assert 0.4 <= first.velocities[0, 1] <= 0.8
+    assert second.velocities[0, 1] == pytest.approx(first.velocities[0, 1], abs=1e-12)
+    assert second.population[0, 0] == -2.0
+
+
+def test_one_member_population_converges_on_best_objective_change() -> None:
+    """A one-member population has no objective spread, so its default test is the best change.
+
+    A mutation that moves the member by -0.1 improves the objective in every generation, so the
+    run continues to its iteration limit instead of claiming convergence after one generation.
+    """
+
+    problem = OptimizationProblem.from_bounds(lambda points: points[:, 0], [[0.9]], [0.0], [1.0])
+    result = genetic_algorithm(
+        problem,
+        options=GeneticAlgorithmOptions(
+            population_size=1, max_iterations=5, crossover_rate=0.0, mutation_rate=1.0, rng=4
+        ),
+        mutation_function=lambda parents, lower, upper, rng: parents - 0.1,
+    )
+    assert result.status is OptimizationStatus.MAX_ITERATIONS
+    assert result.n_iterations == 5
+    assert_allclose(result.point, [0.4], atol=1e-12)
+
+
+def test_genetic_algorithm_reports_no_finite_candidate_for_a_rejected_population() -> None:
+    """A barrier that rejects every member leaves no finite selection weight.
+
+    The violated inequality gives every logarithmic-barrier merit positive infinity, so the run
+    stops before its first generation with NO_FINITE_CANDIDATE instead of raising.
+    """
+
+    problem = _bounded_problem(
+        constraints=NonlinearConstraints(inequality=lambda points: np.ones(points.shape[0]))
+    )
+    result = genetic_algorithm(
+        problem,
+        options=GeneticAlgorithmOptions(
+            population_size=4,
+            max_iterations=3,
+            rng=5,
+            evaluation=EvaluationOptions(
+                penalty_constant=1.0, inequality_barrier=logarithmic_barrier
+            ),
+        ),
+    )
+    assert result.status is OptimizationStatus.NO_FINITE_CANDIDATE
+    assert not result.success
+    assert result.n_iterations == 0
+    assert np.isposinf(result.objective_value)
+
+
+def test_genetic_algorithm_age_replacement_to_an_infinite_population_keeps_the_incumbent() -> None:
+    """A population that age replacement makes infinite stops with NO_FINITE_CANDIDATE.
+
+    Both initial members lie inside the barrier domain x < 0.3 and have finite merits. Mutation
+    moves both to x=1, where the logarithmic barrier is infinite. The age limit zero forces both
+    replacements. The next generation has no finite selection weight, so the run stops after one
+    generation. The iteration limit did not end it, and the finite incumbent x=0 is returned.
+    """
+
+    problem = OptimizationProblem.from_bounds(
+        lambda points: points[:, 0] ** 2,
+        [[0.0], [0.1]],
+        [-2.0],
+        [2.0],
+        constraints=NonlinearConstraints(inequality=lambda points: points[:, 0] - 0.3),
+    )
+    result = genetic_algorithm(
+        problem,
+        options=GeneticAlgorithmOptions(
+            population_size=2,
+            max_iterations=5,
+            crossover_rate=0.0,
+            mutation_rate=1.0,
+            maximum_population_age=0,
+            rng=5,
+            evaluation=EvaluationOptions(
+                penalty_constant=1.0, inequality_barrier=logarithmic_barrier
+            ),
+        ),
+        mutation_function=lambda parents, lower, upper, rng: np.ones_like(parents),
+    )
+    assert result.status is OptimizationStatus.NO_FINITE_CANDIDATE
+    assert not result.success
+    assert result.n_iterations == 1
+    assert_allclose(result.point, [0.0])
+    assert result.objective_value == pytest.approx(-np.log(0.3))
+    assert result.feasible is True
+    assert np.all(np.isposinf(result.final_population_objectives))
+
+
+def test_default_population_criterion_receives_convergence_options() -> None:
+    """Without a convergence_function, convergence_options configure the default criterion.
+
+    The objective range
+    of this bounded population is at most 4, so the tolerance 100 stops the run after the first
+    generation. An option name that the default criterion does not know raises TypeError.
+    """
+
+    problem = OptimizationProblem.from_bounds(
+        lambda points: points[:, 0] ** 2, [[-1.0], [1.5]], [-2.0], [2.0]
+    )
+    options = GeneticAlgorithmOptions(population_size=2, max_iterations=5, rng=3)
+    result = genetic_algorithm(problem, options=options, convergence_options={"tolerance": 100.0})
+    assert result.status is OptimizationStatus.CONVERGED
+    assert result.n_iterations == 1
+    with pytest.raises(TypeError, match="tolerance"):
+        genetic_algorithm(problem, options=options, convergence_options={"limit": 100.0})

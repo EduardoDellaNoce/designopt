@@ -2,9 +2,22 @@
 
 These helpers retain supplied initial designs, sample missing rows, and project the resulting
 population to its domain. Default convergence uses the objective range within the current
-population. A custom convergence criterion receives one read-only PopulationState record per
-generation, so it cannot modify solver state. Result construction checks the best design's
-constraints before reporting successful convergence.
+population. A one-member population instead uses the change of the best objective between two
+generations, with tolerance 1e-6: the range of one value is always zero, so the range rule would
+claim convergence during a large improving step (a false convergence signal).
+Without a custom criterion, ``convergence_options``
+configure the default criterion. Its only option,
+``tolerance``, replaces the range tolerance or the 1e-6 change tolerance. A custom convergence
+criterion receives one read-only PopulationState record per generation, so it cannot modify
+solver state. Result
+construction checks the best design's constraints before reporting successful convergence.
+
+When the evaluation budget of the problem denies a callback batch, a population method stops and
+returns its best evaluated design with status MAX_EVALUATIONS. A denied initial population leaves
+no evaluated design; the result then holds the first planned population row with a NaN objective
+and ``feasible=None``. Every objective batch also evaluates the constraints, so under a finite
+budget the final check reuses the constraint rows observed with the returned design (its
+constraint witness) and needs no new callback row. These methods keep no witness of their own, so
 
 ``PopulationState`` and the built-in criteria ``population_objective_range`` and
 ``best_objective_change`` are public. Differential evolution, the genetic algorithm, and particle
@@ -28,6 +41,7 @@ from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_arr
 from designopt.point.evaluation import ObjectiveEvaluator
 from designopt.point.problem import OptimizationProblem, _as_real_scalar
 from designopt.point.results import (
+    EvaluationBudgetExceededError,
     EvaluationCounts,
     IterationRecord,
     OptimizationStatus,
@@ -35,6 +49,9 @@ from designopt.point.results import (
 )
 
 IndexArray = NDArray[np.int64]
+
+# Default tolerance of the one-member convergence rule, equal to that of best_objective_change.
+_SINGLETON_CHANGE_TOLERANCE = 1e-6
 
 
 PopulationSampler = Callable[
@@ -257,20 +274,25 @@ def _population_converged(values: FloatArray, tolerance: float) -> bool:
     """Check the current population objective range.
 
     Return whether the current objective range is no greater than tolerance. This spread measures
-    agreement between current candidates rather than global optimality.
+    agreement between current candidates rather than global optimality. A positive-infinity
+    value (a barrier-rejected member) makes the range infinite or undefined, so the rule then
+    returns False.
 
     Parameters
     ----------
     values : FloatArray
-        Finite objective values of the current population, shape (n_population,).
+        Objective values of the current population, finite or positive infinity, shape
+        (n_population,).
     tolerance : float
         Nonnegative objective-range tolerance.
 
     Returns
     -------
     bool
-        True when ``max(values) - min(values) <= tolerance``.
+        True when every value is finite and ``max(values) - min(values) <= tolerance``.
     """
+    if not np.all(np.isfinite(values)):
+        return False
     return float(np.max(values) - np.min(values)) <= tolerance
 
 
@@ -291,22 +313,32 @@ def _population_has_converged(
 ) -> bool:
     """Apply default or custom population convergence.
 
-    Use the current objective range with tolerance when no criterion is supplied. Otherwise build
-    one read-only PopulationState and call ``convergence_function(state, **convergence_options)``.
-    Build the state only for a supplied criterion, so the default route copies no arrays.
+    Use the current objective range with tolerance when no criterion is supplied. A one-member
+    population has a range of zero in every generation, so the default criterion then compares
+    the successive best objectives with the tolerance 1e-6 of :func:`best_objective_change`.
+    It returns False when the previous best objective is unavailable or either value is not
+    finite. Otherwise build one read-only PopulationState and call
+    ``convergence_function(state, **convergence_options)``. Build the state only for a supplied
+    criterion, so the default route copies no arrays.
+
+    The default criterion also receives ``convergence_options``. Both default rules accept only
+    ``tolerance``. It
+    replaces ``tolerance`` (the ``population_tolerance`` option) for two or more members and
+    1e-6 for one member. Another name raises TypeError instead of being ignored.
 
     Parameters
     ----------
     values : FloatArray
         Objective values of the current population, shape (n_population,).
     tolerance : float
-        Nonnegative objective-range tolerance of the default criterion.
+        Nonnegative objective-range tolerance of the default criterion for two or more members.
     iteration : int
         Completed generation number.
     convergence_function : PopulationConvergence | None
         Custom criterion, or None for the default objective-range rule.
     convergence_options : Mapping[str, object]
-        Keyword options passed to the custom criterion.
+        Keyword options of the active criterion. The default criterion accepts only
+        ``tolerance``, a finite nonnegative real scalar.
     optimum_candidate, optimum_candidate_previous : FloatArray, FloatArray | None
         Best design after and before this generation; None when unavailable.
     optimum_objective_value, optimum_objective_value_previous : float, float | None
@@ -320,10 +352,38 @@ def _population_has_converged(
     -------
     bool
         True when the selected criterion reports convergence. The default rule measures
-        population agreement, not optimality.
+        population agreement, or best-objective stagnation for one member, not optimality.
+
+    Raises
+    ------
+    TypeError
+        The default criterion receives an option other than ``tolerance``.
+    ValueError
+        The ``tolerance`` option of the default criterion is negative or not finite.
     """
     if convergence_function is None:
-        return _population_converged(values, tolerance)
+        # The options also configure the default criterion.
+        unknown = sorted(set(convergence_options) - {"tolerance"})
+        if unknown:
+            raise TypeError(
+                f"the default convergence criterion accepts only 'tolerance', not {unknown}."
+            )
+        default_tolerance = _SINGLETON_CHANGE_TOLERANCE if values.size == 1 else tolerance
+        selected_tolerance = _as_real_scalar(
+            convergence_options.get("tolerance", default_tolerance), name="tolerance"
+        )
+        if selected_tolerance < 0.0 or not np.isfinite(selected_tolerance):
+            raise ValueError("tolerance must be finite and nonnegative.")
+        if values.size == 1:
+            # One value has no spread. Stop when the best objective stops changing instead.
+            previous = optimum_objective_value_previous
+            return (
+                previous is not None
+                and bool(np.isfinite(previous))
+                and bool(np.isfinite(optimum_objective_value))
+                and abs(optimum_objective_value - previous) <= selected_tolerance
+            )
+        return _population_converged(values, selected_tolerance)
     state = PopulationState(
         iteration=iteration,
         optimum_candidate=optimum_candidate,
@@ -369,7 +429,9 @@ def _population_result(
     best_objective_value : float
         Evaluator scalar at ``best_point``.
     status : OptimizationStatus
-        CONVERGED, STOPPED, or MAX_ITERATIONS. Only CONVERGED gives ``success`` True.
+        CONVERGED, STOPPED, MAX_ITERATIONS, MAX_EVALUATIONS (the evaluation budget denied a
+        batch), or NO_FINITE_CANDIDATE (no member has a finite objective). Only CONVERGED gives
+        ``success`` True.
     evaluator : ObjectiveEvaluator
         Evaluator whose objective and constraint row counts the result reports; the accounting
         decorator later replaces them with the counts at the callback boundary.
@@ -391,21 +453,25 @@ def _population_result(
     PopulationOptimizationResult
         Result before the final feasibility check of the accounting decorator.
     """
+    messages = {
+        OptimizationStatus.CONVERGED: "The population convergence criterion was satisfied.",
+        OptimizationStatus.STOPPED: "Stopped by callback.",
+        OptimizationStatus.MAX_ITERATIONS: "Maximum iterations reached.",
+        OptimizationStatus.MAX_EVALUATIONS: (
+            "The evaluation budget denied the next callback batch; the result keeps the best "
+            "evaluated design."
+        ),
+        OptimizationStatus.NO_FINITE_CANDIDATE: (
+            "No population member has a finite objective value, so selection has no weights."
+        ),
+    }
     return PopulationOptimizationResult(
         problem=problem,
         point=best_point,
         objective_value=best_objective_value,
         status=status,
         success=status is OptimizationStatus.CONVERGED,
-        message=(
-            "The population convergence criterion was satisfied."
-            if status is OptimizationStatus.CONVERGED
-            else (
-                "Stopped by callback."
-                if status is OptimizationStatus.STOPPED
-                else "Maximum iterations reached."
-            )
-        ),
+        message=messages[status],
         n_iterations=history[-1].iteration if history else 0,
         counts=EvaluationCounts(
             objective=evaluator.objective_evaluations,
@@ -418,5 +484,63 @@ def _population_result(
         initial_population_objectives=initial_values,
         final_population=final_population,
         final_population_objectives=final_values,
+        initial_rng_state=initial_rng_state,
+    )
+
+
+def _denied_initial_population_result(
+    problem: OptimizationProblem,
+    population: FloatArray,
+    error: EvaluationBudgetExceededError,
+    evaluator: ObjectiveEvaluator,
+    initial_rng_state: Mapping[str, Any],
+) -> PopulationOptimizationResult:
+    """Return the budget-stop result of a population whose first evaluation was denied.
+
+    The evaluation budget of the problem denied the initial population batch, so no design has
+    an objective value. Return the first planned population row with a NaN objective (not a
+    number, the unavailable value), status MAX_EVALUATIONS, and zero completed iterations.
+    The NaN objective tells the accounting boundary that no evaluated design exists, so it runs
+    no constraint query and reports ``feasible=None``.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Solved problem.
+    population : FloatArray
+        Planned initial population, shape (n_population, n_variables); it was not evaluated.
+    error : EvaluationBudgetExceededError
+        Budget denial of the initial batch; its channel names the denied callback kind.
+    evaluator : ObjectiveEvaluator
+        Evaluator whose row counts the result reports before the accounting decorator replaces
+        them.
+    initial_rng_state : Mapping[str, Any]
+        Bit-generator state before the first random draw.
+
+    Returns
+    -------
+    PopulationOptimizationResult
+        Result with ``success`` False, NaN objective values, and the planned population as both
+        the initial and the final population.
+    """
+    unavailable = np.full(population.shape[0], np.nan)
+    return PopulationOptimizationResult(
+        problem=problem,
+        point=population[0].copy(),
+        objective_value=float("nan"),
+        status=OptimizationStatus.MAX_EVALUATIONS,
+        success=False,
+        message=f"The evaluation budget denied the initial {error.channel} batch.",
+        n_iterations=0,
+        counts=EvaluationCounts(
+            objective=evaluator.objective_evaluations,
+            constraints=evaluator.constraint_evaluations,
+        ),
+        initial_point=population[0].copy(),
+        initial_objective_value=float("nan"),
+        initial_population=population,
+        initial_population_objectives=unavailable,
+        final_population=population,
+        final_population_objectives=unavailable,
         initial_rng_state=initial_rng_state,
     )
