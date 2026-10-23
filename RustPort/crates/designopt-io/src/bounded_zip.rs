@@ -1,0 +1,182 @@
+//! Shared limits for ZIP containers. No archive entry is extracted onto the filesystem.
+
+use crate::{Result, invalid, io_error};
+use std::collections::BTreeSet;
+use std::io::{Cursor, Read};
+use zip::ZipArchive;
+
+/// Upper bounds for compressed input, expanded entries, and archive entry count.
+#[derive(Clone, Debug)]
+pub struct ZipLimits {
+    /// Maximum compressed container length in bytes.
+    pub max_file_bytes: usize,
+    /// Maximum expanded length of one entry in bytes.
+    pub max_entry_bytes: usize,
+    /// Maximum sum of expanded entry lengths in bytes.
+    pub max_total_bytes: usize,
+    /// Maximum count of entries, including directory entries.
+    pub max_entries: usize,
+}
+
+impl Default for ZipLimits {
+    /// Return limits of 64 MiB compressed, 64 MiB per entry, 128 MiB total, and 256 entries.
+    fn default() -> Self {
+        Self {
+            max_file_bytes: 64 * 1024 * 1024,
+            max_entry_bytes: 64 * 1024 * 1024,
+            max_total_bytes: 128 * 1024 * 1024,
+            max_entries: 256,
+        }
+    }
+}
+
+impl ZipLimits {
+    /// Reject zero limits and arithmetic values that cannot support a one-byte sentinel.
+    pub fn validate(&self) -> Result<()> {
+        if self.max_file_bytes == 0
+            || self.max_entry_bytes == 0
+            || self.max_total_bytes == 0
+            || self.max_entries == 0
+            || self.max_file_bytes == usize::MAX
+            || self.max_entry_bytes == usize::MAX
+            || self.max_total_bytes == usize::MAX
+        {
+            return Err(invalid(
+                "ZIP limits must be positive and smaller than usize::MAX",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Read at most `limit` bytes from `reader`. A sentinel byte detects an oversized input.
+pub(crate) fn read_bounded(reader: impl Read, limit: usize) -> Result<Vec<u8>> {
+    let sentinel = limit
+        .checked_add(1)
+        .ok_or_else(|| invalid("byte limit is too large"))?;
+    let mut bytes = Vec::new();
+    reader
+        .take(sentinel as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| io_error("read bounded input", e))?;
+    if bytes.len() > limit {
+        return Err(invalid("input exceeds its byte limit"));
+    }
+    Ok(bytes)
+}
+
+/// Reject absolute paths, traversal, Windows drive syntax, and ambiguous separators.
+/// Safe relative names are returned unchanged. Directory names may end in one slash.
+pub(crate) fn validate_name(name: &str) -> Result<()> {
+    let trimmed = name.strip_suffix('/').unwrap_or(name);
+    if trimmed.is_empty()
+        || name.starts_with('/')
+        || name.contains(['\\', ':', '\0'])
+        || trimmed
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err(invalid(format!("unsafe ZIP entry name: {name:?}")));
+    }
+    Ok(())
+}
+
+/// Check ZIP structure and expanded lengths without extracting files.
+/// The returned archive reads the same bounded bytes that were checked.
+pub(crate) fn checked_zip<'a>(
+    bytes: &'a [u8],
+    limits: &ZipLimits,
+) -> Result<ZipArchive<Cursor<&'a [u8]>>> {
+    limits.validate()?;
+    if bytes.len() > limits.max_file_bytes {
+        return Err(invalid("compressed ZIP exceeds its byte limit"));
+    }
+    check_directory_bounds(bytes, limits)?;
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| io_error("open ZIP", e))?;
+    if archive.len() > limits.max_entries {
+        return Err(invalid("ZIP entry count exceeds its limit"));
+    }
+    let mut names = BTreeSet::new();
+    let mut total = 0usize;
+    for index in 0..archive.len() {
+        let entry = archive
+            .by_index(index)
+            .map_err(|e| io_error("read ZIP entry", e))?;
+        let name = entry
+            .name()
+            .map_err(|e| io_error("decode ZIP entry name", e))?;
+        validate_name(&name)?;
+        if !names.insert(name.into_owned()) {
+            return Err(invalid("duplicate ZIP entry name"));
+        }
+        if entry
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170000 == 0o120000)
+        {
+            return Err(invalid("ZIP symbolic links are not accepted"));
+        }
+        let length = usize::try_from(entry.size())
+            .map_err(|_| invalid("ZIP entry length exceeds addressable memory"))?;
+        if length > limits.max_entry_bytes {
+            return Err(invalid("expanded ZIP entry exceeds its byte limit"));
+        }
+        total = total
+            .checked_add(length)
+            .ok_or_else(|| invalid("ZIP expanded length overflow"))?;
+        if total > limits.max_total_bytes {
+            return Err(invalid("expanded ZIP total exceeds its byte limit"));
+        }
+    }
+    Ok(archive)
+}
+
+/// Bound the ZIP end record before the dependency allocates its central-directory table.
+/// Accept single-disk, non-ZIP64 containers. Current byte limits do not require ZIP64 addressing.
+fn check_directory_bounds(bytes: &[u8], limits: &ZipLimits) -> Result<()> {
+    if bytes.len() < 22 {
+        return Err(invalid("ZIP end record is missing"));
+    }
+    let first = bytes.len().saturating_sub(22 + 65_535);
+    let mut record = None;
+    for index in (first..=bytes.len() - 22).rev() {
+        if bytes[index..index + 4] != [0x50, 0x4b, 0x05, 0x06] {
+            continue;
+        }
+        let length = u16::from_le_bytes([bytes[index + 20], bytes[index + 21]]) as usize;
+        if index + 22 + length == bytes.len() {
+            record = Some(&bytes[index..index + 22]);
+            break;
+        }
+    }
+    let record = record.ok_or_else(|| invalid("ZIP end record is invalid"))?;
+    let read_u16 = |offset: usize| u16::from_le_bytes([record[offset], record[offset + 1]]);
+    let read_u32 = |offset: usize| {
+        u32::from_le_bytes(
+            record[offset..offset + 4]
+                .try_into()
+                .expect("four-byte end record field"),
+        )
+    };
+    let entries = read_u16(10);
+    if read_u16(4) != 0
+        || read_u16(6) != 0
+        || read_u16(8) != entries
+        || entries == u16::MAX
+        || read_u32(12) == u32::MAX
+        || read_u32(16) == u32::MAX
+    {
+        return Err(invalid("multi-disk and ZIP64 containers are not accepted"));
+    }
+    if entries as usize > limits.max_entries {
+        return Err(invalid("ZIP entry count exceeds its limit"));
+    }
+    let offset = read_u32(16) as usize;
+    let length = read_u32(12) as usize;
+    if offset
+        .checked_add(length)
+        .is_none_or(|end| end > bytes.len())
+    {
+        return Err(invalid("ZIP directory lies outside its container"));
+    }
+    Ok(())
+}

@@ -1,0 +1,144 @@
+//! CSV and XLSX cell behavior with small owned temporary fixtures.
+
+use designopt_io::csv::{CsvOptions, read_csv, read_numeric_csv, write_csv, write_numeric_csv};
+use designopt_io::workbook::{
+    CellValue, Sheet, WorkbookData, WorkbookLimits, read_xlsx, write_xlsx,
+};
+use std::io::{Cursor, Read, Write};
+
+/// Retain quoted UTF-8 text and distinguish numerical missing cells from NaN and infinity.
+#[test]
+fn csv_retains_quotes_missing_and_special_numbers() {
+    let options = CsvOptions::default();
+    let text = vec![vec!["a,b".into(), "line\n\"quoted\"".into(), "µm".into()]];
+    let mut bytes = Vec::new();
+    write_csv(&mut bytes, &text, &options).unwrap();
+    assert_eq!(read_csv(bytes.as_slice(), &options).unwrap(), text);
+    let values = vec![vec![
+        None,
+        Some(f64::NAN),
+        Some(f64::INFINITY),
+        Some(f64::NEG_INFINITY),
+        Some(-0.0),
+        Some(0.1),
+    ]];
+    let mut bytes = Vec::new();
+    write_numeric_csv(&mut bytes, &values, &options).unwrap();
+    let restored = read_numeric_csv(bytes.as_slice(), &options).unwrap();
+    assert_eq!(restored[0][0], None);
+    assert!(restored[0][1].unwrap().is_nan());
+    for index in 2..6 {
+        assert_eq!(
+            restored[0][index].unwrap().to_bits(),
+            values[0][index].unwrap().to_bits()
+        );
+    }
+    let small = CsvOptions {
+        max_bytes: 2,
+        ..options
+    };
+    assert!(read_csv(b"123".as_slice(), &small).is_err());
+    assert!(read_numeric_csv(b"1,text".as_slice(), &CsvOptions::default()).is_err());
+    assert!(read_numeric_csv(b"1e9999".as_slice(), &CsvOptions::default()).is_err());
+    assert!(write_numeric_csv(Vec::new(), &[vec![]], &CsvOptions::default()).is_err());
+}
+
+/// Retain typed workbook values and leading blank positions without interpreting formulas as executable text.
+#[test]
+fn workbook_retains_types_positions_and_escaped_markers() {
+    let data = WorkbookData {
+        sheets: vec![Sheet {
+            name: "DesignVariables".into(),
+            rows: vec![
+                vec![CellValue::Empty, CellValue::Empty],
+                vec![
+                    CellValue::Empty,
+                    CellValue::Text("__designopt_io_v1__:nan".into()),
+                    CellValue::Text("=1+2".into()),
+                ],
+                vec![
+                    CellValue::Number(2.5),
+                    CellValue::Bool(true),
+                    CellValue::Number(f64::INFINITY),
+                ],
+                vec![
+                    CellValue::Number(f64::NEG_INFINITY),
+                    CellValue::Number(f64::NAN),
+                    CellValue::Error("#N/A".into()),
+                ],
+                vec![
+                    CellValue::DateTime("2026-10-22".into()),
+                    CellValue::Text("µm".into()),
+                ],
+            ],
+        }],
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("cells.xlsx");
+    write_xlsx(&path, &data, &WorkbookLimits::default()).unwrap();
+    let restored = read_xlsx(&path, &WorkbookLimits::default()).unwrap();
+    let rows = &restored.sheets[0].rows;
+    assert_eq!(rows[0][0], CellValue::Empty);
+    assert_eq!(rows[1][1], data.sheets[0].rows[1][1]);
+    assert_eq!(rows[1][2], CellValue::Text("=1+2".into()));
+    assert_eq!(rows[2], data.sheets[0].rows[2]);
+    assert!(matches!(rows[3][1],CellValue::Number(number) if number.is_nan()));
+    assert_eq!(rows[4][0], CellValue::DateTime("2026-10-22".into()));
+    let limits = WorkbookLimits {
+        max_cells: 2,
+        ..WorkbookLimits::default()
+    };
+    assert!(read_xlsx(&path, &limits).is_err());
+}
+
+/// Replace one ZIP XML entry in a small workbook. The temporary fixture remains owned by its test.
+fn replace_entry(path: &std::path::Path, name: &str, data: &[u8]) {
+    let bytes = std::fs::read(path).unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let entry_name = entry.name().unwrap().into_owned();
+        output
+            .start_file(&entry_name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        if entry_name == name {
+            output.write_all(data).unwrap();
+        } else {
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            output.write_all(&bytes).unwrap();
+        }
+    }
+    std::fs::write(path, output.finish().unwrap().into_inner()).unwrap();
+}
+
+/// Reject malicious declared string counts and sparse coordinate bounds before the workbook dependency allocates them.
+#[test]
+fn workbook_rejects_oversized_xml_allocation_hints() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("cells.xlsx");
+    let data = WorkbookData {
+        sheets: vec![Sheet {
+            name: "Data".into(),
+            rows: vec![vec![CellValue::Text("hello".into())]],
+        }],
+    };
+    write_xlsx(&path, &data, &WorkbookLimits::default()).unwrap();
+    replace_entry(&path,"xl/sharedStrings.xml",br#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" uniqueCount="9999999999999999"><si><t>x</t></si></sst>"#);
+    assert!(read_xlsx(&path, &WorkbookLimits::default()).is_err());
+    write_xlsx(&path, &data, &WorkbookLimits::default()).unwrap();
+    replace_entry(&path,"xl/worksheets/sheet1.xml",br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1048576"><c><v>1</v></c></row></sheetData></worksheet>"#);
+    assert!(read_xlsx(&path, &WorkbookLimits::default()).is_err());
+
+    let repeated = WorkbookData {
+        sheets: vec![Sheet {
+            name: "Repeated".into(),
+            rows: vec![vec![CellValue::Text("x".repeat(1000))]; 100],
+        }],
+    };
+    write_xlsx(&path, &repeated, &WorkbookLimits::default()).unwrap();
+    let mut limited = WorkbookLimits::default();
+    limited.zip.max_total_bytes = 50_000;
+    assert!(read_xlsx(&path, &limited).is_err());
+}
