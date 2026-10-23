@@ -7,7 +7,7 @@ This module covers the complete discrete assignment space:
 - counting partitions with Stirling and Bell numbers;
 - enumerating every partition, eagerly or one at a time;
 - enumerating binary vectors and commonality patterns;
-- restricting partitions to allowed or valid commonality patterns;
+- restricting partitions to allowed commonality patterns;
 - relabeling arbitrary group labels in canonical order;
 - packing pattern values into assignment vectors.
 
@@ -17,13 +17,16 @@ that may share one component design.
 Labels are stored as a restricted-growth string (RGS). The first label is zero. Each later label is
 an existing label or the next unused label. Each partition therefore has exactly one label string.
 The number of partitions of ``n`` variants is the Bell number ``B(n)``. It grows faster than
-exponentially: ``B(10) = 115975`` and ``B(15) = 1382958545``. Complete enumerations therefore check
-the Bell number before they allocate. The default limit is 100,000 items; ``None`` removes it.
-Restricted searches prune a partial assignment as soon as one of its groups cannot become an
-allowed pattern, so they can solve cases whose Bell number is far too large to enumerate.
+exponentially: ``B(10) = 115975`` and ``B(15) = 1382958545``. A complete eager enumeration has no
+item cap: it costs time and memory proportional to ``B(n) * n`` and raises ``MemoryError`` when the
+result does not fit. Estimate the count with :func:`bell_number` first, or consume a prefix of an
+``iter_*`` generator with :func:`itertools.islice`. Restricted searches prune a partial assignment
+as soon as one of its groups cannot become an allowed pattern, so they can solve cases whose Bell
+number is far too large to enumerate. Their ``evaluation_budget`` limits the visited search
+states and returns the schemes found so far with an explicit completion flag.
 
 Functions that accept a single pattern matrix describe one component type. A sequence of matrices
-describes independent component types, which share one result limit.
+describes independent component types, which share one evaluation budget.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -42,15 +45,9 @@ from numpy.typing import ArrayLike
 
 from designopt.core.arrays import BoolArray, ImmutableArrayRecord, IntArray
 from designopt.core.validation import validate_integer
-from designopt.sso._sample_contracts import _binary_labels
 
 type OrderMode = Literal["by_groups", "rgs"]
-
-DEFAULT_MAXIMUM_SCHEMES = 100_000
-"""Maximum assignment schemes built in memory by default."""
-
-DEFAULT_MAXIMUM_PATTERNS = 100_000
-"""Maximum commonality patterns built in memory by default."""
+type EnumerationStopReason = Literal["completed", "evaluation-budget"]
 
 
 # ---------- records
@@ -165,6 +162,35 @@ class ComponentAssignmentSchemes:
         return len(self.schemes_by_component)
 
 
+@dataclass(frozen=True, slots=True)
+class RestrictedAssignmentEnumeration[SchemesT]:
+    """Schemes of a restricted assignment search and the completion status of that search.
+
+    A finite evaluation budget can stop the search before it visits every search state. The
+    schemes found until then are complete assignments whose groups all match allowed rows; the
+    status says whether other schemes can exist.
+
+    Attributes
+    ----------
+    schemes : tuple[AssignmentScheme, ...] or ComponentAssignmentSchemes
+        Schemes of one component type, or schemes grouped by component type. After a budget
+        stop, the component types that the search did not reach have empty scheme tuples.
+    complete : bool
+        Whether the search visited every state. It describes the requested work, not
+        feasibility.
+    stop_reason : {"completed", "evaluation-budget"}
+        Why the search ended.
+    visited_states : int
+        Search states entered, across all component types. A search state is one partial
+        assignment.
+    """
+
+    schemes: SchemesT
+    complete: bool
+    stop_reason: EnumerationStopReason
+    visited_states: int
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class AssignmentVectorization(ImmutableArrayRecord):
     """Packed pattern-row values for one or more assignment schemes of one component type.
@@ -206,50 +232,32 @@ class ComponentAssignmentVectorization(ImmutableArrayRecord):
 # ---------- input rules
 
 
-def _validate_work_limit(value: int | None, name: str) -> int | None:
-    """Return an optional work limit: a positive integer, or None, which disables the limit.
+def _validate_evaluation_budget(value: int | None, name: str) -> int | None:
+    """Return an optional work budget: a nonnegative integer, or None, which means no limit.
+
+    A budget counts units of work, for example visited search states or processed assignments.
+    Zero is valid: it requests no work and returns an empty, incomplete result.
 
     Parameters
     ----------
     value : int or None
-        Candidate limit on the items that one enumeration may create.
+        Candidate budget.
     name : str
-        Limit name used in the error messages.
+        Budget name used in the error messages.
 
     Returns
     -------
     int or None
-        The limit as a built-in integer of at least one, or None.
+        The budget as a built-in nonnegative integer, or None.
 
     Raises
     ------
     TypeError
         If ``value`` is a Boolean or is neither an integer nor None.
     ValueError
-        If ``value`` is an integer below one.
+        If ``value`` is a negative integer.
     """
-    return None if value is None else validate_integer(value, name, minimum=1)
-
-
-def _enforce_work_limit(count: int, maximum: int | None, operation: str) -> None:
-    """Raise OverflowError when a measured count exceeds a finite limit.
-
-    Parameters
-    ----------
-    count : int
-        Nonnegative number of items that the operation would create or visit.
-    maximum : int | None
-        Positive limit, or ``None`` for no limit.
-    operation : str
-        Operation name used in the error message.
-
-    Raises
-    ------
-    OverflowError
-        If ``maximum`` is not ``None`` and ``count > maximum``.
-    """
-    if maximum is not None and count > maximum:
-        raise OverflowError(f"{operation} would create {count} items; limit is {maximum}")
+    return None if value is None else validate_integer(value, name, minimum=0)
 
 
 def _normalize_order_mode(order: str) -> OrderMode:
@@ -532,45 +540,6 @@ def bell_number(n_elements: int) -> int:
     return compute_bell_number(n_elements).number
 
 
-def _bell_number_with_limit(n_elements: int, maximum: int | None) -> int:
-    """Return ``B(n_elements)``, but stop as soon as a partial Bell count exceeds the limit.
-
-    ``B(m)`` grows with ``m``. If ``B(m)`` already exceeds the limit for some ``m < n_elements``,
-    the requested count does too, so the remaining rows are not computed.
-
-    Parameters
-    ----------
-    n_elements : int
-        Nonnegative number of labeled elements.
-    maximum : int | None
-        Positive limit on the partition count, or ``None`` for no limit.
-
-    Returns
-    -------
-    int
-        Exact Bell number ``B(n_elements)``, at most ``maximum``.
-
-    Raises
-    ------
-    OverflowError
-        If ``B(n_elements)`` exceeds ``maximum``. The check stops at the first element
-        count whose Bell number exceeds the limit.
-    """
-    if maximum is None:
-        return bell_number(n_elements)
-    count = 1
-    for size, row in enumerate(_stirling_rows(n_elements), start=1):
-        count = sum(row)
-        if count > maximum:
-            if size == n_elements:
-                _enforce_work_limit(count, maximum, "assignment enumeration")
-            raise OverflowError(
-                "assignment enumeration exceeds "
-                f"the {maximum}-item limit by {size} of {n_elements} variants"
-            )
-    return count
-
-
 # ---------- partitions
 
 
@@ -623,14 +592,13 @@ def iter_assignment_schemes(
     n_variants: int,
     *,
     order: OrderMode = "by_groups",
-    maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
 ) -> Iterator[AssignmentScheme]:
     """Yield every set partition once, without storing the complete collection.
 
     Generate restricted-growth strings by depth-first search and yield one canonical assignment at
     a time. ``"by_groups"`` runs one pruned search per group count, from one group to
     ``n_variants`` groups. The iterator does not compute a Bell number first, so a caller can
-    consume a short prefix of a huge space.
+    consume a short prefix of a huge space, for example with :func:`itertools.islice`.
 
     Parameters
     ----------
@@ -639,27 +607,26 @@ def iter_assignment_schemes(
     order : {"by_groups", "rgs"}
         ``"by_groups"`` yields increasing group count, then label order. ``"rgs"`` yields
         restricted-growth generation order.
-    maximum_schemes : int | None, default=100000
-        Maximum number of schemes yielded. Requesting the next scheme raises OverflowError.
-        ``None`` removes the limit.
 
     Yields
     ------
     AssignmentScheme
-        Canonical assignments in the requested repeatable order.
+        Canonical assignments in the requested repeatable order; ``B(n_variants)`` in total.
 
     Raises
     ------
     TypeError
-        A count is not an integer, or a limit is neither an integer nor None.
+        The count is not an integer.
     ValueError
-        Counts, order, or limits violate their input rules.
-    OverflowError
-        The stream exceeds maximum_schemes.
+        The count or the order violates its input rule.
+
+    Notes
+    -----
+    The search stack holds ``O(n_variants)`` entries, so memory does not grow with the number of
+    yielded schemes. Complete consumption takes time proportional to ``B(n_variants) * n_variants``.
     """
     n_variants = validate_integer(n_variants, "n_variants", minimum=0)
     normalized_order = _normalize_order_mode(order)
-    maximum_schemes = _validate_work_limit(maximum_schemes, "maximum_schemes")
     strings: Iterator[tuple[int, ...]]
     if n_variants == 0:
         strings = iter(((),))
@@ -671,11 +638,7 @@ def iter_assignment_schemes(
             for groups in range(1, n_variants + 1)
             for labels in _restricted_growth_strings(n_variants, groups)
         )
-    for yielded, labels in enumerate(strings):
-        if maximum_schemes is not None and yielded >= maximum_schemes:
-            raise OverflowError(
-                f"assignment enumeration exceeds the {maximum_schemes}-scheme limit"
-            )
+    for labels in strings:
         yield AssignmentScheme(labels)
 
 
@@ -683,12 +646,11 @@ def all_assignment_schemes(
     n_variants: int,
     *,
     order: OrderMode = "by_groups",
-    maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
 ) -> tuple[AssignmentScheme, ...]:
     """Return every set partition of ``n_variants`` as restricted-growth strings.
 
-    Check the Bell number against ``maximum_schemes`` before building the tuple, then collect
-    :func:`iter_assignment_schemes`.
+    Collect :func:`iter_assignment_schemes` into a tuple. There is no item cap: the call runs
+    until the tuple is complete or raises ``MemoryError``.
 
     Parameters
     ----------
@@ -696,8 +658,6 @@ def all_assignment_schemes(
         Number of product variants in each assignment.
     order : {"by_groups", "rgs"}
         ``"by_groups"`` sorts by group count, then labels. ``"rgs"`` keeps generation order.
-    maximum_schemes : int | None, default=100000
-        Maximum number of schemes built in memory. ``None`` removes the limit.
 
     Returns
     -------
@@ -707,17 +667,21 @@ def all_assignment_schemes(
     Raises
     ------
     TypeError
-        A count is not an integer, or a limit is neither an integer nor None.
+        The count is not an integer.
     ValueError
-        Counts, order, or limits violate their input rules.
-    OverflowError
-        The Bell number exceeds maximum_schemes.
+        The count or the order violates its input rule.
+    MemoryError
+        The complete tuple does not fit in memory.
+
+    Notes
+    -----
+    Time and memory grow as ``B(n_variants) * n_variants``: ``B(10) = 115975``, ``B(13)`` is
+    about 2.8e7, and ``B(15)`` about 1.4e9. Check :func:`bell_number` before a large request, or
+    consume a prefix of :func:`iter_assignment_schemes`.
     """
     n_variants = validate_integer(n_variants, "n_variants", minimum=0)
     order = _normalize_order_mode(order)
-    maximum_schemes = _validate_work_limit(maximum_schemes, "maximum_schemes")
-    _bell_number_with_limit(n_variants, maximum_schemes)
-    return tuple(iter_assignment_schemes(n_variants, order=order, maximum_schemes=maximum_schemes))
+    return tuple(iter_assignment_schemes(n_variants, order=order))
 
 
 def canonicalize_assignment(groups: IntArray) -> AssignmentScheme:
@@ -809,17 +773,12 @@ def canonicalize_assignment_with_arrays(
 # ---------- binary vectors and patterns
 
 
-def all_binary_vectors(
-    n_elements: int,
-    n_ones: int,
-    *,
-    maximum_vectors: int | None = DEFAULT_MAXIMUM_PATTERNS,
-) -> BoolArray:
+def all_binary_vectors(n_elements: int, n_ones: int) -> BoolArray:
     """Return every Boolean row of length ``n_elements`` with exactly ``n_ones`` true entries.
 
     Choose every combination of ``n_ones`` indices in lexicographic order and mark them true.
-    Check the row count ``C(n_elements, n_ones)`` before allocating.
-    The result holds ``C(n_elements, n_ones) * n_elements`` Boolean entries.
+    The result holds ``C(n_elements, n_ones) * n_elements`` Boolean entries. There is no item
+    cap: the call raises ``MemoryError`` when the result does not fit.
 
     Parameters
     ----------
@@ -827,8 +786,6 @@ def all_binary_vectors(
         Length of each vector.
     n_ones : int
         Required number of true entries. More than ``n_elements`` gives zero rows.
-    maximum_vectors : int | None, default=100000
-        Maximum number of rows. ``None`` removes the limit.
 
     Returns
     -------
@@ -838,32 +795,23 @@ def all_binary_vectors(
     Raises
     ------
     TypeError
-        A count is not an integer, or a limit is neither an integer nor None.
+        A count is not an integer.
     ValueError
-        Counts or limits violate their input rules.
-    OverflowError
-        The row count exceeds maximum_vectors.
+        A count is negative.
+    MemoryError
+        The matrix does not fit in memory.
     """
     n_elements = validate_integer(n_elements, "n_elements", minimum=0)
     n_ones = validate_integer(n_ones, "n_ones", minimum=0)
-    maximum_vectors = _validate_work_limit(maximum_vectors, "maximum_vectors")
     if n_ones > n_elements:
         return np.empty((0, n_elements), dtype=np.bool_)
-    count = comb(n_elements, n_ones)
-    _enforce_work_limit(count, maximum_vectors, "binary-vector enumeration")
-    rows = list(combinations(range(n_elements), n_ones))
-    result = np.zeros((len(rows), n_elements), dtype=np.bool_)
-    for row, active in enumerate(rows):
+    result = np.zeros((comb(n_elements, n_ones), n_elements), dtype=np.bool_)
+    for row, active in enumerate(combinations(range(n_elements), n_ones)):
         result[row, list(active)] = True
     return result
 
 
-def iter_binary_vectors(
-    n_elements: int,
-    n_ones: int,
-    *,
-    maximum_vectors: int | None = DEFAULT_MAXIMUM_PATTERNS,
-) -> Iterator[BoolArray]:
+def iter_binary_vectors(n_elements: int, n_ones: int) -> Iterator[BoolArray]:
     """Yield the rows of :func:`all_binary_vectors` one at a time, in the same order.
 
     Parameters
@@ -872,86 +820,27 @@ def iter_binary_vectors(
         Length of each vector.
     n_ones : int
         Required number of true entries.
-    maximum_vectors : int | None, default=100000
-        Maximum number of vectors yielded. ``None`` removes the limit.
 
     Yields
     ------
     BoolArray
-        One independently owned vector.
+        One independently owned vector; ``C(n_elements, n_ones)`` in total.
 
     Raises
     ------
     TypeError
-        A count is not an integer, or a limit is neither an integer nor None.
+        A count is not an integer.
     ValueError
-        Counts or limits violate their input rules.
-    OverflowError
-        The stream exceeds maximum_vectors.
+        A count is negative.
     """
     n_elements = validate_integer(n_elements, "n_elements", minimum=0)
     n_ones = validate_integer(n_ones, "n_ones", minimum=0)
-    maximum_vectors = _validate_work_limit(maximum_vectors, "maximum_vectors")
     if n_ones > n_elements:
         return
-    for index, active in enumerate(combinations(range(n_elements), n_ones)):
-        if maximum_vectors is not None and index >= maximum_vectors:
-            raise OverflowError(
-                f"binary-vector enumeration exceeds the {maximum_vectors}-vector limit"
-            )
+    for active in combinations(range(n_elements), n_ones):
         vector = np.zeros(n_elements, dtype=np.bool_)
         vector[list(active)] = True
         yield vector
-
-
-def _commonality_pattern_count_with_limit(
-    n_variants: int,
-    *,
-    exclude_singletons: bool,
-    maximum_patterns: int | None,
-    operation: str = "commonality-pattern enumeration",
-) -> int:
-    """Return ``2**n - 1`` (minus ``n`` without singletons), stopping once it exceeds the limit.
-
-    The count grows with ``n``, so a smaller prefix size that already exceeds the limit proves that
-    the full count does too. Grouping workflows also use this count as a preflight bound.
-
-    Parameters
-    ----------
-    n_variants : int
-        Nonnegative number of product variants.
-    exclude_singletons : bool
-        If True, subtract the ``n`` one-variant patterns.
-    maximum_patterns : int | None
-        Positive limit on the count, or ``None`` for no limit.
-    operation : str, default="commonality-pattern enumeration"
-        Operation name used in the error message.
-
-    Returns
-    -------
-    int
-        Exact number of nonempty variant subsets, without singletons when requested.
-
-    Raises
-    ------
-    OverflowError
-        If the count exceeds ``maximum_patterns``.
-    """
-    if maximum_patterns is None:
-        return (1 << n_variants) - 1 - (n_variants if exclude_singletons else 0)
-    count = 0
-    total = 1
-    for size in range(1, n_variants + 1):
-        total *= 2
-        count = total - 1 - (size if exclude_singletons else 0)
-        if count > maximum_patterns:
-            if size == n_variants:
-                _enforce_work_limit(count, maximum_patterns, operation)
-            raise OverflowError(
-                f"{operation} exceeds the {maximum_patterns}-item limit "
-                f"by {size} of {n_variants} variants"
-            )
-    return count
 
 
 def all_commonality_patterns(
@@ -959,11 +848,12 @@ def all_commonality_patterns(
     *,
     exclude_singletons: bool = False,
     sort_by_shared_count: bool = True,
-    maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
 ) -> BoolArray:
     """Return every nonempty subset of product variants as a Boolean pattern row.
 
-    Each row selects variants that may share one component.
+    Each row selects variants that may share one component. The matrix has ``2**n - 1`` rows
+    (``2**n - 1 - n`` without singletons) and ``n`` columns. There is no item cap: the call
+    raises ``MemoryError`` when the result does not fit.
 
     Parameters
     ----------
@@ -974,8 +864,6 @@ def all_commonality_patterns(
     sort_by_shared_count : bool
         If true, stably order rows by decreasing number of selected variants. Otherwise keep
         Boolean-product order.
-    maximum_patterns : int | None, default=100000
-        Maximum number of rows. ``None`` removes the limit.
 
     Returns
     -------
@@ -985,19 +873,13 @@ def all_commonality_patterns(
     Raises
     ------
     TypeError
-        A count is not an integer, or a limit is neither an integer nor None.
+        The count is not an integer.
     ValueError
-        Counts or limits violate their input rules.
-    OverflowError
-        The pattern count exceeds maximum_patterns.
+        The count is negative.
+    MemoryError
+        The matrix does not fit in memory.
     """
     n_variants = validate_integer(n_variants, "n_variants", minimum=0)
-    maximum_patterns = _validate_work_limit(maximum_patterns, "maximum_patterns")
-    _commonality_pattern_count_with_limit(
-        n_variants,
-        exclude_singletons=exclude_singletons,
-        maximum_patterns=maximum_patterns,
-    )
     patterns = np.asarray(list(product((False, True), repeat=n_variants)), dtype=np.bool_)
     if patterns.size == 0:
         return np.empty((0, 0), dtype=np.bool_)
@@ -1014,7 +896,6 @@ def iter_commonality_patterns(
     *,
     exclude_singletons: bool = False,
     sort_by_shared_count: bool = True,
-    maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
 ) -> Iterator[BoolArray]:
     """Yield the rows of :func:`all_commonality_patterns` one at a time, in the same order.
 
@@ -1029,8 +910,6 @@ def iter_commonality_patterns(
         Whether to omit patterns that select exactly one variant.
     sort_by_shared_count : bool
         If true, use decreasing selected-member count. Otherwise use Boolean-product order.
-    maximum_patterns : int | None, default=100000
-        Maximum number of patterns yielded. ``None`` removes the limit.
 
     Yields
     ------
@@ -1040,14 +919,11 @@ def iter_commonality_patterns(
     Raises
     ------
     TypeError
-        A count is not an integer, or a limit is neither an integer nor None.
+        The count is not an integer.
     ValueError
-        Counts or limits violate their input rules.
-    OverflowError
-        The stream exceeds maximum_patterns.
+        The count is negative.
     """
     n_variants = validate_integer(n_variants, "n_variants", minimum=0)
-    maximum_patterns = _validate_work_limit(maximum_patterns, "maximum_patterns")
     minimum = 1 if exclude_singletons else 0
 
     def active_indices() -> Iterator[tuple[int, ...]]:
@@ -1062,11 +938,7 @@ def iter_commonality_patterns(
                 skipped = set(inactive)
                 yield tuple(index for index in range(n_variants) if index not in skipped)
 
-    for yielded, active in enumerate(active_indices()):
-        if maximum_patterns is not None and yielded >= maximum_patterns:
-            raise OverflowError(
-                f"commonality-pattern enumeration exceeds the {maximum_patterns}-pattern limit"
-            )
+    for active in active_indices():
         vector = np.zeros(n_variants, dtype=np.bool_)
         vector[list(active)] = True
         yield vector
@@ -1124,9 +996,8 @@ def restricted_assignment_schemes(
     allowed_patterns: BoolArray,
     *,
     order: OrderMode = "by_groups",
-    maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
-    maximum_states: int | None = None,
-) -> tuple[AssignmentScheme, ...]: ...
+    evaluation_budget: int | None = None,
+) -> RestrictedAssignmentEnumeration[tuple[AssignmentScheme, ...]]: ...
 
 
 @overload
@@ -1134,23 +1005,26 @@ def restricted_assignment_schemes(
     allowed_patterns: Sequence[object],
     *,
     order: OrderMode = "by_groups",
-    maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
-    maximum_states: int | None = None,
-) -> ComponentAssignmentSchemes: ...
+    evaluation_budget: int | None = None,
+) -> RestrictedAssignmentEnumeration[ComponentAssignmentSchemes]: ...
 
 
 def restricted_assignment_schemes(
     allowed_patterns: object,
     *,
     order: OrderMode = "by_groups",
-    maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
-    maximum_states: int | None = None,
-) -> tuple[AssignmentScheme, ...] | ComponentAssignmentSchemes:
-    """Return every assignment whose groups all match allowed pattern rows exactly.
+    evaluation_budget: int | None = None,
+) -> (
+    RestrictedAssignmentEnumeration[tuple[AssignmentScheme, ...]]
+    | RestrictedAssignmentEnumeration[ComponentAssignmentSchemes]
+):
+    """Return the assignments whose groups all match allowed pattern rows exactly.
 
     Drop empty and duplicate pattern rows. Then build restricted-growth strings by pruned
     depth-first search: discard a partial assignment as soon as one of its groups cannot grow into
-    an allowed row. At a completed assignment, every group must equal an allowed row.
+    an allowed row. At a completed assignment, every group must equal an allowed row. A finite
+    ``evaluation_budget`` stops the search before it enters the next state; the schemes found
+    until then are returned with ``complete=False``.
 
     Parameters
     ----------
@@ -1159,55 +1033,69 @@ def restricted_assignment_schemes(
         independent component type.
     order : {"by_groups", "rgs"}
         ``"by_groups"`` sorts by group count, then labels. ``"rgs"`` keeps generation order.
-    maximum_schemes : int | None, default=100000
-        Maximum number of completed schemes across all components. ``None`` removes the limit.
-    maximum_states : int | None, default=None
-        Maximum search frames processed per component. A frame expands or resumes one partial
-        assignment. This limits search work, independently of the retained results.
-        ``None`` removes the limit.
+    evaluation_budget : int | None, default=None
+        Maximum number of visited search states, shared across all component types. A search
+        state is one partial assignment. ``None`` means no limit; ``0`` visits no state.
 
     Returns
     -------
-    tuple[AssignmentScheme, ...] | ComponentAssignmentSchemes
-        Schemes for one matrix, or schemes grouped by component for a sequence of matrices.
+    RestrictedAssignmentEnumeration
+        Schemes for one matrix, or schemes grouped by component for a sequence of matrices,
+        with ``complete``, ``stop_reason`` (``"completed"`` or ``"evaluation-budget"``), and
+        ``visited_states``. Component types after a budget stop receive empty scheme tuples.
 
     Raises
     ------
     TypeError
-        A limit is neither an integer nor None.
+        The budget is neither an integer nor None.
     ValueError
-        Patterns, order, or limits violate their input rules.
-    OverflowError
-        Completed schemes or search frames exceed their limits.
+        Patterns, order, or the budget violate their input rules.
 
     Notes
     -----
     The complete partition space of 16 variants has ``B(16) > 10**10`` members. With sliding
     windows of four variants as allowed rows, pruning finds the single valid assignment directly.
+    One work measure, the visited search states, bounds the search; the number of retained
+    schemes is a result, not a limit. The pruning tests each partial group against the allowed
+    rows that contain its members and exclude the variants of the other groups.
     """
-    maximum_schemes = _validate_work_limit(maximum_schemes, "maximum_schemes")
-    maximum_states = _validate_work_limit(maximum_states, "maximum_states")
+    evaluation_budget = _validate_evaluation_budget(evaluation_budget, "evaluation_budget")
+    order = _normalize_order_mode(order)
     if not _is_component_pattern_sequence(allowed_patterns):
-        return _restricted_assignment_schemes_single(
-            allowed_patterns, order, maximum_schemes, maximum_states
+        schemes, complete, visited = _restricted_assignment_schemes_single(
+            allowed_patterns, order, evaluation_budget
+        )
+        return RestrictedAssignmentEnumeration(
+            schemes, complete, "completed" if complete else "evaluation-budget", visited
         )
     assert isinstance(allowed_patterns, Sequence)
     results: list[tuple[AssignmentScheme, ...]] = []
-    remaining = maximum_schemes
+    visited_total = 0
+    complete = True
     for pattern in allowed_patterns:
-        component = _restricted_assignment_schemes_single(pattern, order, remaining, maximum_states)
+        if not complete:
+            _pattern_matrix(pattern, "allowed_patterns")
+            results.append(())
+            continue
+        remaining = None if evaluation_budget is None else evaluation_budget - visited_total
+        component, complete, visited = _restricted_assignment_schemes_single(
+            pattern, order, remaining
+        )
         results.append(component)
-        if remaining is not None:
-            remaining -= len(component)
-    return ComponentAssignmentSchemes(tuple(results))
+        visited_total += visited
+    return RestrictedAssignmentEnumeration(
+        ComponentAssignmentSchemes(tuple(results)),
+        complete,
+        "completed" if complete else "evaluation-budget",
+        visited_total,
+    )
 
 
 def _restricted_assignment_schemes_single(
     allowed_patterns: object,
     order: OrderMode,
-    maximum_schemes: int | None,
-    maximum_states: int | None,
-) -> tuple[AssignmentScheme, ...]:
+    evaluation_budget: int | None,
+) -> tuple[tuple[AssignmentScheme, ...], bool, int]:
     """Return the restricted schemes of one component type in the requested order.
 
     Parameters
@@ -1216,34 +1104,30 @@ def _restricted_assignment_schemes_single(
         Binary matrix with one row per allowed group pattern and one column per variant.
     order : {"by_groups", "rgs"}
         Group-count order or restricted-growth generation order.
-    maximum_schemes : int | None
-        Positive limit on the number of schemes, or ``None``.
-    maximum_states : int | None
-        Positive limit on visited partial search states, or ``None``.
+    evaluation_budget : int | None
+        Nonnegative limit on visited search states, or ``None``.
 
     Returns
     -------
-    tuple[AssignmentScheme, ...]
-        Every assignment whose groups all equal an allowed row. An empty matrix gives ``()``.
+    tuple[tuple[AssignmentScheme, ...], bool, int]
+        The assignments found, whose groups all equal allowed rows; whether the search
+        completed; and the visited states. An empty matrix gives ``()``, complete, and zero.
 
     Raises
     ------
     ValueError
-        If the order is unknown or the matrix is not binary.
-    OverflowError
-        If the search exceeds ``maximum_schemes`` or ``maximum_states``.
+        If the matrix is not binary.
     """
-    order = _normalize_order_mode(order)
     patterns = _pattern_matrix(allowed_patterns, "allowed_patterns")
     if patterns.size == 0:
-        return ()
+        return (), True, 0
     allowed = _normalize_allowed_patterns(patterns)
-    groups = _generate_allowed_assignment_schemes(
-        patterns.shape[1], allowed, maximum_schemes, maximum_states
+    groups, complete, visited = _generate_allowed_assignment_schemes(
+        patterns.shape[1], allowed, evaluation_budget
     )
     if order == "by_groups":
         groups.sort(key=lambda labels: (max(labels, default=-1) + 1, labels))
-    return tuple(AssignmentScheme(labels) for labels in groups)
+    return tuple(AssignmentScheme(labels) for labels in groups), complete, visited
 
 
 def _normalize_allowed_patterns(patterns: BoolArray) -> BoolArray:
@@ -1275,9 +1159,8 @@ def _normalize_allowed_patterns(patterns: BoolArray) -> BoolArray:
 def _generate_allowed_assignment_schemes(
     n_variants: int,
     allowed: BoolArray,
-    maximum_schemes: int | None,
-    maximum_states: int | None = None,
-) -> list[tuple[int, ...]]:
+    evaluation_budget: int | None,
+) -> tuple[list[tuple[int, ...]], bool, int]:
     """Enumerate restricted-growth strings whose groups match allowed rows, by pruned search.
 
     Track, for each partial group, the allowed rows that contain all of its members and none of the
@@ -1291,31 +1174,31 @@ def _generate_allowed_assignment_schemes(
     each new group with the next unused label. Depth-first search completes one partial assignment
     before it returns to an alternative.
 
+    A search state is one partial assignment. The budget counts each state once, when the search
+    enters it. Resuming a state to try its
+    next label is free. The empty partition of zero variants is one state.
+
     Parameters
     ----------
     n_variants : int
         Nonnegative number of product variants.
     allowed : BoolArray, shape (n_allowed, n_variants)
         Nonempty unique allowed rows from :func:`_normalize_allowed_patterns`.
-    maximum_schemes : int | None
-        Positive limit on completed assignments, or ``None``.
-    maximum_states : int | None, optional
-        Positive limit on visited search states, or ``None``.
+    evaluation_budget : int | None
+        Nonnegative limit on entered search states, or ``None``.
 
     Returns
     -------
-    list[tuple[int, ...]]
-        Zero-based restricted-growth strings in generation (``"rgs"``) order.
-
-    Raises
-    ------
-    OverflowError
-        If the search exceeds ``maximum_schemes`` or ``maximum_states``.
+    tuple[list[tuple[int, ...]], bool, int]
+        Zero-based restricted-growth strings found, in generation (``"rgs"``) order; whether the
+        search completed; and the entered states.
     """
     if n_variants == 0:
-        return [()]
+        if evaluation_budget == 0:
+            return [], False, 0
+        return [()], True, 1
     if allowed.shape[0] == 0:
-        return []
+        return [], True, 0
     column_masks: list[int] = []
     for variant in range(n_variants):
         mask = 0
@@ -1323,7 +1206,7 @@ def _generate_allowed_assignment_schemes(
             mask |= 1 << row
         column_masks.append(mask)
     if any(mask == 0 for mask in column_masks):
-        return []
+        return [], True, 0
     # Each bit identifies one allowed pattern row. Prefix masks identify rows containing any
     # variant already assigned before the next position.
     assigned_rows = [0]
@@ -1350,13 +1233,8 @@ def _generate_allowed_assignment_schemes(
     type _Frame = tuple[int, int, int, int | None, tuple[int, ...], int, bool]
     stack: list[_Frame] = [(1, 1, 0, None, (), 0, False)]
     visited_states = 0
+    complete = True
     while stack:
-        visited_states += 1
-        if maximum_states is not None and visited_states > maximum_states:
-            raise OverflowError(
-                "restricted assignment search exceeds maximum_states; "
-                "increase this partial-state work limit or use None"
-            )
         (
             position,
             n_groups,
@@ -1366,13 +1244,14 @@ def _generate_allowed_assignment_schemes(
             undo_size,
             undo_append,
         ) = stack.pop()
+        # A frame with next_group == 0 enters a new state; later frames of it resume the state.
+        if next_group == 0:
+            if evaluation_budget is not None and visited_states >= evaluation_budget:
+                complete = False
+                break
+            visited_states += 1
         if position == n_variants:
             if all(size_eq[group_size[group]] & compatible[group] for group in range(n_groups)):
-                if maximum_schemes is not None and len(schemes) >= maximum_schemes:
-                    raise OverflowError(
-                        "restricted assignment enumeration exceeds "
-                        f"the {maximum_schemes}-scheme limit"
-                    )
                 schemes.append(tuple(current))
         elif next_group <= n_groups:
             stack.append(
@@ -1433,369 +1312,7 @@ def _generate_allowed_assignment_schemes(
         elif undo_group is not None:
             compatible[:] = undo_compatible
             group_size[undo_group] = undo_size
-    return schemes
-
-
-# ---------- valid and invalid patterns
-
-
-@overload
-def assignment_schemes_from_commonality(
-    patterns: BoolArray,
-    *,
-    is_valid: object | None = None,
-    assignment_schemes: Sequence[AssignmentScheme] | None = None,
-    unspecified_are_invalid: bool = True,
-    order: OrderMode = "by_groups",
-    maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
-    maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
-    maximum_states: int | None = 1_000_000,
-) -> tuple[AssignmentScheme, ...]: ...
-
-
-@overload
-def assignment_schemes_from_commonality(
-    patterns: Sequence[object],
-    *,
-    is_valid: object | None = None,
-    assignment_schemes: ComponentAssignmentSchemes
-    | Sequence[Sequence[AssignmentScheme] | None]
-    | None = None,
-    unspecified_are_invalid: bool = True,
-    order: OrderMode = "by_groups",
-    maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
-    maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
-    maximum_states: int | None = 1_000_000,
-) -> ComponentAssignmentSchemes: ...
-
-
-def assignment_schemes_from_commonality(
-    patterns: object,
-    *,
-    is_valid: object | None = None,
-    assignment_schemes: Sequence[AssignmentScheme]
-    | ComponentAssignmentSchemes
-    | Sequence[Sequence[AssignmentScheme] | None]
-    | None = None,
-    unspecified_are_invalid: bool = True,
-    order: OrderMode = "by_groups",
-    maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
-    maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
-    maximum_states: int | None = 1_000_000,
-) -> tuple[AssignmentScheme, ...] | ComponentAssignmentSchemes:
-    """Return the assignments that satisfy valid and invalid sharing patterns.
-
-    A pattern is satisfied when all of its selected variants have one group label.
-    A valid listed pattern permits that sharing; the variants may still use different groups.
-    An invalid pattern rejects every assignment that places its variants in one group.
-    With ``unspecified_are_invalid=True``, every nonsingleton subset of a group must also be listed
-    in ``patterns``. Without supplied candidates, a pruned depth-first search rejects invalid
-    partial groups during generation. With candidates, each candidate is tested.
-
-    Parameters
-    ----------
-    patterns : object
-        Boolean pattern matrix with one column per variant, or one matrix per component type.
-    is_valid : object | None
-        Boolean or zero/one flag per pattern row. ``None`` or an empty mask marks every row valid.
-        For several components, give one shared mask or one mask per component.
-    assignment_schemes : object
-        Candidate schemes to filter: a flat sequence for one matrix, or one sequence (or None) per
-        component. ``None`` or an empty sequence generates the candidates.
-    unspecified_are_invalid : bool
-        If true, reject schemes that share any unlisted nonsingleton subset.
-        If false, unlisted patterns impose no restriction.
-    order : {"by_groups", "rgs"}
-        Order of generated candidates.
-    maximum_schemes : int | None, default=100000
-        Maximum retained schemes across components. ``None`` removes the limit.
-    maximum_patterns : int | None, default=100000
-        Maximum pattern rows across components. ``None`` removes the limit.
-    maximum_states : int | None, default=1000000
-        Per component: maximum processed partial assignments during generation, or maximum
-        supplied candidates. ``None`` removes the limit.
-
-    Returns
-    -------
-    tuple[AssignmentScheme, ...] | ComponentAssignmentSchemes
-        Filtered schemes for one matrix, or schemes grouped by component.
-
-    Raises
-    ------
-    TypeError
-        Component collections or supplied schemes have incompatible types, or a limit is
-        neither an integer nor None.
-    ValueError
-        Pattern, validity, assignment, order, or limit inputs are invalid.
-    OverflowError
-        Pattern rows, search states, candidates, or retained results exceed a limit.
-
-    Notes
-    -----
-    An invalid subset stays invalid in every larger group, so only minimal invalid patterns need a
-    test. For three variants with valid patterns ``{0, 1}`` and ``{1, 2}``, both pairs listed as
-    invalid leave only ``(0, 1, 0)`` and ``(0, 1, 2)`` when unlisted patterns are unrestricted.
-    """
-    maximum_schemes = _validate_work_limit(maximum_schemes, "maximum_schemes")
-    maximum_patterns = _validate_work_limit(maximum_patterns, "maximum_patterns")
-    maximum_states = _validate_work_limit(maximum_states, "maximum_states")
-    if not _is_component_pattern_sequence(patterns):
-        if isinstance(assignment_schemes, ComponentAssignmentSchemes):
-            raise TypeError("single-component patterns require a flat assignment sequence")
-        return _assignment_schemes_from_commonality_single(
-            patterns,
-            is_valid,
-            _flat_assignment_schemes(assignment_schemes),
-            unspecified_are_invalid,
-            order,
-            maximum_schemes,
-            maximum_patterns,
-            maximum_states,
-        )
-    assert isinstance(patterns, Sequence)
-    component_patterns = tuple(patterns)
-    validity = _validity_by_component(is_valid, len(component_patterns))
-    candidates = _assignments_by_component(assignment_schemes, len(component_patterns))
-    results: list[tuple[AssignmentScheme, ...]] = []
-    remaining_schemes = maximum_schemes
-    remaining_patterns = maximum_patterns
-    for index, component_pattern in enumerate(component_patterns):
-        result = _assignment_schemes_from_commonality_single(
-            component_pattern,
-            validity[index],
-            candidates[index],
-            unspecified_are_invalid,
-            order,
-            remaining_schemes,
-            remaining_patterns,
-            maximum_states,
-        )
-        results.append(result)
-        if remaining_schemes is not None:
-            remaining_schemes -= len(result)
-        if remaining_patterns is not None:
-            remaining_patterns -= np.asarray(component_pattern).shape[0]
-    return ComponentAssignmentSchemes(tuple(results))
-
-
-def _validity_by_component(
-    is_valid: object | None,
-    number_components: int,
-) -> tuple[object | None, ...]:
-    """Return one validity mask (or None, meaning all valid) per component type.
-
-    Repeat a shared one-dimensional mask, split a matrix with one row per component, or keep one
-    entry per component. Empty inputs mean that every pattern is valid.
-
-    Parameters
-    ----------
-    is_valid : object | None
-        ``None``, a shared Boolean vector, a matrix with one row per component, or a sequence
-        with one entry per component.
-    number_components : int
-        Positive number of component types.
-
-    Returns
-    -------
-    tuple[object | None, ...]
-        One mask or ``None`` per component type.
-
-    Raises
-    ------
-    TypeError
-        If ``is_valid`` is neither an array nor a sequence.
-    ValueError
-        If the matrix rows or sequence entries do not match ``number_components``.
-    """
-    if is_valid is None:
-        return (None,) * number_components
-    if isinstance(is_valid, np.ndarray):
-        if is_valid.size == 0:
-            return (None,) * number_components
-        if is_valid.ndim == 1:
-            return (is_valid,) * number_components
-        if is_valid.ndim == 2 and is_valid.shape[0] == number_components:
-            return tuple(is_valid[index] for index in range(number_components))
-        raise ValueError("is_valid must be shared or contain one vector per component")
-    if not isinstance(is_valid, Sequence) or isinstance(is_valid, (str, bytes)):
-        raise TypeError("is_valid must be an array or a sequence of arrays")
-    entries = tuple(is_valid)
-    if not entries:
-        return (None,) * number_components
-    if all(isinstance(value, (bool, np.bool_)) for value in entries):
-        shared = np.asarray(entries, dtype=np.bool_)
-        return (shared,) * number_components
-    if len(entries) == 1:
-        return entries * number_components
-    if len(entries) != number_components:
-        raise ValueError("is_valid must contain one entry per component type")
-    return entries
-
-
-def _assignment_schemes_from_commonality_single(
-    patterns: object,
-    is_valid: object | None,
-    assignment_schemes: Sequence[AssignmentScheme] | None,
-    unspecified_are_invalid: bool,
-    order: OrderMode,
-    maximum_schemes: int | None,
-    maximum_patterns: int | None,
-    maximum_states: int | None,
-) -> tuple[AssignmentScheme, ...]:
-    """Return one component's assignments that satisfy its sharing restrictions.
-
-    Without candidates, generate them by pruned search. With candidates, test each candidate
-    against the minimal invalid patterns and, optionally, the listed-subset requirement.
-
-    An invalid pattern is minimal when it contains no smaller invalid pattern. Testing only
-    minimal patterns is sufficient, because a group that contains an invalid pattern also
-    contains a minimal one.
-
-    Parameters
-    ----------
-    patterns : object
-        Binary matrix with one row per commonality pattern and one column per variant.
-    is_valid : object | None
-        Boolean label per pattern row. ``None`` or an empty mask marks every row valid.
-    assignment_schemes : Sequence[AssignmentScheme] | None
-        Candidates to filter. ``None`` or an empty sequence generates the candidates.
-    unspecified_are_invalid : bool
-        If True, every nonsingleton subset of a group must be a listed pattern.
-    order : {"by_groups", "rgs"}
-        Order of generated schemes. Supplied candidates keep their order.
-    maximum_schemes, maximum_patterns, maximum_states : int | None
-        Positive limits on results, pattern rows, and visited states, or ``None``.
-
-    Returns
-    -------
-    tuple[AssignmentScheme, ...]
-        Assignments in which no group contains an invalid pattern and, when requested, every
-        nonsingleton subset of each group is listed.
-
-    Raises
-    ------
-    ValueError
-        If the matrix is not binary, the mask length differs from the row count, or a
-        candidate width differs from the variant count.
-    OverflowError
-        If a work limit is exceeded.
-    """
-    binary = _pattern_matrix(patterns)
-    if binary.size == 0:
-        return ()
-    _enforce_work_limit(binary.shape[0], maximum_patterns, "commonality filtering")
-    if is_valid is None or np.asarray(is_valid).size == 0:
-        valid = np.ones(binary.shape[0], dtype=np.bool_)
-    else:
-        valid = _binary_labels(is_valid, binary.shape[0], "is_valid")
-    if assignment_schemes is None or len(assignment_schemes) == 0:
-        groups = _pruned_commonality_schemes(
-            binary, valid, unspecified_are_invalid, maximum_schemes, maximum_states
-        )
-        if _normalize_order_mode(order) == "by_groups":
-            groups.sort(key=lambda labels: (max(labels, default=-1) + 1, labels))
-        return tuple(AssignmentScheme(group) for group in groups)
-    candidates = tuple(assignment_schemes)
-    _enforce_work_limit(len(candidates), maximum_states, "assignment filtering states")
-    specified = {tuple(np.flatnonzero(row)) for row in binary} if unspecified_are_invalid else set()
-    minimal_invalid: list[BoolArray] = []
-    for pattern in sorted(binary[~valid], key=lambda row: int(np.sum(row))):
-        if not any(np.all(previous <= pattern) for previous in minimal_invalid):
-            minimal_invalid.append(np.asarray(pattern, dtype=np.bool_))
-
-    def allowed(scheme: AssignmentScheme) -> bool:
-        """Return whether no group shares an invalid or, optionally, an unlisted subset."""
-        if unspecified_are_invalid:
-            for members in scheme.memberships:
-                member_set = set(members)
-                required = 2 ** len(members) - len(members) - 1
-                listed = sum(
-                    len(pattern) > 1 and set(pattern) <= member_set for pattern in specified
-                )
-                if listed != required:
-                    return False
-        for pattern in minimal_invalid:
-            indices = np.flatnonzero(pattern)
-            if indices.size <= 1 or len({scheme.groups[index] for index in indices}) == 1:
-                return False
-        return True
-
-    for scheme in candidates:
-        if len(scheme.groups) != binary.shape[1]:
-            raise ValueError("assignment width must match commonality-pattern width")
-    result = tuple(scheme for scheme in candidates if allowed(scheme))
-    _enforce_work_limit(len(result), maximum_schemes, "assignment filtering results")
-    return result
-
-
-def _pruned_commonality_schemes(
-    patterns: BoolArray,
-    valid: BoolArray,
-    unspecified_are_invalid: bool,
-    maximum_schemes: int | None,
-    maximum_states: int | None,
-) -> list[tuple[int, ...]]:
-    """Generate complete assignments while rejecting invalid partial groups.
-
-    Each stack entry holds the labels so far and the member set of every group. Adding a variant to
-    a group is rejected when the group then contains an invalid pattern, or, with
-    ``unspecified_are_invalid``, when one of its ``2**m - m - 1`` nonsingleton subsets is unlisted.
-    Both conditions persist in every larger group, so the whole branch can be skipped.
-
-    Parameters
-    ----------
-    patterns : BoolArray, shape (n_patterns, n_variants)
-        Commonality pattern rows.
-    valid : BoolArray, shape (n_patterns,)
-        True for a pattern that variants may share.
-    unspecified_are_invalid : bool
-        If True, every nonsingleton subset of a group must be a listed pattern.
-    maximum_schemes : int | None
-        Positive limit on completed assignments, or ``None``.
-    maximum_states : int | None
-        Positive limit on visited stack entries, or ``None``.
-
-    Returns
-    -------
-    list[tuple[int, ...]]
-        Zero-based group labels of the accepted assignments, in depth-first order.
-
-    Raises
-    ------
-    OverflowError
-        If a work limit is exceeded.
-    """
-    n_variants = patterns.shape[1]
-    invalid = [frozenset(np.flatnonzero(row).tolist()) for row in patterns[~valid]]
-    specified = {frozenset(np.flatnonzero(row).tolist()) for row in patterns}
-    groups: list[tuple[int, ...]] = []
-    stack: list[tuple[tuple[int, ...], tuple[frozenset[int], ...]]] = [((), ())]
-    states = 0
-    while stack:
-        labels, members = stack.pop()
-        states += 1
-        _enforce_work_limit(states, maximum_states, "assignment filtering states")
-        if len(labels) == n_variants:
-            _enforce_work_limit(len(groups) + 1, maximum_schemes, "assignment filtering results")
-            groups.append(labels)
-            continue
-        variant = len(labels)
-        for group in reversed(range(len(members) + 1)):
-            selected = members[group] | {variant} if group < len(members) else frozenset({variant})
-            if any(pattern <= selected for pattern in invalid):
-                continue
-            if unspecified_are_invalid:
-                required = 2 ** len(selected) - len(selected) - 1
-                listed = sum(len(pattern) > 1 and pattern <= selected for pattern in specified)
-                if listed != required:
-                    continue
-            updated = list(members)
-            if group == len(members):
-                updated.append(selected)
-            else:
-                updated[group] = selected
-            stack.append(((*labels, group), tuple(updated)))
-    return groups
+    return schemes, complete, visited_states
 
 
 # ---------- packing values
@@ -1983,7 +1500,6 @@ def vectors_for_assignment_schemes(
     patterns: BoolArray,
     *pattern_values: object,
     assignments: Sequence[AssignmentScheme] | None = None,
-    maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
 ) -> AssignmentVectorization: ...
 
 
@@ -1994,7 +1510,6 @@ def vectors_for_assignment_schemes(
     assignments: ComponentAssignmentSchemes
     | Sequence[Sequence[AssignmentScheme] | None]
     | None = None,
-    maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
 ) -> ComponentAssignmentVectorization: ...
 
 
@@ -2005,13 +1520,14 @@ def vectors_for_assignment_schemes(
     | ComponentAssignmentSchemes
     | Sequence[Sequence[AssignmentScheme] | None]
     | None = None,
-    maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
 ) -> AssignmentVectorization | ComponentAssignmentVectorization:
     """Pack pattern values for several assignments, supplied or generated from the patterns.
 
-    Without assignments, generate every scheme whose groups match pattern rows exactly, as
-    :func:`restricted_assignment_schemes` does, in ``"by_groups"`` order. Then pack each value input
-    for every scheme as :func:`vectors_for_assignment_scheme` does.
+    Without assignments, run the complete restricted search of
+    :func:`restricted_assignment_schemes` and take every scheme whose groups match pattern rows
+    exactly, in ``"by_groups"`` order. Then pack each value input for every scheme as
+    :func:`vectors_for_assignment_scheme` does. To bound the search, run
+    :func:`restricted_assignment_schemes` with an ``evaluation_budget`` and pass its schemes.
 
     Parameters
     ----------
@@ -2023,8 +1539,6 @@ def vectors_for_assignment_schemes(
     assignments : object
         Flat schemes for one matrix, or one sequence (or None) per component. ``None`` or an empty
         sequence generates the schemes.
-    maximum_schemes : int | None, default=100000
-        Maximum number of schemes across components. ``None`` removes the limit.
 
     Returns
     -------
@@ -2034,15 +1548,10 @@ def vectors_for_assignment_schemes(
     Raises
     ------
     TypeError
-        Component collections or assignment entries have incompatible types, or
-        maximum_schemes is neither an integer nor None.
+        Component collections or assignment entries have incompatible types.
     ValueError
-        Pattern width, unique rows, membership, or value-array alignment is invalid, or
-        maximum_schemes is below one.
-    OverflowError
-        Generated or selected schemes exceed maximum_schemes.
+        Pattern width, unique rows, membership, or value-array alignment is invalid.
     """
-    maximum_schemes = _validate_work_limit(maximum_schemes, "maximum_schemes")
     if not _is_component_pattern_sequence(patterns):
         if isinstance(assignments, ComponentAssignmentSchemes):
             raise TypeError("single-component patterns require a flat assignment sequence")
@@ -2050,32 +1559,27 @@ def vectors_for_assignment_schemes(
             patterns,
             pattern_values,
             _flat_assignment_schemes(assignments),
-            maximum_schemes,
         )
     assert isinstance(patterns, Sequence)
     component_patterns = tuple(patterns)
     selected_by_component = _assignments_by_component(assignments, len(component_patterns))
     values_by_input = _pattern_values_by_component(pattern_values, len(component_patterns))
-    components: list[AssignmentVectorization] = []
-    remaining = maximum_schemes
-    for index, component_pattern in enumerate(component_patterns):
-        component_result = _vectors_for_assignment_schemes_single(
-            component_pattern,
-            tuple(values[index] for values in values_by_input),
-            selected_by_component[index],
-            remaining,
+    return ComponentAssignmentVectorization(
+        tuple(
+            _vectors_for_assignment_schemes_single(
+                component_pattern,
+                tuple(values[index] for values in values_by_input),
+                selected_by_component[index],
+            )
+            for index, component_pattern in enumerate(component_patterns)
         )
-        components.append(component_result)
-        if remaining is not None:
-            remaining -= len(component_result.assignments)
-    return ComponentAssignmentVectorization(tuple(components))
+    )
 
 
 def _vectors_for_assignment_schemes_single(
     patterns: object,
     pattern_values: tuple[object, ...],
     assignments: Sequence[AssignmentScheme] | None,
-    maximum_schemes: int | None,
 ) -> AssignmentVectorization:
     """Pack one component's values for its supplied or generated schemes.
 
@@ -2086,10 +1590,8 @@ def _vectors_for_assignment_schemes_single(
     pattern_values : tuple[object, ...]
         Value matrices with one row per pattern row.
     assignments : Sequence[AssignmentScheme] | None
-        Schemes to pack. ``None`` or an empty sequence generates the restricted schemes in
+        Schemes to pack. ``None`` or an empty sequence generates every restricted scheme in
         ``"by_groups"`` order.
-    maximum_schemes : int | None
-        Positive limit on the number of schemes, or ``None``.
 
     Returns
     -------
@@ -2100,16 +1602,13 @@ def _vectors_for_assignment_schemes_single(
     ------
     ValueError
         If a pattern, a value array, or a scheme is invalid.
-    OverflowError
-        If the scheme count exceeds ``maximum_schemes``.
     """
     normalized = _pattern_matrix(patterns)
     selected = (
-        _restricted_assignment_schemes_single(normalized, "by_groups", maximum_schemes, None)
+        _restricted_assignment_schemes_single(normalized, "by_groups", None)[0]
         if assignments is None or len(assignments) == 0
         else tuple(assignments)
     )
-    _enforce_work_limit(len(selected), maximum_schemes, "assignment vectorization")
     packed = tuple(
         _vectors_for_assignment_scheme_single(normalized, assignment, *pattern_values)
         for assignment in selected

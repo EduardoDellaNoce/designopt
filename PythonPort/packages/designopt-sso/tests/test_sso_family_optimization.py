@@ -1,9 +1,9 @@
 """Test product-family optimization over assignment schemes.
 
 Exhaustive optimization solves one bounded design problem for each assignment scheme. The
-metaheuristic searches assignment schemes with a genetic algorithm. The family workflow checks
-each solver proposal against raw costs, constraints, region membership, and bounds before it
-accepts the proposal.
+metaheuristic searches assignment schemes with a genetic algorithm. The family workflow verifies
+the start and each solver proposal against raw costs, constraints, region membership, and bounds
+before it returns a design.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,10 +26,11 @@ from designopt.sso.family import (
     AssignmentGeneticOptions,
     AssignmentGeneticOutput,
     AssignmentMetaheuristicResult,
+    AssignmentResult,
     AssignmentScheme,
     CommonDesignOptions,
     CommonDesignResult,
-    SearchCache,
+    ExhaustiveFamilyResult,
     SearchOutcome,
     SubproblemResult,
     component_cumulative_score,
@@ -107,6 +108,7 @@ def midpoint_optimizer(
     lower_bounds: NDArray[np.float64],
     upper_bounds: NDArray[np.float64],
     constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
+    equality_constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
 ) -> SubproblemResult:
     """Return the supplied midpoint while exercising the caller-supplied input and result rules."""
 
@@ -137,6 +139,7 @@ def propose_point(
     lower: np.ndarray,
     upper: np.ndarray,
     constraint: object,
+    equality_constraint: object,
 ) -> SubproblemResult:
     """Propose .9 in every coordinate without claiming constraint feasibility."""
     point = np.full(initial.shape, 0.9)
@@ -168,15 +171,16 @@ def _propose_invalid(
     lower: FloatArray,
     upper: FloatArray,
     constraint: Callable[[FloatArray], FloatArray] | None,
+    equality_constraint: Callable[[FloatArray], FloatArray] | None,
     **options: object,
 ) -> SubproblemResult:
-    """Return x=.9 after checking that numerical collaborators receive finite values.
+    """Return x=.9 after checking that the solver receives finite inequality residuals.
 
-    The deliberately fabricated solver cost cannot qualify the proposal. The family workflow
-    must check the raw objective, requirements, and region membership independently.
+    The cost objective reaches the solver raw, so it can be positive infinity. The deliberately
+    fabricated solver cost cannot qualify the proposal. The family workflow must check the raw
+    objective, requirements, and region membership independently.
     """
     proposal = np.full_like(initial, 0.9)
-    assert np.isfinite(objective(proposal))
     if constraint is not None:
         assert np.all(np.isfinite(constraint(proposal)))
     return SubproblemResult(proposal, -100.0)
@@ -188,6 +192,7 @@ def _return_initial(
     lower: FloatArray,
     upper: FloatArray,
     constraint: Callable | None,
+    equality_constraint: Callable | None,
     **options: object,
 ) -> SubproblemResult:
     """Return a repeatable initial witness with its evaluated cost."""
@@ -268,60 +273,72 @@ def test_default_family_optimizer_accepts_scoped_slsqp_settings(family: str) -> 
 
 
 @pytest.mark.parametrize("family", ["box", "component"])
-def test_family_tuple_constraints_share_inequality_and_equality_semantics(family: str) -> None:
-    """Both family workflows solve the same equality-constrained quadratic."""
+def test_family_equalities_reach_the_solver_as_equalities(family: str) -> None:
+    """Both family workflows solve min x**2 subject to the family equality x = 0.75.
+
+    The midpoint start 0.5 violates the equality, so only the solver proposal can pass. A
+    per-group function that returns an ``(inequality, equality)`` tuple raises and names the
+    complete-family channel.
+    """
     kwargs = dict(
-        constraint_function=lambda x: (np.array([-1.0]), np.array([x[0] - 0.75])),
+        family_constraint_function=lambda x, a: (np.array([-1.0]), np.array([x[0] - 0.75])),
         optimizer_options={"options": {"maxiter": 50, "ftol": 1e-10}},
     )
-    if family == "box":
-        result = optimize_box_product_family_exhaustive(
-            lambda x, a: float(x[0] ** 2),
-            np.array([[[0]], [[1]]]),
-            assignment_schemes_by_component=[[AssignmentScheme((0,))]],
-            **kwargs,
-        ).components[0]
-    else:
-        result = optimize_component_product_family_exhaustive(
+
+    def solve(**settings: object) -> ExhaustiveFamilyResult:
+        """Run the requested family workflow on the single-variant quadratic."""
+        if family == "box":
+            return optimize_box_product_family_exhaustive(
+                lambda x, a: float(x[0] ** 2),
+                np.array([[[0]], [[1]]]),
+                assignment_schemes_by_component=[[AssignmentScheme((0,))]],
+                **settings,
+            ).components[0]
+        return optimize_component_product_family_exhaustive(
             lambda x, a: float(x[0] ** 2),
             [BoundingBoxRegion(Box([0], [1]))],
             assignment_schemes=[AssignmentScheme((0,))],
             assignment_bounds=[([0], [1])],
-            **kwargs,
+            **settings,
         )
+
+    result = solve(**kwargs)
     assert result.best.optimization.design is not None
-    np.testing.assert_allclose(result.best.optimization.design, [0.75], atol=3e-8)
+    np.testing.assert_allclose(result.best.optimization.design, [0.75], atol=1e-8)
+    assert result.best.optimization.evidence.source == "candidate"
+    with pytest.raises(TypeError, match="family_constraint_function"):
+        solve(constraint_function=lambda x: (np.array([-1.0]), np.array([x[0] - 0.75])))
 
 
-def test_public_family_workflows_preflight_automatic_enumeration() -> None:
-    """Box and component exhaustive programming interfaces reject Bell growth before optimizers
-    run.
-    """
-
-    optimizer_calls = 0
+@pytest.mark.parametrize("kind", ["box", "component"])
+def test_zero_evaluation_budget_returns_an_empty_partial_result(kind: str) -> None:
+    """A zero budget processes no assignment and calls no optimizer, without a preflight."""
 
     def optimizer(*args: object, **kwargs: object) -> SubproblemResult:
-        nonlocal optimizer_calls
-        optimizer_calls += 1
-        raise AssertionError("optimizer called before exhaustive preflight")
+        """Fail when the workflow starts a continuous solve."""
+        raise AssertionError("optimizer called despite a zero evaluation budget")
 
-    boxes = np.stack((np.zeros((1, 4)), np.ones((1, 4))))
-    with pytest.raises(OverflowError, match="limit"):
-        optimize_box_product_family_exhaustive(
-            lambda design, assignment: float(np.sum(design) + assignment.number_of_groups),
-            boxes,
+    def cost(design: FloatArray, assignment: AssignmentScheme) -> float:
+        """Return a finite analytic cost."""
+        return float(np.sum(design) + assignment.number_of_groups)
+
+    if kind == "box":
+        result = optimize_box_product_family_exhaustive(
+            cost,
+            np.stack((np.zeros((1, 4)), np.ones((1, 4)))),
             optimizer=optimizer,
-            maximum_schemes=14,
-        )
-    regions = tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(4))
-    with pytest.raises(OverflowError, match="limit"):
-        optimize_component_product_family_exhaustive(
-            lambda design, assignment: float(np.sum(design) + assignment.number_of_groups),
-            regions,
+            evaluation_budget=0,
+        ).components[0]
+    else:
+        result = optimize_component_product_family_exhaustive(
+            cost,
+            tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(4)),
             optimizer=optimizer,
-            maximum_schemes=14,
+            evaluation_budget=0,
         )
-    assert optimizer_calls == 0
+    assert result.candidates == ()
+    assert not result.complete
+    assert result.stop_reason == "evaluation-budget"
 
 
 def test_box_exhaustive_selects_global_assignment_optimum() -> None:
@@ -356,11 +373,13 @@ def test_box_optimizer_forwards_optimizer_and_constraint_options() -> None:
         lower: NDArray[np.float64],
         upper: NDArray[np.float64],
         constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
+        equality_constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
         *,
         token: int,
     ) -> SubproblemResult:
         del lower, upper
         assert constraint is not None
+        assert equality_constraint is None
         violation = float(constraint(initial)[0])
         observed_tokens.add(token)
         assert violation == pytest.approx(-0.5, abs=1e-7)
@@ -390,6 +409,7 @@ def test_box_exhaustive_accepts_precomputed_assignment_bounds() -> None:
         lower: NDArray[np.float64],
         upper: NDArray[np.float64],
         constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
+        equality_constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
         *,
         sentinel: int,
     ) -> SubproblemResult:
@@ -499,6 +519,43 @@ def test_component_exhaustive_accepts_precomputed_bounds_and_initial_designs() -
     assert result.candidates[1].optimization.cost == pytest.approx(21.5, abs=1e-12)
 
 
+def test_box_exhaustive_starts_at_a_validated_initial_design() -> None:
+    """A supplied packed start replaces the midpoint; a start outside its bounds raises."""
+    starts: list[FloatArray] = []
+
+    def recorder(
+        objective: Callable[[FloatArray], float],
+        initial: FloatArray,
+        lower: FloatArray,
+        upper: FloatArray,
+        constraint: Callable[[FloatArray], FloatArray] | None,
+        equality_constraint: Callable[[FloatArray], FloatArray] | None,
+    ) -> SubproblemResult:
+        """Record the start and propose it unchanged."""
+        starts.append(initial.copy())
+        return SubproblemResult(initial, objective(initial))
+
+    settings = dict(
+        optimizer=recorder,
+        assignment_schemes_by_component=((AssignmentScheme((0,)),),),
+    )
+    result = optimize_box_product_family_exhaustive(
+        lambda x, a: float(x[0]),
+        np.array([[[0.0]], [[1.0]]]),
+        initial_designs_by_component=(([0.25],),),
+        **settings,
+    ).components[0]
+    np.testing.assert_allclose(starts, [[0.25]], atol=1e-12)
+    np.testing.assert_allclose(result.best.optimization.design, [0.25], atol=1e-12)
+    with pytest.raises(ValueError, match="initial designs"):
+        optimize_box_product_family_exhaustive(
+            lambda x, a: float(x[0]),
+            np.array([[[0.0]], [[1.0]]]),
+            initial_designs_by_component=(([1.5],),),
+            **settings,
+        )
+
+
 def test_component_constraints_include_region_and_user_parts() -> None:
     """The public constraint builder vectorizes each assignment block."""
 
@@ -566,7 +623,7 @@ def test_exhaustive_partial_prefix_is_distinct_and_honest(kind: str) -> None:
             evaluation_budget=2,
         )
     assert not result.complete
-    assert result.stop_reason == "budget-exhausted"
+    assert result.stop_reason == "evaluation-budget"
     assert {candidate.assignment.groups for candidate in result.candidates} == {
         (0, 0, 0),
         (0, 0, 1),
@@ -576,16 +633,11 @@ def test_exhaustive_partial_prefix_is_distinct_and_honest(kind: str) -> None:
         assert np.all(candidate.optimization.design <= 1)
 
 
-@pytest.mark.parametrize(
-    ("design", "accepted"),
-    [(-5e-11, True), (1.0 + 5e-11, True), (-2e-10, False), (1.0 + 2e-10, False)],
-)
-def test_box_family_accepts_proposals_only_within_the_bound_tolerance(
-    design: float, accepted: bool
-) -> None:
-    """A proposal may leave the unit interval by at most 1e-10; otherwise the midpoint remains.
+def _verified_proposal(kind: str, proposal: float, **settings: object) -> SubproblemResult:
+    """Return the verified single-variant result when a solver proposes ``proposal``.
 
-    The cost -|x - 0.5| prefers either interval end to the feasible midpoint 0.5.
+    The cost ``-|x - 0.5|`` prefers the proposal to the midpoint start 0.5, so the returned
+    design shows whether the proposal passed the verification.
     """
 
     def optimizer(
@@ -594,18 +646,55 @@ def test_box_family_accepts_proposals_only_within_the_bound_tolerance(
         lower: FloatArray,
         upper: FloatArray,
         constraint: Callable[[FloatArray], FloatArray] | None,
+        equality_constraint: Callable[[FloatArray], FloatArray] | None,
     ) -> SubproblemResult:
-        """Propose the controlled boundary design with an arbitrary advertised cost."""
-        return SubproblemResult(np.array([design]), 0.0)
+        """Propose the controlled design with an arbitrary reported cost."""
+        return SubproblemResult(np.array([proposal]), 0.0)
 
-    result = optimize_box_product_family_exhaustive(
-        lambda x, assignment: -abs(float(x[0]) - 0.5),
-        np.array([[[0.0]], [[1.0]]]),
-        optimizer=optimizer,
-    ).components[0]
-    np.testing.assert_allclose(
-        result.best.optimization.design, [design if accepted else 0.5], rtol=0, atol=1e-12
-    )
+    def cost(x: FloatArray, assignment: AssignmentScheme) -> float:
+        """Return the cost that prefers both interval ends to the midpoint."""
+        return -abs(float(x[0]) - 0.5)
+
+    if kind == "box":
+        result = optimize_box_product_family_exhaustive(
+            cost, np.array([[[0.0]], [[1.0]]]), optimizer=optimizer, **settings
+        ).components[0]
+    else:
+        result = optimize_component_product_family_exhaustive(
+            cost,
+            [AnalyticalRegion(Box([0.0], [1.0]))],
+            assignment_schemes=[AssignmentScheme((0,))],
+            assignment_bounds=[([0.0], [1.0])],
+            optimizer=optimizer,
+            **settings,
+        )
+    return result.candidates[0].optimization
+
+
+@pytest.mark.parametrize("kind", ["box", "component"])
+def test_family_verification_uses_exact_bounds_and_one_feasibility_tolerance(kind: str) -> None:
+    """Bounds are exact; residuals of 5e-9 and 5e-7 pass at the default tolerance 1e-6.
+
+    A proposal 5e-11 below the lower bound is rejected, so the midpoint start remains. An
+    inequality residual of 5e-9 and an equality residual of 5e-7 pass at the default tolerance,
+    so the proposal 0.9 is returned. With ``feasibility_tolerance=0`` both residuals reject the
+    start and the proposal, so no design is available.
+    """
+    outside = _verified_proposal(kind, -5e-11)
+    np.testing.assert_allclose(outside.design, [0.5], rtol=0, atol=1e-12)
+    assert outside.evidence is not None
+    assert outside.evidence.candidate is not None
+    assert outside.evidence.candidate.rejection_reason == "bounds"
+    residuals = {
+        "constraint_function": lambda x: np.array([5e-9]),
+        "family_constraint_function": lambda x, a: (np.array([-1.0]), np.array([5e-7])),
+    }
+    for name, function in residuals.items():
+        accepted = _verified_proposal(kind, 0.9, **{name: function})
+        np.testing.assert_allclose(accepted.design, [0.9], rtol=0, atol=1e-12)
+        strict = _verified_proposal(kind, 0.9, feasibility_tolerance=0.0, **{name: function})
+        assert strict.design is None
+        assert np.isposinf(strict.cost)
 
 
 @pytest.mark.parametrize("kind", ["box", "component"])
@@ -622,6 +711,7 @@ def test_unavailable_proposal_keeps_infinite_cost_and_solver_output(kind: str) -
         lower: FloatArray,
         upper: FloatArray,
         constraint: Callable[[FloatArray], FloatArray] | None,
+        equality_constraint: Callable[[FloatArray], FloatArray] | None,
     ) -> SubproblemResult:
         """Report no design together with solver diagnostics."""
         return SubproblemResult(None, 7.0, output)
@@ -655,6 +745,7 @@ def test_proposal_width_error_precedes_constraint_evaluation(kind: str) -> None:
         lower: FloatArray,
         upper: FloatArray,
         constraint: Callable[[FloatArray], FloatArray] | None,
+        equality_constraint: Callable[[FloatArray], FloatArray] | None,
     ) -> SubproblemResult:
         """Propose a two-coordinate design for a one-coordinate problem."""
         return SubproblemResult(np.array([0.5, 0.5]), 1.0)
@@ -779,6 +870,7 @@ def test_nonfinite_true_cost_preserves_finite_incumbent(kind: str) -> None:
         lower: FloatArray,
         upper: FloatArray,
         constraint: Callable | None,
+        equality_constraint: Callable | None,
     ) -> SubproblemResult:
         """Return a finite advertised cost with an invalid true cost."""
         return SubproblemResult(np.full_like(initial, 0.9), -100)
@@ -799,378 +891,159 @@ def test_nonfinite_true_cost_preserves_finite_incumbent(kind: str) -> None:
 
 
 @pytest.mark.parametrize("kind", ["box", "component"])
-@pytest.mark.parametrize("residual", [-1.5e-8, -0.5e-8, 0.5e-8, 1e-8, 1.5e-8])
-def test_final_family_equality_applies_absolute_tolerance_once(kind: str, residual: float) -> None:
-    """Final family acceptance uses absolute equality residual at most 1e-8 in both routes."""
+@pytest.mark.parametrize("residual", [-1.5e-6, -0.5e-6, 0.5e-6, 1e-6, 1.5e-6])
+def test_family_equality_tolerance_applies_once_to_the_absolute_residual(
+    kind: str, residual: float
+) -> None:
+    """A family equality residual passes exactly when its magnitude is at most 1e-6."""
+    result = _verified_proposal(
+        kind, 0.9, family_constraint_function=lambda x, a: (np.array([-1.0]), np.array([residual]))
+    )
+    assert (result.design is not None) == (abs(residual) <= 1e-6)
 
-    def constraint(point: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Return one satisfied inequality and the controlled signed equality."""
-        return np.array([-1.0]), np.array([residual])
 
-    settings = {"optimizer": propose_point, "constraint_function": constraint}
-    if kind == "box":
-        result = optimize_box_product_family_exhaustive(
-            lambda point, assignment: -float(point[0]), np.array([[[0.0]], [[1.0]]]), **settings
-        ).components[0]
-    else:
-        result = optimize_component_product_family_exhaustive(
-            lambda point, assignment: -float(point[0]),
-            [AnalyticalRegion(Box([0.0], [1.0]))],
-            assignment_schemes=[AssignmentScheme((0,))],
-            assignment_bounds=[([0.0], [1.0])],
-            **settings,
-        )
-    if abs(residual) <= 1e-8:
-        np.testing.assert_allclose(result.best.optimization.design, [0.9], atol=1e-12)
-    else:
-        assert result.candidates[0].optimization.design is None
-        assert np.isposinf(result.candidates[0].optimization.cost)
+@pytest.mark.parametrize("residual", [1e-6, 1.01e-6])
+def test_inequality_tolerance_is_shared_by_cost_and_common_design_stages(residual: float) -> None:
+    """One inequality residual passes in every stage exactly when it is at most 1e-6."""
+    accepted = residual <= 1e-6
+    for kind in ("box", "component"):
+        result = _verified_proposal(kind, 0.9, constraint_function=lambda x: np.array([residual]))
+        assert (result.design is not None) == accepted
     common = find_common_design(
         [AnalyticalRegion(Box([0.0], [1.0]))],
         CommonDesignOptions(
-            known_designs=[[0.9]], check_score_optimization=False, constraint_function=constraint
+            known_designs=[[0.9]],
+            check_score_optimization=False,
+            constraint_function=lambda x: np.array([residual]),
         ),
     )
-    assert common.feasible == (abs(residual) <= 1e-8)
+    assert common.feasible == accepted
 
 
 @pytest.mark.parametrize("kind", ["box", "component"])
-@pytest.mark.parametrize("residual", [1e-8, 1.01e-8])
-def test_final_family_retains_existing_inequality_tolerance(kind: str, residual: float) -> None:
-    """A plain inequality keeps its existing 1e-8 final acceptance allowance."""
-    settings = {
-        "optimizer": propose_point,
-        "constraint_function": lambda point: np.array([residual]),
-    }
+def test_equal_recomputed_cost_keeps_the_verified_start(kind: str) -> None:
+    """The start is checked first; a proposal must strictly lower the recomputed cost.
 
-    def cost(point: np.ndarray, assignment: AssignmentScheme) -> float:
-        """Favor the proposed larger coordinate when its inequality is accepted."""
-        return -float(point[0])
-
-    if kind == "box":
-        result = optimize_box_product_family_exhaustive(
-            cost, np.array([[[0.0]], [[1.0]]]), **settings
-        ).components[0]
-    else:
-        result = optimize_component_product_family_exhaustive(
-            cost,
-            [AnalyticalRegion(Box([0.0], [1.0]))],
-            assignment_schemes=[AssignmentScheme((0,))],
-            assignment_bounds=[([0.0], [1.0])],
-            **settings,
-        )
-    assert (result.candidates[0].optimization.design is not None) == (residual <= 1e-8)
+    The cost ``-|x - 0.5|`` is zero at the midpoint start and at the proposal 0.5, so the start
+    is returned with source ``"incumbent"`` and the proposal stays accepted.
+    """
+    result = _verified_proposal(kind, 0.5)
+    assert result.evidence is not None
+    assert result.evidence.source == "incumbent"
+    assert result.evidence.candidate is not None
+    assert result.evidence.candidate.accepted
 
 
-def test_cache_rebinding_recomputes_changed_objective() -> None:
-    """A cache cannot reuse an optimum from a different objective."""
-    region = AnalyticalRegion(Box([0.0], [1.0]))
+def test_reported_infinite_cost_does_not_reject_a_valid_proposal() -> None:
+    """Only the recomputed cost is evidence; the solver's reported cost is ignored."""
 
-    def optimizer(
-        objective: Callable[[np.ndarray], float],
-        initial: np.ndarray,
-        lower: np.ndarray,
-        upper: np.ndarray,
-        constraint: object,
+    def report_infinity(
+        objective: Callable[[FloatArray], float],
+        initial: FloatArray,
+        lower: FloatArray,
+        upper: FloatArray,
+        constraint: Callable[[FloatArray], FloatArray] | None,
+        equality_constraint: Callable[[FloatArray], FloatArray] | None,
     ) -> SubproblemResult:
-        """Evaluate a feasible bounded best result so far."""
-        return SubproblemResult(initial, objective(initial))
+        """Propose the feasible 0.1 with an infinite reported cost."""
+        return SubproblemResult(np.array([0.1]), np.inf)
 
-    kwargs = dict(
-        assignment_schemes=[AssignmentScheme((0,))],
-        assignment_bounds=[(np.array([0.0]), np.array([1.0]))],
-        optimizer=optimizer,
-        cache=SearchCache(),
-    )
-    first = optimize_component_product_family_exhaustive(lambda x, a: 1.0, [region], **kwargs)
-    second = optimize_component_product_family_exhaustive(lambda x, a: 99.0, [region], **kwargs)
-    assert first.best.optimization.cost == pytest.approx(1)
-    assert second.best.optimization.cost == pytest.approx(99)
+    result = optimize_box_product_family_exhaustive(
+        lambda x, a: float(x[0]), np.array([[[0.0]], [[1.0]]]), optimizer=report_infinity
+    ).components[0]
+    np.testing.assert_allclose(result.best.optimization.design, [0.1], atol=1e-12)
+    assert result.best.optimization.cost == pytest.approx(0.1)
+    assert result.best.optimization.evidence.source == "candidate"
 
 
-@pytest.mark.parametrize("prepared_change", ["bounds", "initial"])
-def test_prepared_collection_reuses_answers_and_invalidates_only_changed_assignment(
-    prepared_change: str,
-) -> None:
-    """Reuse both prepared answers. Changed bounds or starts recompute only their assignment."""
-    regions = [AnalyticalRegion(Box([0.0], [1.0])) for _ in range(2)]
-    cache = SearchCache()
-    bounds = [(np.array([0.0]), np.array([1.0])), (np.array([0.0, 0.0]), np.array([1.0, 1.0]))]
+def test_certified_pair_prunes_a_containing_group_within_one_call() -> None:
+    """A certified-infeasible pair makes every containing group infeasible without a search.
 
-    def optimizer(
-        objective: Callable,
-        initial: np.ndarray,
-        lower: np.ndarray,
-        upper: np.ndarray,
-        constraint: object,
-    ) -> SubproblemResult:
-        """Return the feasible prepared initial design with its analytic squared cost."""
-        return SubproblemResult(initial, objective(initial))
-
-    settings = {
-        "assignment_schemes": [AssignmentScheme((0, 0)), AssignmentScheme((0, 1))],
-        "assignment_bounds": bounds,
-        "optimizer": optimizer,
-        "cache": cache,
-        "rng": np.random.default_rng(14),
-    }
-    initial = [np.array([0.5]), np.array([0.5, 0.5])]
-    if prepared_change == "initial":
-        settings["initial_designs"] = initial
-
-    def cost(point: np.ndarray, assignment: AssignmentScheme) -> float:
-        """Return the analytic squared coordinate norm for cache invalidation checks."""
-        return float(point @ point)
-
-    first = optimize_component_product_family_exhaustive(cost, regions, **settings)
-    second = optimize_component_product_family_exhaustive(cost, regions, **settings)
-    assert (
-        first.diagnostics.assignment_evaluations == second.diagnostics.assignment_evaluations == 2
-    )
-    assert second.diagnostics.cache_hits == 2
-    np.testing.assert_allclose(second.candidates[1].optimization.design, [0.5, 0.5], atol=1e-12)
-    stored = cache.get_subproblem(AssignmentScheme((0, 1)))
-    assert stored is not None
-    np.testing.assert_allclose(stored.design, [0.5, 0.5], atol=1e-12)
-    if prepared_change == "bounds":
-        bounds[1][0][0] = 0.2
-    else:
-        initial[1][0] = 0.6
-    changed = optimize_component_product_family_exhaustive(cost, regions, **settings)
-    assert changed.diagnostics.assignment_evaluations == 3
-    np.testing.assert_allclose(changed.candidates[1].optimization.design, [0.6, 0.5], atol=1e-12)
-    assert changed.candidates[1].optimization.cost == pytest.approx(0.61)
-    regions[0] = AnalyticalRegion(Box([0.0], [0.4]))
-    invalidated = optimize_component_product_family_exhaustive(cost, regions, **settings)
-    assert invalidated.diagnostics.assignment_evaluations == 5
-    assert all(candidate.optimization.design is None for candidate in invalidated.candidates)
-
-
-@pytest.mark.parametrize(
-    "mode_kind",
-    [
-        "scalar",
-        "nested_value",
-        "nested_key",
-        "sequence",
-        "record",
-        "object_array",
-        "set",
-        "float_integer",
-        "signed_zero",
-    ],
-)
-def test_family_cache_invalidates_type_sensitive_constraint_policy(mode_kind: str) -> None:
-    """Invalidate equal-valued options when their types change current constraint feasibility."""
-
-    @dataclass(frozen=True)
-    class EnabledPolicy:
-        """One supported policy type with a Boolean field."""
-
-        enabled: bool = True
-
-    @dataclass(frozen=True)
-    class UnsupportedPolicy:
-        """A distinct policy type with the same field value."""
-
-        enabled: bool = True
-
-    allowed_modes: dict[str, object] = {
-        "scalar": True,
-        "nested_value": {"enabled": True},
-        "nested_key": {True: "enabled"},
-        "sequence": [True],
-        "record": EnabledPolicy(),
-        "object_array": np.array([{"enabled": True}], dtype=object),
-        "set": {True},
-        "float_integer": 1.0,
-        "signed_zero": -0.0,
-    }
-    changed_modes: dict[str, object] = {
-        "scalar": 1,
-        "nested_value": {"enabled": 1},
-        "nested_key": {1: "enabled"},
-        "sequence": (True,),
-        "record": UnsupportedPolicy(),
-        "object_array": allowed_modes["object_array"],
-        "set": allowed_modes["set"],
-        "float_integer": 1,
-        "signed_zero": 0.0,
-    }
-
-    def constraint(point: np.ndarray, mode: object) -> np.ndarray:
-        """Accept the first policy representation and reject its later equal-valued alternative."""
-        if mode_kind == "scalar":
-            accepted = type(mode) is bool
-        elif mode_kind == "nested_value":
-            accepted = type(mode["enabled"]) is bool
-        elif mode_kind == "nested_key":
-            accepted = type(next(iter(mode))) is bool
-        elif mode_kind == "sequence":
-            accepted = isinstance(mode, list)
-        elif mode_kind == "record":
-            accepted = isinstance(mode, EnabledPolicy)
-        elif mode_kind == "object_array":
-            accepted = type(mode[0]["enabled"]) is bool
-        elif mode_kind == "set":
-            accepted = type(next(iter(mode))) is bool
-        elif mode_kind == "float_integer":
-            accepted = type(mode) is float
-        else:
-            accepted = bool(np.signbit(mode))
-        return np.array([-1.0 if accepted else 1.0])
-
-    def optimizer(
-        objective: Callable,
-        initial: np.ndarray,
-        lower: np.ndarray,
-        upper: np.ndarray,
-        constraint: object,
-    ) -> SubproblemResult:
-        """Return the midpoint proposal for independent coordinator qualification."""
-        return SubproblemResult(initial, objective(initial))
-
-    def cost(point: np.ndarray, assignment: AssignmentScheme) -> float:
-        """Return a finite analytic squared coordinate cost."""
-        return float(point @ point)
-
-    regions = [AnalyticalRegion(Box([0.0], [1.0]))]
-    constraint_options = {"mode": allowed_modes[mode_kind]}
-    settings = {
-        "assignment_schemes": [AssignmentScheme((0,))],
-        "assignment_bounds": [([0.0], [1.0])],
-        "optimizer": optimizer,
-        "constraint_function": constraint,
-        "constraint_options": constraint_options,
-        "cache": SearchCache(),
-        "rng": np.random.default_rng(31),
-    }
-    first = optimize_component_product_family_exhaustive(cost, regions, **settings)
-    repeated = optimize_component_product_family_exhaustive(cost, regions, **settings)
-    np.testing.assert_allclose(first.candidates[0].optimization.design, [0.5], atol=1e-12)
-    assert repeated.diagnostics.assignment_evaluations == 1
-    assert repeated.diagnostics.cache_hits == 1
-    if mode_kind == "object_array":
-        allowed_modes["object_array"][0]["enabled"] = 1
-    elif mode_kind == "set":
-        allowed_modes["set"].clear()
-        allowed_modes["set"].add(1)
-    constraint_options["mode"] = changed_modes[mode_kind]
-    changed = optimize_component_product_family_exhaustive(cost, regions, **settings)
-    assert changed.diagnostics.assignment_evaluations == 2
-    assert changed.candidates[0].optimization.design is None
-    assert np.isposinf(changed.candidates[0].optimization.cost)
-
-
-def test_failed_pattern_invalidates_shared_superset() -> None:
-    """A certified empty intersection makes each containing group infeasible."""
-
-    cache = SearchCache()
-    cache.store_common_design(
-        (0, 1),
-        CommonDesignResult(
-            False,
-            None,
-            np.inf,
-            1,
-            outcome=SearchOutcome.CERTIFIED_INFEASIBLE,
-            certificate="test-proof",
-        ),
-    )
-    regions = (
-        BoxRegion(np.array([0.0]), np.array([1.0])),
-        BoxRegion(np.array([2.0]), np.array([3.0])),
-        BoxRegion(np.array([0.0]), np.array([3.0])),
-    )
+    The finder certifies the pair {0, 1} for assignment (0, 0, 1). For the next assignment
+    (0, 0, 0), the call's memo proves the triple infeasible, so the finder never sees it.
+    """
+    regions = tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(3))
+    searched: list[int] = []
 
     def finder(selected: Sequence[BoxRegion]) -> CommonDesignResult:
-        return CommonDesignResult(
-            True,
-            np.array([0.5]),
-            -1.0,
-            1,
-            selected[0].lower_bounds,
-            selected[0].upper_bounds,
-        )
-
-    def cost(design: NDArray[np.float64], assignment: AssignmentScheme) -> float:
-        del design, assignment
-        return 0.0
-
-    result = optimize_component_product_family_exhaustive(
-        cost,
-        regions,
-        optimizer=midpoint_optimizer,
-        assignment_schemes=(AssignmentScheme((0, 0, 0)),),
-        common_design=finder,
-        cache=cache,
-    )
-    with pytest.raises(ValueError, match="feasible"):
-        _ = result.best
-    assert result.candidates[0].optimization.design is None
-    assert np.isposinf(result.candidates[0].optimization.cost)
-    assert cache.is_failed_superset((0, 1, 2))
-
-
-def test_search_miss_is_retried_and_can_become_feasible() -> None:
-    """A bounded miss is neither cached nor promoted to an infeasibility proof."""
-
-    cache = SearchCache()
-    regions = tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(2))
-    available = False
-
-    def finder(selected: Sequence[BoxRegion]) -> CommonDesignResult:
-        if not available:
+        """Certify every pair infeasible; witness every other group at 0.5."""
+        searched.append(len(selected))
+        if len(selected) == 2:
             return CommonDesignResult(
                 False,
                 None,
                 np.inf,
                 1,
-                outcome=SearchOutcome.SEARCH_MISS,
-                reason="test-budget-exhausted",
-                budget=1,
+                outcome=SearchOutcome.CERTIFIED_INFEASIBLE,
+                certificate="test-proof",
             )
-        return CommonDesignResult(
-            True,
-            np.array([0.5]),
-            -1.0,
-            2,
-            selected[0].lower_bounds,
-            selected[0].upper_bounds,
-            budget=2,
-        )
+        return CommonDesignResult(True, np.array([0.5]), -1.0, 1)
 
-    def cost(design: NDArray[np.float64], assignment: AssignmentScheme) -> float:
-        del assignment
-        return float(np.sum(design**2))
-
-    kwargs = {
-        "optimizer": midpoint_optimizer,
-        "assignment_schemes": (AssignmentScheme((0, 0)),),
-        "common_design": finder,
-        "cache": cache,
-    }
-    first = optimize_component_product_family_exhaustive(cost, regions, **kwargs)
-    available = True
-    second = optimize_component_product_family_exhaustive(cost, regions, **kwargs)
-
+    result = optimize_component_product_family_exhaustive(
+        lambda design, assignment: 0.0,
+        regions,
+        optimizer=midpoint_optimizer,
+        assignment_schemes=(AssignmentScheme((0, 0, 1)), AssignmentScheme((0, 0, 0))),
+        common_design=finder,
+    )
+    assert 3 not in searched
+    for candidate in result.candidates:
+        assert candidate.optimization.design is None
+        assert np.isposinf(candidate.optimization.cost)
+        assert candidate.optimization.evidence is not None
+        assert candidate.optimization.evidence.reason == "certified-infeasible-group"
     with pytest.raises(ValueError, match="feasible"):
-        _ = first.best
-    np.testing.assert_allclose(second.best.optimization.design, [0.5], atol=1e-12)
-    assert second.best.optimization.cost == pytest.approx(0.25, abs=1e-7)
-    assert not cache.is_failed_superset((0, 1))
+        _ = result.best
 
 
-def test_metaheuristic_is_injected_and_reuses_subproblem_cache() -> None:
-    """Repeated compatible public calls retain the feasible assignment and true cost."""
+def test_witness_search_miss_still_reaches_the_cost_solver() -> None:
+    """A search miss proves nothing, so the exhaustive route solves the assignment anyway.
+
+    The finder misses the shared group. The cost solve starts at the midpoint 0.5 of the common
+    bounds [0, 1] and returns the verified start with cost 0.25.
+    """
+    regions = tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(2))
+    solves = 0
+
+    def optimizer(
+        objective: Callable[[FloatArray], float],
+        initial: FloatArray,
+        lower: FloatArray,
+        upper: FloatArray,
+        constraint: Callable[[FloatArray], FloatArray] | None,
+        equality_constraint: Callable[[FloatArray], FloatArray] | None,
+    ) -> SubproblemResult:
+        """Check the prepared inputs and propose the start."""
+        nonlocal solves
+        solves += 1
+        np.testing.assert_allclose([lower, upper, initial], [[0.0], [1.0], [0.5]], atol=1e-12)
+        return SubproblemResult(initial, objective(initial))
+
+    result = optimize_component_product_family_exhaustive(
+        lambda design, assignment: float(np.sum(design**2)),
+        regions,
+        optimizer=optimizer,
+        assignment_schemes=(AssignmentScheme((0, 0)),),
+        common_design=lambda selected: CommonDesignResult(False, None, np.inf, 1),
+    )
+    assert solves == 1
+    np.testing.assert_allclose(result.best.optimization.design, [0.5], atol=1e-12)
+    assert result.best.optimization.cost == pytest.approx(0.25, abs=1e-12)
+
+
+def test_metaheuristic_is_injected_and_reuses_answers_within_one_call() -> None:
+    """Equivalent proposals of one call share one subproblem solve and one recorded answer.
+
+    The injected metaheuristic evaluates the reduced labels (0, 0) twice, and the final step
+    solves the selected assignment once more. Only the first evaluation runs the solver.
+    """
     regions = tuple(BoxRegion(np.array([0.0]), np.array([2.0])) for _ in range(3))
-    cache = SearchCache()
-    allow_optimization = True
+    solves = 0
 
-    def cached_optimizer(*args: object, **kwargs: object) -> SubproblemResult:
-        """Fail if a repeated public call recomputes cached subproblem work."""
-        if not allow_optimization:
-            raise AssertionError("cached subproblem was optimized again")
+    def counting_optimizer(*args: object, **kwargs: object) -> SubproblemResult:
+        """Count actual subproblem solves."""
+        nonlocal solves
+        solves += 1
         return midpoint_optimizer(*args, **kwargs)
 
     def cost(design: NDArray[np.float64], assignment: AssignmentScheme) -> float:
@@ -1188,27 +1061,29 @@ def test_metaheuristic_is_injected_and_reuses_subproblem_cache() -> None:
         np.testing.assert_array_equal(upper_bounds, [1, 2])
         candidate = np.array([0, 0], dtype=np.int64)
         assert objective(candidate) == pytest.approx(1.0, abs=1e-7)
+        assert objective(candidate) == pytest.approx(1.0, abs=1e-7)
         return AssignmentMetaheuristicResult(candidate, "injected")
 
-    for _ in range(2):
-        result = optimize_component_product_family_metaheuristic(
-            cost,
-            regions,
-            metaheuristic=metaheuristic,
-            optimizer=cached_optimizer,
-            common_design=finder,
-            cache=cache,
-        )
-        assert result.candidate.assignment.groups == (0, 0, 0)
-        assert result.metaheuristic_output == "injected"
-        np.testing.assert_allclose(result.candidate.optimization.design, [1.0], atol=1e-12)
-        assert result.candidate.optimization.cost == pytest.approx(1.0, abs=1e-7)
-        for region in regions:
-            assert region.classify(result.candidate.optimization.design[None, :]).is_inside[0]
-        allow_optimization = False
+    result = optimize_component_product_family_metaheuristic(
+        cost,
+        regions,
+        metaheuristic=metaheuristic,
+        optimizer=counting_optimizer,
+        common_design=finder,
+    )
+    assert solves == 1
+    assert result.candidate.assignment.groups == (0, 0, 0)
+    assert result.metaheuristic_output == "injected"
+    np.testing.assert_allclose(result.candidate.optimization.design, [1.0], atol=1e-12)
+    assert result.candidate.optimization.cost == pytest.approx(1.0, abs=1e-7)
+    for region in regions:
+        assert region.classify(result.candidate.optimization.design[None, :]).is_inside[0]
+    assert result.assignment_results == (
+        AssignmentResult(AssignmentScheme((0, 0, 0)), 1.0, SearchOutcome.FEASIBLE),
+    )
 
 
-def test_metaheuristic_forwards_all_solver_options_and_fills_caller_cache_mappings() -> None:
+def test_metaheuristic_forwards_all_solver_options_and_reports_assignment_answers() -> None:
     """Outer, commonality, cost, and constraint options remain independent."""
 
     regions = (
@@ -1238,6 +1113,7 @@ def test_metaheuristic_forwards_all_solver_options_and_fills_caller_cache_mappin
         lower: NDArray[np.float64],
         upper: NDArray[np.float64],
         constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
+        equality_constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
         *,
         marker: int,
     ) -> SubproblemResult:
@@ -1259,6 +1135,7 @@ def test_metaheuristic_forwards_all_solver_options_and_fills_caller_cache_mappin
         lower: NDArray[np.float64],
         upper: NDArray[np.float64],
         constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
+        equality_constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
         *,
         token: int,
     ) -> SubproblemResult:
@@ -1268,8 +1145,6 @@ def test_metaheuristic_forwards_all_solver_options_and_fills_caller_cache_mappin
         assert np.all(constraint(initial) <= 0.0)
         return SubproblemResult(initial, objective(initial), {"token": token})
 
-    subproblems: dict[tuple[int, ...], SubproblemResult] = {}
-    commonality: dict[tuple[int, ...], CommonDesignResult] = {}
     result = optimize_component_product_family_metaheuristic(
         lambda design, assignment: float(10 * assignment.number_of_groups + np.sum(design)),
         regions,
@@ -1283,7 +1158,6 @@ def test_metaheuristic_forwards_all_solver_options_and_fills_caller_cache_mappin
         constraint_function=lambda design, *, limit: design - limit,
         constraint_options={"limit": 3.0},
         use_variant_score=False,
-        cache=SearchCache(common_designs=commonality, subproblem_optimizations=subproblems),
     )
     assert result.candidate.assignment.groups == (0, 0, 1)
     assert result.metaheuristic_output == {"marker": 9}
@@ -1294,7 +1168,9 @@ def test_metaheuristic_forwards_all_solver_options_and_fills_caller_cache_mappin
         group = result.candidate.assignment.groups[index]
         point = result.candidate.optimization.design[group : group + 1][None, :]
         assert region.classify(point).is_inside[0]
-    assert subproblems[(0, 0, 1)].cost == pytest.approx(23.25, abs=1e-7)
+    assert [answer.assignment.groups for answer in result.assignment_results] == [(0, 0, 1)]
+    assert result.assignment_results[0].cost == pytest.approx(23.25, abs=1e-7)
+    assert {answer.members for answer in result.subset_results} == {(0, 1), (2,)}
 
 
 @pytest.mark.parametrize(

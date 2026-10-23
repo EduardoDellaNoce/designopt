@@ -1,26 +1,32 @@
-"""Find one design shared by several component regions, and reuse such answers across subsets.
+"""Find one design shared by several component regions, and answer such queries for subsets.
 
 A product family can use one component design for several variants only if that design lies in
 every variant's region. Such a design is a witness of the shared feasibility.
-:func:`find_common_design` searches for a witness in three steps:
+:func:`find_common_design` searches for a witness in four steps:
 
-1. Intersect the region membership boxes. An empty box proves that no witness exists.
-2. Score known designs and retained inside samples. Keep the best one as the incumbent.
-3. Optionally minimize a cumulative region score inside the box, by default with SciPy
-   differential evolution, and keep the better verified design.
+1. Intersect the declared design bounds and the membership boxes of the regions. An empty box
+   certifies that the regions share no admissible design.
+2. Verify known designs and retained inside samples. Keep the best-ranked verified row as the
+   retained witness.
+3. Unless disabled, run one local solve inside the box, by default SciPy Sequential Least Squares
+   Programming (SLSQP). The solver minimizes the membership-signed cumulative score subject to
+   the user constraints and the same score as a membership inequality. Then verify the start and
+   the proposal independently.
+4. Keep the retained witness unless the verified refinement has a strictly lower score.
 
-A membership box is a box outside which a region's ``classify`` accepts no design. Every witness
-lies in every membership box, so their intersection is the only box that can prove infeasibility.
-The declared domain ``bounds`` and the proposal box ``sampling_box`` cannot give that proof: a
-region can accept designs outside them.
+A product's solution space lies inside its declared design space, so a shared design must lie in
+every member's declared ``bounds``. A membership box is a box outside which a region's
+``classify`` accepts no design. A witness therefore lies in both boxes of every member, and an
+empty intersection of these boxes certifies that the family problem has no shared design.
 
-A design is accepted only after its score is at most zero, every region accepts it, and the
-user constraints hold. The score guides the search; region membership decides. A finite search
-that finds no witness is a search miss: it proves nothing about the intersection.
+A design is accepted only after it lies in the exact bounds, every region accepts it, and the
+user constraints hold within ``feasibility_tolerance``. The score guides the search; region
+membership decides. A finite search that finds no witness is a search miss: it proves nothing
+about the intersection.
 
 Grouping and optimization workflows query many variant subsets. ``_SubsetSearch`` answers those
 queries with :func:`find_common_design` or a caller-supplied finder, verifies every claimed
-witness, and reuses conclusive answers through a :class:`SearchCache`.
+witness, and stores conclusive answers in a per-call memo. Nothing is reused across calls.
 
 Every family workflow accepts regions that implement
 :class:`~designopt.sso.regions.base.RegionQuery`: ``bounds``, ``membership_box``, and
@@ -33,32 +39,35 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
-from typing import Protocol
+from dataclasses import dataclass, replace
+from typing import Literal, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.optimize import differential_evolution
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.evaluation import deficit_to_label_score, finite_solver_residuals
+from designopt.core.evaluation import deficit_to_label_score
 from designopt.core.geometry import Box
 from designopt.sso._sample_contracts import _binary_labels
 from designopt.sso.family.search_adapters import (
-    _constraint_values,
-    _finite_solver_constraint,
-    _finite_solver_objective,
+    DEFAULT_FEASIBILITY_TOLERANCE,
+    BoundedOptimizer,
+    _inequality_values,
+    _solve_bounded_subproblem,
+    _validate_feasibility_tolerance,
+    scipy_bounded_optimizer,
 )
 from designopt.sso.family.search_state import (
     CommonDesignResult,
-    SearchCache,
     SearchOutcome,
     SubproblemResult,
-    _configuration_key,
+    _SearchMemo,
 )
 from designopt.sso.regions import RegionClassification, RegionQuery
 
 type ScoreFunction = Callable[[FloatArray], FloatArray]
+type MembershipResidualFunction = Callable[..., object]
+type ExistingSampleRanking = Literal["worst-case", "cumulative"]
 
 
 # ---------- regions
@@ -111,12 +120,13 @@ def _validate_regions(regions: Sequence[RegionQuery]) -> int:
 
 
 def common_bounds(regions: Sequence[RegionQuery]) -> tuple[FloatArray, FloatArray] | None:
-    """Return the intersection of the region membership boxes, or ``None`` when it is empty.
+    """Return the box that contains every admissible shared design, or ``None`` when it is empty.
 
-    Take the largest lower and the smallest upper bound of each coordinate over the membership
-    boxes. A region whose ``membership_box`` is ``None`` constrains no coordinate. Every common
-    design lies in every membership box, so an empty intersection proves that the regions share
-    no design. For nonconvex regions, a nonempty intersection does not prove that one exists.
+    Intersect the declared design bounds of every region and every available membership box:
+    take the largest lower and the smallest upper bound of each coordinate. A region whose
+    ``membership_box`` is ``None`` still contributes its declared bounds, so the result is always
+    finite. An empty intersection certifies that the regions share no admissible design. For
+    nonconvex regions, a nonempty intersection does not prove that one exists.
 
     Parameters
     ----------
@@ -133,45 +143,41 @@ def common_bounds(regions: Sequence[RegionQuery]) -> tuple[FloatArray, FloatArra
     TypeError
         A region lacks a :class:`RegionQuery` member.
     ValueError
-        No regions are supplied, the dimensions differ, or no region has a membership box. The
-        intersection is then unbounded, so it gives no finite search box.
+        No regions are supplied, or the dimensions differ.
 
     Notes
     -----
-    The declared domain ``bounds`` cannot replace the membership box. An analytical region with
-    ``consider_sampling_box=False`` accepts every design with a nonpositive score, also outside
-    its bounds. Two such regions with disjoint bounds can share a design, so a bounds intersection
-    would give a false infeasibility proof.
+    The declared domain is a family requirement. In solution-space design, a product's solution
+    space lies inside its declared design space, so a shared component design must lie in every
+    member's design space. An analytical region with ``consider_sampling_box=False`` can accept a
+    design outside its declared bounds, but that design is not admissible for this product. The
+    membership box adds the region's own limit: ``classify`` accepts no design outside it. A
+    witness lies in both boxes of every member, so an empty intersection certifies infeasibility
+    of the family problem.
     """
     _validate_regions(regions)
-    return _membership_intersection(regions)
+    return _bound_intersection(regions)
 
 
-def _membership_intersection(
+def _bound_intersection(
     regions: Sequence[RegionQuery],
 ) -> tuple[FloatArray, FloatArray] | None:
-    """Intersect the membership boxes of validated regions; see :func:`common_bounds`.
+    """Intersect the declared bounds and membership boxes of validated regions.
+
+    See :func:`common_bounds` for the rule and its theory.
 
     Parameters
     ----------
     regions : Sequence[RegionQuery]
-        Validated regions with one shared dimension.
+        Nonempty validated regions with one shared dimension.
 
     Returns
     -------
     tuple[FloatArray, FloatArray] | None
         Lower and upper bounds of the intersection, or ``None`` when it is empty.
-
-    Raises
-    ------
-    ValueError
-        If no region has a membership box.
     """
-    boxes = [box for region in regions if (box := region.membership_box) is not None]
-    if not boxes:
-        raise ValueError(
-            "no region has a membership_box, so the shared region has no finite bounding box"
-        )
+    boxes = [region.bounds for region in regions]
+    boxes.extend(box for region in regions if (box := region.membership_box) is not None)
     lower = np.max(np.vstack([box.lower for box in boxes]), axis=0)
     upper = np.min(np.vstack([box.upper for box in boxes]), axis=0)
     if np.any(lower > upper):
@@ -390,20 +396,68 @@ def _region_existing_samples(region: RegionQuery, dimension: int) -> FloatArray:
     return np.empty((0, dimension), dtype=np.float64)
 
 
+def _membership_signed(values: FloatArray, inside: NDArray[np.bool_]) -> FloatArray:
+    """Fix the sign of ranking scores by region membership.
+
+    A row inside every region receives ``-|s|``; any other row receives
+    ``max(|s|, tiny)``, where ``tiny`` is the smallest positive normal float,
+    ``realmin``). A positive-infinity score rejects its row, also when every region accepts it.
+
+    Parameters
+    ----------
+    values : FloatArray, shape (n_designs,)
+        Ranking scores without NaN.
+    inside : NDArray[np.bool_], shape (n_designs,)
+        Whether every region accepts each row.
+
+    Returns
+    -------
+    FloatArray, shape (n_designs,)
+        Signed scores: at most zero exactly for accepted rows, positive otherwise.
+    """
+    accepted = inside & ~np.isposinf(values)
+    magnitude = np.abs(values)
+    return np.where(accepted, -magnitude, np.maximum(magnitude, np.finfo(np.float64).tiny))
+
+
+def _outside_signed(values: FloatArray, inside: NDArray[np.bool_]) -> FloatArray:
+    """Make the custom score of every row outside a region positive; keep it inside.
+
+    A caller-supplied score function can encode requirements beyond membership, so inside every
+    region its own sign stays: a positive value still rejects the row. Outside a region, the
+    score becomes ``max(|s|, tiny)``, so a custom score cannot certify a rejected row.
+
+    Parameters
+    ----------
+    values : FloatArray, shape (n_designs,)
+        Custom scores without NaN.
+    inside : NDArray[np.bool_], shape (n_designs,)
+        Whether every region accepts each row.
+
+    Returns
+    -------
+    FloatArray, shape (n_designs,)
+        Scores that are positive for every row outside a region.
+    """
+    return np.where(inside, values, np.maximum(np.abs(values), np.finfo(np.float64).tiny))
+
+
 def component_cumulative_score(
     designs: object,
     regions: Sequence[RegionQuery],
     *,
     use_variant_score: bool = True,
 ) -> FloatArray:
-    """Aggregate the region scores of each design row into one ranking score.
+    """Aggregate the region scores of each design row into one membership-signed score.
 
-    With ``use_variant_score=False``, return the worst (largest) region score. With
+    With ``use_variant_score=False``, rank by the worst (largest) region score. With
     ``use_variant_score=True``, treat region scores as deficits and apply the toolbox's good/bad
     score transform: positive deficits contribute their Euclidean norm; satisfied finite deficits
     give the negative geometric mean of their margins. Negative infinity is inactive, and an
-    all-inactive row receives ``-1``. Positive infinity rejects the row. These scores rank designs;
-    region membership is checked separately.
+    all-inactive row receives ``-1``. Positive infinity rejects the row. Region membership then
+    fixes the sign: a row inside every region receives ``-|s|``, any other row
+    ``max(|s|, tiny)`` with the smallest positive normal float ``tiny``. The score is therefore
+    at most zero exactly when every region accepts the row.
 
     Parameters
     ----------
@@ -417,7 +471,7 @@ def component_cumulative_score(
     Returns
     -------
     FloatArray
-        One cumulative score per design row.
+        One membership-signed cumulative score per design row.
 
     Raises
     ------
@@ -425,6 +479,14 @@ def component_cumulative_score(
         A region lacks a :class:`RegionQuery` member.
     ValueError
         Designs or region data are invalid, or no regions are supplied.
+
+    Notes
+    -----
+    The ranking formula orders designs; membership decides feasibility. Fixing the sign by
+    membership keeps both roles in one value: a ranking function cannot certify a rejected
+    design, and the magnitude still changes continuously near a smooth region boundary, so a
+    gradient-based solver receives information that leads toward the shared region. A step
+    function such as ``-1`` inside and ``+1`` outside has zero gradient almost everywhere.
     """
     matrix = np.asarray(designs, dtype=np.float64)
     if matrix.ndim == 1:
@@ -432,72 +494,11 @@ def component_cumulative_score(
     if matrix.ndim != 2 or np.any(~np.isfinite(matrix)):
         raise ValueError("designs must be a finite sample-major matrix")
     _validate_regions(regions)
-    _, scores = _memberships_and_scores(regions, matrix)
-    return _aggregate_region_scores(scores, use_variant_score)
+    inside, scores = _memberships_and_scores(regions, matrix)
+    return _membership_signed(_aggregate_region_scores(scores, use_variant_score), inside)
 
 
 # ---------- common-design search
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class ConstraintPenaltyPolicy(ImmutableArrayRecord):
-    """Quadratic exterior-penalty weight and positive constraint divisors.
-
-    Divide each constraint residual by its divisor, square the positive parts, sum them, and
-    multiply by ``weight``. Satisfied residuals contribute zero. The default differential-evolution
-    search adds this penalty to its score, because that solver has no constraint argument.
-
-    Parameters
-    ----------
-    weight : float, default=1e6
-        Multiplier of squared positive normalized residuals.
-    normalization : float or array-like, default=1
-        Positive finite scalar or one divisor per constraint residual.
-
-    Raises
-    ------
-    ValueError
-        A weight or divisor is nonpositive, NaN, infinite, or complex.
-    """
-
-    weight: float = 1e6
-    normalization: object = 1.0
-
-    def __post_init__(self) -> None:
-        """Validate the numerical controls and store a read-only copy of the divisors."""
-        weight = as_float_array(self.weight, name="penalty weight")
-        if isinstance(self.weight, bool) or weight.ndim or not np.isfinite(weight) or weight <= 0:
-            raise ValueError("penalty weight must be finite and positive")
-        scale = as_float_array(self.normalization, name="constraint normalization")
-        if scale.ndim > 1 or not scale.size or np.any(~np.isfinite(scale)) or np.any(scale <= 0):
-            raise ValueError("constraint normalization must contain finite positive divisors")
-        object.__setattr__(self, "normalization", scale)
-        object.__setattr__(self, "weight", float(weight))
-        ImmutableArrayRecord.__post_init__(self)
-
-    def penalty(self, residual: FloatArray) -> float:
-        """Return the weighted sum of squared positive normalized residuals.
-
-        Parameters
-        ----------
-        residual : FloatArray, shape (n_residuals,)
-            Finite constraint residuals; a residual at or below zero is satisfied.
-
-        Returns
-        -------
-        float
-            Nonnegative penalty ``weight * sum(max(residual / normalization, 0) ** 2)``. It is
-            zero when every residual is satisfied.
-
-        Raises
-        ------
-        ValueError
-            The divisor vector does not match the number of residuals.
-        """
-        scale = np.asarray(self.normalization)
-        if scale.ndim and scale.size not in (1, residual.size):
-            raise ValueError("constraint normalization width must match constraint channels")
-        return self.weight * float(np.sum(np.maximum(residual / scale, 0.0) ** 2))
 
 
 class CommonDesignFinder(Protocol):
@@ -521,11 +522,11 @@ class CommonDesignFinder(Protocol):
         Returns
         -------
         CommonDesignResult
-            Search result. The workflow checks a claimed witness again (bounds, region
-            membership, and the default cumulative score) and raises ``ValueError`` when it
-            fails. The workflow does not check a ``CERTIFIED_INFEASIBLE`` outcome: it trusts it
-            and prunes every group that contains these members. A ``SEARCH_MISS`` prunes
-            nothing.
+            Search result. The workflow checks a claimed witness again (the common bounds,
+            region membership, and the membership-signed default cumulative score) and raises
+            ``ValueError`` when it fails. The workflow does not check a ``CERTIFIED_INFEASIBLE``
+            outcome: it trusts it and prunes every group that contains these members. A
+            ``SEARCH_MISS`` prunes nothing.
         """
 
 
@@ -541,51 +542,74 @@ class CommonDesignOptions(ImmutableArrayRecord):
     known_designs : FloatArray | None
         Designs checked before optimization, one per row.
     score_function : ScoreFunction | None
-        Function returning one score per design row. Positive infinity rejects a row; negative
-        infinity is an inactive score; NaN is an error. ``None`` uses
-        :func:`component_cumulative_score`.
+        Function returning one score per design row; a row needs a score at most zero. Positive
+        infinity rejects a row; negative infinity is an inactive score; NaN is an error. A row
+        outside a region receives the positive score ``max(|s|, tiny)``, so the function cannot
+        certify a rejected row; inside every region the function keeps its sign and can add
+        requirements. ``None`` uses the membership-signed :func:`component_cumulative_score`.
     check_existing_samples : bool, default=True
         Whether retained inside samples of the regions join the known designs.
     stop_when_existing_feasible : bool, default=False
-        Whether a feasible known design ends the search.
+        Whether a verified known design or retained sample ends the search.
     check_score_optimization : bool, default=True
-        Whether continuous score optimization runs after the known designs.
-    score_optimizer : Callable[..., SubproblemResult] | None
-        Bounded optimizer with the :class:`BoundedOptimizer` signature. ``None`` uses SciPy
-        differential evolution with the exterior penalty ``constraint_penalty``.
+        Whether the continuous score search runs after the known designs.
+    score_optimizer : BoundedOptimizer | Callable[..., SubproblemResult]
+        Bounded optimizer of the score search, called with the :class:`BoundedOptimizer`
+        signature. Default :func:`~designopt.sso.family.search_adapters.scipy_bounded_optimizer`
+        (local SLSQP). A global optimizer with the same signature searches nonconvex or
+        disconnected intersections more thoroughly at a much higher cost.
     score_optimizer_options : Mapping[str, object] | None
-        Keyword arguments of the score optimizer. For differential evolution, supplied ``maxiter``,
-        ``polish``, ``seed``, and ``x0`` replace the defaults ``maximum_iterations``, ``True``, a
-        seed drawn from ``rng``, and the start design (the incumbent or the box midpoint). A
-        supplied optimizer receives the mapping unchanged.
+        Keyword arguments of the score optimizer, passed unchanged.
     use_variant_score : bool, default=True
-        Whether the default score applies the variant-score transform.
+        Whether the default score applies the variant-score transform; see
+        :func:`component_cumulative_score`.
     constraint_function : Callable[..., object] | None
-        Inequality array, or ``(inequality, equality)`` tuple, for one design. Inequalities must be
-        at most zero; absolute equality residuals at most ``1e-8``.
+        Physical inequality residuals of one design: an array that is feasible at or below
+        ``feasibility_tolerance``. Negative infinity is inactive; positive infinity rejects the
+        design; NaN is an error. A tuple raises ``TypeError``: equalities belong to the
+        ``family_constraint_function`` of the cost workflows.
     constraint_options : Mapping[str, object] | None
         Keyword arguments of ``constraint_function``.
-    rng : numpy.random.Generator | int | None
-        Generator that seeds differential evolution. ``None`` creates an unseeded generator.
-        An integer seed creates a new generator through ``numpy.random.default_rng``.
-    maximum_iterations : int, default=100
-        Differential-evolution generation limit unless ``score_optimizer_options`` sets
-        ``maxiter``. :attr:`CommonDesignResult.budget` reports the limit in effect.
-    constraint_penalty : ConstraintPenaltyPolicy
-        Exterior-penalty weight and divisors of the default optimizer.
-    maximum_evaluations : int | None
-        Total score-row cap across known designs, optimization, and the final check. Region
-        classification and work inside configured functions are not counted. ``None`` removes it.
+    membership_residual_function : Callable[..., object] | None
+        Optional extra membership guidance for the solver, called as
+        ``membership_residual_function(designs, regions, **membership_residual_options)`` with
+        one design row. It returns finite real residual columns; values at or below zero describe
+        acceptance. The solver receives them after the signed score column. They never replace
+        the membership check. Default ``None``.
+    membership_residual_options : Mapping[str, object] | None
+        Keyword arguments of ``membership_residual_function``. Default ``None``.
+    existing_sample_ranking : {"worst-case", "cumulative"}, default="worst-case"
+        Ranking of verified known designs and retained samples. ``"worst-case"`` prefers the
+        smallest largest region score, that is, the deepest margin in the tightest region.
+        ``"cumulative"`` prefers the smallest optimization score (the default
+        membership-signed cumulative score, or the ``score_function`` value).
+    initial_design : FloatArray | None
+        Explicit start of the score search: a finite vector of the region dimension inside the
+        common bounds. ``None`` starts from the selected pooled row, clipped to the bounds: the
+        best verified row, or the first pooled row when no row passes. Without pooled rows, the
+        search starts from the bound midpoint.
+    feasibility_tolerance : float, default=1e-6
+        Absolute allowance of the physical inequality residuals and the solver residuals at
+        verification: a residual ``r`` passes when ``r <= feasibility_tolerance``. Bounds and
+        region membership have no allowance.
     cancellation : callable | None
-        Predicate checked before every score row. A stopped search keeps its best verified witness
-        or returns a search miss.
+        Predicate checked before each scoring step: the batch of known and retained rows, and
+        every row that the solver or the verification scores. A stopped search keeps its
+        verified retained witness or returns a search miss.
 
     Raises
     ------
     TypeError
-        constraint_penalty or cancellation has the wrong type.
+        A callable field has the wrong type, or ``feasibility_tolerance`` is not a real number.
     ValueError
-        maximum_iterations or maximum_evaluations violates its input rule.
+        ``existing_sample_ranking`` is unknown, ``initial_design`` is not a finite vector, or
+        ``feasibility_tolerance`` is negative or not finite.
+
+    Notes
+    -----
+    Worst-case ranking is maximin ranking: it maximizes the smallest margin over the regions.
+    Cumulative ranking balances the margins through their geometric mean. Both rankings choose
+    among verified rows only; neither changes feasibility.
     """
 
     known_designs: FloatArray | None = None
@@ -593,70 +617,42 @@ class CommonDesignOptions(ImmutableArrayRecord):
     check_existing_samples: bool = True
     stop_when_existing_feasible: bool = False
     check_score_optimization: bool = True
-    score_optimizer: Callable[..., SubproblemResult] | None = None
+    score_optimizer: BoundedOptimizer | Callable[..., SubproblemResult] = scipy_bounded_optimizer
     score_optimizer_options: Mapping[str, object] | None = None
     use_variant_score: bool = True
     constraint_function: Callable[..., object] | None = None
     constraint_options: Mapping[str, object] | None = None
-    rng: np.random.Generator | int | None = None
-    maximum_iterations: int = 100
-    constraint_penalty: ConstraintPenaltyPolicy = field(default_factory=ConstraintPenaltyPolicy)
-    maximum_evaluations: int | None = None
+    membership_residual_function: MembershipResidualFunction | None = None
+    membership_residual_options: Mapping[str, object] | None = None
+    existing_sample_ranking: ExistingSampleRanking = "worst-case"
+    initial_design: FloatArray | None = None
+    feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE
     cancellation: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
         """Validate the search controls and store read-only copies of option data."""
-        if not isinstance(self.constraint_penalty, ConstraintPenaltyPolicy):
-            raise TypeError("constraint_penalty must be ConstraintPenaltyPolicy")
-        if (
-            isinstance(self.maximum_iterations, bool)
-            or not isinstance(self.maximum_iterations, int)
-            or self.maximum_iterations <= 0
-        ):
-            raise ValueError("maximum_iterations must be a positive integer")
-        if self.maximum_evaluations is not None and (
-            isinstance(self.maximum_evaluations, bool)
-            or not isinstance(self.maximum_evaluations, int)
-            or self.maximum_evaluations < 0
-        ):
-            raise ValueError("maximum_evaluations must be a nonnegative integer or None")
-        if self.cancellation is not None and not callable(self.cancellation):
-            raise TypeError("cancellation must be callable or None")
+        if not callable(self.score_optimizer):
+            raise TypeError("score_optimizer must be callable")
+        for name in ("membership_residual_function", "cancellation"):
+            value = getattr(self, name)
+            if value is not None and not callable(value):
+                raise TypeError(f"{name} must be callable or None")
+        if self.existing_sample_ranking not in ("worst-case", "cumulative"):
+            raise ValueError("existing_sample_ranking must be 'worst-case' or 'cumulative'")
+        if self.initial_design is not None:
+            start = as_float_array(self.initial_design, name="initial_design")
+            if start.ndim != 1 or not np.all(np.isfinite(start)):
+                raise ValueError("initial_design must be a finite vector or None")
+        object.__setattr__(
+            self,
+            "feasibility_tolerance",
+            _validate_feasibility_tolerance(self.feasibility_tolerance),
+        )
         ImmutableArrayRecord.__post_init__(self)
 
 
-class _CommonDesignLimitError(RuntimeError):
-    """Signal an exhausted score-row cap or a cancellation request inside the search."""
-
-
-def _generation_cap(settings: CommonDesignOptions) -> int | None:
-    """Return the generation limit of the default differential-evolution search, if it runs.
-
-    The limit is ``score_optimizer_options['maxiter']`` when supplied, else
-    ``maximum_iterations``. ``None`` means that no such limit applies: score optimization is
-    disabled, or a supplied optimizer owns its own budget.
-
-    Parameters
-    ----------
-    settings : CommonDesignOptions
-        Search settings.
-
-    Returns
-    -------
-    int | None
-        Nonnegative generation limit, or ``None``.
-
-    Raises
-    ------
-    ValueError
-        A supplied ``maxiter`` is not a nonnegative integer.
-    """
-    if not settings.check_score_optimization or settings.score_optimizer is not None:
-        return None
-    maxiter = (settings.score_optimizer_options or {}).get("maxiter", settings.maximum_iterations)
-    if isinstance(maxiter, bool) or not isinstance(maxiter, (int, np.integer)) or maxiter < 0:
-        raise ValueError("score_optimizer_options['maxiter'] must be a nonnegative integer")
-    return int(maxiter)
+class _CommonDesignStopError(RuntimeError):
+    """Signal a cancellation request inside the common-design search."""
 
 
 def find_common_design(
@@ -667,53 +663,71 @@ def find_common_design(
 
     Steps:
 
-    1. Intersect the region membership boxes. An empty intersection returns
-       ``CERTIFIED_INFEASIBLE`` with reason ``"disjoint-membership-boxes"``.
-    2. Pool ``known_designs`` and, optionally, the retained inside samples. Score every row and keep
-       the best verified feasible row, or else the lowest score, as the incumbent. A feasible
-       incumbent can end the search (``"existing-design"``).
-    3. Unless disabled, minimize the score inside the box, starting from the incumbent or the box
-       midpoint. The default solver is SciPy differential evolution with a quadratic exterior
-       constraint penalty. A supplied solver receives finite placeholders and the raw constraint.
-    4. Score the solver's design once more. Keep the incumbent if the new design is not a better
-       verified witness.
-
-    A design is feasible when its score is at most zero, every region accepts it, and every
-    constraint residual is at most zero. A score-row cap or cancellation returns the best verified
-    witness so far, or a search miss.
+    1. Intersect the declared bounds and the membership boxes of the regions (see
+       :func:`common_bounds`). An empty intersection returns ``CERTIFIED_INFEASIBLE`` with reason
+       ``"disjoint-bounds"``.
+    2. Pool ``known_designs`` and, optionally, the retained inside samples. Verify every row: it
+       lies in the exact common bounds, every region accepts it, and its physical inequalities
+       are at most ``feasibility_tolerance``. Rank the verified rows by
+       ``existing_sample_ranking`` and keep the first best row as the retained witness. When no
+       row passes, keep the first pooled row as an unverified diagnostic row. With
+       ``stop_when_existing_feasible``, a retained witness ends the search.
+    3. Unless disabled, run the score search through the shared solve-and-verify step of
+       :mod:`.search_adapters`. The start is ``initial_design``, else the retained witness or
+       the diagnostic row clipped to the bounds, else the bound midpoint. The solver objective
+       is the membership-signed optimization score. The solver inequalities are the physical
+       residuals, the same signed score, and the optional membership guidance columns, in this
+       order. The start and the solver proposal are verified independently: exact bounds,
+       membership in every region, and inequality residuals at most ``feasibility_tolerance``.
+    4. Keep the retained witness unless the verified refinement has a strictly lower
+       optimization score.
 
     Parameters
     ----------
     regions : Sequence[RegionQuery]
-        Regions with one shared coordinate dimension. At least one region needs a membership box.
+        Regions with one shared coordinate dimension.
     options : CommonDesignOptions | None
         Search settings; ``None`` uses the defaults.
 
     Returns
     -------
     CommonDesignResult
-        Witness or diagnostic proposal, score, bounds, outcome, and stopping reason.
-        ``evaluations`` counts score rows. ``budget`` reports the generation limit of the default
-        differential-evolution search, or ``None`` when that search does not run.
-        Reasons: ``"no-regions"``, ``"disjoint-membership-boxes"``, ``"existing-design"``,
-        ``"score-search-disabled"``, ``"optimized-design"``, ``"search-budget-exhausted"``,
-        ``"maximum-evaluations"``, and ``"cancelled"``.
+        Witness or diagnostic proposal, membership-signed score, bounds, outcome, reason, and
+        the evidence of the score search. ``evaluations`` counts scored design rows.
+        Reasons: ``"no-regions"``, ``"disjoint-bounds"``, ``"existing-design"`` (a known
+        design or retained sample), ``"score-search-disabled"``, ``"score-search-proposal"``
+        (the verified solver proposal), ``"score-search-start"`` (the verified start),
+        ``"score-search-miss"``, and ``"cancelled"``.
 
     Raises
     ------
     TypeError
-        A region lacks a :class:`RegionQuery` member, or options has the wrong type.
+        A region lacks a :class:`RegionQuery` member, options has the wrong type, or the
+        constraint function returns a tuple.
     ValueError
-        Region data, known designs, scores, constraints, or solver proposals are invalid, or no
-        region has a membership box.
+        Region data, known designs, scores, constraints, guidance residuals, solver proposals,
+        or ``initial_design`` are invalid. ``initial_design`` must be a finite vector inside the
+        common bounds; it is checked after step 2, so an early stop at a retained witness does
+        not check it.
 
     Notes
     -----
-    Differential evolution evolves a population of designs; each trial adds a scaled difference of
-    two members to a third. It needs no gradients but proves no global optimum. The start design
-    ``x0`` replaces one member of the initial population, so the search starts from the
-    incumbent. The incumbent rule keeps a verified witness when a later proposal fails, so an
-    unsuccessful refinement cannot replace verified feasibility with an unverified claim.
+    The membership-signed score is at most zero exactly when every region accepts the design,
+    and near a smooth region boundary its magnitude changes continuously. As the objective and
+    as a solver inequality, it therefore gives a gradient-based solver information that leads
+    toward the shared region. Infinite signals reach the solver as ``-1`` (inactive) or ``+1``
+    (rejected). A solver can stop within its own tolerance outside a boundary, so the
+    membership check without tolerance decides every witness.
+
+    The default solver runs one local SLSQP solve from the start. It is cheap, but it can miss a
+    witness of a nonconvex or disconnected intersection; a global optimizer supplied as
+    ``score_optimizer`` searches such intersections more thoroughly at a much higher cost. A
+    failed search is a search miss, never an infeasibility proof.
+
+    The solver objective is a pure score function. A feasible point that the solver evaluates
+    but does not propose is not returned: the verification covers the retained rows, the start,
+    and the proposal only. Which iterate a solver proposes, for example a best feasible iterate,
+    belongs to the solver.
     """
     settings = CommonDesignOptions() if options is None else options
     if not isinstance(settings, CommonDesignOptions):
@@ -727,10 +741,10 @@ def find_common_design(
             outcome=SearchOutcome.SEARCH_MISS,
             reason="no-regions",
         )
-    # Validate the regions once; the score rows below use them without further checks.
+    # Validate the regions once; the scored rows below use them without further checks.
     dimension = _validate_regions(regions)
-    generation_cap = _generation_cap(settings)
-    bounds = _membership_intersection(regions)
+    selected = tuple(regions)
+    bounds = _bound_intersection(selected)
     if bounds is None:
         return CommonDesignResult(
             False,
@@ -738,301 +752,342 @@ def find_common_design(
             np.inf,
             0,
             outcome=SearchOutcome.CERTIFIED_INFEASIBLE,
-            reason="disjoint-membership-boxes",
-            budget=generation_cap,
-            certificate="empty-membership-box-intersection",
+            reason="disjoint-bounds",
+            certificate="empty-bound-intersection",
         )
     lower, upper = bounds
-    score_function = settings.score_function
-    constraint_function = settings.constraint_function
+    tolerance = settings.feasibility_tolerance
     cancellation = settings.cancellation
-    maximum_evaluations = settings.maximum_evaluations
-    evaluations = 0
-    best_design: FloatArray | None = None
-    best_score = np.inf
-    # Verified feasibility of best_design: score, membership, and user constraints.
-    # It is computed once when the row is scored, so the incumbent is not classified again.
-    best_feasible = False
+    constraint_function = settings.constraint_function
     constraint_kwargs = dict(settings.constraint_options or {})
+    guidance_function = settings.membership_residual_function
+    guidance_kwargs = dict(settings.membership_residual_options or {})
+    evaluations = 0
 
-    def constraint(design: FloatArray) -> FloatArray:
-        """Return the strict constraint residuals of one design (empty without constraints)."""
-        if constraint_function is None:
-            return np.empty(0, dtype=np.float64)
-        return _constraint_values(constraint_function(design, **constraint_kwargs))
-
-    def score_row(design: FloatArray) -> tuple[float, bool]:
-        """Score one row within the row budget, verify it, and update the incumbent.
-
-        The default score classifies the row once per region; that one classification also
-        gives the membership labels. A custom score classifies only rows that it does not
-        reject. A row is feasible when its score is at most zero, it lies in the membership-box
-        intersection and in every region, and the user constraints hold. A verified feasible
-        design replaces an infeasible incumbent. Among equally feasible designs, the lower score
-        wins.
+    def scored_rows(
+        matrix: FloatArray, *, check_cancellation: bool = True
+    ) -> tuple[FloatArray, FloatArray]:
+        """Classify design rows once and return their signed and region scores.
 
         Parameters
         ----------
-        design : FloatArray, shape (n_variables,)
-            One candidate design.
+        matrix : FloatArray, shape (n_rows, n_variables)
+            Finite design rows.
+        check_cancellation : bool, default=True
+            Whether to check the cancellation predicate first.
 
         Returns
         -------
-        tuple[float, bool]
-            Raw score and verified feasibility of the row. The score can be ``+inf`` (a
-            rejected row) or ``-inf`` (an inactive score); it is never NaN.
+        tuple[FloatArray, FloatArray]
+            Membership-signed optimization score of shape ``(n_rows,)``, and the region-score
+            matrix of shape ``(n_rows, n_regions)``.
 
         Raises
         ------
-        _CommonDesignLimitError
-            If cancellation is requested or the row budget ``maximum_evaluations`` is used up
-            before this row. The search catches it and returns its incumbent.
+        _CommonDesignStopError
+            If cancellation is requested before the rows are scored.
         ValueError
-            If the score function does not return exactly one score, or returns NaN.
+            If the score function does not return one score per row, or returns NaN.
         """
-        nonlocal evaluations, best_design, best_score, best_feasible
-        if cancellation is not None and cancellation():
-            raise _CommonDesignLimitError("cancelled")
-        if maximum_evaluations is not None and evaluations >= maximum_evaluations:
-            raise _CommonDesignLimitError("maximum-evaluations")
-        evaluations += 1
-        matrix = np.atleast_2d(np.asarray(design, dtype=np.float64))
-        inside: NDArray[np.bool_] | None = None
-        if score_function is None:
-            inside, region_scores = _memberships_and_scores(regions, matrix)
+        nonlocal evaluations
+        if check_cancellation and cancellation is not None and cancellation():
+            raise _CommonDesignStopError("cancelled")
+        evaluations += matrix.shape[0]
+        inside, region_scores = _memberships_and_scores(selected, matrix)
+        if settings.score_function is None:
             values = _aggregate_region_scores(region_scores, settings.use_variant_score)
-        else:
-            values = as_float_array(score_function(matrix), name="score_function")
-        flattened = values.reshape(-1)
-        if flattened.size != 1 or np.any(np.isnan(flattened)):
+            return _membership_signed(values, inside), region_scores
+        values = as_float_array(settings.score_function(matrix), name="score_function").reshape(-1)
+        if values.size != matrix.shape[0] or np.any(np.isnan(values)):
             raise ValueError("score_function must return one score per design without NaN")
-        score = float(flattened[0])
-        feasible = False
-        if score <= 0 and np.all(matrix >= lower) and np.all(matrix <= upper):
-            if inside is None:
-                inside = _memberships_and_scores(regions, matrix)[0]
-            feasible = bool(inside[0] and np.all(constraint(design) <= 0))
-        if (
-            best_design is None
-            or (feasible and not best_feasible)
-            or (feasible == best_feasible and score < best_score)
-        ):
-            best_design, best_score, best_feasible = np.asarray(design).copy(), score, feasible
-        return score, feasible
+        return _outside_signed(values, inside), region_scores
 
-    def objective(design: FloatArray) -> float:
-        """Return the raw score of one solver design; :func:`score_row` keeps the incumbent."""
-        return score_row(design)[0]
+    def physical(design: FloatArray) -> FloatArray:
+        """Return the raw physical inequality residuals of one design (empty without them)."""
+        if constraint_function is None:
+            return np.empty(0, dtype=np.float64)
+        return _inequality_values(
+            constraint_function(design, **constraint_kwargs), "constraint_function"
+        )
 
-    def stopped_result(reason: str) -> CommonDesignResult:
-        """Return the incumbent after a stop: FEASIBLE if it was verified, else SEARCH_MISS."""
+    def solver_score(design: FloatArray) -> float:
+        """Return the signed score of one design with ``+inf`` as ``1`` and ``-inf`` as ``-1``."""
+        score = float(scored_rows(np.asarray(design, dtype=np.float64)[None, :])[0][0])
+        return _finite_score(score)
+
+    def solver_inequality(design: FloatArray) -> FloatArray:
+        """Return the raw physical residuals, the signed score, and the guidance columns."""
+        values = np.asarray(design, dtype=np.float64)
+        parts = [physical(values), scored_rows(values[None, :])[0]]
+        if guidance_function is not None:
+            guidance = as_float_array(
+                guidance_function(values[None, :], selected, **guidance_kwargs),
+                name="membership_residual_function",
+            ).reshape(-1)
+            if not np.all(np.isfinite(guidance)):
+                raise ValueError("membership_residual_function must return finite residuals")
+            parts.append(guidance)
+        return np.concatenate(parts)
+
+    def membership(design: FloatArray) -> bool:
+        """Return whether every region accepts one design; this check has no tolerance."""
+        return bool(_memberships_and_scores(selected, design[None, :])[0][0])
+
+    # Step 2: verify known designs and retained inside samples, then rank the verified rows.
+    retained: FloatArray | None = None
+    retained_score = np.inf
+    diagnostic: FloatArray | None = None
+    diagnostic_score = np.inf
+    parts: list[FloatArray] = []
+    if settings.known_designs is not None:
+        parts.append(_candidate_matrix(settings.known_designs, dimension, "known_designs"))
+    if settings.check_existing_samples:
+        parts.extend(
+            samples
+            for region in selected
+            if (samples := _region_existing_samples(region, dimension)).shape[0]
+        )
+
+    def stopped(reason: str) -> CommonDesignResult:
+        """Return the retained witness after a stop, or else an unresolved search miss."""
+        if retained is not None:
+            return CommonDesignResult(
+                True, retained, retained_score, evaluations, lower, upper, reason=reason
+            )
         return CommonDesignResult(
-            best_feasible,
-            best_design,
-            best_score,
+            False,
+            diagnostic,
+            diagnostic_score,
             evaluations,
             lower,
             upper,
-            outcome=SearchOutcome.FEASIBLE if best_feasible else SearchOutcome.SEARCH_MISS,
+            outcome=SearchOutcome.SEARCH_MISS,
             reason=reason,
-            budget=generation_cap,
         )
 
-    # Step 2: known designs and retained inside samples. Scoring each row updates the incumbent:
-    # the first lowest-score feasible row, or the first lowest-score row when none is feasible.
-    candidate_parts: list[FloatArray] = []
-    if settings.known_designs is not None:
-        candidate_parts.append(
-            _candidate_matrix(settings.known_designs, dimension, "known_designs")
-        )
-    if settings.check_existing_samples:
-        candidate_parts.extend(
-            samples
-            for region in regions
-            if (samples := _region_existing_samples(region, dimension)).shape[0]
-        )
-    if candidate_parts:
+    if parts:
+        pool = np.vstack(parts)
         try:
-            for point in np.vstack(candidate_parts):
-                score_row(point)
-        except _CommonDesignLimitError as limit:
-            return stopped_result(str(limit))
-        if best_feasible and settings.stop_when_existing_feasible:
+            signed, region_scores = scored_rows(pool)
+        except _CommonDesignStopError as stop:
+            return stopped(str(stop))
+        # A signed score at or below zero means that every region accepts the row.
+        valid = (signed <= 0.0) & np.all((pool >= lower) & (pool <= upper), axis=1)
+        for row in np.flatnonzero(valid):
+            valid[row] = bool(np.all(physical(pool[row]) <= tolerance))
+        if settings.existing_sample_ranking == "worst-case":
+            ranking = np.max(region_scores, axis=1)
+        else:
+            ranking = signed
+        ranking = np.where(valid, -np.abs(ranking), np.inf)
+        # The first lowest ranking selects the row. Without a verified row, every ranking is
+        # infinite, so the first pooled row becomes the diagnostic row.
+        best = int(np.argmin(ranking))
+        if valid[best]:
+            retained, retained_score = pool[best].copy(), float(signed[best])
+        else:
+            diagnostic, diagnostic_score = pool[best].copy(), float(signed[best])
+        if retained is not None and settings.stop_when_existing_feasible:
             return CommonDesignResult(
                 True,
-                best_design,
-                best_score,
+                retained,
+                retained_score,
                 evaluations,
                 lower,
                 upper,
-                outcome=SearchOutcome.FEASIBLE,
                 reason="existing-design",
-                budget=generation_cap,
             )
 
+    # A supplied start is validated after an early retained-witness stop.
+    supplied_start = _validated_initial_design(settings.initial_design, lower, upper)
     if not settings.check_score_optimization:
+        if retained is not None:
+            return CommonDesignResult(
+                True,
+                retained,
+                retained_score,
+                evaluations,
+                lower,
+                upper,
+                reason="existing-design",
+            )
         return CommonDesignResult(
-            best_feasible,
-            best_design,
-            best_score,
+            False,
+            diagnostic,
+            diagnostic_score,
             evaluations,
             lower,
             upper,
-            outcome=(SearchOutcome.FEASIBLE if best_feasible else SearchOutcome.SEARCH_MISS),
-            reason="existing-design" if best_feasible else "score-search-disabled",
-            budget=generation_cap,
+            outcome=SearchOutcome.SEARCH_MISS,
+            reason="score-search-disabled",
         )
 
-    # Step 3: continuous score minimization inside the intersection box.
-    initial_design = (
-        (lower + upper) / 2 if best_design is None else np.clip(best_design, lower, upper)
-    )
-    solver_objective = _finite_solver_objective(objective, allow_inactive_score=True)
-
-    if settings.score_optimizer is None:
-        generator = np.random.default_rng(settings.rng)
-        optimizer_kwargs = dict(settings.score_optimizer_options or {})
-        optimizer_kwargs.setdefault("maxiter", generation_cap)
-        optimizer_kwargs.setdefault("polish", True)
-        optimizer_kwargs.setdefault("seed", int(generator.integers(0, np.iinfo(np.uint32).max)))
-        optimizer_kwargs.setdefault("x0", initial_design)
-
-        def penalized_objective(design: FloatArray) -> float:
-            """Return the finite score plus the exterior penalty of violated constraints.
-
-            Differential evolution accepts no constraint argument, so constraint violations
-            enter its objective as an exterior penalty: zero inside the feasible set and
-            growing quadratically outside it.
-
-            Parameters
-            ----------
-            design : FloatArray
-                Candidate design supplied by differential evolution.
-
-            Returns
-            -------
-            float
-                Finite score placeholder plus ``constraint_penalty.penalty`` of the finite
-                constraint residuals.
-            """
-            value = solver_objective(design)
-            violations = constraint(design)
-            if violations.size:
-                finite = finite_solver_residuals(violations[None, :])[0]
-                value += settings.constraint_penalty.penalty(finite)
-            return value
-
-        try:
-            solution = differential_evolution(
-                penalized_objective,
-                list(zip(lower, upper, strict=True)),
-                **optimizer_kwargs,
-            )
-        except _CommonDesignLimitError as limit:
-            return stopped_result(str(limit))
-        optimized_design = np.asarray(solution.x, dtype=np.float64)
+    # Step 3: one solve of the score search, then independent verification of start and proposal.
+    if supplied_start is not None:
+        start = supplied_start
     else:
-        try:
-            optimization = settings.score_optimizer(
-                solver_objective,
-                initial_design,
-                lower,
-                upper,
-                _finite_solver_constraint(constraint) if constraint_function is not None else None,
-                **dict(settings.score_optimizer_options or {}),
-            )
-        except _CommonDesignLimitError as limit:
-            return stopped_result(str(limit))
-        if optimization.design is None:
-            optimized_design = initial_design.copy()
-        else:
-            optimized_design = optimization.design.copy()
-
-    # Step 4: verify the solver's design and keep the better verified witness.
-    # Keep the incumbent from before the final scoring, which can replace best_design.
-    incumbent_design, incumbent_score, incumbent_feasible = best_design, best_score, best_feasible
-    candidate_valid = bool(
-        optimized_design.shape == lower.shape
-        and np.all(np.isfinite(optimized_design))
-        and np.all(optimized_design >= lower)
-        and np.all(optimized_design <= upper)
-    )
-    if not candidate_valid:
-        if incumbent_feasible and incumbent_design is not None:
-            optimized_design = incumbent_design.copy()
-        else:
-            raise ValueError("score_optimizer must return a finite design within bounds")
+        reference = retained if retained is not None else diagnostic
+        start = (lower + upper) / 2.0 if reference is None else np.clip(reference, lower, upper)
     try:
-        optimized_score, optimized_feasible = score_row(optimized_design)
-    except _CommonDesignLimitError as limit:
-        return stopped_result(str(limit))
-    if (
-        incumbent_feasible
-        and incumbent_design is not None
-        and (incumbent_score <= optimized_score or not optimized_feasible)
-    ):
-        optimized_design, optimized_score, optimized_feasible = (
-            incumbent_design,
-            incumbent_score,
-            True,
+        refinement = _solve_bounded_subproblem(
+            settings.score_optimizer,
+            settings.score_optimizer_options,
+            solver_score,
+            start,
+            lower,
+            upper,
+            solver_inequality,
+            None,
+            membership=membership,
+            feasibility_tolerance=tolerance,
         )
+    except _CommonDesignStopError as stop:
+        return stopped(str(stop))
+    evidence = refinement.evidence
+
+    # Step 4: keep the retained witness unless the verified refinement has a strictly lower score.
+    if refinement.design is not None and (
+        retained is None or refinement.cost < _finite_score(retained_score)
+    ):
+        score = float(scored_rows(refinement.design[None, :], check_cancellation=False)[0][0])
+        source = "proposal" if evidence is not None and evidence.source == "candidate" else "start"
+        return CommonDesignResult(
+            True,
+            refinement.design,
+            score,
+            evaluations,
+            lower,
+            upper,
+            reason=f"score-search-{source}",
+            evidence=evidence,
+        )
+    if retained is not None:
+        return CommonDesignResult(
+            True,
+            retained,
+            retained_score,
+            evaluations,
+            lower,
+            upper,
+            reason="existing-design",
+            evidence=evidence,
+        )
+    # No witness: keep the unverified proposal for diagnosis.
+    proposal = None if evidence is None or evidence.candidate is None else evidence.candidate.design
+    proposal_score = (
+        np.inf
+        if proposal is None
+        else float(scored_rows(proposal[None, :], check_cancellation=False)[0][0])
+    )
     return CommonDesignResult(
-        optimized_feasible,
-        optimized_design,
-        optimized_score,
+        False,
+        proposal,
+        proposal_score,
         evaluations,
         lower,
         upper,
-        outcome=(SearchOutcome.FEASIBLE if optimized_feasible else SearchOutcome.SEARCH_MISS),
-        reason="optimized-design" if optimized_feasible else "search-budget-exhausted",
-        budget=generation_cap,
+        outcome=SearchOutcome.SEARCH_MISS,
+        reason="score-search-miss",
+        evidence=evidence,
     )
+
+
+def _finite_score(score: float) -> float:
+    """Return a signed score with ``+inf`` as ``1`` and ``-inf`` as ``-1`` for the solver.
+
+    Parameters
+    ----------
+    score : float
+        Membership-signed score without NaN.
+
+    Returns
+    -------
+    float
+        The score when it is finite; ``1.0`` for a rejected and ``-1.0`` for an inactive row.
+    """
+    if np.isposinf(score):
+        return 1.0
+    if np.isneginf(score):
+        return -1.0
+    return score
+
+
+def _validated_initial_design(
+    value: FloatArray | None, lower: FloatArray, upper: FloatArray
+) -> FloatArray | None:
+    """Return the supplied score-search start after its bound check, or ``None``.
+
+    Parameters
+    ----------
+    value : FloatArray | None
+        Supplied start, or ``None``.
+    lower, upper : FloatArray
+        Common bounds of the search.
+
+    Returns
+    -------
+    FloatArray | None
+        A copy of the finite start inside the bounds, or ``None``.
+
+    Raises
+    ------
+    ValueError
+        If the start has the wrong width, is not finite, or lies outside the common bounds.
+    """
+    if value is None:
+        return None
+    start = as_float_array(value, name="initial_design")
+    if (
+        start.shape != lower.shape
+        or not np.all(np.isfinite(start))
+        or np.any(start < lower)
+        or np.any(start > upper)
+    ):
+        raise ValueError("initial_design must be a finite vector inside the common bounds")
+    return start.copy()
 
 
 # ---------- subset queries
 
 
 class GroupingLimitReachedError(RuntimeError):
-    """Cooperative cancellation or an exact subset-query cap stopped a family search."""
+    """Cooperative cancellation or the common-design evaluation budget stopped a family search."""
 
 
 @dataclass(slots=True)
 class _SubsetSearch:
-    """Answer common-design queries for subsets of one fixed region collection.
+    """Answer common-design queries for subsets of one fixed region collection within one call.
 
-    A query names variant indices. The search reuses a conclusive cached answer, rejects a subset
-    that contains a cached infeasible subset, or runs the configured search. It then verifies a
-    claimed witness independently before caching it. Optional caps count subset queries
-    (including cache hits) and actual searches separately; cancellation is checked before each.
+    A query names variant indices. The search returns a conclusive answer stored earlier in the
+    call, rejects a subset that contains a certified-infeasible subset, or runs the configured
+    search. It verifies a claimed witness independently before storing it. The memo starts empty
+    with every call, so nothing is reused across calls. An optional evaluation budget counts
+    actual searches only; stored answers are free. Cancellation is checked before each query.
 
     Attributes
     ----------
     regions : tuple[RegionQuery, ...]
         One region per product variant.
-    cache : SearchCache
-        Store of conclusive answers and operation diagnostics.
-    policy : CommonDesignOptions | CommonDesignFinder | None
-        Configuration that identifies the search in cache keys; ``None`` for the default search.
+    memo : _SearchMemo
+        Conclusive answers and operation diagnostics of this call.
     options : CommonDesignOptions | None
         Settings of :func:`find_common_design` and of witness verification, or ``None`` for a
         caller-supplied finder.
     finder : CommonDesignFinder | None
         Caller-supplied finder, or ``None`` for :func:`find_common_design`.
-    maximum_pattern_checks, maximum_common_design_evaluations : int | None
-        Optional caps on subset queries and on actual searches in this execution.
+    evaluation_budget : int | None
+        Maximum number of actual common-design searches in this call, or ``None``.
     cancellation : callable | None
         Optional predicate checked before every query and search.
     pattern_checks, common_design_evaluations : int
-        Subset queries and actual searches in this execution.
+        Subset queries (including stored answers) and actual searches in this call.
     """
 
     regions: tuple[RegionQuery, ...]
-    cache: SearchCache
-    policy: CommonDesignOptions | CommonDesignFinder | None
+    memo: _SearchMemo
     options: CommonDesignOptions | None
     finder: CommonDesignFinder | None
-    maximum_pattern_checks: int | None = None
-    maximum_common_design_evaluations: int | None = None
+    evaluation_budget: int | None = None
     cancellation: Callable[[], bool] | None = None
     pattern_checks: int = 0
     common_design_evaluations: int = 0
@@ -1042,15 +1097,13 @@ class _SubsetSearch:
         cls,
         regions: Sequence[RegionQuery],
         common_design: CommonDesignOptions | CommonDesignFinder | None,
-        cache: SearchCache | None,
-        rng: np.random.Generator | int | None,
     ) -> _SubsetSearch:
         """Resolve the single common-design argument of a family workflow.
 
-        ``None`` selects :func:`find_common_design` with default options seeded by ``rng``.
-        A :class:`CommonDesignOptions` selects :func:`find_common_design` with those options and
-        their own ``rng``. A function is a caller-supplied finder. Without ``cache``, use a new one.
-        An empty region collection is accepted; the workflows then return an empty answer.
+        ``None`` selects :func:`find_common_design` with default options. A
+        :class:`CommonDesignOptions` selects :func:`find_common_design` with those options. A
+        function is a caller-supplied finder. An empty region collection is accepted; the
+        workflows then return an empty answer.
 
         Parameters
         ----------
@@ -1058,15 +1111,11 @@ class _SubsetSearch:
             Candidate regions, one per product variant.
         common_design : CommonDesignOptions | CommonDesignFinder | None
             Search settings, a caller finder, or ``None`` for the defaults.
-        cache : SearchCache | None
-            Cache to reuse, or ``None`` for a new cache.
-        rng : numpy.random.Generator | int | None
-            Seed source of the default options; ignored for the other two forms.
 
         Returns
         -------
         _SubsetSearch
-            Search state with zero counters.
+            Search state with an empty memo and zero counters.
 
         Raises
         ------
@@ -1076,8 +1125,7 @@ class _SubsetSearch:
             If the region dimensions differ.
         """
         if common_design is None:
-            generator = np.random.default_rng(rng)
-            options: CommonDesignOptions | None = CommonDesignOptions(rng=generator)
+            options: CommonDesignOptions | None = CommonDesignOptions()
             finder = None
         elif isinstance(common_design, CommonDesignOptions):
             options, finder = common_design, None
@@ -1087,86 +1135,38 @@ class _SubsetSearch:
             raise TypeError("common_design must be CommonDesignOptions, a finder, or None")
         if regions:
             _validate_regions(regions)
-        working_cache = cache if cache is not None else SearchCache()
-        return cls(tuple(regions), working_cache, common_design, options, finder)
+        return cls(tuple(regions), _SearchMemo(), options, finder)
 
-    def problem_key(self, *problem: object) -> tuple[object, ...]:
-        """Return a value snapshot of the geometry, the search policy, and extra problem parts.
-
-        Region identity, revision, bounds and membership box, retained definition, cuts, and
-        score function enter the snapshot. Options enter by value; a finder or a configured
-        function by identity. If state inside a configured function changes, reset the cache
-        explicitly.
+    def _check_stop(self, *, before_search: bool) -> None:
+        """Raise GroupingLimitReachedError on cancellation or an exhausted evaluation budget.
 
         Parameters
         ----------
-        *problem : object
-            Extra problem parts of the calling workflow, such as limits or a cost function.
-
-        Returns
-        -------
-        tuple[object, ...]
-            Hashable key; equal keys mean that cached answers still apply.
-        """
-        policy = self.policy
-        return (
-            tuple(
-                (
-                    id(region),
-                    getattr(region, "revision", None),
-                    _configuration_key((region.bounds, region.membership_box)),
-                    _configuration_key(getattr(region, "definition", None)),
-                    _configuration_key(getattr(region, "cuts", None)),
-                    _configuration_key(getattr(region, "score_function", None)),
-                )
-                for region in self.regions
-            ),
-            _configuration_key(policy) if isinstance(policy, CommonDesignOptions) else id(policy),
-            *problem,
-        )
-
-    def bind_cache(self, key: tuple[object, ...], owners: tuple[object, ...] = ()) -> None:
-        """Bind the cache to ``key``; a different key discards the old answers.
-
-        Parameters
-        ----------
-        key : tuple[object, ...]
-            Problem key from :meth:`problem_key`.
-        owners : tuple[object, ...], optional
-            Extra objects that the cache keeps alive with the regions and the policy.
-        """
-        self.cache.bind_problem(key, (self.regions, self.policy, *owners))
-
-    def _check_limits(self, count: int, maximum: int | None, exhausted: str) -> None:
-        """Raise GroupingLimitReachedError on cancellation or when ``count`` reached ``maximum``.
-
-        Parameters
-        ----------
-        count : int
-            Nonnegative number of operations already done.
-        maximum : int | None
-            Limit on operations, or ``None``.
-        exhausted : str
-            Stop reason used when the limit is reached.
+        before_search : bool
+            Whether a new common-design search follows. Only a search uses the budget.
 
         Raises
         ------
         GroupingLimitReachedError
-            With reason ``"cancelled"`` or ``exhausted``.
+            With reason ``"cancelled"`` or ``"evaluation-budget"``.
         """
         if self.cancellation is not None and self.cancellation():
             raise GroupingLimitReachedError("cancelled")
-        if maximum is not None and count >= maximum:
-            raise GroupingLimitReachedError(exhausted)
+        if (
+            before_search
+            and self.evaluation_budget is not None
+            and self.common_design_evaluations >= self.evaluation_budget
+        ):
+            raise GroupingLimitReachedError("evaluation-budget")
 
     def evaluate(self, members: tuple[int, ...]) -> CommonDesignResult:
         """Return a verified common-design result for one variant subset.
 
-        A feasible result always carries the membership-box intersection of its members.
-
-        A cached certified-infeasible answer is returned without a new search. A subset that
-        contains a certified-infeasible subset is also certified infeasible, because a design
-        shared by every member would also be shared by the smaller subset.
+        A feasible result always carries the common bounds of its members. A stored conclusive
+        answer is returned without a new search. A subset that contains a certified-infeasible
+        subset is also certified infeasible, because a design shared by every member would also
+        be shared by the smaller subset. A search miss is not stored, so a later query searches
+        again.
 
         Parameters
         ----------
@@ -1181,20 +1181,17 @@ class _SubsetSearch:
         Raises
         ------
         GroupingLimitReachedError
-            A cap or cancellation stops the query before work starts.
+            The evaluation budget or cancellation stops the query before work starts.
         ValueError
-            A claimed witness fails bounds, membership, constraints, or the score check, or no
-            member has a membership box.
+            A claimed witness fails the bound, membership, constraint, or score check.
         """
-        self._check_limits(
-            self.pattern_checks, self.maximum_pattern_checks, "pattern-budget-exhausted"
-        )
+        self._check_stop(before_search=False)
         self.pattern_checks += 1
-        cache = self.cache
-        cached = cache.get_common_design(members)
-        if cached is not None and not cached.feasible:
-            return cached
-        if cached is None and cache.is_failed_superset(members):
+        memo = self.memo
+        stored = memo.get_common_design(members)
+        if stored is not None:
+            return stored
+        if memo.is_failed_superset(members):
             result = CommonDesignResult(
                 False,
                 None,
@@ -1202,40 +1199,33 @@ class _SubsetSearch:
                 0,
                 outcome=SearchOutcome.CERTIFIED_INFEASIBLE,
                 reason="certified-infeasible-subset",
-                certificate="cached-failed-subset",
+                certificate="contains-certified-infeasible-subset",
             )
-            cache.store_common_design(members, result)
+            memo.store_common_design(members, result)
             return result
+        self._check_stop(before_search=True)
+        self.common_design_evaluations += 1
         selected = [self.regions[index] for index in members]
-        if cached is not None:
-            result = cached
+        if self.finder is None:
+            result = find_common_design(selected, self.options)
         else:
-            self._check_limits(
-                self.common_design_evaluations,
-                self.maximum_common_design_evaluations,
-                "common-design-budget-exhausted",
-            )
-            self.common_design_evaluations += 1
-            if self.finder is None:
-                result = find_common_design(selected, self.options)
-            else:
-                result = self.finder(selected)
-            cache.diagnostics.common_design_evaluations += 1
-            cache.diagnostics.design_point_evaluations += result.evaluations
+            result = self.finder(selected)
+        memo.diagnostics.common_design_evaluations += 1
+        memo.diagnostics.design_point_evaluations += result.evaluations
         if result.feasible:
             result = self._verified_witness(selected, result)
-        cache.store_common_design(members, result)
+        memo.store_common_design(members, result)
         return result
 
     def _verified_witness(
         self, selected: list[RegionQuery], result: CommonDesignResult
     ) -> CommonDesignResult:
-        """Check a claimed witness and attach its recomputed score and membership-box bounds.
+        """Check a claimed witness and attach its recomputed score and common bounds.
 
-        The witness must be finite, lie in the membership-box intersection and in every region,
-        satisfy the configured constraints, and have a score of at most zero. A caller-supplied
-        finder is checked with the default cumulative score and no constraints. Re-verification
-        also applies to a cached witness, because a caller can supply cache entries.
+        The witness must be finite, lie in the exact common bounds and in every region, have a
+        membership-signed score of at most zero, and satisfy the configured physical inequalities
+        within the feasibility tolerance. A caller-supplied finder is checked with the default
+        cumulative score and no constraints.
 
         Parameters
         ----------
@@ -1247,7 +1237,7 @@ class _SubsetSearch:
         Returns
         -------
         CommonDesignResult
-            ``result`` with the recomputed score and the membership-box bounds.
+            ``result`` with the recomputed score and the common bounds.
 
         Raises
         ------
@@ -1268,32 +1258,34 @@ class _SubsetSearch:
         ):
             raise ValueError("common_design finder returned an invalid feasible witness")
         if settings is not None and settings.constraint_function is not None:
-            constraints = _constraint_values(
-                settings.constraint_function(design, **dict(settings.constraint_options or {}))
+            residual = _inequality_values(
+                settings.constraint_function(design, **dict(settings.constraint_options or {})),
+                "constraint_function",
             )
-            if np.any(constraints > 0):
+            if np.any(residual > settings.feasibility_tolerance):
                 raise ValueError("common_design finder witness violates constraint_function")
         score = settings.score_function if settings is not None else None
         if score is None:
-            actual_score = component_cumulative_score(
-                design[None, :],
-                selected,
-                use_variant_score=True if settings is None else settings.use_variant_score,
-            )[0]
+            actual_score = float(
+                component_cumulative_score(
+                    design[None, :],
+                    selected,
+                    use_variant_score=True if settings is None else settings.use_variant_score,
+                )[0]
+            )
         else:
-            values = np.asarray(score(design[None, :]), dtype=np.float64).reshape(-1)
-            if values.size != 1:
-                raise ValueError("score_function must return one score per design")
-            actual_score = values[0]
-        if np.isnan(actual_score) or actual_score > 0:
+            values = as_float_array(score(design[None, :]), name="score_function").reshape(-1)
+            if values.size != 1 or np.isnan(values[0]):
+                raise ValueError("score_function must return one score per design without NaN")
+            # Membership is verified above, so the custom score keeps its own sign.
+            actual_score = float(values[0])
+        if actual_score > 0:
             raise ValueError("common_design finder returned an invalid feasible score")
-        return replace(
-            result, score=float(actual_score), lower_bounds=bounds[0], upper_bounds=bounds[1]
-        )
+        return replace(result, score=actual_score, lower_bounds=bounds[0], upper_bounds=bounds[1])
 
 
 def _witness_bounds(result: CommonDesignResult) -> tuple[FloatArray, FloatArray]:
-    """Return the membership-box intersection that every verified feasible query result carries.
+    """Return the common bounds that every verified feasible query result carries.
 
     Parameters
     ----------
@@ -1303,7 +1295,7 @@ def _witness_bounds(result: CommonDesignResult) -> tuple[FloatArray, FloatArray]
     Returns
     -------
     tuple[FloatArray, FloatArray]
-        Lower and upper bounds of the intersection.
+        Lower and upper bounds of the intersection of the declared bounds and membership boxes.
 
     Raises
     ------

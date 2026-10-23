@@ -1,13 +1,11 @@
 """Cover product variants with groups that share one verified component design.
 
-Each function below returns a cover: every variant belongs to one group, and each group has a
-witness, a design inside all of its members' regions. The functions differ in which subsets they
-test:
+Each grouping function below returns a cover: every variant belongs to one group, and each group
+has a witness, a design inside all of its members' regions. The functions differ in which subsets
+they test:
 
 - :func:`clique_compatible_groups` builds a pairwise compatibility graph, then tests cliques.
   A clique is a set of variants that are pairwise connected.
-- :func:`exhaustive_score_compatible_groups` tests every remaining subset, largest first.
-- :func:`worst_incompatible_score_groups` removes the worst-scoring variant until a witness exists.
 - :func:`random_compatible_groups` samples designs and keeps the most-covering membership pattern.
 - :func:`validate_component_commonality` tests subsets level by level and reports every pattern.
 
@@ -15,9 +13,10 @@ Pairwise compatibility does not prove a common design for a whole group of nonco
 every accepted group needs its own witness. A finite search can miss a feasible subset. No method
 therefore guarantees a largest group or a minimum cover.
 
-Every function except random grouping takes one ``common_design`` argument: ``None`` for the
-default :func:`find_common_design` seeded by ``rng``, a :class:`CommonDesignOptions` record, or a
-caller-supplied finder. A :class:`SearchCache` passed as ``cache`` reuses answers across calls.
+The clique and validation functions take one ``common_design`` argument: ``None`` for the default
+:func:`find_common_design`, a :class:`CommonDesignOptions` record, or a caller-supplied finder.
+Within one call, a memo stores conclusive answers, so a repeated subset query costs no new
+search. Nothing is reused across calls, so a changed problem never meets an obsolete answer.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,16 +29,16 @@ from dataclasses import dataclass
 from enum import StrEnum
 from itertools import combinations
 from time import perf_counter
+from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
 
 from designopt.core.arrays import FloatArray
+from designopt.core.evaluation import deficit_to_label_score
 from designopt.sso.family.assignments import (
-    DEFAULT_MAXIMUM_PATTERNS,
     AssignmentScheme,
-    _commonality_pattern_count_with_limit,
-    _validate_work_limit,
+    _validate_evaluation_budget,
     canonicalize_assignment,
     increase_binary_cardinality,
 )
@@ -54,22 +53,30 @@ from designopt.sso.family.common_design import (
     all_inclusive_bounds,
     common_bounds,
 )
+from designopt.sso.family.search_adapters import (
+    DEFAULT_FEASIBILITY_TOLERANCE,
+    _inequality_values,
+    _validate_feasibility_tolerance,
+)
 from designopt.sso.family.search_state import (
     CliqueGroupingResult,
     CommonalityValidationResult,
     CommonDesignResult,
-    SearchCache,
+    SearchDiagnostics,
+    VariantConstraint,
 )
 from designopt.sso.regions import RegionQuery
 
 type GroupingSampler = Callable[..., FloatArray]
+type SampleRanking = Literal["worst-case", "cumulative"]
 
 
 class CliqueSelectionMethod(StrEnum):
     """Select which compatible subsets receive common-design searches.
 
     REPEAT_SEARCH tests every pairwise-eligible remaining subset, largest first.
-    DEPTH_LEVEL tests the subsets of one greedy clique that keep its seed, largest first.
+    DEPTH_LEVEL builds one greedy clique, then replaces its last member by the next recorded
+    alternative at that depth, and drops the last member when a depth has no alternative left.
     PURE_BACKTRACKING tests one greedy clique, then repeatedly removes its last-added member.
     AUTO selects one of them by the input variant count.
     """
@@ -82,7 +89,7 @@ class CliqueSelectionMethod(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class CliqueSearchOptions:
-    """Selection method, automatic thresholds, and operation caps of clique grouping.
+    """Selection method, automatic thresholds, and work budget of clique grouping.
 
     AUTO uses repeat search through eight variants, depth-level search through thirty, and pure
     backtracking above thirty. Repeat search considers more subsets. The other modes restrict
@@ -96,36 +103,35 @@ class CliqueSearchOptions:
         Largest input variant count that AUTO assigns to repeat search.
     auto_depth_level_maximum_variants : int, default=30
         Largest input variant count that AUTO assigns to depth-level search.
-    maximum_pattern_checks : int | None
-        Cap on subset queries, including cached ones. ``None`` removes it.
-    maximum_common_design_evaluations : int | None
-        Cap on actual common-design searches, excluding cached results. ``None`` removes it.
+    evaluation_budget : int | None, default=None
+        Maximum number of new common-design searches across the complete run. Pair, group,
+        ``EvaluationBudget``. Pair, group, and singleton searches count together; answers
+        reused within the run are free. The check runs before each new search. ``None`` means
+        no limit.
     cancellation : callable | None
         Predicate checked before each subset query and search.
 
     Raises
     ------
     TypeError
-        cancellation is not callable or None.
+        cancellation is not callable or None, or the budget is not an integer.
     ValueError
-        The method, thresholds, or caps are invalid.
+        The method, thresholds, or budget are invalid.
     """
 
     method: CliqueSelectionMethod = CliqueSelectionMethod.AUTO
     auto_repeat_search_maximum_variants: int = 8
     auto_depth_level_maximum_variants: int = 30
-    maximum_pattern_checks: int | None = None
-    maximum_common_design_evaluations: int | None = None
+    evaluation_budget: int | None = None
     cancellation: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
-        """Validate the caps, the method, and the ordered automatic thresholds."""
-        for name in ("maximum_pattern_checks", "maximum_common_design_evaluations"):
-            value = getattr(self, name)
-            if value is not None and (
-                isinstance(value, bool) or not isinstance(value, int) or value < 0
-            ):
-                raise ValueError(f"{name} must be a nonnegative integer or None")
+        """Validate the budget, the method, and the ordered automatic thresholds."""
+        object.__setattr__(
+            self,
+            "evaluation_budget",
+            _validate_evaluation_budget(self.evaluation_budget, "evaluation_budget"),
+        )
         if self.cancellation is not None and not callable(self.cancellation):
             raise TypeError("cancellation must be callable or None")
         object.__setattr__(self, "method", CliqueSelectionMethod(self.method))
@@ -168,7 +174,10 @@ class CliqueSearchOptions:
 
 @dataclass(frozen=True, slots=True)
 class RandomGroupingOptions:
-    """Sample counts and caps of random maximum-coverage grouping.
+    """Sample counts and cancellation of random maximum-coverage grouping.
+
+    The product of ``number_samples`` and ``maximum_sampling_attempts`` bounds the sampled rows
+    of one pass, so no separate work cap is necessary.
 
     Attributes
     ----------
@@ -176,8 +185,6 @@ class RandomGroupingOptions:
         Designs sampled per attempt.
     maximum_sampling_attempts : int, default=5
         Attempts per remaining variant set before grouping fails.
-    maximum_classification_cells : int | None
-        Cap on sampled row-region membership evaluations. ``None`` removes it.
     cancellation : callable | None
         Predicate checked before each attempt; a stop returns a partial cover.
 
@@ -186,21 +193,15 @@ class RandomGroupingOptions:
     TypeError
         cancellation is not callable or None.
     ValueError
-        Sample counts, attempts, or caps are invalid.
+        Sample counts or attempts are invalid.
     """
 
     number_samples: int = 10_000
     maximum_sampling_attempts: int = 5
-    maximum_classification_cells: int | None = None
     cancellation: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
-        """Validate the cap, the cancellation predicate, and the positive counts."""
-        value = self.maximum_classification_cells
-        if value is not None and (
-            isinstance(value, bool) or not isinstance(value, int) or value < 0
-        ):
-            raise ValueError("maximum_classification_cells must be a nonnegative integer or None")
+        """Validate the cancellation predicate and the positive counts."""
         if self.cancellation is not None and not callable(self.cancellation):
             raise TypeError("cancellation must be callable or None")
         for name, value in (
@@ -209,13 +210,6 @@ class RandomGroupingOptions:
         ):
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
-
-
-class ScoreGroupingMethod(StrEnum):
-    """Score-guided grouping algorithms of :func:`score_compatible_groups`."""
-
-    EXHAUSTIVE = "exhaustive"
-    WORST_INCOMPATIBLE_REMOVAL = "worst-incompatible-removal"
 
 
 def uniform_grouping_sampler(
@@ -247,8 +241,6 @@ def clique_compatible_groups(
     regions: Sequence[RegionQuery],
     *,
     common_design: CommonDesignOptions | CommonDesignFinder | None = None,
-    cache: SearchCache | None = None,
-    rng: np.random.Generator | int | None = None,
     options: CliqueSearchOptions | None = None,
 ) -> CliqueGroupingResult:
     """Cover variants with verified cliques of a pairwise compatibility graph.
@@ -260,30 +252,30 @@ def clique_compatible_groups(
     2. Select a verified group among the remaining variants with the chosen method.
     3. Remove its members and repeat until no variant remains.
 
-    Repeat search tests pairwise-eligible remaining subsets, largest first and lexically within one
-    size. Depth-level search tests largest-first subsets of one greedy clique that keep its seed.
-    Pure backtracking tests the clique, then removes the last-added member until a witness exists.
-    The greedy clique starts at the variant with most witnessed edges and prefers witnessed edges.
+    Repeat search uses no seed: it tests the pairwise-eligible remaining subsets, largest first
+    and lexically within one size, and accepts the first witnessed one. Depth-level search builds
+    one greedy clique and records the ordered candidates at each depth; after a failed search it
+    replaces the last member by the next recorded alternative at that depth, and when a depth has
+    no alternative left it drops the last member. Pure backtracking tests the greedy clique, then
+    removes the last-added member until a witness exists. Every greedy clique ranks candidates by
+    witnessed links to the clique, then by witnessed and eligible degree among all remaining
+    variants, then by index.
 
     Parameters
     ----------
     regions : Sequence[RegionQuery]
         One region per product variant.
     common_design : CommonDesignOptions | CommonDesignFinder | None
-        Common-design search: ``None`` for the default seeded by ``rng``, options, or a finder.
-    cache : SearchCache | None
-        Cache of conclusive answers; a new cache when ``None``.
-    rng : numpy.random.Generator | int | None
-        Generator of the default search; unused for options or a finder.
-        An integer seed creates a new generator through ``numpy.random.default_rng``.
+        Common-design search: ``None`` for the default, options, or a finder.
     options : CliqueSearchOptions | None
-        Method, automatic thresholds, caps, and cancellation.
+        Method, automatic thresholds, evaluation budget, and cancellation.
 
     Returns
     -------
     CliqueGroupingResult
-        Cover with witnesses and bounds, cache, diagnostics, and termination reason. A cap or
-        cancellation returns a partial cover that lists the unresolved variants.
+        Cover with witnesses and bounds, diagnostics, termination reason, and the conclusive
+        subset answers of this call (``subset_results``). A budget stop or cancellation returns a
+        partial cover that lists the unresolved variants.
 
     Raises
     ------
@@ -296,23 +288,26 @@ def clique_compatible_groups(
     -----
     Edges are pairwise evidence only. For three regions whose pairwise intersections are nonempty,
     the triple intersection can still be empty, so every accepted group is searched as a whole.
+
+    Search work of one pass for ``n`` remaining variants: pure backtracking needs at most the
+    clique size, depth-level search at most about ``n**2`` searches (every remaining variant at
+    every depth), and repeat search up to ``2**n - 1``. In exchange, repeat search returns the
+    largest subset that the common-design search can witness, while a seeded policy keeps its
+    seed even when a larger group without the seed exists. All policies commit each group before
+    they group the rest, so none proves a minimum group count.
     """
     started = perf_counter()
     settings = options or CliqueSearchOptions()
-    search = _SubsetSearch.start(regions, common_design, cache, rng)
-    diagnostics = search.cache.diagnostics
+    search = _SubsetSearch.start(regions, common_design)
+    diagnostics = search.memo.diagnostics
     if not regions:
         diagnostics.requested_method = settings.method.value
         diagnostics.selected_method = "none"
         diagnostics.number_product_variants = 0
         diagnostics.number_component_variants = 0
         diagnostics.elapsed_seconds = perf_counter() - started
-        return CliqueGroupingResult(
-            AssignmentScheme(()), (), (), search.cache, diagnostics.snapshot()
-        )
-    search.bind_cache(search.problem_key())
-    search.maximum_pattern_checks = settings.maximum_pattern_checks
-    search.maximum_common_design_evaluations = settings.maximum_common_design_evaluations
+        return CliqueGroupingResult(AssignmentScheme(()), (), (), diagnostics.snapshot())
+    search.evaluation_budget = settings.evaluation_budget
     search.cancellation = settings.cancellation
     method = settings.resolve(len(regions))
     groups = np.full(len(regions), -1, dtype=np.int64)
@@ -358,13 +353,13 @@ def clique_compatible_groups(
         assignment,
         canonical_designs,
         canonical_bounds,
-        search.cache,
         diagnostics.snapshot(),
         variant_indices=covered,
         unresolved_variants=tuple(np.flatnonzero(groups < 0).tolist()),
         termination_reason=termination,
         pattern_checks=search.pattern_checks,
         common_design_searches=search.common_design_evaluations,
+        subset_results=search.memo.subset_results(),
     )
 
 
@@ -392,8 +387,14 @@ def _repeat_search_clique(
         combination order, and its result. A larger subset can still be feasible: a search
         miss (``SEARCH_MISS``) skips it but does not prove it infeasible. If no subset is
         witnessed, the first remaining variant alone with its unresolved result.
+
+    Notes
+    -----
+    A subset whose pairs all keep an edge is a clique of the compatibility graph. Unresolved
+    pairs keep their edge, because a search miss proves no exclusion. The policy uses no seed,
+    so it does not commit to a well-connected variant before a larger group is tested.
     """
-    diagnostics = search.cache.diagnostics
+    diagnostics = search.memo.diagnostics
     singleton_checked = False
     for size in range(len(remaining), 0, -1):
         for members in combinations(remaining, size):
@@ -411,16 +412,60 @@ def _repeat_search_clique(
     return _unresolved_singleton(search, remaining[0])
 
 
+def _ordered_candidates(
+    clique: Sequence[int],
+    remaining: tuple[int, ...],
+    compatibility: NDArray[np.uint8],
+) -> list[int]:
+    """Rank the remaining variants that can extend a clique; with no clique, rank the seeds.
+
+    Keep the remaining variants outside the clique that connect to every member. Rank them by
+    witnessed links to the clique, then by witnessed degree and eligible degree among all
+    remaining variants, then by index. Every clique policy uses this one ranking, with the
+    remaining variants as the degree basis.
+    Unresolved edges stay eligible, because a search miss cannot exclude a pair.
+
+    Parameters
+    ----------
+    clique : Sequence[int]
+        Current clique members; empty to select a seed.
+    remaining : tuple[int, ...]
+        Indices of the variants not yet grouped, including the clique members.
+    compatibility : NDArray[np.uint8], shape (n_variants, n_variants)
+        Pair evidence: 2 witnessed, 1 unresolved, 0 certified infeasible.
+
+    Returns
+    -------
+    list[int]
+        Eligible variants, best first; empty when no variant can extend the clique.
+    """
+    members = list(clique)
+    basis = list(remaining)
+    candidates = [
+        index
+        for index in remaining
+        if index not in members and all(compatibility[index, member] for member in members)
+    ]
+    return sorted(
+        candidates,
+        key=lambda index: (
+            -int(np.sum(compatibility[index, members] == 2)),
+            -int(np.sum(compatibility[index, basis] == 2)),
+            -int(np.sum(compatibility[index, basis] > 0)),
+            index,
+        ),
+    )
+
+
 def _greedy_clique(
     remaining: tuple[int, ...],
     compatibility: NDArray[np.uint8],
-) -> tuple[int, ...]:
-    """Build a repeatable clique of pairwise-compatible variants.
+) -> tuple[list[int], list[list[int]]]:
+    """Build a repeatable clique of pairwise-compatible variants and record each depth's choices.
 
-    Start with the highest witnessed degree; break ties by eligible degree, then by index.
-    Add a candidate only if it connects to every member. Prefer more witnessed links to current
-    members, then witnessed and eligible degree. Unresolved edges stay eligible, because a search
-    miss cannot exclude a pair.
+    Start with the best-ranked seed. At each depth, rank the variants that connect to every
+    current member with :func:`_ordered_candidates` and add the first one. Stop when no variant
+    can extend the clique.
 
     Parameters
     ----------
@@ -431,38 +476,16 @@ def _greedy_clique(
 
     Returns
     -------
-    tuple[int, ...]
-        Clique members in the order they were added; the first member is the seed.
+    tuple[list[int], list[list[int]]]
+        Clique members in the order they were added (the first member is the seed), and for
+        each added member the ordered candidates of its depth, the member first.
     """
-    witnessed_degrees = {
-        index: int(np.sum(compatibility[index, list(remaining)] == 2)) for index in remaining
-    }
-    eligible_degrees = {
-        index: int(np.sum(compatibility[index, list(remaining)] > 0)) for index in remaining
-    }
-    seed = min(
-        remaining, key=lambda index: (-witnessed_degrees[index], -eligible_degrees[index], index)
-    )
-    clique = [seed]
-    candidates = set(remaining) - {seed}
-    while candidates:
-        eligible = [
-            index for index in candidates if all(compatibility[index, member] for member in clique)
-        ]
-        if not eligible:
-            break
-        selected = min(
-            eligible,
-            key=lambda index: (
-                -int(np.sum(compatibility[index, clique] == 2)),
-                -witnessed_degrees[index],
-                -eligible_degrees[index],
-                index,
-            ),
-        )
-        clique.append(selected)
-        candidates.remove(selected)
-    return tuple(clique)
+    clique = [_ordered_candidates((), remaining, compatibility)[0]]
+    alternatives: list[list[int]] = []
+    while ordered := _ordered_candidates(clique, remaining, compatibility):
+        alternatives.append(ordered)
+        clique.append(ordered[0])
+    return clique, alternatives
 
 
 def _pure_backtracking_clique(
@@ -487,8 +510,8 @@ def _pure_backtracking_clique(
         The first feasible prefix of the greedy clique and its result, or the first
         remaining variant alone with its unresolved result.
     """
-    diagnostics = search.cache.diagnostics
-    clique = _greedy_clique(remaining, compatibility)
+    diagnostics = search.memo.diagnostics
+    clique, _ = _greedy_clique(remaining, compatibility)
     while clique:
         result = search.evaluate(tuple(sorted(clique)))
         if len(clique) == 1 and len(remaining) > 1:
@@ -505,7 +528,12 @@ def _depth_level_clique(
     remaining: tuple[int, ...],
     compatibility: NDArray[np.uint8],
 ) -> tuple[tuple[int, ...], CommonDesignResult]:
-    """Test the subsets of the greedy clique that keep its seed, largest first.
+    """Search the greedy clique, replacing its last member by recorded alternatives at its depth.
+
+    Build the greedy clique and keep the ordered candidates of each depth. After a failed search,
+    replace the last member by the next recorded alternative at that depth. When a depth has no
+    alternative left, drop the last member and continue at the previous depth. The seed alone is
+    the last subset.
 
     Parameters
     ----------
@@ -519,29 +547,41 @@ def _depth_level_clique(
     Returns
     -------
     tuple[tuple[int, ...], CommonDesignResult]
-        The first feasible seed subset and its result, or the seed alone with its unresolved
-        result.
+        The first feasible subset and its result, or the seed alone with its unresolved result.
+
+    Notes
+    -----
+    Depth is the number of members already selected. Each failed search consumes one recorded
+    alternative or one depth, so one pass needs at most about ``n**2`` searches for ``n``
+    remaining variants, while testing every seed-preserving subset of a clique of size ``k``
+    would need ``2**(k - 1)``. The alternatives at a depth connect to every member before that
+    depth, so each tested subset is a clique of the compatibility graph.
     """
-    diagnostics = search.cache.diagnostics
-    clique = _greedy_clique(remaining, compatibility)
-    seed = clique[0]
-    alternatives = tuple(clique[1:])
-    for size in range(len(clique), 0, -1):
-        for subset in combinations(alternatives, size - 1):
-            members = tuple(sorted((seed, *subset)))
-            result = search.evaluate(members)
-            if size == 1 and len(remaining) > 1:
-                diagnostics.singleton_fallbacks += 1
-            if result.feasible:
-                return members, result
-            diagnostics.backtracking_steps += 1
-    return _unresolved_singleton(search, seed)
+    diagnostics = search.memo.diagnostics
+    clique, alternatives = _greedy_clique(remaining, compatibility)
+    while True:
+        members = tuple(sorted(clique))
+        result = search.evaluate(members)
+        if len(clique) == 1 and len(remaining) > 1:
+            diagnostics.singleton_fallbacks += 1
+        if result.feasible:
+            return members, result
+        if len(clique) == 1:
+            return _unresolved_singleton(search, clique[0])
+        diagnostics.backtracking_steps += 1
+        # The current last member is the first recorded candidate of its depth; discard it.
+        alternatives[-1].pop(0)
+        if alternatives[-1]:
+            clique[-1] = alternatives[-1][0]
+        else:
+            alternatives.pop()
+            clique.pop()
 
 
 def _unresolved_singleton(
     search: _SubsetSearch, variant: int
 ) -> tuple[tuple[int, ...], CommonDesignResult]:
-    """Return a singleton without a witness: its cached conclusive answer, or a search miss.
+    """Return a singleton without a witness: its stored conclusive answer, or a search miss.
 
     Parameters
     ----------
@@ -553,12 +593,12 @@ def _unresolved_singleton(
     Returns
     -------
     tuple[tuple[int, ...], CommonDesignResult]
-        ``(variant,)`` and its cached result, or an infeasible search-miss result with
-        infinite score when nothing is cached. The caller marks the variant unresolved.
+        ``(variant,)`` and its stored result, or an infeasible search-miss result with
+        infinite score when nothing is stored. The caller marks the variant unresolved.
     """
     singleton = (variant,)
-    cached = search.cache.get_common_design(singleton)
-    return singleton, CommonDesignResult(False, None, np.inf, 0) if cached is None else cached
+    stored = search.memo.get_common_design(singleton)
+    return singleton, CommonDesignResult(False, None, np.inf, 0) if stored is None else stored
 
 
 def random_compatible_groups(
@@ -568,17 +608,30 @@ def random_compatible_groups(
     rng: np.random.Generator | int | None = None,
     sampler: GroupingSampler = uniform_grouping_sampler,
     sampler_options: Mapping[str, object] | None = None,
+    constraint_function: VariantConstraint | None = None,
+    constraint_options: Mapping[str, object] | None = None,
+    sample_ranking: SampleRanking = "worst-case",
+    feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE,
 ) -> CliqueGroupingResult:
     """Cover variants by repeated random maximum-coverage sampling.
 
     Steps:
 
     1. Sample designs in the envelope of the remaining regions' proposal boxes (see
-       :func:`all_inclusive_bounds`) and classify them.
-    2. Among the rows inside the most regions, choose the most frequent membership pattern. Break
-       ties by the smallest worst member score, then by membership of the earliest variant.
-    3. Take that pattern's row with the smallest worst member score as the group witness. The first
+       :func:`all_inclusive_bounds`) and classify them. A row outside a region's declared bounds
+       is not a member of that region, because it is not admissible for that product.
+    2. With ``constraint_function``, reject every sample whose physical inequality residual
+       exceeds ``feasibility_tolerance`` or is positive infinity: it loses all memberships
+       before coverage counting.
+    3. Among the rows inside the most regions, choose the most frequent membership pattern. Break
+       ties by the smallest ranking score of the pattern's best row, then by membership of the
+       earliest variant.
+    4. Take that pattern's row with the smallest ranking score as the group witness. The first
        row breaks an equal-score tie. Remove the members and repeat.
+
+    The ranking score of a row for a pattern is its largest member-region score with
+    ``sample_ranking="worst-case"``, or its membership-signed cumulative score over the member
+    regions (see :func:`component_cumulative_score`) with ``"cumulative"``.
 
     An attempt in which no sample lies in any region is repeated. A sample miss does not prove an
     empty intersection. The proposal boxes, usually ``sampling_box``, keep the envelope close to
@@ -591,7 +644,7 @@ def random_compatible_groups(
     regions : Sequence[RegionQuery]
         One region per product variant.
     options : RandomGroupingOptions | None
-        Samples per attempt, attempts, classification cap, and cancellation.
+        Samples per attempt, attempts, and cancellation.
     rng : numpy.random.Generator | int | None
         Generator passed to the sampler. ``None`` creates an unseeded generator.
         An integer seed creates a new generator through ``numpy.random.default_rng``.
@@ -600,37 +653,56 @@ def random_compatible_groups(
         exactly ``number_samples`` finite design rows inside the bounds.
     sampler_options : Mapping[str, object] | None
         Keyword arguments of ``sampler``.
+    constraint_function : VariantConstraint | None, default=None
+        Physical inequality residuals of one design row, called as
+        ``constraint_function(design, **constraint_options)``. Negative infinity is inactive,
+        positive infinity rejects the row, and NaN raises. A tuple raises ``TypeError``.
+    constraint_options : Mapping[str, object] | None, default=None
+        Keyword arguments of ``constraint_function``.
+    sample_ranking : {"worst-case", "cumulative"}, default="worst-case"
+        Score that ranks rows for the witness and for the pattern tie-break.
+    feasibility_tolerance : float, default=1e-6
+        Absolute allowance of the physical inequality residuals.
 
     Returns
     -------
     CliqueGroupingResult
-        Cover with witnesses, membership-box bounds, and diagnostics.
-        ``design_point_evaluations`` counts row-region classification cells. A cap or
-        cancellation returns a partial cover.
+        Cover with witnesses, common bounds, and diagnostics.
+        ``design_point_evaluations`` counts row-region classification cells. Cancellation
+        returns a partial cover.
 
     Raises
     ------
     TypeError
-        A region lacks the required capabilities.
+        A region lacks the required capabilities, or the constraint function returns a tuple.
     ValueError
-        Region data or the sampler batch is invalid, no member of a found group has a
-        membership box, or a region accepts its witness outside its own membership box.
+        Region data, the sampler batch, a residual, ``sample_ranking``, or
+        ``feasibility_tolerance`` is invalid, or a region accepts its witness outside its own
+        membership box.
     RuntimeError
         No sample lies in a remaining region after all attempts.
+
+    Notes
+    -----
+    The tie-break uses scores, not the sample order, so a repeated run with the same samples
+    gives the same groups, and a deeper witness wins. The physical filter keeps every witness
+    truthful when physical constraints exist: the rest of the family workflow enforces the same
+    residuals.
     """
+    if sample_ranking not in ("worst-case", "cumulative"):
+        raise ValueError("sample_ranking must be 'worst-case' or 'cumulative'")
+    tolerance = _validate_feasibility_tolerance(feasibility_tolerance)
+    diagnostics = SearchDiagnostics()
     if not regions:
-        cache = SearchCache()
-        return CliqueGroupingResult(
-            AssignmentScheme(()), (), (), cache, cache.diagnostics.snapshot()
-        )
+        return CliqueGroupingResult(AssignmentScheme(()), (), (), diagnostics.snapshot())
     _validate_regions(regions)
     settings = options or RandomGroupingOptions()
     generator = np.random.default_rng(rng)
+    constraint_kwargs = dict(constraint_options or {})
     remaining = list(range(len(regions)))
     groups = np.full(len(regions), -1, dtype=np.int64)
     designs: list[FloatArray] = []
     bounds: list[tuple[FloatArray, FloatArray]] = []
-    cache = SearchCache()
     termination = "complete"
     while remaining:
         selected_members: tuple[int, ...] | None = None
@@ -640,14 +712,6 @@ def random_compatible_groups(
         for _ in range(settings.maximum_sampling_attempts):
             if settings.cancellation is not None and settings.cancellation():
                 termination = "cancelled"
-                break
-            required = settings.number_samples * len(subset)
-            if (
-                settings.maximum_classification_cells is not None
-                and cache.diagnostics.design_point_evaluations + required
-                > settings.maximum_classification_cells
-            ):
-                termination = "classification-budget-exhausted"
                 break
             raw_samples: object = sampler(
                 lower,
@@ -691,19 +755,39 @@ def random_compatible_groups(
             classifications = [_region_classification(region, samples) for region in subset]
             inside = np.column_stack([entry[0] for entry in classifications])
             scores = np.column_stack([entry[1] for entry in classifications])
+            diagnostics.design_point_evaluations += samples.shape[0] * len(subset)
+            # A design outside a product's declared bounds is not admissible for that product.
+            for column, region in enumerate(subset):
+                inside[:, column] &= np.all(
+                    (samples >= region.bounds.lower) & (samples <= region.bounds.upper), axis=1
+                )
+            # Physical filter: a rejected sample loses every membership before coverage counting.
+            if constraint_function is not None:
+                for row in np.flatnonzero(np.any(inside, axis=1)):
+                    residual = _inequality_values(
+                        constraint_function(samples[row], **constraint_kwargs),
+                        "constraint_function",
+                    )
+                    if np.any(residual > tolerance):
+                        inside[row] = False
             coverage = np.sum(inside, axis=1)
             maximum = int(np.max(coverage))
-            cache.diagnostics.design_point_evaluations += samples.shape[0] * len(subset)
             if maximum == 0:
                 continue
             candidate_rows = np.flatnonzero(coverage == maximum)
+            ranking = np.asarray(
+                [
+                    _sample_ranking_score(scores[row, inside[row]], sample_ranking)
+                    for row in candidate_rows
+                ],
+                dtype=np.float64,
+            )
             pattern_counts: dict[tuple[bool, ...], int] = {}
             pattern_best_scores: dict[tuple[bool, ...], float] = {}
-            for candidate_row in candidate_rows:
+            for candidate_row, score in zip(candidate_rows, ranking, strict=True):
                 key = tuple(bool(value) for value in inside[candidate_row])
                 pattern_counts[key] = pattern_counts.get(key, 0) + 1
-                worst = float(np.max(scores[candidate_row, inside[candidate_row]]))
-                pattern_best_scores[key] = min(pattern_best_scores.get(key, np.inf), worst)
+                pattern_best_scores[key] = min(pattern_best_scores.get(key, np.inf), float(score))
             pattern = min(
                 pattern_counts,
                 key=lambda key: (
@@ -712,17 +796,11 @@ def random_compatible_groups(
                     tuple(not value for value in key),
                 ),
             )
-            matching = np.asarray(
-                [
-                    candidate_row
-                    for candidate_row in candidate_rows
-                    if tuple(inside[candidate_row]) == pattern
-                ],
-                dtype=np.int64,
+            matching = np.flatnonzero(
+                [tuple(inside[candidate_row]) == pattern for candidate_row in candidate_rows]
             )
+            selected_row = int(candidate_rows[matching[int(np.argmin(ranking[matching]))]])
             active = np.asarray(pattern, dtype=np.bool_)
-            worst_score = np.max(scores[matching][:, active], axis=1)
-            selected_row = int(matching[int(np.argmin(worst_score))])
             selected_members = tuple(remaining[index] for index in np.flatnonzero(active).tolist())
             selected_design = samples[selected_row].copy()
             break
@@ -730,10 +808,15 @@ def random_compatible_groups(
             if termination != "complete":
                 break
             raise RuntimeError("random grouping did not find a sample in any remaining region")
-        # Every member accepts the witness, so it lies in every member's membership box. An empty
-        # intersection means that a region broke its own membership-box rule.
+        # Every member accepts the witness inside its declared bounds, so the witness lies in
+        # every member's declared bounds and membership box. A witness outside the common bounds
+        # means that a region broke its own membership-box rule.
         selected_bounds = common_bounds([regions[index] for index in selected_members])
-        if selected_bounds is None:
+        if (
+            selected_bounds is None
+            or np.any(selected_design < selected_bounds[0])
+            or np.any(selected_design > selected_bounds[1])
+        ):
             raise ValueError("a region accepted the selected witness outside its membership_box")
         groups[list(selected_members)] = len(designs)
         designs.append(selected_design)
@@ -742,326 +825,114 @@ def random_compatible_groups(
     covered = tuple(np.flatnonzero(groups >= 0).tolist())
     return CliqueGroupingResult(
         *_canonical_group_evidence(groups[list(covered)], designs, bounds),
-        cache,
-        cache.diagnostics.snapshot(),
+        diagnostics.snapshot(),
         variant_indices=covered,
         unresolved_variants=tuple(np.flatnonzero(groups < 0).tolist()),
         termination_reason=termination,
     )
 
 
-def score_compatible_groups(
-    regions: Sequence[RegionQuery],
-    *,
-    method: ScoreGroupingMethod = ScoreGroupingMethod.EXHAUSTIVE,
-    common_design: CommonDesignOptions | CommonDesignFinder | None = None,
-    cache: SearchCache | None = None,
-    rng: np.random.Generator | int | None = None,
-    maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
-) -> CliqueGroupingResult:
-    """Group variants with a score-guided method; exhaustive subset search is the default.
-
-    ``WORST_INCOMPATIBLE_REMOVAL`` runs the score heuristic: it drops the worst-scoring
-    variant until a witness exists.
+def _sample_ranking_score(member_scores: FloatArray, sample_ranking: SampleRanking) -> float:
+    """Return the ranking score of one sample row for the regions that accept it.
 
     Parameters
     ----------
-    regions : Sequence[RegionQuery]
-        One region per product variant.
-    method : ScoreGroupingMethod
-        Grouping algorithm.
-    common_design : CommonDesignOptions | CommonDesignFinder | None
-        Common-design search: ``None`` for the default seeded by ``rng``, options, or a finder.
-    cache : SearchCache | None
-        Cache of conclusive answers; a new cache when ``None``.
-    rng : numpy.random.Generator | int | None
-        Generator of the default search; unused for options or a finder.
-        An integer seed creates a new generator through ``numpy.random.default_rng``.
-    maximum_patterns : int | None, default=100000
-        Subset-query bound of the exhaustive method. The removal method validates it only.
+    member_scores : FloatArray, shape (n_members,)
+        Region scores of the accepting regions, without NaN.
+    sample_ranking : {"worst-case", "cumulative"}
+        ``"worst-case"`` takes the largest score. ``"cumulative"`` takes the variant-score
+        aggregation of :func:`component_cumulative_score`, signed negative because every listed
+        region accepts the row.
 
     Returns
     -------
-    CliqueGroupingResult
-        Grouping of the selected method.
-
-    Raises
-    ------
-    TypeError
-        A region or ``common_design`` lacks the required capability, or maximum_patterns is
-        neither an integer nor None.
-    ValueError
-        The method, region data, or a claimed witness is invalid.
-    OverflowError
-        The exhaustive subset bound exceeds maximum_patterns.
+    float
+        Ranking score; a smaller value is a deeper witness.
     """
-    try:
-        selected_method = ScoreGroupingMethod(method)
-    except ValueError as error:
-        raise ValueError(f"unsupported score grouping method: {method!r}") from error
-    maximum_patterns = _validate_work_limit(maximum_patterns, "maximum_patterns")
-    if selected_method is ScoreGroupingMethod.EXHAUSTIVE:
-        return exhaustive_score_compatible_groups(
-            regions,
-            common_design=common_design,
-            cache=cache,
-            rng=rng,
-            maximum_patterns=maximum_patterns,
-        )
-    return worst_incompatible_score_groups(
-        regions, common_design=common_design, cache=cache, rng=rng
-    )
-
-
-def exhaustive_score_compatible_groups(
-    regions: Sequence[RegionQuery],
-    *,
-    common_design: CommonDesignOptions | CommonDesignFinder | None = None,
-    cache: SearchCache | None = None,
-    rng: np.random.Generator | int | None = None,
-    maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
-) -> CliqueGroupingResult:
-    """Repeatedly accept the largest remaining subset that has a verified witness.
-
-    Test the remaining subsets from largest to smallest, lexically within one size, and accept the
-    first witnessed subset. Remove its members and repeat. If a finite search misses a feasible
-    subset, a larger group can be overlooked, so the cover need not be minimal.
-
-    Parameters
-    ----------
-    regions : Sequence[RegionQuery]
-        One region per product variant.
-    common_design : CommonDesignOptions | CommonDesignFinder | None
-        Common-design search: ``None`` for the default seeded by ``rng``, options, or a finder.
-    cache : SearchCache | None
-        Cache of conclusive answers; a new cache when ``None``.
-    rng : numpy.random.Generator | int | None
-        Generator of the default search; unused for options or a finder.
-        An integer seed creates a new generator through ``numpy.random.default_rng``.
-    maximum_patterns : int | None, default=100000
-        Cap on ``2**(n + 1) - n - 2``, an upper bound of the subset queries of all passes for
-        ``n`` variants. It is checked before any search. ``None`` removes it.
-
-    Returns
-    -------
-    CliqueGroupingResult
-        Cover with witnesses, bounds, and cache.
-
-    Raises
-    ------
-    TypeError
-        A region or ``common_design`` lacks the required capability, or maximum_patterns is
-        neither an integer nor None.
-    ValueError
-        Region data or a claimed witness is invalid, or a variant has no singleton witness.
-    OverflowError
-        The subset bound exceeds maximum_patterns.
-    """
-    maximum_patterns = _validate_work_limit(maximum_patterns, "maximum_patterns")
-    _commonality_pattern_count_with_limit(
-        len(regions) + 1,
-        exclude_singletons=True,
-        maximum_patterns=maximum_patterns,
-        operation="exhaustive compatible-subset grouping",
-    )
-    search = _SubsetSearch.start(regions, common_design, cache, rng)
-    if not regions:
-        return CliqueGroupingResult(
-            AssignmentScheme(()), (), (), search.cache, search.cache.diagnostics.snapshot()
-        )
-    search.bind_cache(search.problem_key())
-    remaining = set(range(len(regions)))
-    groups = np.full(len(regions), -1, dtype=np.int64)
-    designs: list[FloatArray] = []
-    bounds: list[tuple[FloatArray, FloatArray]] = []
-    while remaining:
-        ordered = tuple(sorted(remaining))
-        selected: tuple[int, ...] | None = None
-        common: CommonDesignResult | None = None
-        for size in range(len(ordered), 0, -1):
-            for members in combinations(ordered, size):
-                candidate = search.evaluate(members)
-                if candidate.feasible and candidate.design is not None:
-                    selected, common = members, candidate
-                    break
-            if selected is not None:
-                break
-        if selected is None or common is None or common.design is None:
-            raise ValueError("common_design search could not establish a feasible cover")
-        groups[list(selected)] = len(designs)
-        designs.append(common.design)
-        bounds.append(_witness_bounds(common))
-        remaining.difference_update(selected)
-    return CliqueGroupingResult(
-        *_canonical_group_evidence(groups, designs, bounds),
-        search.cache,
-        search.cache.diagnostics.snapshot(),
-    )
-
-
-def worst_incompatible_score_groups(
-    regions: Sequence[RegionQuery],
-    *,
-    common_design: CommonDesignOptions | CommonDesignFinder | None = None,
-    cache: SearchCache | None = None,
-    rng: np.random.Generator | int | None = None,
-) -> CliqueGroupingResult:
-    """Run the score heuristic: drop the worst-scoring variant until a witness exists.
-
-    Every pass first searches all remaining variants. After a miss, score each member at the
-    returned design, or at the midpoint of the envelope of the members' proposal boxes (see
-    :func:`all_inclusive_bounds`) when no design is available. Remove the member with the largest
-    score (the first one on a tie) and search again.
-    Accept the first witnessed group, remove its members, and repeat.
-
-    The envelope midpoint can lie outside every region; it only ranks members. Direct comparison
-    of region scores needs comparable score scales. One failed search proves nothing, so the
-    heuristic can discard a useful member. Prefer :func:`exhaustive_score_compatible_groups`
-    unless a workflow needs this heuristic.
-
-    Parameters
-    ----------
-    regions : Sequence[RegionQuery]
-        One region per product variant.
-    common_design : CommonDesignOptions | CommonDesignFinder | None
-        Common-design search: ``None`` for the default seeded by ``rng``, options, or a finder.
-    cache : SearchCache | None
-        Cache of conclusive answers; a new cache when ``None``.
-    rng : numpy.random.Generator | int | None
-        Generator of the default search; unused for options or a finder.
-        An integer seed creates a new generator through ``numpy.random.default_rng``.
-
-    Returns
-    -------
-    CliqueGroupingResult
-        Heuristic cover with witnesses, bounds, and cache.
-
-    Raises
-    ------
-    TypeError
-        A region or ``common_design`` lacks the required capability.
-    ValueError
-        Region data or a claimed witness is invalid, or a variant has no singleton witness.
-    """
-    search = _SubsetSearch.start(regions, common_design, cache, rng)
-    if not regions:
-        return CliqueGroupingResult(
-            AssignmentScheme(()), (), (), search.cache, search.cache.diagnostics.snapshot()
-        )
-    search.bind_cache(search.problem_key())
-    remaining = set(range(len(regions)))
-    groups = np.full(len(regions), -1, dtype=np.int64)
-    designs: list[FloatArray] = []
-    bounds: list[tuple[FloatArray, FloatArray]] = []
-    while remaining:
-        selected = tuple(sorted(remaining))
-        common = search.evaluate(selected)
-        while not (common.feasible and common.design is not None):
-            if len(selected) == 1:
-                raise ValueError("common_design search could not establish a feasible singleton")
-            if common.design is None:
-                lower, upper = all_inclusive_bounds([regions[index] for index in selected])
-                ranking_design = (lower + upper) / 2.0
-            else:
-                ranking_design = common.design
-            individual_scores = np.asarray(
-                [
-                    _region_classification(regions[index], ranking_design[None, :])[1][0]
-                    for index in selected
-                ],
-                dtype=np.float64,
-            )
-            worst_position = int(np.argmax(individual_scores))
-            selected = selected[:worst_position] + selected[worst_position + 1 :]
-            common = search.evaluate(selected)
-        groups[list(selected)] = len(designs)
-        designs.append(common.design)
-        bounds.append(_witness_bounds(common))
-        remaining.difference_update(selected)
-    return CliqueGroupingResult(
-        *_canonical_group_evidence(groups, designs, bounds),
-        search.cache,
-        search.cache.diagnostics.snapshot(),
-    )
+    if sample_ranking == "worst-case":
+        return float(np.max(member_scores))
+    return -abs(float(deficit_to_label_score(member_scores[None, :])[1][0]))
 
 
 def validate_component_commonality(
     regions: Sequence[RegionQuery],
     *,
     common_design: CommonDesignOptions | CommonDesignFinder | None = None,
-    cache: SearchCache | None = None,
-    rng: np.random.Generator | int | None = None,
-    maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
+    evaluation_budget: int | None = None,
 ) -> CommonalityValidationResult:
     """Test commonality patterns level by level, from singletons upward, with subset pruning.
 
     Start with every singleton. Search each pattern of the current level, then grow the patterns
-    that were not proven infeasible by one variant. A certified-infeasible pattern prunes all of its
-    supersets, because adding regions cannot enlarge an intersection. A search miss proves nothing:
-    it is not reported, but its pattern still grows.
+    that were not proven infeasible by one variant. Each explicit check is one common-design
+    search with one of three outcomes: a witness, a certified infeasibility, or an unresolved
+    search miss. A certified-infeasible pattern prunes all of its supersets, because adding
+    regions cannot enlarge an intersection; pruned patterns cost no check. An unresolved pattern
+    proves nothing: it is reported separately and still grows. A finite ``evaluation_budget``
+    stops the validation before the next explicit check and reports that pattern.
 
     Parameters
     ----------
     regions : Sequence[RegionQuery]
         One region per product variant.
     common_design : CommonDesignOptions | CommonDesignFinder | None
-        Common-design search: ``None`` for the default seeded by ``rng``, options, or a finder.
-    cache : SearchCache | None
-        Cache of conclusive answers; a new cache when ``None``.
-    rng : numpy.random.Generator | int | None
-        Generator of the default search; unused for options or a finder.
-        An integer seed creates a new generator through ``numpy.random.default_rng``.
-    maximum_patterns : int | None, default=100000
-        Cap on the ``2**n - 1`` possible patterns, checked before pruning. ``None`` removes it.
+        Common-design search: ``None`` for the default, options, or a finder.
+    evaluation_budget : int | None, default=None
+        Maximum number of explicit pattern checks. Pruned patterns are free. ``None`` means
+        patterns are free. ``None`` means no limit.
 
     Returns
     -------
     CommonalityValidationResult
-        Witnessed patterns with designs and bounds, and certified-infeasible patterns.
+        Witnessed patterns with designs and bounds, certified-infeasible patterns, unresolved
+        patterns, the completion status (``complete``, ``stop_reason`` ``"completed"`` or
+        ``"evaluation-budget"``, ``number_evaluations``, ``number_pruned``, ``next_pattern``),
+        and the conclusive subset answers of this call.
 
     Raises
     ------
     TypeError
-        A region or ``common_design`` lacks the required capability, or maximum_patterns is
-        neither an integer nor None.
+        A region or ``common_design`` lacks the required capability, or the budget is not an
+        integer.
     ValueError
-        Region data or a claimed witness is invalid.
-    OverflowError
-        The pattern count exceeds maximum_patterns.
+        Region data, a claimed witness, or the budget is invalid.
+
+    Notes
+    -----
+    Pruning is exact: the work is ``2**n - 1`` checks only when nothing is certified infeasible.
+    For example, 17 regions with pairwise disjoint bounds need 17 singleton checks and 136 pair
+    checks; every larger pattern contains a failed pair and is pruned.
     """
-    maximum_patterns = _validate_work_limit(maximum_patterns, "maximum_patterns")
-    _commonality_pattern_count_with_limit(
-        len(regions),
-        exclude_singletons=False,
-        maximum_patterns=maximum_patterns,
-        operation="component commonality validation",
-    )
-    search = _SubsetSearch.start(regions, common_design, cache, rng)
-    if not regions:
-        empty_patterns = np.empty((0, 0), dtype=np.bool_)
-        empty_values = np.empty((0, 0), dtype=np.float64)
-        return CommonalityValidationResult(
-            empty_patterns, empty_values, empty_values, empty_values, empty_patterns, search.cache
-        )
-    search.bind_cache(search.problem_key())
-    dimension = regions[0].bounds.dimension
+    budget = _validate_evaluation_budget(evaluation_budget, "evaluation_budget")
+    search = _SubsetSearch.start(regions, common_design)
+    width = len(regions)
+    dimension = regions[0].bounds.dimension if regions else 0
     valid_patterns: list[NDArray[np.bool_]] = []
     failed_patterns: list[NDArray[np.bool_]] = []
+    unresolved_patterns: list[NDArray[np.bool_]] = []
     designs: list[FloatArray] = []
     lowers: list[FloatArray] = []
     uppers: list[FloatArray] = []
-    current = np.eye(len(regions), dtype=np.bool_)
-    for _ in range(1, len(regions) + 1):
+    number_evaluations = 0
+    number_pruned = 0
+    next_pattern = np.empty((0, width), dtype=np.bool_)
+    current = np.eye(width, dtype=np.bool_)
+    for _ in range(width):
         level_valid: list[NDArray[np.bool_]] = []
         for pattern in current:
             members = tuple(np.flatnonzero(pattern).tolist())
-            if search.cache.is_failed_superset(members):
+            if search.memo.is_failed_superset(members):
+                number_pruned += 1
                 continue
+            if budget is not None and number_evaluations >= budget:
+                next_pattern = pattern[None, :].copy()
+                break
             result = search.evaluate(members)
+            number_evaluations += 1
             if not result.feasible or result.design is None:
                 if result.certified_infeasible:
                     failed_patterns.append(pattern.copy())
                 else:
+                    unresolved_patterns.append(pattern.copy())
                     level_valid.append(pattern.copy())
                 continue
             lower, upper = _witness_bounds(result)
@@ -1070,17 +941,32 @@ def validate_component_commonality(
             designs.append(result.design.copy())
             lowers.append(lower.copy())
             uppers.append(upper.copy())
-        if not level_valid:
+        if next_pattern.shape[0] or not level_valid:
             break
         current = increase_binary_cardinality(np.vstack(level_valid))
-    width = len(regions)
+    complete = next_pattern.shape[0] == 0
+
+    def rows(values: list[NDArray[np.bool_]]) -> NDArray[np.bool_]:
+        """Stack pattern rows, or return an empty matrix with one column per variant."""
+        return np.vstack(values) if values else np.empty((0, width), dtype=np.bool_)
+
+    def vectors(values: list[FloatArray]) -> FloatArray:
+        """Stack design rows, or return an empty matrix with one column per variable."""
+        return np.vstack(values) if values else np.empty((0, dimension), dtype=np.float64)
+
     return CommonalityValidationResult(
-        np.vstack(valid_patterns) if valid_patterns else np.empty((0, width), dtype=np.bool_),
-        np.vstack(designs) if designs else np.empty((0, dimension), dtype=np.float64),
-        np.vstack(lowers) if lowers else np.empty((0, dimension), dtype=np.float64),
-        np.vstack(uppers) if uppers else np.empty((0, dimension), dtype=np.float64),
-        np.vstack(failed_patterns) if failed_patterns else np.empty((0, width), dtype=np.bool_),
-        search.cache,
+        rows(valid_patterns),
+        vectors(designs),
+        vectors(lowers),
+        vectors(uppers),
+        rows(failed_patterns),
+        rows(unresolved_patterns),
+        complete,
+        "completed" if complete else "evaluation-budget",
+        number_evaluations,
+        number_pruned,
+        next_pattern,
+        search.memo.subset_results(),
     )
 
 
