@@ -232,6 +232,40 @@ def test_physical_rejection_keeps_separate_performance_score() -> None:
     assert np.isposinf(CompensationScoring().score(result))
 
 
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"performance_lower": np.inf},
+        {"physical_upper": -np.inf},
+        {"performance_lower": 2.0, "performance_upper": 1.0},
+        {"physical_deficit_options": MeasureDeficitOptions(weight=-1.0)},
+        {"performance_deficit_options": MeasureDeficitOptions(normalization_factor=0.0)},
+        {"performance_lower": [0.0, 1.0], "performance_upper": [1.0, 2.0, 3.0]},
+    ],
+)
+def test_invalid_conversion_settings_raise_before_any_mapping_work(
+    settings: dict[str, object],
+) -> None:
+    """Invalid limits, scales, or weights raise at construction, and the mapping never runs.
+
+    A configuration error must fail at construction, before any model work. The
+    ``MappingEvaluator`` validates its conversion settings with a zero-row batch.
+    The fast-forward evaluator applies the same check to its limits and deficit options.
+    """
+    calls: list[int] = []
+
+    def mapping(rows: FloatArray) -> FloatArray:
+        """Record any mapping call; none is expected."""
+        calls.append(len(rows))
+        return rows
+
+    with pytest.raises(ValueError):
+        MappingEvaluator(mapping, **settings)
+    with pytest.raises(ValueError):
+        FastForwardEvaluator(**settings)
+    assert calls == []
+
+
 def test_fast_forward_evaluator_supports_default_deficits() -> None:
     """Absent fast-forward models repeat explicitly supplied default deficits."""
 

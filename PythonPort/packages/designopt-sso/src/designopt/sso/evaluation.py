@@ -324,6 +324,14 @@ class MappingEvaluator(ImmutableArrayRecord):
         Inclusive physical-feasibility limits.
     performance_deficit_options, physical_deficit_options : MeasureDeficitOptions
         Independent normalization and weighting policies.
+
+    Raises
+    ------
+    ValueError
+        At construction, before any mapping work, when the limits, normalization factors, or
+        weights of a response group are invalid: for example a lower limit of ``+inf``, an upper
+        limit of ``-inf``, reversed finite limits, a zero normalization factor, a nonpositive
+        weight, or vector settings of different lengths. The mapping is never called then.
     """
 
     mapping: BottomUpMapping | Callable[[FloatArray], object] = field(
@@ -337,6 +345,29 @@ class MappingEvaluator(ImmutableArrayRecord):
         default_factory=MeasureDeficitOptions
     )
     physical_deficit_options: MeasureDeficitOptions = field(default_factory=MeasureDeficitOptions)
+
+    def __post_init__(self) -> None:
+        """Validate the conversion settings of both response groups, then freeze the record.
+
+        A configuration error must fail before model work: a mapping batch can be an expensive
+        simulation. Convert a zero-row measure batch of each response group with its limits,
+        normalization factor, and weights (see :func:`_validate_conversion_settings`). The
+        conversion function itself checks the settings, so the validation rules stay in one
+        place. :meth:`evaluate` still checks
+        the measure width that the mapping returns.
+
+        Raises
+        ------
+        ValueError
+            A limit, normalization factor, or weight of a response group is invalid.
+        """
+        _validate_conversion_settings(
+            self.performance_lower, self.performance_upper, self.performance_deficit_options
+        )
+        _validate_conversion_settings(
+            self.physical_lower, self.physical_upper, self.physical_deficit_options
+        )
+        ImmutableArrayRecord.__post_init__(self)
 
     def configuration_snapshot(self) -> tuple[Mapping[str, object], bool]:
         """Declare mapped evaluator requirements separately from runtime evidence.
@@ -496,6 +527,47 @@ def _measure_deficit(
     )
 
 
+def _validate_conversion_settings(
+    lower: object, upper: object, options: MeasureDeficitOptions
+) -> None:
+    """Check the conversion settings of one response group without a measure.
+
+    Infer a provisional measure width: the largest entry count among the non-scalar limits,
+    normalization factor, and weights, or one when every setting is a scalar. Then convert a
+    zero-row measure batch of that width with :func:`_measure_deficit`. The conversion checks the
+    limits, the normalization factors, and the weights without any measure value, so this check
+    and the evaluation apply the same rules. The width that the mapping actually returns is
+    checked again at evaluation.
+
+    Parameters
+    ----------
+    lower, upper : object
+        Scalar or per-measure limits of the group.
+    options : MeasureDeficitOptions
+        Normalization factor and weights of the group.
+
+    Raises
+    ------
+    ValueError
+        A setting is invalid, or two vector settings have different lengths.
+    """
+    sizes = [
+        as_float_array(value, name="conversion setting").size
+        for value in (
+            lower,
+            upper,
+            options.normalization_factor,
+            options.weight,
+            options.weight_lower_limit,
+            options.weight_upper_limit,
+        )
+        if value is not None
+    ]
+    vector_sizes = [size for size in sizes if size != 1]
+    width = max(vector_sizes) if vector_sizes else 1
+    _measure_deficit(np.empty((0, width)), lower, upper, options)
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class FastForwardEvaluationOutput(MappingEvaluationOutput):
     """Mapping metadata and the prediction-range evidence of a fast-forward evaluation.
@@ -592,7 +664,18 @@ class FastForwardEvaluator(ImmutableArrayRecord):
     physical_trusted_range: FloatArray | None = None
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        Check the trusted ranges, then the limits and deficit options of both response groups
+        with the zero-row conversion of :class:`MappingEvaluator`, so an invalid setting fails
+        here, before any prediction.
+
+        Raises
+        ------
+        ValueError
+            A trusted range is not a ``(2, n_variables)`` box without NaN, or a limit,
+            normalization factor, or weight of a response group is invalid.
+        """
         for name in ("performance_trusted_range", "physical_trusted_range"):
             value = getattr(self, name)
             if value is not None:
@@ -613,6 +696,13 @@ class FastForwardEvaluator(ImmutableArrayRecord):
             value = getattr(self, name)
             if value is not None:
                 object.__setattr__(self, name, as_float_array(value, name=name))
+        # Invalid limits, scales, or weights fail here, before any prediction.
+        _validate_conversion_settings(
+            self.performance_lower, self.performance_upper, self.performance_deficit_options
+        )
+        _validate_conversion_settings(
+            self.physical_lower, self.physical_upper, self.physical_deficit_options
+        )
         ImmutableArrayRecord.__post_init__(self)
 
     def evaluate(self, samples: FloatArray) -> DesignEvaluation:
