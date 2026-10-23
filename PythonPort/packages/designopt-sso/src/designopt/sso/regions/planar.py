@@ -571,11 +571,9 @@ class PlanarRegion(ImmutableArrayRecord):
         half-space of the shifted anchor ``a - tolerance * w / (w @ w)``. The box is tightened
         with these shifted cuts, so it keeps the whole accepted set of the default membership:
         a row that every cut accepts within the tolerance is not outside the box. Proposals and
-        measure samples drawn from the box therefore cover the region. An update stores the box
-        as the new envelope, so, beyond rounding, it removes no row that the earlier region
-        accepted. Proposal
-        masks, which replay the cut test with the same tolerance, therefore equal the applied
-        membership.
+        measure samples drawn from the box therefore cover the region. An update keeps the
+        envelope, not this box, and recomputes this box from the envelope and the new cuts. The
+        linear-program rounding of this box therefore never changes a membership label.
         """
         if self._sampling_cache is not None:
             return self._sampling_cache
@@ -954,12 +952,14 @@ class PlanarRegion(ImmutableArrayRecord):
     ) -> PlanarRegion:
         """Return a planar region with new cuts and refreshed evidence.
 
-        The returned envelope is the proposal box of this region, :attr:`sampling_box`: the
-        prior envelope tightened by the prior cuts. An update therefore never enlarges the
-        region, whatever new rows it receives. A pending region (initialized from a box, without
-        evidence) follows the same rule with its box as the envelope. An uninitialized region,
-        without ``sampling_bounds``, has no envelope: it is generated from the new evidence, as
-        :meth:`generated` without ``envelope`` does.
+        The returned envelope is the envelope of this region, :attr:`membership_box`. The
+        ``update_candidate_space`` keeps ``EnvelopeBox``. The :attr:`sampling_box` of the result
+        is recomputed from this envelope and the combined cuts. An update therefore never
+        enlarges the region, whatever new rows it receives, and its membership never depends on
+        the linear-program rounding of a tightened box. A pending region (initialized from a
+        box, without evidence) follows the same rule with its box as the envelope. An
+        uninitialized region, without ``sampling_bounds``, has no envelope: it is generated from
+        the new evidence, as :meth:`generated` without ``envelope`` does.
 
         Parameters
         ----------
@@ -1005,9 +1005,9 @@ class PlanarRegion(ImmutableArrayRecord):
         :func:`_extreme_evidence`), then adds the new samples and the anchors of the cuts that
         remain after pruning. A pending region has no earlier evidence.
         Every evidence row gets the label of the default membership of the result, so a row
-        outside the kept envelope is labeled outside. The tightened envelope costs
-        ``2 * dimension`` bounded linear programs per update when the cuts are not
-        axis-aligned.
+        outside the kept envelope is labeled outside. The labels read only the envelope and the
+        cuts. The tightened :attr:`sampling_box` of the result costs ``2 * dimension`` bounded
+        linear programs at its first use when the cuts are not axis-aligned.
         """
         combined = self.cuts + tuple(cuts)
         witnesses = (self._redundancy_witnesses or (None,) * len(self.cuts)) + (None,) * len(cuts)
@@ -1051,7 +1051,9 @@ class PlanarRegion(ImmutableArrayRecord):
         evidence = np.vstack((earlier, new_points, *(cut.anchor[None, :] for cut in combined)))
         if self.check_duplicate_points_update:
             evidence = np.unique(evidence, axis=0)
-        region = _with_geometric_labels(self, evidence, combined, self.sampling_box, check_count)
+        # The result keeps the envelope of this region. Its
+        # sampling_box is recomputed from this envelope and the combined cuts.
+        region = _with_geometric_labels(self, evidence, combined, self.membership_box, check_count)
         object.__setattr__(region, "_redundancy_witnesses", witnesses)
         return region
 
@@ -1087,9 +1089,10 @@ class PlanarRegion(ImmutableArrayRecord):
         region's ``tolerance``, the same test that membership applies to the new cut. The
         proposals use only the samples and the trimming options, not the cuts. Component
         trimming therefore ranks planar proposals on their masks and builds only the selected
-        region. The applied region keeps the tightened proposal box of the current region as
-        its envelope. A mask and the applied membership can therefore differ only for a row
-        within the linear-program rounding of that box; the pass keeps the applied membership.
+        region. The applied region keeps the envelope of the current region, and redundancy
+        pruning removes only cuts that the other cuts imply. A current member therefore leaves
+        the applied region exactly when its mask entry is true.
+        ``has_exact_proposal_masks``.
         """
         return True
 

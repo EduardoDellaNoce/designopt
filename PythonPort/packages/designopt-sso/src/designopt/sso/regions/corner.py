@@ -247,11 +247,18 @@ def _corner_partition_axes(
     return axes
 
 
+_PROOF_BATCH_SIZE = 16384
+"""Number of partition representatives that the corner redundancy proof classifies together.
+
+The batch bounds the temporary coordinate storage of the proof. It changes only time and
+memory, not the retained cuts.
+"""
+
+
 def _detailed_corner_prune(
     cuts: Sequence[CornerCut],
     bounds: Box,
     *,
-    batch_size: int,
     maximum_cells: int = 100_000,
 ) -> tuple[CornerCut, ...]:
     """Delete cuts sequentially only after a bounded rectilinear proof.
@@ -272,8 +279,6 @@ def _detailed_corner_prune(
         Cuts considered for sequential removal.
     bounds : Box
         Domain in which redundancy must hold.
-    batch_size : int
-        Positive number of representatives classified per batch.
     maximum_cells : int
         Positive cap on the complete partition representative count.
 
@@ -286,11 +291,11 @@ def _detailed_corner_prune(
     -----
     Every representative lies in the bounds. A cut is redundant when each representative that
     it removes is also removed by another retained cut. The proof classifies every
-    representative against every cut once, in batches of ``batch_size``, and counts the
-    retained cuts that remove each representative. The cuts are then tested in input order.
-    A redundant cut leaves the retained set, so its removals leave the counts. This is the
-    same sequential decision as testing each cut against the others separately. Memory holds
-    one Boolean per representative and cut.
+    representative against every cut once, in batches of :data:`_PROOF_BATCH_SIZE`
+    representatives, and counts the retained cuts that remove each representative. The cuts
+    are then tested in input order. A redundant cut leaves the retained set, so its removals
+    leave the counts. This is the same sequential decision as testing each cut against the
+    others separately. Memory holds one Boolean per representative and cut.
     """
     maximum_cells = validate_integer(maximum_cells, "maximum_cells", minimum=1)
     selected = tuple(cuts)
@@ -302,8 +307,8 @@ def _detailed_corner_prune(
     # Representative i is the grid point with flat index i in C order over ``axes``.
     removed = np.empty((count, len(selected)), dtype=bool)
     shape = tuple(axis.size for axis in axes)
-    for start in range(0, count, batch_size):
-        rows = np.arange(start, min(start + batch_size, count))
+    for start in range(0, count, _PROOF_BATCH_SIZE):
+        rows = np.arange(start, min(start + _PROOF_BATCH_SIZE, count))
         points = np.column_stack(
             [axis[index] for axis, index in zip(axes, np.unravel_index(rows, shape), strict=True)]
         )
@@ -414,8 +419,10 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Every policy converts normalized signed weights to physical anchor
         movement by multiplying by the design-domain widths.
     check_redundant_trimming_growth : bool
-        If true, prune dominated, duplicate, and optionally geometrically
-        redundant corner cuts after moving their anchors during growth.
+        If true, remove dominated and duplicate same-direction corner cuts after moving their
+        anchors during :meth:`expanded`.
+        Growth runs no partition proof, and the pruning event counts toward
+        ``check_redundancy_cadence``.
     check_redundant_trimming_update : bool
         If true, honor ``prune_redundant`` during :meth:`updated`; if false,
         append corner cuts without update-time redundancy pruning.
@@ -426,15 +433,21 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         If true, remove duplicate evidence rows after merging an update with
         prior samples and corner anchors.
     check_redundancy_cadence : int
-        Number of update-time pruning events between detailed corner-cut
-        checks; the counter resets after each detailed check.
+        Number of pruning events between detailed-check opportunities, default 10.
+        A pruning event is an update or a pruning growth step of a
+        region with at least two cuts. The counter resets at each opportunity. A smaller
+        cadence removes covered cuts sooner at the cost of more partition proofs. Between
+        proofs the region can keep a cut that other cuts cover. Such a cut excludes no point,
+        but its anchor still joins later evidence, and growth moves it with the other cuts, so
+        the cadence can change later iterations.
     redundancy_maximum_cells : int
-        Maximum rectilinear proof points; insufficient work retains every cut.
-    redundancy_batch_size : int
-        Positive number of exact partition points processed in each proof batch.
+        Maximum number of partition representatives of the proof, default 100000.
+        A larger partition skips the proof and keeps every cut.
     perform_detailed_redundancy_check : bool
-        If true, run geometric corner-cut redundancy pruning after the cheap
-        checks when growth or cadence permits it.
+        If true, run the exact partition proof after the cheap dominance check, at a cadence
+        opportunity of an update that adds cuts.
+        Only new cuts can make retained cuts redundant at an update, so an evidence refresh
+        without cuts runs no proof. Growth runs no proof either, as for planar regions.
     measure_estimation_factor : int
         Multiplier used to derive the measure-estimation sample count.
     use_3d_operations : bool
@@ -472,7 +485,6 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     check_duplicate_points_growth: bool = False
     check_duplicate_points_update: bool = True
     check_redundancy_cadence: int = 10
-    redundancy_batch_size: int = 64
     redundancy_maximum_cells: int = 100_000
     perform_detailed_redundancy_check: bool = True
     measure_estimation_factor: int = 10
@@ -506,7 +518,6 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             )
         for name in (
             "check_redundancy_cadence",
-            "redundancy_batch_size",
             "redundancy_maximum_cells",
             "measure_estimation_factor",
         ):
@@ -872,7 +883,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         definition : RegionDefinition | None
             Evidence associated with the new cuts; ``None`` supplies no new points.
         prune_redundant : bool
-            Whether to discard dominated or duplicate corner cuts.
+            Whether to discard redundant corner cuts: dominated or duplicate cuts at every
+            pruning event, and cuts that other cuts cover at a detailed-check opportunity.
 
         Returns
         -------
@@ -892,6 +904,16 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         evidence) follows the same rule with its box as the envelope. An uninitialized region,
         without ``sampling_bounds``, has no envelope: it is generated from the new evidence, as
         :meth:`generated` without ``envelope`` does.
+        Pruning runs only when the combined cuts number at least two, as for planar regions and
+        Cheap pruning (:func:`prune_corner_cuts`) removes same-direction cuts that
+        another cut contains, and it counts one pruning event. Cadence and
+        ``perform_detailed_redundancy_check`` control the detailed opportunity. That separate
+        pass is the exact partition proof (:func:`_detailed_corner_prune`). It runs only for an
+        update that adds cuts, because only new cuts can make retained cuts redundant at an
+        update. An evidence refresh without cuts, such as the one that component trimming makes
+        before ranking, therefore keeps every cut that the dominance check keeps. Pruning never
+        changes membership at that moment; it changes only which anchors later growth moves and
+        which anchors join the evidence.
         The merged evidence keeps only the coordinate extrema of the earlier evidence (see
         :func:`_extreme_evidence`), then adds the new samples and the anchors of the cuts that
         remain after pruning and alignment.
@@ -916,17 +938,21 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             else _extreme_evidence(self.definition)
         )
         check_count = self.redundancy_check_count
-        should_prune = prune_redundant and self.check_redundant_trimming_update
+        # A single cut has no other cut to contain or cover it, so it is neither pruned nor
+        # counted.
+        should_prune = (
+            prune_redundant and self.check_redundant_trimming_update and len(combined) > 1
+        )
         if should_prune:
             combined = prune_corner_cuts(combined)
             check_count += 1
             if check_count >= self.check_redundancy_cadence:
                 check_count = 0
-                if self.perform_detailed_redundancy_check:
+                # Only new cuts can make retained cuts redundant at an update.
+                if len(cuts) > 0 and self.perform_detailed_redundancy_check:
                     combined = _detailed_corner_prune(
                         combined,
                         self.bounds,
-                        batch_size=self.redundancy_batch_size,
                         maximum_cells=self.redundancy_maximum_cells,
                     )
         if self.detach_tolerance > 0 and len(cuts) > 0 and combined:
@@ -1081,6 +1107,11 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Diagonal uses equal weights. Neither anchor policy uses that flag.
         Every anchor step normalizes its weight vector, then multiplies each
         coordinate by the domain width and ``growth_rate``. Anchors are clipped to the domain.
+        A moved cut that can no longer remove domain interior is discarded. With
+        ``check_redundant_trimming_growth`` and at least two moved cuts, the exact dominance
+        check of :func:`prune_corner_cuts` then runs and counts one pruning event toward
+        ``check_redundancy_cadence``. Growth runs no partition proof, as planar growth runs no
+        linear-program check.
         Evidence steps also use domain widths after direction normalization. This expresses
         step size as a fraction of the corresponding variable's range.
         Each evidence row in the domain moves away from and toward the inside centroid, or the
@@ -1149,15 +1180,14 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             if removes_interior:
                 grown.append(CornerCut(anchor, cut.corner_direction))
         anchors = tuple(grown)
-        if self.check_redundant_trimming_growth:
+        check_count = self.redundancy_check_count
+        if self.check_redundant_trimming_growth and len(anchors) > 1:
+            # Growth applies only the exact dominance check and counts one pruning event,
+            # as planar growth does. It runs no partition proof.
             anchors = prune_corner_cuts(anchors)
-            if self.perform_detailed_redundancy_check:
-                anchors = _detailed_corner_prune(
-                    anchors,
-                    self.bounds,
-                    batch_size=self.redundancy_batch_size,
-                    maximum_cells=self.redundancy_maximum_cells,
-                )
+            check_count += 1
+            if check_count >= self.check_redundancy_cadence:
+                check_count = 0
         if self.detach_tolerance > 0 and anchors:
             anchors = _detach_corner_cuts(anchors, active, self.detach_tolerance)
         center = (
@@ -1193,7 +1223,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             evidence,
             anchors,
             grown_envelope,
-            self.redundancy_check_count,
+            check_count,
             include_anchors=self.include_anchors_in_shape_definition,
         )
 

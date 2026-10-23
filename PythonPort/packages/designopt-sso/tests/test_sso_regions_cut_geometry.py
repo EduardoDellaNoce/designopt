@@ -641,7 +641,9 @@ def test_stored_redundancy_witnesses_keep_the_cuts_of_a_full_check() -> None:
 
     Only an update that adds cuts runs the detailed check. A copy of x >= 0.2
     adds no constraint, but it runs the check, which stores one witness per cut. An evidence
-    refresh without cuts keeps the redundant y <= 0.8.
+    refresh without cuts keeps the redundant y <= 0.8. The new cut tightens the proposal box to
+    y <= 0.72, at the corner (0.68, 0.72), but every later update keeps the envelope of
+    ``checked``, the box [0.2, 0.8]^2 of its inside grid rows.
     """
     bounds, square, new = _cut_square()
     region = PlanarRegion(bounds, check_redundancy_cadence=1).generated(_grid(bounds, 6), square)
@@ -653,6 +655,11 @@ def test_stored_redundancy_witnesses_keep_the_cuts_of_a_full_check() -> None:
         assert all(kept is cut for kept, cut in zip(updated.cuts, expected, strict=True))
     refreshed = region.generated(_grid(bounds, 6), (*square, new)).updated(())
     assert len(refreshed.cuts) == 6
+    tightened = checked.updated((new,))
+    np.testing.assert_allclose(tightened.sampling_box.upper, [0.8, 0.72], atol=1e-9)
+    np.testing.assert_array_equal(
+        tightened.updated(()).membership_box.as_array(), checked.membership_box.as_array()
+    )
 
 
 def test_pruning_witnesses_prove_each_kept_cut_necessary() -> None:
@@ -865,11 +872,18 @@ def test_corner_shape_flag_and_measure_do_not_touch_global_rng() -> None:
 
 
 def test_default_corner_cadence_preserves_empty_geometry() -> None:
-    """Opposing open orthants covering the interval remain excluded after pruning."""
+    """Opposing open orthants covering the interval remain excluded after pruning.
+
+    Nine refreshes without cuts count nine pruning events. The tenth event, an update that adds
+    a copy of x < 0.6, reaches the default cadence and runs the partition proof.
+    """
     cuts = (CornerCut([0.6], [False]), CornerCut([0.4], [True]))
     region = CornerRemovalRegion(Box([0], [1])).generated([[0], [1]], cuts, envelope=Box([0], [1]))
-    for _ in range(10):
+    for _ in range(9):
         region = region.updated(())
+    region = region.updated(cuts[:1])
+    assert region.redundancy_check_count == 0
+    assert len(region.cuts) == 2
     assert not np.any(region.classify([[0], [0.4], [0.5], [0.6], [1]]).is_inside)
     assert region.measure == pytest.approx(0, abs=1e-12)
 
@@ -878,8 +892,9 @@ def test_default_corner_cadence_preserves_empty_geometry() -> None:
 def test_corner_proof_preserves_opposing_cuts_and_budgeted_boundary(maximum_cells: int) -> None:
     """A finite proof cannot delete either side of a retained singleton.
 
-    The opposing open orthants x < 0.5 and x > 0.5 leave only the point 0.5. A one-cell cap
-    stops the redundancy proof, and a hundred-cell cap completes it; both keep the point.
+    The opposing open orthants x < 0.5 and x > 0.5 leave only the point 0.5. An update adds a
+    copy of x > 0.5, which dominance removes, and runs the proof. A one-cell cap stops the
+    proof, and a hundred-cell cap completes it; both keep the point.
     """
     cuts = (CornerCut([0.5], [False]), CornerCut([0.5], [True]))
     region = (
@@ -887,25 +902,57 @@ def test_corner_proof_preserves_opposing_cuts_and_budgeted_boundary(maximum_cell
             Box([0], [1]), redundancy_maximum_cells=maximum_cells, check_redundancy_cadence=1
         )
         .generated([[0], [1]], cuts, envelope=Box([0], [1]))
-        .updated(())
+        .updated(cuts[1:])
     )
+    assert len(region.cuts) == 2
     np.testing.assert_array_equal(
         region.classify([[0.25], [0.5], [0.75]]).is_inside, [False, True, False]
     )
 
 
-@pytest.mark.parametrize("batch_size", [1, 64])
-def test_corner_proof_batches_preserve_necessary_open_boundary_cut(batch_size: int) -> None:
-    """Exact partition batching retains a boundary that finite anchor evidence could miss."""
+def test_corner_proof_keeps_a_necessary_open_boundary_cut() -> None:
+    """The proof keeps x > 0, which leaves only the point 0, and removes the empty x < 0.
+
+    Finite anchor evidence could miss the retained boundary point. The partition proof
+    classifies the knots 0 and 1 and the midpoint 0.5, so it keeps the boundary cut. The cut
+    x < 0 removes no domain point, so the proof removes it.
+    """
     domain = Box([0.0], [1.0])
-    region = CornerRemovalRegion(
-        domain,
-        check_redundancy_cadence=1,
-        redundancy_batch_size=batch_size,
-    ).generated(domain.as_array())
-    updated = region.updated((CornerCut([0.0], [True]),))
+    region = CornerRemovalRegion(domain, check_redundancy_cadence=1).generated(domain.as_array())
+    updated = region.updated((CornerCut([0.0], [True]), CornerCut([0.0], [False])))
+    assert len(updated.cuts) == 1
+    np.testing.assert_array_equal(updated.cuts[0].corner_direction, [True])
     np.testing.assert_array_equal(
         updated.classify([[0.0], [0.5], [1.0]]).is_inside, [True, False, False]
+    )
+
+
+def test_corner_partition_proof_runs_only_at_updates_that_add_cuts() -> None:
+    """The orthant x > 0.5, y > 0.5 is covered by x > 0.5, y < 0.8 and x > 0.4, y > 0.7.
+
+    No cut contains another, so only the partition proof can remove the covered cut. A refresh
+    without cuts keeps it. The next update that adds a cut removes it, and the membership of
+    every grid row equals that of the same update without pruning.
+    """
+    bounds = Box([0.0, 0.0], [1.0, 1.0])
+    first = CornerCut([0.5, 0.8], [True, False])
+    second = CornerCut([0.4, 0.7], [True, True])
+    covered = CornerCut([0.5, 0.5], [True, True])
+    new = CornerCut([0.1, 0.1], [False, False])
+    region = CornerRemovalRegion(bounds, check_redundancy_cadence=1).generated(
+        bounds.as_array(), (first, second, covered), envelope=bounds
+    )
+    refreshed = region.updated(())
+    assert len(refreshed.cuts) == 3
+    updated = refreshed.updated((new,))
+    np.testing.assert_array_equal(
+        np.vstack([cut.anchor for cut in updated.cuts]), [[0.5, 0.8], [0.4, 0.7], [0.1, 0.1]]
+    )
+    grid = _grid(bounds, 21)
+    unpruned = refreshed.updated((new,), prune_redundant=False)
+    assert len(unpruned.cuts) == 4
+    np.testing.assert_array_equal(
+        updated.classify(grid).is_inside, unpruned.classify(grid).is_inside
     )
 
 
@@ -976,7 +1023,7 @@ def test_candidate_region_constructor_options_are_behavioral() -> None:
             check_duplicate_points_growth=True,
             check_duplicate_points_update=False,
             check_redundancy_cadence=2,
-            redundancy_batch_size=8,
+            redundancy_maximum_cells=8,
             perform_detailed_redundancy_check=False,
             measure_estimation_factor=2,
             use_3d_operations=True,

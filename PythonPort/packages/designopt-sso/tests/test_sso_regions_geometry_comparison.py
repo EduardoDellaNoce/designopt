@@ -32,6 +32,7 @@ from designopt.sso.regions import (
 )
 from designopt.sso.regions.geometry import (
     GeometryUnavailableError,
+    _corner_faces,
     geometry_change_evidence,
     validate_geometry_comparable,
 )
@@ -181,6 +182,24 @@ def test_corner_change_ignores_redundant_partition_in_three_dimensions() -> None
     coarse = CornerRemovalRegion(domain, cuts=(corner,))
     refined = CornerRemovalRegion(domain, cuts=(dominated, corner))
     assert geometry_change(refined, coarse) == pytest.approx(0.0, abs=1e-12)
+
+
+def test_corner_faces_merge_along_the_in_plane_coordinates_in_order() -> None:
+    """The L-shaped top face of [0, 2]^3 without x > 1, y > 1, z > 0 has two canonical rows.
+
+    The merge joins the first in-plane coordinate, x, before y. The top face z = 2 therefore
+    gives x in [0, 1] with y in [0, 0.5], and x in [0, 0.5] with y in [0.5, 1], in normalized
+    coordinates.
+    """
+    domain = Box(np.zeros(3), np.full(3, 2.0))
+    region = (
+        CornerRemovalRegion(domain)
+        .initialize_from_box(domain)
+        .updated((CornerCut([1.0, 1.0, 0.0], np.array([True, True, True])),))
+    )
+    faces = _corner_faces(region, GeometryWorkPolicy())
+    top = faces[(faces[:, 0] == 2) & (faces[:, 1] == 1)]
+    np.testing.assert_array_equal(top, [[2, 1, 0, 0, 1, 0.5], [2, 1, 0, 0.5, 0.5, 1]])
 
 
 def test_empty_corner_geometry_has_zero_change() -> None:
