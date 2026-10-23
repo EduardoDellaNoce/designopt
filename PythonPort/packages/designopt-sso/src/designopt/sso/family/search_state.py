@@ -28,6 +28,9 @@ type FamilyCostFunction = Callable[[FloatArray, AssignmentScheme], float]
 type VariantConstraint = Callable[..., object]
 type FamilyConstraint = Callable[..., object]
 type PatternKey = tuple[int, ...]
+# One completion vocabulary for the family searches: the run finished,
+# the evaluation budget stopped it, or the caller's cancellation predicate stopped it.
+type FamilyStopReason = Literal["completed", "evaluation-budget", "cancelled"]
 type CheckSource = Literal["candidate", "incumbent", "none"]
 type RejectionReason = Literal[
     "invalid-design",
@@ -643,9 +646,9 @@ class ExhaustiveFamilyResult:
     complete : bool
         Whether every requested assignment was processed. This does not certify a global
         continuous optimum: the default local solver can miss a better design.
-    stop_reason : str | None
-        ``"cancelled"`` or ``"evaluation-budget"`` after a stop, ``None`` after complete
-        execution.
+    stop_reason : {"completed", "evaluation-budget", "cancelled"}
+        ``"completed"`` after complete execution, ``"evaluation-budget"`` or ``"cancelled"``
+        after a stop. ``complete`` is true exactly for ``"completed"``.
     subset_results : tuple[SubsetResult, ...]
         Conclusive common-design answers that prepared the assignments of this call; empty for
         box families and for supplied bounds.
@@ -654,7 +657,7 @@ class ExhaustiveFamilyResult:
     candidates: tuple[FamilyOptimizationCandidate, ...]
     diagnostics: SearchDiagnostics
     complete: bool = True
-    stop_reason: str | None = None
+    stop_reason: FamilyStopReason = "completed"
     subset_results: tuple[SubsetResult, ...] = ()
 
     @property
@@ -753,8 +756,9 @@ class CliqueGroupingResult(ImmutableArrayRecord):
         Original variant index of each assignment entry. ``None`` maps all entries in input order.
     unresolved_variants : tuple[int, ...]
         Supplied variants without a verified group witness.
-    termination_reason : str
-        ``"complete"``, ``"cancelled"``, or ``"evaluation-budget"``.
+    stop_reason : {"completed", "evaluation-budget", "cancelled"}
+        ``"completed"`` when the search covered every variant, ``"evaluation-budget"`` or
+        ``"cancelled"`` after a stop.
     pattern_checks, common_design_searches : int
         Subset queries (including reused answers) and actual finder calls of a clique search.
     subset_results : tuple[SubsetResult, ...]
@@ -773,7 +777,7 @@ class CliqueGroupingResult(ImmutableArrayRecord):
     diagnostics: SearchDiagnostics
     variant_indices: tuple[int, ...] | None = None
     unresolved_variants: tuple[int, ...] = ()
-    termination_reason: str = "complete"
+    stop_reason: FamilyStopReason = "completed"
     pattern_checks: int = 0
     common_design_searches: int = 0
     subset_results: tuple[SubsetResult, ...] = ()

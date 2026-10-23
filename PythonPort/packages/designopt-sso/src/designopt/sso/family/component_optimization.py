@@ -69,6 +69,7 @@ from designopt.sso.family.search_state import (
     FamilyConstraint,
     FamilyCostFunction,
     FamilyOptimizationCandidate,
+    FamilyStopReason,
     MetaheuristicFamilyResult,
     SubproblemEvidence,
     SubproblemResult,
@@ -238,8 +239,11 @@ def optimize_component_product_family_exhaustive(
     common_design : CommonDesignOptions | CommonDesignFinder | None
         Witness search of step 2: ``None`` for the default :func:`find_common_design`, its
         options, or a caller-supplied finder. The built-in search inherits ``constraint_function``,
-        ``constraint_options``, ``use_variant_score``, and ``feasibility_tolerance``; options that
-        set those constraint or score fields raise ValueError.
+        ``constraint_options``, ``use_variant_score``, and ``feasibility_tolerance``. Options that
+        set those constraint or score fields raise ValueError, and so do options whose
+        ``feasibility_tolerance`` differs from both the default ``1e-6`` and the family
+        ``feasibility_tolerance``: one family run decides feasibility with one tolerance. The
+        built-in search therefore uses the family tolerance.
     evaluation_budget : int | None, default=None
         Maximum number of processed assignments, checked before each assignment. Every processed
         assignment is retained. ``0`` returns an empty partial result. ``None`` means no limit.
@@ -252,8 +256,9 @@ def optimize_component_product_family_exhaustive(
     -------
     ExhaustiveFamilyResult
         Candidates with their verification evidence, diagnostics, ``complete``, ``stop_reason``
-        (``"cancelled"`` or ``"evaluation-budget"`` after a stop), and the conclusive subset
-        answers of the preparation. ``best`` returns the lowest-cost candidate with a design.
+        (``"completed"`` after the full traversal, ``"cancelled"`` or ``"evaluation-budget"``
+        after a stop), and the conclusive subset answers of the
+        preparation. ``best`` returns the lowest-cost candidate with a design.
 
     Raises
     ------
@@ -304,7 +309,7 @@ def optimize_component_product_family_exhaustive(
         else iter_assignment_schemes(len(regions))
     )
     candidates: list[FamilyOptimizationCandidate] = []
-    stop_reason = None
+    stop_reason: FamilyStopReason = "completed"
     for index, assignment in enumerate(schemes):
         if cancellation_function is not None and cancellation_function():
             stop_reason = "cancelled"
@@ -322,7 +327,7 @@ def optimize_component_product_family_exhaustive(
     return ExhaustiveFamilyResult(
         tuple(candidates),
         problem.search.memo.diagnostics.snapshot(),
-        stop_reason is None,
+        stop_reason == "completed",
         stop_reason,
         problem.search.memo.subset_results(),
     )
@@ -393,7 +398,9 @@ def optimize_component_product_family_metaheuristic(
     use_variant_score : bool, default=True
         Whether region scores use the variant-score transform. Membership is checked regardless.
     common_design : CommonDesignOptions | CommonDesignFinder | None
-        Witness search, as in :func:`optimize_component_product_family_exhaustive`.
+        Witness search, as in :func:`optimize_component_product_family_exhaustive`. Options that
+        set the constraint fields, ``use_variant_score=False``, or a ``feasibility_tolerance``
+        other than the default and the family value raise ValueError.
     rng : numpy.random.Generator | int | None
         Generator of the genetic algorithm. ``None`` creates an unseeded generator. An integer
         seed creates a new generator through ``numpy.random.default_rng``.
@@ -510,7 +517,14 @@ class _ComponentFamilyProblem:
 
         A caller-supplied finder is used as given. Options that set their own constraint function,
         constraint options, or ``use_variant_score=False`` raise ValueError, because the family
-        operation defines these for the witness search and for final verification alike.
+        operation defines these for the witness search and for final verification alike. Options
+        whose ``feasibility_tolerance`` differs from both the default ``1e-6`` and the family
+        ``feasibility_tolerance`` raise ValueError for the same reason. The default value counts
+        as unset, because a dataclass field cannot record whether the caller set it.
+
+        The witness search supplies the starts, gates the metaheuristic assignments (a group
+        without a witness costs infinity without a cost solve), and reports subset results as
+        feasible. A second tolerance there would give "feasible" two meanings in one result.
 
         Parameters
         ----------
@@ -545,8 +559,9 @@ class _ComponentFamilyProblem:
         Raises
         ------
         ValueError
-            If the witness-search options set their own constraints or variant-score rule, the
-            tolerance is invalid, or the region dimensions differ.
+            If the witness-search options set their own constraints, variant-score rule, or a
+            tolerance that conflicts with the family tolerance, the tolerance is invalid, or the
+            region dimensions differ.
         TypeError
             If ``common_design`` has an unsupported form or a region is invalid.
         """
@@ -561,6 +576,11 @@ class _ComponentFamilyProblem:
                 raise ValueError(
                     "set constraint_function, constraint_options, and use_variant_score on the "
                     "family optimization; its common-design search inherits them"
+                )
+            if settings.feasibility_tolerance not in (DEFAULT_FEASIBILITY_TOLERANCE, tolerance):
+                raise ValueError(
+                    "set feasibility_tolerance on the family optimization; its common-design "
+                    "search inherits it"
                 )
             common_design = replace(
                 settings,

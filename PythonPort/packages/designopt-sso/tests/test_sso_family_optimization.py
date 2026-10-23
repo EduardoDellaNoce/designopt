@@ -345,7 +345,8 @@ def test_box_exhaustive_selects_global_assignment_optimum() -> None:
     """The shared design at one has zero quadratic cost and pays one group penalty.
 
     The separate assignment pays two group penalties. The supplied midpoint solver reaches
-    the analytic optimum for both bounded subproblems in this fixture.
+    the analytic optimum for both bounded subproblems in this fixture. The full traversal
+    reports ``stop_reason="completed"``.
     """
     boxes = np.array([[[0.0, 0.0]], [[2.0, 2.0]]])
 
@@ -360,6 +361,7 @@ def test_box_exhaustive_selects_global_assignment_optimum() -> None:
     assert result.components[0].best.assignment.groups == (0, 0)
     assert result.components[0].best.optimization.cost == pytest.approx(1.0, abs=1e-12)
     assert len(result.components[0].candidates) == 2
+    assert result.components[0].stop_reason == "completed"
 
 
 def test_box_optimizer_forwards_optimizer_and_constraint_options() -> None:
@@ -471,7 +473,8 @@ def test_supplied_family_bounds_must_restrict_variant_intersections() -> None:
 def test_component_exhaustive_rejects_infeasible_sharing() -> None:
     """Disjoint intervals cannot share a design, so two separate groups cost two.
 
-    An empty common interval certifies that the shared assignment is infeasible.
+    An empty common interval certifies that the shared assignment is infeasible. The full
+    traversal reports ``stop_reason="completed"``.
     """
     regions = (
         BoxRegion(np.array([0.0]), np.array([1.0])),
@@ -490,6 +493,7 @@ def test_component_exhaustive_rejects_infeasible_sharing() -> None:
     assert np.isinf(result.candidates[0].optimization.cost)
     assert result.best.assignment.groups == (0, 1)
     assert result.best.optimization.cost == pytest.approx(2.0, abs=1e-12)
+    assert result.complete and result.stop_reason == "completed"
 
 
 def test_component_exhaustive_accepts_precomputed_bounds_and_initial_designs() -> None:
@@ -1199,6 +1203,29 @@ def test_family_optimization_rejects_common_design_options_that_set_family_field
             [AnalyticalRegion(Box([0.0], [1.0]))],
             optimizer=optimizer,
             common_design=CommonDesignOptions(**family_owned),
+        )
+
+
+@pytest.mark.parametrize(
+    "route",
+    [optimize_component_product_family_exhaustive, optimize_component_product_family_metaheuristic],
+)
+def test_family_optimization_rejects_a_second_common_design_tolerance(route: Callable) -> None:
+    """A witness-search tolerance of 1e-3 conflicts with the family default 1e-6 and raises.
+
+    One family run decides feasibility with one tolerance, so the conflict raises before any
+    search instead of a silent replacement.
+    """
+
+    def optimizer(*args: object, **kwargs: object) -> SubproblemResult:
+        raise AssertionError("optimizer called before the configuration check")
+
+    with pytest.raises(ValueError, match="feasibility_tolerance"):
+        route(
+            lambda design, assignment: 0.0,
+            [AnalyticalRegion(Box([0.0], [1.0]))],
+            optimizer=optimizer,
+            common_design=CommonDesignOptions(feasibility_tolerance=1e-3),
         )
 
 

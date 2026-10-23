@@ -45,6 +45,7 @@ from designopt.sso.family.search_state import (
     FamilyConstraint,
     FamilyCostFunction,
     FamilyOptimizationCandidate,
+    FamilyStopReason,
     SearchDiagnostics,
     SubproblemEvidence,
     SubproblemResult,
@@ -423,7 +424,9 @@ def optimize_box_product_family_exhaustive(
     -------
     BoxExhaustiveResult
         Candidates, their verification evidence, and diagnostics per component. ``complete``
-        describes the discrete traversal. ``best_by_component`` returns each component's
+        describes the discrete traversal; ``stop_reason`` is ``"completed"``,
+        ``"evaluation-budget"``, or ``"cancelled"``. A stop also marks
+        every later component with that reason. ``best_by_component`` returns each component's
         lowest-cost candidate with a design.
 
     Raises
@@ -470,14 +473,15 @@ def optimize_box_product_family_exhaustive(
 
     component_results: list[ExhaustiveFamilyResult] = []
     evaluated_total = 0
-    stop_reason = None
+    # One stop ends the traversal of this and every later component.
+    stop_reason: FamilyStopReason = "completed"
     for component_index, (component, schemes) in enumerate(
         zip(components, schemes_by_component, strict=True)
     ):
         diagnostics = SearchDiagnostics()
         candidates: list[FamilyOptimizationCandidate] = []
         for assignment_index, assignment in enumerate(schemes):
-            if stop_reason is not None:
+            if stop_reason != "completed":
                 break
             if cancellation_function is not None and cancellation_function():
                 stop_reason = "cancelled"
@@ -555,7 +559,10 @@ def optimize_box_product_family_exhaustive(
             candidates.append(FamilyOptimizationCandidate(assignment, optimization))
         component_results.append(
             ExhaustiveFamilyResult(
-                tuple(candidates), diagnostics.snapshot(), stop_reason is None, stop_reason
+                tuple(candidates),
+                diagnostics.snapshot(),
+                stop_reason == "completed",
+                stop_reason,
             )
         )
     return BoxExhaustiveResult(tuple(component_results))

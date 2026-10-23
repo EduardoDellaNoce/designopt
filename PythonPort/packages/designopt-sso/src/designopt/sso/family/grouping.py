@@ -62,6 +62,7 @@ from designopt.sso.family.search_state import (
     CliqueGroupingResult,
     CommonalityValidationResult,
     CommonDesignResult,
+    FamilyStopReason,
     SearchDiagnostics,
     VariantConstraint,
 )
@@ -273,9 +274,10 @@ def clique_compatible_groups(
     Returns
     -------
     CliqueGroupingResult
-        Cover with witnesses and bounds, diagnostics, termination reason, and the conclusive
-        subset answers of this call (``subset_results``). A budget stop or cancellation returns a
-        partial cover that lists the unresolved variants.
+        Cover with witnesses and bounds, diagnostics, ``stop_reason``, and the conclusive subset
+        answers of this call (``subset_results``). A complete cover reports ``"completed"``. A
+        budget stop (``"evaluation-budget"``) or cancellation (``"cancelled"``) returns a partial
+        cover that lists the unresolved variants.
 
     Raises
     ------
@@ -313,7 +315,7 @@ def clique_compatible_groups(
     groups = np.full(len(regions), -1, dtype=np.int64)
     designs: list[FloatArray] = []
     bounds: list[tuple[FloatArray, FloatArray]] = []
-    termination = "complete"
+    stop_reason: FamilyStopReason = "completed"
     compatibility = np.zeros((len(regions), len(regions)), dtype=np.uint8)
     try:
         for first in range(len(regions)):
@@ -339,7 +341,7 @@ def clique_compatible_groups(
             bounds.append(_witness_bounds(common))
             remaining.difference_update(members)
     except GroupingLimitReachedError as error:
-        termination = str(error)
+        stop_reason = "cancelled" if str(error) == "cancelled" else "evaluation-budget"
     covered = tuple(np.flatnonzero(groups >= 0).tolist())
     assignment, canonical_designs, canonical_bounds = _canonical_group_evidence(
         groups[list(covered)], designs, bounds
@@ -356,7 +358,7 @@ def clique_compatible_groups(
         diagnostics.snapshot(),
         variant_indices=covered,
         unresolved_variants=tuple(np.flatnonzero(groups < 0).tolist()),
-        termination_reason=termination,
+        stop_reason=stop_reason,
         pattern_checks=search.pattern_checks,
         common_design_searches=search.common_design_evaluations,
         subset_results=search.memo.subset_results(),
@@ -660,16 +662,20 @@ def random_compatible_groups(
     constraint_options : Mapping[str, object] | None, default=None
         Keyword arguments of ``constraint_function``.
     sample_ranking : {"worst-case", "cumulative"}, default="worst-case"
-        Score that ranks rows for the witness and for the pattern tie-break.
+        Score that ranks rows for the witness and for the pattern tie-break. ``"cumulative"``
+        uses the fixed default cumulative score: with the variant-score transform and unit
+        weights, the negative geometric mean of the member margins. The function takes no
+        uses the same fixed definition; neither side takes ranking weights or scoring options.
     feasibility_tolerance : float, default=1e-6
         Absolute allowance of the physical inequality residuals.
 
     Returns
     -------
     CliqueGroupingResult
-        Cover with witnesses, common bounds, and diagnostics.
-        ``design_point_evaluations`` counts row-region classification cells. Cancellation
-        returns a partial cover.
+        Cover with witnesses, common bounds, diagnostics, and ``stop_reason``.
+        ``design_point_evaluations`` counts row-region classification cells. A complete cover
+        reports ``stop_reason="completed"``. Cancellation returns a partial cover with
+        ``stop_reason="cancelled"``.
 
     Raises
     ------
@@ -703,7 +709,7 @@ def random_compatible_groups(
     groups = np.full(len(regions), -1, dtype=np.int64)
     designs: list[FloatArray] = []
     bounds: list[tuple[FloatArray, FloatArray]] = []
-    termination = "complete"
+    stop_reason: FamilyStopReason = "completed"
     while remaining:
         selected_members: tuple[int, ...] | None = None
         selected_design: FloatArray | None = None
@@ -711,7 +717,7 @@ def random_compatible_groups(
         lower, upper = all_inclusive_bounds(subset)
         for _ in range(settings.maximum_sampling_attempts):
             if settings.cancellation is not None and settings.cancellation():
-                termination = "cancelled"
+                stop_reason = "cancelled"
                 break
             raw_samples: object = sampler(
                 lower,
@@ -805,7 +811,7 @@ def random_compatible_groups(
             selected_design = samples[selected_row].copy()
             break
         if selected_members is None or selected_design is None:
-            if termination != "complete":
+            if stop_reason != "completed":
                 break
             raise RuntimeError("random grouping did not find a sample in any remaining region")
         # Every member accepts the witness inside its declared bounds, so the witness lies in
@@ -828,7 +834,7 @@ def random_compatible_groups(
         diagnostics.snapshot(),
         variant_indices=covered,
         unresolved_variants=tuple(np.flatnonzero(groups < 0).tolist()),
-        termination_reason=termination,
+        stop_reason=stop_reason,
     )
 
 

@@ -1276,7 +1276,10 @@ def test_repeat_search_finds_the_two_group_cover_of_the_site_case() -> None:
 
 @pytest.mark.parametrize("method", ["pure-backtracking", "depth-level", "repeat-search"])
 def test_unresolved_pairs_remain_eligible_for_a_joint_witness(method: str) -> None:
-    """A pair search miss cannot exclude a verified three-product common design."""
+    """A pair search miss cannot exclude a verified three-product common design.
+
+    The complete cover reports ``stop_reason="completed"``.
+    """
     regions = [AnalyticalRegion(Box([0], [1])) for _ in range(3)]
 
     def finder(selected: Sequence[CandidateRegion]) -> CommonDesignResult:
@@ -1292,6 +1295,7 @@ def test_unresolved_pairs_remain_eligible_for_a_joint_witness(method: str) -> No
     )
     assert result.assignment.number_of_groups == 1
     assert result.complete
+    assert result.stop_reason == "completed"
     np.testing.assert_allclose(result.designs[0], [0.5], atol=1e-12)
 
 
@@ -1370,7 +1374,7 @@ def test_clique_interrupted_at_singleton_admission_does_not_count_fallback(
     )
     assert joint_completed
     assert not result.complete
-    assert result.termination_reason == reason
+    assert result.stop_reason == reason
     assert result.diagnostics.singleton_fallbacks == 0
 
 
@@ -1391,7 +1395,7 @@ def test_clique_evaluation_budget_caps_actual_finder_work_and_reports_unresolved
     assert len(observed) == 1
     assert not result.complete
     assert set(result.unresolved_variants) == {0, 1, 2}
-    assert result.termination_reason == "evaluation-budget"
+    assert result.stop_reason == "evaluation-budget"
 
 
 def test_clique_cancellation_returns_a_truthful_empty_cover() -> None:
@@ -1401,7 +1405,7 @@ def test_clique_cancellation_returns_a_truthful_empty_cover() -> None:
     )
     assert not result.complete and not result.assignment.groups
     assert set(result.unresolved_variants) == {0, 1, 2}
-    assert result.termination_reason == "cancelled"
+    assert result.stop_reason == "cancelled"
 
 
 def test_random_grouping_empty_input_returns_no_groups_or_designs() -> None:
@@ -1426,6 +1430,7 @@ def test_random_grouping_samples_small_boxes_in_a_large_domain() -> None:
     ]
     result = random_compatible_groups(regions, rng=np.random.default_rng(0))
     assert result.complete
+    assert result.stop_reason == "completed"
     assert result.assignment.groups == (0, 0)
     assert all(region.classify(result.designs[0][None, :]).is_inside[0] for region in regions)
     np.testing.assert_allclose(result.bounds[0], [np.full(5, 0.45), np.full(5, 0.5)])
