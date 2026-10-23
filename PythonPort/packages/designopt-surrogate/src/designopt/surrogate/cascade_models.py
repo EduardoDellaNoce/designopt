@@ -53,9 +53,12 @@ class CascadeForwardSurrogate:
         Hidden-unit activation function.
     standardize_inputs, standardize_outputs : bool, default=True
         Standardize design columns and response columns before training.
-    l2_regularization : float, default=1e-6
-        Finite nonnegative coefficient of the squared-weight penalty. Biases are not
-        penalized.
+    l2_regularization : float, default=0.0
+        Finite nonnegative coefficient of the optional squared-weight penalty. Biases
+        are not penalized. The default 0 minimizes the plain mean squared error, the
+        unregularized least-squares objective.
+        A positive value reduces overfitting on noisy data, but it also biases the
+        fitted weights toward zero.
     maximum_iterations : int, default=500
         Positive L-BFGS-B iteration limit (SciPy ``maxiter``).
     tolerance : float, default=1e-8
@@ -108,6 +111,14 @@ class CascadeForwardSurrogate:
     configured activation function. Weights multiply inputs; biases add constants.
     Training adjusts them to reduce prediction error.
 
+    Training uses every accepted row. It minimizes
+    ``0.5 * sum(r**2) / n + 0.5 * l2_regularization * ||W||**2`` in the training
+    coordinates, where ``r`` holds the residuals of the ``n`` rows and ``W`` holds every
+    weight. No rows are held out for validation or early stopping. The inputs are
+    standardized by z-score. Another affine input scaling, such as a map to ``[-1, 1]``,
+    gives the same model class, because the first-layer weights absorb an affine input
+    transform.
+
     ``nonconvergence`` selects what happens when L-BFGS-B stops at its iteration or
     evaluation limit with finite weights. ``"use_result"`` (default) keeps those weights.
     It records a failure message, which includes the optimizer stop message, in
@@ -127,7 +138,7 @@ class CascadeForwardSurrogate:
     activation: Literal["tanh", "logistic", "relu", "identity"] = "tanh"
     standardize_inputs: bool = True
     standardize_outputs: bool = True
-    l2_regularization: float = 1e-6
+    l2_regularization: float = 0.0
     maximum_iterations: int = 500
     tolerance: float = 1e-8
     initial_weight_scale: float = 0.1
@@ -508,8 +519,9 @@ class CascadeForwardSurrogate:
 
             Notes
             -----
-            Loss measures prediction error plus the squared-weight penalty, called L2
-            regularization. The gradient gives its derivative for every network parameter.
+            Loss measures prediction error plus the optional squared-weight penalty,
+            called L2 regularization. The penalty is zero by default. The gradient gives
+            its derivative for every network parameter.
             Direct derivative formulas produce an analytic gradient.
             Backpropagation applies the chain rule through all direct and cascading
             connections.

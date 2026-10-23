@@ -109,7 +109,10 @@ def test_update_appends_only_finite_new_rows(factory: Callable[[], SurrogateMode
             lambda: CascadeForwardSurrogate(hidden_layer_sizes=(2,), maximum_iterations=20, rng=0),
             id="cascade",
         ),
-        pytest.param(GaussianProcessSurrogate, id="gaussian-process"),
+        pytest.param(
+            lambda: GaussianProcessSurrogate(kernel_candidates=None, basis_candidates=None),
+            id="gaussian-process",
+        ),
         pytest.param(lambda: SklearnRegressorSurrogate(LinearRegression()), id="sklearn"),
     ],
 )
@@ -182,6 +185,27 @@ def test_linear_rejects_invalid_sample_weights(weights: np.ndarray) -> None:
             np.array([[0.0], [2.0], [1.0]]),
             sample_weight=weights,
         )
+
+
+def test_linear_rejects_a_matrix_weight_with_a_negative_direction() -> None:
+    """An eigenvalue of -5e-13 exceeds the n * eps rank tolerance, so it is a negative weight."""
+    with pytest.raises(ValueError, match="positive semidefinite"):
+        LinearSurrogate().fit(
+            np.array([[0.0], [1.0], [2.0]]),
+            np.array([[0.0], [1.0], [4.0]]),
+            sample_weight=np.diag([1.0, -5e-13, 1.0]),
+        )
+
+
+def test_linear_matrix_weight_fits_the_symmetric_part_of_a_roundoff_asymmetry() -> None:
+    """An identity with one off-diagonal entry of 3e-13 gives the identity-weight fit."""
+    x = np.array([[0.0], [1.0], [2.0]])
+    y = np.array([[0.0], [1.0], [4.0]])
+    weights = np.eye(3)
+    weights[0, 1] = 3e-13
+    weighted = LinearSurrogate().fit(x, y, sample_weight=weights)
+    unweighted = LinearSurrogate().fit(x, y)
+    assert_allclose(weighted.predict(x).mean, unweighted.predict(x).mean, atol=1e-10)
 
 
 @pytest.mark.parametrize("scale", [1e-30, 1.0, 1e30])
@@ -289,6 +313,14 @@ def test_polynomial_model_applies_its_term_budget_before_fitting() -> None:
         model.fit(np.zeros((2, 20)), np.zeros(2))
 
 
+def test_polynomial_model_applies_its_feature_byte_budget_before_fitting() -> None:
+    """A quadratic in two variables has six basis terms. Eight bytes cannot hold its features."""
+    design = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [2.0, 1.0], [1.0, 2.0]])
+    model = PolynomialSurrogate(degree=2, maximum_feature_bytes=8)
+    with pytest.raises(ValueError, match="maximum_feature_bytes"):
+        model.fit(design, design.sum(axis=1))
+
+
 def test_constant_and_linear_bases_preserve_affine_column_meaning() -> None:
     """Coefficients 5 and (1, 2, 3, 4) evaluate to 5 and 30 at the design (2, 3, 4)."""
     sample = np.array([[2.0, 3.0, 4.0]])
@@ -394,6 +426,15 @@ def test_nonlinear_numerical_failure_uses_an_explicit_linear_fallback() -> None:
     assert model.fit_failures[0]
     assert model.fit_failure_kinds == ("numerical",)
     assert_allclose(model.predict(np.array([[3.0]])).mean, [[7.0]], atol=1e-12)
+
+
+def test_custom_nonlinear_model_requires_initial_parameters_at_construction() -> None:
+    """The automatic seed describes only the default quadratic model, so construction fails.
+
+    Construction raises the error before any fit.
+    """
+    with pytest.raises(ValueError, match="initial_parameters"):
+        NonlinearSurrogate(model_function=lambda parameters, designs: parameters[0] * designs[:, 0])
 
 
 @pytest.mark.parametrize(
@@ -715,25 +756,18 @@ def test_cascade_analytic_gradient_matches_finite_differences(
     assert errors[0] < 1e-5
 
 
-@pytest.mark.parametrize(
-    "factory",
-    [
-        pytest.param(
-            lambda: GaussianProcessSurrogate(basis="linear", optimize_hyperparameters=False),
-            id="gaussian-process",
-        ),
-        pytest.param(
-            lambda: CascadeForwardSurrogate(hidden_layer_sizes=(2,), activation="identity"),
-            id="cascade",
-        ),
-    ],
-)
-def test_standardization_retains_affine_variation_in_tiny_coordinate_units(
-    factory: Callable[[], SurrogateModel],
-) -> None:
-    """A nonconstant feature remains informative after changing its units."""
+def test_cascade_standardization_retains_affine_variation_in_tiny_coordinate_units() -> None:
+    """A nonconstant feature of the cascade network remains informative in tiny units.
+
+    The cascade network divides each design column by its standard deviation, however small.
+    The Gaussian process does not: it leaves a column with sample standard deviation below
+    ``sqrt(eps)`` unscaled.
+    ``test_design_standardization_uses_the_sample_standard_deviation`` checks that rule.
+    """
     x = np.array([[-1.0], [-0.5], [0.0], [0.5], [1.0]])
-    model = factory().fit(x * 1e-20, 1.0 + 2.0 * x)
+    model = CascadeForwardSurrogate(hidden_layer_sizes=(2,), activation="identity").fit(
+        x * 1e-20, 1.0 + 2.0 * x
+    )
     assert_allclose(
         model.predict(np.array([[-0.25], [0.75]]) * 1e-20).mean, [[0.5], [2.5]], atol=1e-4
     )
@@ -839,16 +873,38 @@ def test_sklearn_adapter_handles_vector_updates() -> None:
     "factory,tolerance",
     [
         pytest.param(
-            lambda: regression_tree_surrogate(max_depth=3, random_state=0), 0.15, id="tree"
+            lambda: regression_tree_surrogate(parameter_space=None, max_depth=3, random_state=0),
+            0.15,
+            id="tree",
         ),
         pytest.param(
-            lambda: ensemble_tree_surrogate(n_estimators=8, random_state=0), 0.15, id="forest"
+            lambda: ensemble_tree_surrogate(parameter_space=None, n_estimators=8, random_state=0),
+            0.15,
+            id="forest",
         ),
-        pytest.param(lambda: kernel_surrogate(alpha=1e-4, gamma=1.0), 0.01, id="kernel"),
-        pytest.param(lambda: svm_regression_surrogate(C=10.0, epsilon=0.01), 0.05, id="svm"),
+        pytest.param(
+            lambda: kernel_surrogate(
+                parameter_space=None,
+                n_components=256,
+                regularization=1e-8,
+                epsilon=1e-3,
+                max_iter=100_000,
+            ),
+            0.02,
+            id="kernel",
+        ),
+        pytest.param(
+            lambda: svm_regression_surrogate(parameter_space=None, C=10.0, epsilon=0.01),
+            0.05,
+            id="svm",
+        ),
         pytest.param(
             lambda: neural_network_surrogate(
-                hidden_layer_sizes=(8,), max_iter=400, solver="lbfgs", random_state=0
+                parameter_space=None,
+                hidden_layer_sizes=(8,),
+                max_iter=400,
+                solver="lbfgs",
+                random_state=0,
             ),
             0.05,
             id="network",
@@ -858,17 +914,116 @@ def test_sklearn_adapter_handles_vector_updates() -> None:
 def test_sklearn_factories_learn_a_quadratic_response(
     factory: Callable[[], SurrogateModel], tolerance: float
 ) -> None:
-    """Each factory resolves held-out values of x² from twenty samples on [-1, 1]."""
+    """Each untuned factory resolves held-out values of x² from twenty samples on [-1, 1].
+
+    ``parameter_space=None`` fits each estimator once with the given settings. The
+    random-feature kernel learner uses 256 features and weak regularization; its
+    random-feature approximation explains the larger tolerance than that of an exact
+    kernel solve.
+    """
     x = np.linspace(-1.0, 1.0, 20)[:, None]
     prediction = factory().fit(x, x**2).predict([[-0.75], [-0.25], [0.25], [0.75]]).mean
     assert_allclose(prediction, [[0.5625], [0.0625], [0.0625], [0.5625]], atol=tolerance, rtol=0.0)
 
 
 def test_stepwise_linear_factory_recovers_affine_response() -> None:
-    """Selected linear features retain a known nonzero slope and intercept."""
+    """The F-test adds the slope term, so the fit keeps the slope 2 and the intercept 1."""
     x = np.linspace(-1.0, 1.0, 20)[:, None]
-    model = stepwise_linear_surrogate(number_features=1, cross_validation=2).fit(x, 2 * x + 1)
+    model = stepwise_linear_surrogate().fit(x, 2 * x + 1)
+    assert model.fitted_models[0].selected_terms_ == ((0,),)
     assert_allclose(model.predict([[-0.25], [0.75]]).mean, [[0.5], [2.5]], atol=1e-12)
+
+
+def test_stepwise_selection_reproduces_the_affine_fixture() -> None:
+    """Partial F-tests keep both true predictors of 1 + 2*x1 - 3*x2 on the 4-by-4 grid.
+
+    The residuals are roundoff, so the F-statistics can also admit the interaction
+    ``x1:x2`` with a roundoff-level coefficient; the training predictions stay exact
+    either way.
+    """
+    first, second = np.meshgrid(np.arange(4.0), np.arange(4.0))
+    x = np.column_stack((first.ravel(), second.ravel()))
+    y = 1.0 + 2.0 * x[:, 0] - 3.0 * x[:, 1]
+    model = stepwise_linear_surrogate().fit(x, y)
+    terms = model.fitted_models[0].selected_terms_
+    assert (0,) in terms and (1,) in terms
+    assert_allclose(model.predict(x).mean[:, 0], y, rtol=0.0, atol=1e-10)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{"p_enter": 0.1, "p_remove": 0.05}, {"p_enter": 0.0}, {"upper": "quadratic"}],
+)
+def test_stepwise_rejects_thresholds_and_models_outside_their_domains(
+    options: dict[str, object],
+) -> None:
+    """Entry must be stricter than removal, and the largest model must be supported."""
+    with pytest.raises(ValueError, match=r"p_enter|upper"):
+        stepwise_linear_surrogate(**options)  # type: ignore[arg-type]
+
+
+def test_default_learner_factory_tunes_the_automatic_set() -> None:
+    """The default tree factory runs 50 randomized 5-fold trials over ``min_samples_leaf``.
+
+    The automatic range of ``min_samples_leaf`` is 1 to max(2, n / 2),
+    which is 1 to 10 for 20 rows.
+    """
+    x = np.linspace(-1.0, 1.0, 20)[:, None]
+    model = regression_tree_surrogate().fit(x, x**2)
+    search = model.fitted_models[0]
+    candidates = search.cv_results_["params"]
+    assert len(candidates) == 50
+    leaves = [candidate["min_samples_leaf"] for candidate in candidates]
+    assert min(leaves) >= 1 and max(leaves) <= 10
+    assert search.best_params_ in candidates
+
+
+def test_kernel_learner_fits_targets_within_its_epsilon_band() -> None:
+    """The random-feature kernel learner keeps training residuals inside +-epsilon.
+
+    The fixture fits
+    9 values of x² on [0, 1] with the weak regularization 1e-8. The default epsilon is
+    iqr(y) / 13.49. The epsilon-insensitive loss is zero inside the
+    band, so a nearly unregularized fit reaches every target within it; 1e-3 covers the
+    solver tolerance.
+    """
+    x = np.linspace(0.0, 1.0, 9)[:, None]
+    y = x[:, 0] ** 2
+    model = kernel_surrogate(parameter_space=None, regularization=1e-8, max_iter=100_000).fit(x, y)
+    learner = model.fitted_models[0]
+    lower, upper = np.percentile(y, [25.0, 75.0], method="hazen")
+    assert learner.epsilon_ == pytest.approx((upper - lower) / 13.49, rel=1e-12)
+    residual = model.predict(x).mean[:, 0] - y
+    assert np.max(np.abs(residual)) <= learner.epsilon_ + 1e-3
+
+
+def test_kernel_learner_weights_are_normalized_and_zero_weights_drop_out() -> None:
+    """A common weight factor leaves the kernel fit unchanged, and zero-weight rows drop out.
+
+    The kernel learner normalizes its observation weights to sum one and removes zero-weight
+    rows before it resolves its defaults. Weights of 3 on every row therefore give the
+    unweighted fit. Two extra rows with weight zero and the far response 100 change
+    neither the standardization nor the default epsilon iqr(y) / 13.49. The designs
+    0, 1, ..., 8 have the sample standard deviation sqrt(7.5), the standardization
+    scale (divisor n - 1).
+    """
+    x = np.arange(9.0)[:, None]
+    y = (x[:, 0] / 8.0) ** 2
+    plain = kernel_surrogate(parameter_space=None).fit(x, y)
+    scaled = kernel_surrogate(parameter_space=None).fit(x, y, sample_weight=np.full(9, 3.0))
+    padded = kernel_surrogate(parameter_space=None).fit(
+        np.vstack((x, [[20.0], [30.0]])),
+        np.concatenate((y, [100.0, 100.0])),
+        sample_weight=np.concatenate((np.ones(9), [0.0, 0.0])),
+    )
+    query = np.array([[0.5], [4.5], [7.5]])
+    reference = plain.predict(query).mean
+    np.testing.assert_allclose(scaled.predict(query).mean, reference, rtol=0.0, atol=1e-12)
+    np.testing.assert_allclose(padded.predict(query).mean, reference, rtol=0.0, atol=1e-12)
+    learner = padded.fitted_models[0]
+    assert_allclose(learner.center_, [4.0], rtol=1e-12)
+    assert_allclose(learner.scale_, [np.sqrt(7.5)], rtol=1e-12)
+    assert learner.epsilon_ == pytest.approx(plain.fitted_models[0].epsilon_, rel=1e-15)
 
 
 def test_sklearn_factory_can_search_hyperparameters() -> None:
@@ -938,9 +1093,9 @@ def test_adapter_empty_selection_and_query_bypass_backend(
 
 def test_native_svm_selection_preserves_order_and_empty_widths() -> None:
     """The real support-vector machine backend predicts only selected output columns."""
-    model = svm_regression_surrogate(kernel="linear", C=1000.0, epsilon=1e-8, tol=1e-9).fit(
-        np.array([[0.0], [1.0], [2.0]]), np.array([[1.0, 3.0], [3.0, 2.0], [5.0, 1.0]])
-    )
+    model = svm_regression_surrogate(
+        parameter_space=None, kernel="linear", C=1000.0, epsilon=1e-8, tol=1e-9
+    ).fit(np.array([[0.0], [1.0], [2.0]]), np.array([[1.0, 3.0], [3.0, 2.0], [5.0, 1.0]]))
     query = np.array([[0.5], [1.5]])
     assert_allclose(
         predict_measures(model, query, [1, 0, 1]).mean,

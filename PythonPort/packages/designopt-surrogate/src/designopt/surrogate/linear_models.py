@@ -98,6 +98,18 @@ class LinearSurrogate:
         minimizes ``r^T W r`` for each output residual ``r``. When the weighted design matrix is
         rank deficient, :func:`numpy.linalg.lstsq` returns the minimum-norm solution.
 
+        Matrix weights pass two tolerance checks after the division by the largest
+        magnitude. The symmetry check accepts ``||W - W^T||_F <= 1e-12 * max(1, ||W||_F)``
+        (Frobenius norms). The fit then uses the symmetric part ``(W + W^T) / 2``. This
+        loses nothing, because ``r^T W r`` equals ``r^T ((W + W^T) / 2) r`` for every
+        residual ``r``. The definiteness check rejects an eigenvalue below
+        ``-n * eps * max|lambda|``, where ``n`` is the retained row count and ``eps`` is
+        the float64 machine epsilon. This tolerance is the standard rank tolerance of
+        :func:`numpy.linalg.matrix_rank`. It is of the order of the eigensolver
+        roundoff, so a larger negative eigenvalue is a genuine negative weight direction.
+        Eigenvalues inside the tolerance are set to zero. The vector path rejects every
+        negative weight, so both paths reject genuine negative weights.
+
         The intercept is the constant response term. Least squares minimizes squared
         differences between predictions and observations.
         A residual is a prediction minus its observed response in this fit. A
@@ -143,8 +155,13 @@ class LinearSurrogate:
                 if magnitude == 0.0:
                     raise ValueError("sample_weight matrix must be nonzero")
                 weights = weights / magnitude
-                if not np.allclose(weights, weights.T, rtol=1e-12, atol=1e-14):
+                # The quadratic form r^T W r depends only on the symmetric part of W.
+                # Accept roundoff asymmetry relative to the Frobenius norm, then fit
+                # that symmetric part, so both triangles of W enter the fit.
+                asymmetry = np.linalg.norm(weights - weights.T)
+                if asymmetry > 1e-12 * max(1.0, float(np.linalg.norm(weights))):
                     raise ValueError("sample_weight matrix must be symmetric")
+                weights = 0.5 * (weights + weights.T)
                 eigenvalues, eigenvectors = np.linalg.eigh(weights)
                 tolerance = (
                     np.finfo(float).eps

@@ -757,6 +757,7 @@ def find_uncertainty_score(
     conversion_policy: DeficitConversionPolicy | None = None,
     scoring_policy: DeficitScoringPolicy | None = None,
     normalization_reference: FloatArray | None = None,
+    validation_region: Box | None = None,
 ) -> UncertaintyScoreSearchResult:
     """Estimate the maximum observed error score over score-stratified candidates.
 
@@ -775,8 +776,8 @@ def find_uncertainty_score(
         Select performance/solution measures (``1``) or physical-feasibility
         measures (``2``) from bottom-up evaluations.
     sampling_function : BoxSamplingFunction, optional
-        Candidate generator receiving the relaxed training-data box, requested
-        count, generator, and sampling options.
+        Candidate generator receiving the sampling box (the relaxed training-data box,
+        or ``validation_region``), requested count, generator, and sampling options.
     sampling_options : mapping, optional
         Keyword arguments forwarded to ``sampling_function``.
     number_candidate_samples : int, default=100000
@@ -803,6 +804,10 @@ def find_uncertainty_score(
     normalization_reference : ndarray, optional
         Reference measures used once to infer normalization. Defaults to evaluated
         validation measures here and retained training measures in score search.
+    validation_region : Box, optional
+        Finite ordered box that replaces the training-derived sampling box. Its
+        dimension must equal the training-design dimension. None (default) samples the
+        training-derived box.
 
     Returns
     -------
@@ -819,7 +824,8 @@ def find_uncertainty_score(
     ValueError
         If a count is not a positive integer, ``measure_choice`` names no response
         group, the model data, sampler output, predictions, or mapping outputs are
-        invalid, or the evaluated and predicted widths differ.
+        invalid, the evaluated and predicted widths differ, or ``validation_region``
+        has another dimension than the training designs.
     TypeError
         If the mapping result has an unsupported form.
 
@@ -830,6 +836,11 @@ def find_uncertainty_score(
     assuming errors vary monotonically.
 
     Up to ``maximum_evaluations`` (default 500) evenly spaced ranks are evaluated.
+    For ``n`` candidates and ``m = min(maximum_evaluations, n)`` checks, the checked
+    one-based ranks are ``round(linspace(1, n, m))``, rounded half away from zero.
+    Rounding selects the rank nearest each evenly spaced position, so the
+    checks cover small and large absolute scores symmetrically. Truncation would shift
+    every check toward smaller absolute scores. Equal rounded ranks are checked once.
     Every candidate is checked when the pool fits that budget. The threshold is the
     maximum observed error score, or None if none is observed, consistent with the
     standalone validator. An unavailable threshold must not imply trust: use physical
@@ -839,6 +850,9 @@ def find_uncertainty_score(
 
     Score stratification selects evenly spaced positions across ordered absolute
     predicted scores.
+    The default sampling box covers the training designs, so the result describes
+    interpolation risk inside that box. A ``validation_region`` beyond the training box
+    probes extrapolation risk, where the surrogate has no nearby observations.
     A fixed normalization reference supplies a common divisor for observed and predicted
     responses.
     Monotone errors would change in only one direction with score rank; this search
@@ -856,6 +870,8 @@ def find_uncertainty_score(
             raise ValueError(f"{name} must be a positive integer")
     use_performance = _use_performance(measure_choice)
     training_designs, training_measures = _model_training_data(model, "model")
+    if validation_region is not None and validation_region.dimension != training_designs.shape[1]:
+        raise ValueError("validation_region dimension must match the training designs")
     conversion = _frozen_conversion(
         conversion_policy,
         lower_limits,
@@ -865,10 +881,13 @@ def find_uncertainty_score(
     scoring = scoring_policy or DeficitScoringPolicy()
     train_deficit, _ = conversion.convert(training_measures)
     train_label, _ = scoring.score(train_deficit)
-    _, sampling_box = bounding_boxes(
-        training_designs,
-        train_label if np.any(train_label) else None,
-    )
+    if validation_region is None:
+        _, sampling_box = bounding_boxes(
+            training_designs,
+            train_label if np.any(train_label) else None,
+        )
+    else:
+        sampling_box = validation_region
     generator = np.random.default_rng(rng)
     candidates = _draw_box_sample(
         sampling_function, sampling_box, number_candidate_samples, generator, sampling_options
@@ -887,13 +906,18 @@ def find_uncertainty_score(
     evaluated_score = np.full(number_candidate_samples, np.nan, dtype=float)
     evaluated_label = np.full(number_candidate_samples, np.nan, dtype=float)
     records: list[UncertaintyValidationIteration] = []
+    # Evenly spaced one-based ranks, rounded half away from zero,
+    # then converted to zero-based indices. NumPy rint rounds half to even instead.
     coverage = np.unique(
-        np.linspace(
-            0,
-            number_candidate_samples - 1,
-            min(maximum_evaluations, number_candidate_samples),
-            dtype=np.int64,
-        )
+        np.floor(
+            np.linspace(
+                1,
+                number_candidate_samples,
+                min(maximum_evaluations, number_candidate_samples),
+            )
+            + 0.5
+        ).astype(np.int64)
+        - 1
     )
     for iteration, start in enumerate(range(0, coverage.size, evaluation_batch_size), 1):
         check = coverage[start : start + evaluation_batch_size]

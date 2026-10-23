@@ -97,9 +97,12 @@ class NonlinearSurrogate:
         Starting parameter values. One NumPy array supplies the same initial vector
         to every output. A sequence supplies one vector per output, in output order.
         Each vector must be nonempty and finite. Custom model callbacks require
-        explicit initial parameters. None initializes only the default quadratic model.
-        It fits an intercept-plus-linear least-squares seed and appends small
-        square-term coefficients. See Notes for their scale.
+        explicit initial parameters: construction raises ``ValueError`` without them, and
+        :meth:`fit` checks again after a field change. None initializes only the default
+        quadratic model. It fits an intercept-plus-linear least-squares seed and appends
+        small square-term coefficients. See Notes for their scale. The automatic seed
+        describes only the default model's parameters, so it has no defined meaning, and
+        possibly the wrong length, for another formula.
     least_squares_options : mapping, optional
         Keyword options passed to :func:`scipy.optimize.least_squares`, excluding
         ``fun`` and ``x0``. An empty mapping retains SciPy defaults.
@@ -147,8 +150,8 @@ class NonlinearSurrogate:
         If ``model_function`` is not callable, or ``least_squares_options`` is not a
         mapping with string keys.
     ValueError
-        If ``fit_failure_action`` or a checked option value is invalid, or an option name
-        is unknown.
+        If ``fit_failure_action`` or a checked option value is invalid, an option name
+        is unknown, or a custom ``model_function`` has no ``initial_parameters``.
 
     Notes
     -----
@@ -192,6 +195,9 @@ class NonlinearSurrogate:
     def __post_init__(self) -> None:
         if not callable(self.model_function):
             raise TypeError("model_function must be callable")
+        # The automatic seed describes only the default quadratic model.
+        if self.initial_parameters is None and self.model_function is not quadratic_response:
+            raise ValueError("custom nonlinear models require initial_parameters")
         if self.fit_failure_action not in ("fallback", "error"):
             raise ValueError("fit_failure_action must be 'fallback' or 'error'")
         if not isinstance(self.least_squares_options, Mapping):

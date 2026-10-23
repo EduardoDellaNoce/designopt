@@ -1,7 +1,9 @@
 """Wrap scikit-learn estimators as multi-output surrogate models.
 
 Clone and fit one estimator per response output.
-Factories configure model families, optional input standardization, and optional parameter search.
+Factories configure model families, optional input standardization, and parameter search.
+By default, the learner factories tune their estimators by randomized search over the
+automatic hyperparameter sets that each factory documents.
 Prediction validates each estimator response before combining output columns.
 
 An estimator is an object with fitting and prediction methods. Cloning creates an
@@ -19,12 +21,20 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from inspect import signature
-from typing import Any, Literal, Self, cast
+from math import ceil, log2
+from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray
-from designopt.surrogate.fitting import FitMetadataPolicy, observation_weights
+from designopt.core.arrays import FloatArray, IntArray
+
+if TYPE_CHECKING:
+    from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
+from designopt.surrogate.fitting import (
+    FitMetadataPolicy,
+    _weighted_standardization,
+    observation_weights,
+)
 from designopt.surrogate.model_protocols import (
     MeasureSelection,
     Prediction,
@@ -74,46 +84,53 @@ def _supports_return_std(model: object) -> bool:
         return False
 
 
-class _AdaptiveStepwiseRegressor:
-    """Sequential linear selector that also supports one-dimensional data.
+class SupportsRandomVariates(Protocol):
+    """Describe a distribution that randomized search can sample.
 
-    Parameters
-    ----------
-    number_features : int, float, or {"auto"}, default="auto"
-        Number or fraction of features to keep.
-    direction : {"forward", "backward"}, default="forward"
-        Sequential selection direction.
-    tolerance : float or None, default=None
-        Score-improvement tolerance for ``number_features="auto"``.
-    cross_validation : int, default=5
-        Fold count of the selector.
-    selector_options : dict or None, default=None
-        Extra ``SequentialFeatureSelector`` options.
+    A SciPy frozen distribution, such as ``scipy.stats.loguniform(1e-3, 1e3)``, has
+    this ``rvs`` method. A Python Protocol specifies the required method without
+    inheritance; matching it is structural typing.
+    """
+
+    def rvs(
+        self,
+        size: int | None = None,
+        random_state: np.random.RandomState | np.random.Generator | int | None = None,
+    ) -> object:
+        """Draw one value, or ``size`` values, from the distribution.
+
+        Parameters
+        ----------
+        size : int or None, default=None
+            Number of draws. None draws one value.
+        random_state : numpy.random.RandomState, Generator, int, or None, default=None
+            Random source.
+
+        Returns
+        -------
+        object
+            Drawn value or values.
+        """
+        ...
+
+
+type ParameterSpace = Mapping[str, Sequence[object] | SupportsRandomVariates]
+
+
+class _DeferredRegressor:
+    """Provide the scikit-learn regressor interface without an eager scikit-learn import.
 
     Notes
     -----
-    Sequential selection adds or removes one predictor at a time using validation
-    performance. With one input column, or when ``number_features`` asks for every
-    column, the estimator fits plain linear regression on every column, because no
-    selection remains to make.
+    Subclasses list their constructor parameters in ``_parameter_names``.
+    scikit-learn's ``clone`` reads them through :meth:`get_params`, and a parameter
+    search changes them through :meth:`set_params`. Estimator tags mark the class as a
+    regressor that requires a target. The scikit-learn import occurs only when a
+    method needs it, so importing this module stays cheap.
     """
 
+    _parameter_names: tuple[str, ...] = ()
     _estimator_type = "regressor"
-
-    def __init__(
-        self,
-        number_features: int | float | Literal["auto"] = "auto",
-        direction: Literal["forward", "backward"] = "forward",
-        tolerance: float | None = None,
-        cross_validation: int = 5,
-        selector_options: dict[str, object] | None = None,
-    ) -> None:
-        self.number_features = number_features
-        self.direction = direction
-        self.tolerance = tolerance
-        self.cross_validation = cross_validation
-        self.selector_options = selector_options
-        self.model_: Any | None = None
 
     def get_params(self, deep: bool = True) -> dict[str, object]:
         """Return constructor parameters for scikit-learn cloning.
@@ -122,12 +139,12 @@ class _AdaptiveStepwiseRegressor:
         ----------
         deep : bool, default=True
             Accepted for estimator application programming interface (API)
-            compatibility; this estimator has no nested parameters requiring expansion.
+            compatibility; nested estimators are returned as values.
 
         Returns
         -------
         dict[str, object]
-            Current feature-selection constructor settings.
+            Current constructor settings.
 
         Notes
         -----
@@ -135,13 +152,61 @@ class _AdaptiveStepwiseRegressor:
         """
 
         del deep
-        return {
-            "number_features": self.number_features,
-            "direction": self.direction,
-            "tolerance": self.tolerance,
-            "cross_validation": self.cross_validation,
-            "selector_options": self.selector_options,
-        }
+        return {name: getattr(self, name) for name in self._parameter_names}
+
+    def set_params(self, **parameters: object) -> Self:
+        """Replace constructor parameters, as a parameter search does for each candidate.
+
+        Parameters
+        ----------
+        **parameters : object
+            New values keyed by constructor parameter name.
+
+        Returns
+        -------
+        Self
+            This estimator.
+
+        Raises
+        ------
+        ValueError
+            If a name is not a constructor parameter.
+        """
+
+        for name, value in parameters.items():
+            if name not in self._parameter_names:
+                raise ValueError(f"invalid parameter {name!r} for {type(self).__name__}")
+            setattr(self, name, value)
+        return self
+
+    def score(
+        self,
+        design_samples: FloatArray,
+        measures: FloatArray,
+        sample_weight: FloatArray | None = None,
+    ) -> float:
+        """Return the coefficient of determination of the predictions.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Query designs.
+        measures : ndarray of shape (n_samples,)
+            Observed responses.
+        sample_weight : ndarray of shape (n_samples,), optional
+            Observation weights.
+
+        Returns
+        -------
+        float
+            R-squared, ``1 - SS_res / SS_tot``, as scikit-learn regressors report it. A
+            search without an explicit ``scoring`` option maximizes this value.
+        """
+
+        from sklearn.metrics import r2_score
+
+        predicted = cast(Any, self).predict(design_samples)
+        return float(r2_score(measures, predicted, sample_weight=sample_weight))
 
     def __sklearn_tags__(self) -> object:
         """Expose estimator tags without importing scikit-learn eagerly.
@@ -180,8 +245,146 @@ class _AdaptiveStepwiseRegressor:
 
         return {"requires_y": True}
 
-    def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
-        """Fit direct or sequentially selected linear regression.
+
+def _validate_stepwise_options(p_enter: float, p_remove: float, upper: str) -> None:
+    """Check the stepwise thresholds and the largest candidate model.
+
+    Parameters
+    ----------
+    p_enter, p_remove : float
+        Entry and removal p-value thresholds.
+    upper : str
+        Largest candidate model name.
+
+    Raises
+    ------
+    ValueError
+        If ``0 < p_enter < p_remove < 1`` fails or ``upper`` is not ``"linear"`` or
+        ``"interactions"``.
+    """
+
+    if not (0.0 < p_enter < p_remove < 1.0):
+        raise ValueError("p_enter and p_remove must satisfy 0 < p_enter < p_remove < 1")
+    if upper not in ("linear", "interactions"):
+        raise ValueError("upper must be 'linear' or 'interactions'")
+
+
+class _StepwiseLinearRegressor(_DeferredRegressor):
+    """Select linear terms by partial F-tests (stepwise regression).
+
+    Parameters
+    ----------
+    p_enter : float, default=0.05
+        A candidate term can enter the model when its p-value is below ``p_enter``.
+    p_remove : float, default=0.10
+        An included term can leave the model when its p-value is above ``p_remove``.
+        It must exceed ``p_enter``.
+    upper : {"linear", "interactions"}, default="interactions"
+        Largest candidate model: every linear term, plus every pairwise
+        product with ``"interactions"``.
+
+    Attributes
+    ----------
+    selected_terms_ : tuple of tuple of int
+        Selected terms in selection order. A term lists zero-based design columns:
+        ``(j,)`` is the linear term ``x_j`` and ``(i, j)`` is the product ``x_i * x_j``.
+        The intercept is always included and is not listed.
+    term_names_ : tuple of str
+        Names of the selected terms, with one-based column numbers, such as ``"x1"`` and
+        ``"x1:x2"``.
+    coefficients_ : ndarray of shape (1 + n_selected_terms,)
+        Intercept followed by the coefficients of ``selected_terms_``.
+    steps_ : tuple of (str, tuple of int, float)
+        Each step: ``"add"`` or ``"remove"``, the term, and its p-value.
+
+    Notes
+    -----
+    Steps of the stepwise regression (Efroymson's method):
+
+    1. Start from the intercept-only model.
+    2. For each candidate term outside the model whose linear terms are all in the
+       model, compute the partial F-test p-value of adding it. If the smallest
+       p-value is below ``p_enter``, add that term and repeat step 2.
+    3. Otherwise, for each included term that no included interaction contains,
+       compute the p-value of removing it. If the largest p-value is above
+       ``p_remove``, remove that term and return to step 2.
+    4. Otherwise stop.
+
+    Theory. The partial F-statistic of the extra terms of a larger nested model is
+    ``F = ((SSE_small - SSE_large) / q) / (SSE_large / (n - p_large))``. Here SSE is the
+    residual sum of squares, ``q`` counts the extra estimated coefficients, ``n``
+    counts the observations with positive weight, and ``p_large`` is the rank of the
+    larger design matrix. Its p-value is the upper tail of the ``F(q, n - p_large)``
+    distribution. A small p-value means that the extra term reduces the residual sum of
+    squares more than noise alone would. A step that leaves no residual degree of
+    freedom, or adds no estimable coefficient, is not testable and does not run.
+
+    The hierarchy rule says that an interaction enters only after both of its linear
+    terms. A linear term leaves only after every interaction that contains it.
+    ``p_enter < p_remove`` keeps a term from leaving right after it entered. A step that
+    returns to an earlier term set raises ``RuntimeError``, so the loop always ends.
+
+    Tests and order. The tests are strict: ``p < p_enter`` adds and ``p > p_remove``
+    removes. Additions consider the candidates in a fixed order: the linear terms, then
+    the interactions ``x1:x2, x1:x3, ..., x2:x3, ...``. The first of equal p-values wins.
+    Removals consider the included terms in selection order. The order matters only for
+    equal p-values. Three numerical rules apply:
+
+    * The residual degrees of freedom count only rows with positive weight, the standard
+      weighted-least-squares count. For example, 40 rows of which 10 have zero weight
+      give 26 residual degrees of freedom for 4 coefficients.
+    * A candidate is skipped only when the least-squares rank does not grow.
+    * An included term whose removal test is undefined (NaN) stays in the model. Every
+      included term raised the rank on entry, so the test is undefined only in
+      numerically degenerate cases, such as an exactly zero residual sum of squares.
+
+    Least squares runs on the raw design coordinates. Observation
+    weights scale each row by ``sqrt(weight)``, which gives weighted least squares. On
+    noise-free data the residual sums of squares reach roundoff level, so the
+    F-statistics are large and a step can add a term whose coefficient is at roundoff
+    level. The predictions then stay exact to roundoff.
+    """
+
+    _parameter_names = ("p_enter", "p_remove", "upper")
+
+    def __init__(
+        self,
+        p_enter: float = 0.05,
+        p_remove: float = 0.10,
+        upper: Literal["linear", "interactions"] = "interactions",
+    ) -> None:
+        self.p_enter = p_enter
+        self.p_remove = p_remove
+        self.upper = upper
+
+    @staticmethod
+    def _design_matrix(designs: FloatArray, terms: Sequence[tuple[int, ...]]) -> FloatArray:
+        """Return the intercept column followed by one column per term.
+
+        Parameters
+        ----------
+        designs : ndarray of shape (n_samples, n_dimensions)
+            Design coordinates.
+        terms : sequence of tuple of int
+            Terms as zero-based column tuples.
+
+        Returns
+        -------
+        ndarray of shape (n_samples, 1 + n_terms)
+            Design matrix of the model.
+        """
+
+        columns = [np.ones(designs.shape[0])]
+        columns.extend(np.prod(designs[:, list(term)], axis=1) for term in terms)
+        return np.column_stack(columns)
+
+    def fit(
+        self,
+        design_samples: FloatArray,
+        measures: FloatArray,
+        sample_weight: FloatArray | None = None,
+    ) -> Self:
+        """Run the stepwise selection and fit the selected model.
 
         Parameters
         ----------
@@ -189,41 +392,164 @@ class _AdaptiveStepwiseRegressor:
             Training designs.
         measures : ndarray of shape (n_samples,)
             Scalar training target.
+        sample_weight : ndarray of shape (n_samples,), optional
+            Nonnegative observation weights. None gives equal weights.
 
         Returns
         -------
         Self
             This fitted scikit-learn-compatible estimator.
+
+        Raises
+        ------
+        ValueError
+            If the thresholds or ``upper`` are invalid, or the arrays do not pair.
+        RuntimeError
+            If a step returns to an earlier term set.
         """
 
-        from sklearn.feature_selection import SequentialFeatureSelector
-        from sklearn.linear_model import LinearRegression
-        from sklearn.pipeline import make_pipeline
+        from scipy.stats import f as f_distribution
 
+        _validate_stepwise_options(self.p_enter, self.p_remove, self.upper)
         x = _real_numeric_array(design_samples, "design_samples")
         y = _real_numeric_array(measures, "measures").reshape(-1)
-        selects_all = (
-            x.shape[1] == 1
-            or (isinstance(self.number_features, int) and self.number_features >= x.shape[1])
-            or (isinstance(self.number_features, float) and self.number_features >= 1.0)
+        if x.ndim != 2 or x.shape[0] != y.shape[0]:
+            raise ValueError("stepwise training data must pair one target per design row")
+        weights = (
+            np.ones(x.shape[0])
+            if sample_weight is None
+            else _real_numeric_array(sample_weight, "sample_weight").reshape(-1)
         )
-        if selects_all:
-            self.model_ = LinearRegression().fit(x, y)
-        else:
-            base = LinearRegression()
-            selector = SequentialFeatureSelector(
-                base,
-                n_features_to_select=self.number_features,
-                direction=self.direction,
-                tol=self.tolerance,
-                cv=self.cross_validation,
-                **(self.selector_options or {}),
+        root_weights = np.sqrt(weights)
+        observations = int(np.count_nonzero(weights > 0.0))
+        n_dimensions = x.shape[1]
+        candidates: list[tuple[int, ...]] = [(column,) for column in range(n_dimensions)]
+        if self.upper == "interactions":
+            candidates.extend(
+                (first, second)
+                for first in range(n_dimensions)
+                for second in range(first + 1, n_dimensions)
             )
-            self.model_ = make_pipeline(selector, LinearRegression()).fit(x, y)
+
+        def least_squares(terms: Sequence[tuple[int, ...]]) -> tuple[float, int, FloatArray]:
+            """Fit the weighted least-squares model of the listed terms.
+
+            Parameters
+            ----------
+            terms : sequence of tuple of int
+                Model terms besides the intercept.
+
+            Returns
+            -------
+            tuple of (float, int, ndarray)
+                Residual sum of squares, design rank, and coefficients.
+            """
+            design = self._design_matrix(x, terms) * root_weights[:, None]
+            target = y * root_weights
+            coefficients, _, rank, _ = np.linalg.lstsq(design, target, rcond=None)
+            residual = target - design @ coefficients
+            return float(residual @ residual), int(rank), coefficients
+
+        def p_value(
+            smaller: tuple[float, int, FloatArray], larger: tuple[float, int, FloatArray]
+        ) -> float:
+            """Return the partial F-test p-value of the extra terms, or NaN if untestable.
+
+            Parameters
+            ----------
+            smaller, larger : tuple of (float, int, ndarray)
+                Least-squares results of two nested models.
+
+            Returns
+            -------
+            float
+                Upper-tail probability of the F-statistic, or NaN.
+            """
+            extra = larger[1] - smaller[1]
+            residual_df = observations - larger[1]
+            if extra <= 0 or residual_df <= 0:
+                return float("nan")
+            reduction = max(smaller[0] - larger[0], 0.0)
+            if larger[0] <= 0.0:
+                return 0.0 if reduction > 0.0 else float("nan")
+            statistic = (reduction / extra) / (larger[0] / residual_df)
+            return float(f_distribution.sf(statistic, extra, residual_df))
+
+        selected: list[tuple[int, ...]] = []
+        current = least_squares(selected)
+        steps: list[tuple[str, tuple[int, ...], float]] = []
+        visited = {frozenset(selected)}
+
+        def record(action: str, term: tuple[int, ...], probability: float) -> None:
+            """Record one step and reject a return to an earlier term set.
+
+            Parameters
+            ----------
+            action : str
+                ``"add"`` or ``"remove"``.
+            term : tuple of int
+                Changed term.
+            probability : float
+                p-value of the step.
+
+            Raises
+            ------
+            RuntimeError
+                If the new term set occurred before.
+            """
+            steps.append((action, term, probability))
+            state = frozenset(selected)
+            if state in visited:
+                raise RuntimeError("stepwise selection returned to an earlier term set")
+            visited.add(state)
+
+        while True:
+            # Step 2: add the candidate with the smallest p-value below p_enter.
+            additions: list[tuple[float, tuple[int, ...], tuple[float, int, FloatArray]]] = []
+            for term in candidates:
+                if term in selected or (
+                    len(term) > 1 and any((column,) not in selected for column in term)
+                ):
+                    continue
+                trial = least_squares([*selected, term])
+                probability = p_value(current, trial)
+                if np.isfinite(probability):
+                    additions.append((probability, term, trial))
+            if additions:
+                probability, term, trial = min(additions, key=lambda entry: entry[0])
+                if probability < self.p_enter:
+                    selected.append(term)
+                    current = trial
+                    record("add", term, probability)
+                    continue
+            # Step 3: remove the included term with the largest p-value above p_remove.
+            removals: list[tuple[float, tuple[int, ...], tuple[float, int, FloatArray]]] = []
+            for term in selected:
+                if len(term) == 1 and any(
+                    len(other) > 1 and term[0] in other for other in selected
+                ):
+                    continue
+                reduced = least_squares([other for other in selected if other != term])
+                probability = p_value(reduced, current)
+                if np.isfinite(probability):
+                    removals.append((probability, term, reduced))
+            if removals:
+                probability, term, reduced = max(removals, key=lambda entry: entry[0])
+                if probability > self.p_remove:
+                    selected.remove(term)
+                    current = reduced
+                    record("remove", term, probability)
+                    continue
+            # Step 4: no step applies.
+            break
+        self.selected_terms_ = tuple(selected)
+        self.term_names_ = tuple(":".join(f"x{column + 1}" for column in term) for term in selected)
+        self.coefficients_ = current[2]
+        self.steps_ = tuple(steps)
         return self
 
     def predict(self, design_samples: FloatArray) -> FloatArray:
-        """Predict with the fitted selected linear model.
+        """Predict with the selected linear model.
 
         Parameters
         ----------
@@ -241,9 +567,556 @@ class _AdaptiveStepwiseRegressor:
             If the estimator has not been fitted.
         """
 
-        if self.model_ is None:
+        coefficients: FloatArray | None = getattr(self, "coefficients_", None)
+        if coefficients is None:
             raise RuntimeError("the stepwise estimator has not been fitted")
-        return np.asarray(self.model_.predict(design_samples), dtype=np.float64)
+        x = _real_numeric_array(design_samples, "design_samples")
+        return self._design_matrix(x, self.selected_terms_) @ coefficients
+
+
+def _interquartile_range(values: FloatArray) -> float:
+    """Return the interquartile range from Hazen percentiles.
+
+    Parameters
+    ----------
+    values : ndarray of shape (n_samples,)
+        Finite responses.
+
+    Returns
+    -------
+    float
+        Difference of the 75th and 25th percentiles. The Hazen rule places sorted value
+        ``k`` (one-based) at probability ``(k - 0.5) / n``.
+    """
+
+    lower, upper = np.percentile(values, [25.0, 75.0], method="hazen")
+    return float(upper - lower)
+
+
+class _RandomFeatureKernelRegressor(_DeferredRegressor):
+    """Fit a random-feature kernel regression: standardization, random features, linear SVR.
+
+    Parameters
+    ----------
+    kernel_scale : float, default=1.0
+        Positive Gaussian kernel scale ``s``, in units of
+        the standardized designs. The approximated kernel is
+        ``exp(-||u - u'||**2 / s**2)`` for standardized designs ``u``, so the
+        scikit-learn ``gamma`` is ``1 / s**2``.
+    n_components : int or None, default=None
+        Number ``D`` of random features. None uses
+        ``2**ceil(min(log2(n_dimensions) + 5, 15))``: a power of two that grows with the
+        dimension, at least 32 and at most 32768.
+    regularization : float or None, default=None
+        Positive ridge strength ``lambda`` of the objective in the notes.
+        None uses ``1 / n`` for ``n`` training rows with positive weight. The linear
+        support-vector regression (SVR) receives ``C = 1 / (lambda * n)``, so the default
+        is ``C = 1``.
+    epsilon : float or None, default=None
+        Nonnegative half-width of the epsilon-insensitive band. None uses
+        ``iqr(y) / 13.49`` over the rows with positive weight, about a tenth of the
+        response standard deviation, or 0.1 when the interquartile range is zero.
+    max_iter : int, default=1000
+        Iteration limit of :class:`sklearn.svm.LinearSVR`.
+    random_state : int, default=0
+        Seed of the random features and of the SVR solver.
+
+    Attributes
+    ----------
+    n_components_, regularization_, epsilon_ : int, float, float
+        Effective settings of the last fit.
+    center_, scale_ : ndarray of shape (n_dimensions,)
+        Weighted standardization of the designs, ``u = (x - center_) / scale_``.
+    offset_ : float
+        Training-response median subtracted before the SVR fit.
+    sampler_, svr_ : object
+        Fitted :class:`sklearn.kernel_approximation.RBFSampler` and
+        :class:`sklearn.svm.LinearSVR`.
+
+    Notes
+    -----
+    Steps of :meth:`fit`:
+
+    1. Remove the rows with zero weight and normalize the remaining weights ``w`` to
+       sum one. ``n`` is the number of remaining rows.
+    2. Standardize each design column with the weighted mean and the weighted unbiased
+       standard deviation (see ``designopt.surrogate.fitting._weighted_standardization``).
+    3. Resolve the defaults ``lambda = 1 / n`` and ``epsilon = iqr(y) / 13.49``.
+    4. Map the standardized designs to ``D`` random Fourier features of the kernel
+       ``exp(-||u - u'||**2 / s**2)``.
+    5. Fit the epsilon-insensitive linear model to the features.
+
+    Theory. By Bochner's theorem, a shift-invariant kernel is an average of
+    ``cos(w @ (u - u'))`` over a frequency distribution. The random Fourier features
+    ``z(u) = sqrt(2 / D) * cos(W u + b)``, with Gaussian ``W`` and uniform ``b``, therefore
+    give ``z(u) @ z(u') ~ k(u, u')`` (Rahimi and Recht, 2007). A linear model on ``z`` is
+    an approximate kernel model. Its cost is about ``O(n * D)`` instead of the
+    ``O(n**3)`` of an exact kernel solve. The approximation error decreases like
+    ``1 / sqrt(D)``.
+
+    Kernel convention. ``RBFSampler`` multiplies standard normal frequencies by
+    ``sqrt(2 * gamma)``, so its features approximate ``exp(-gamma * ||u - u'||**2)``. The
+    choice ``gamma = 1 / s**2`` therefore gives the kernel ``exp(-||u - u'||**2 / s**2)``.
+
+    With the weights normalized to sum one, the fit minimizes
+    ``lambda / 2 * ||beta||**2 + sum(w * max(0, |y - z @ beta - b| - epsilon))``.
+    Dividing by ``lambda`` gives the LinearSVR objective with ``C = 1 / (lambda * n)``
+    and the per-row weights ``n * w``, whose mean is one. Equal weights give the
+    unweighted fit. A common positive weight factor therefore does not change the fit,
+    The epsilon-insensitive loss ignores residuals inside ``+-epsilon``,
+    so the fit is a support-vector regression.
+
+    LinearSVR penalizes its intercept like a weight, whereas the objective above does not
+    penalize the bias ``b``. The class therefore subtracts the training median of ``y`` before
+    the fit and adds it back to the predictions. The penalized intercept then carries
+    only the remaining offset. The fixed seed gives equal fits for equal data.
+    """
+
+    _parameter_names = (
+        "kernel_scale",
+        "n_components",
+        "regularization",
+        "epsilon",
+        "max_iter",
+        "random_state",
+    )
+
+    def __init__(
+        self,
+        kernel_scale: float = 1.0,
+        n_components: int | None = None,
+        regularization: float | None = None,
+        epsilon: float | None = None,
+        max_iter: int = 1000,
+        random_state: int = 0,
+    ) -> None:
+        self.kernel_scale = kernel_scale
+        self.n_components = n_components
+        self.regularization = regularization
+        self.epsilon = epsilon
+        self.max_iter = max_iter
+        self.random_state = random_state
+
+    def fit(
+        self,
+        design_samples: FloatArray,
+        measures: FloatArray,
+        sample_weight: FloatArray | None = None,
+    ) -> Self:
+        """Standardize, draw the random features, and fit the epsilon-insensitive linear model.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Finite training designs in design units.
+        measures : ndarray of shape (n_samples,)
+            Scalar training target.
+        sample_weight : ndarray of shape (n_samples,), optional
+            Nonnegative finite observation weights with a positive entry. None gives
+            equal weights. Rows with zero weight do not enter the fit.
+
+        Returns
+        -------
+        Self
+            This fitted estimator.
+
+        Raises
+        ------
+        ValueError
+            If a setting or a weight lies outside its stated domain.
+        """
+
+        from sklearn.kernel_approximation import RBFSampler
+        from sklearn.svm import LinearSVR
+
+        x = _real_numeric_array(design_samples, "design_samples")
+        y = _real_numeric_array(measures, "measures").reshape(-1)
+        svr_weights: FloatArray | None = None
+        if sample_weight is None:
+            probability = np.full(x.shape[0], 1.0 / x.shape[0])
+        else:
+            weights = _real_numeric_array(sample_weight, "sample_weight").reshape(-1)
+            if (
+                weights.shape != y.shape
+                or np.any(~np.isfinite(weights))
+                or np.any(weights < 0)
+                or not np.any(weights > 0)
+            ):
+                raise ValueError("sample_weight must be aligned, finite, nonnegative, and nonzero")
+            # Step 1: remove zero-weight rows and normalize the weights to sum one.
+            retained = weights > 0
+            x, y, weights = x[retained], y[retained], weights[retained]
+            probability = weights / np.sum(weights)
+            svr_weights = probability * x.shape[0]
+        n_samples, n_dimensions = x.shape
+        # Step 2: weighted standardization of the design columns.
+        center, scale = _weighted_standardization(x, probability)
+        standardized = (x - center) / scale
+        if not np.isfinite(self.kernel_scale) or self.kernel_scale <= 0:
+            raise ValueError("kernel_scale must be positive and finite")
+        components = (
+            2 ** ceil(min(log2(max(n_dimensions, 1)) + 5, 15))
+            if self.n_components is None
+            else self.n_components
+        )
+        regularization = 1.0 / n_samples if self.regularization is None else self.regularization
+        if not np.isfinite(regularization) or regularization <= 0:
+            raise ValueError("regularization must be positive and finite")
+        if self.epsilon is None:
+            spread = _interquartile_range(y)
+            epsilon = spread / 13.49 if spread > 0.0 else 0.1
+        else:
+            epsilon = float(self.epsilon)
+        sampler = RBFSampler(
+            gamma=1.0 / self.kernel_scale**2,
+            n_components=int(components),
+            random_state=self.random_state,
+        )
+        features = sampler.fit_transform(standardized)
+        offset = float(np.median(y))
+        svr = LinearSVR(
+            epsilon=epsilon,
+            C=1.0 / (regularization * n_samples),
+            loss="epsilon_insensitive",
+            dual=True,
+            max_iter=self.max_iter,
+            random_state=self.random_state,
+        )
+        svr.fit(features, y - offset, sample_weight=svr_weights)
+        self.n_components_ = int(components)
+        self.regularization_ = float(regularization)
+        self.epsilon_ = float(epsilon)
+        self.center_ = center
+        self.scale_ = scale
+        self.offset_ = offset
+        self.sampler_ = sampler
+        self.svr_ = svr
+        return self
+
+    def predict(self, design_samples: FloatArray) -> FloatArray:
+        """Predict with the fitted random-feature model.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Query designs in design units; the fitted standardization is applied.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Predicted scalar target for each design.
+
+        Raises
+        ------
+        RuntimeError
+            If the estimator has not been fitted.
+        """
+
+        svr = getattr(self, "svr_", None)
+        if svr is None:
+            raise RuntimeError("the kernel estimator has not been fitted")
+        x = _real_numeric_array(design_samples, "design_samples")
+        features = self.sampler_.transform((x - self.center_) / self.scale_)
+        return np.asarray(svr.predict(features), dtype=np.float64) + self.offset_
+
+
+class _IntegerLogUniform:
+    """Draw integers whose logarithms are about uniform, for randomized search.
+
+    Parameters
+    ----------
+    low, high : int
+        Inclusive positive integer bounds with ``low <= high``.
+
+    Notes
+    -----
+    Draw ``v`` log-uniformly from ``[low, high + 1)`` and return ``floor(v)``. Integer
+    ``k`` then has the probability ``log((k + 1) / k) / log((high + 1) / low)``. This
+    spreads the draws evenly over orders of magnitude.
+    """
+
+    def __init__(self, low: int, high: int) -> None:
+        self.low = low
+        self.high = high
+
+    def rvs(
+        self,
+        size: int | None = None,
+        random_state: np.random.RandomState | np.random.Generator | int | None = None,
+    ) -> int | IntArray:
+        """Draw one integer, or ``size`` integers.
+
+        Parameters
+        ----------
+        size : int or None, default=None
+            Number of draws. None draws one integer.
+        random_state : numpy.random.RandomState, Generator, int, or None, default=None
+            Random source.
+
+        Returns
+        -------
+        int or ndarray of int
+            Integers in ``[low, high]``.
+        """
+
+        from scipy.stats import loguniform
+
+        values = loguniform(self.low, self.high + 1).rvs(size=size, random_state=random_state)
+        integers = np.minimum(np.floor(values), self.high).astype(np.int64)
+        return int(integers) if size is None else integers
+
+
+class _LayerSizesDistribution:
+    """Draw hidden-layer size tuples for the automatic network search.
+
+    Parameters
+    ----------
+    maximum_layers : int, default=3
+        Largest layer count. The search draws 1 to ``maximum_layers`` layers.
+    maximum_size : int, default=300
+        Largest layer size. The search draws each size from 1 to ``maximum_size``.
+
+    Notes
+    -----
+    The layer count is uniform on ``1, ..., maximum_layers``. Each layer size is an
+    integer log-uniform draw on ``1, ..., maximum_size``.
+    """
+
+    def __init__(self, maximum_layers: int = 3, maximum_size: int = 300) -> None:
+        self.maximum_layers = maximum_layers
+        self.maximum_size = maximum_size
+
+    def rvs(
+        self,
+        size: int | None = None,
+        random_state: np.random.RandomState | np.random.Generator | int | None = None,
+    ) -> tuple[int, ...]:
+        """Draw one tuple of hidden-layer sizes.
+
+        Parameters
+        ----------
+        size : None, default=None
+            Only one draw is supported.
+        random_state : numpy.random.RandomState, int, or None, default=None
+            Random source.
+
+        Returns
+        -------
+        tuple of int
+            One positive size per hidden layer.
+
+        Raises
+        ------
+        ValueError
+            If ``size`` is not None.
+        """
+
+        from sklearn.utils import check_random_state
+
+        if size is not None:
+            raise ValueError("hidden-layer sizes support one draw at a time")
+        generator = check_random_state(random_state)
+        layers = int(generator.randint(1, self.maximum_layers + 1))
+        sizes = _IntegerLogUniform(1, self.maximum_size)
+        return tuple(int(sizes.rvs(random_state=generator)) for _ in range(layers))
+
+
+type _LearnerFamily = Literal["tree", "ensemble", "kernel", "network", "svm"]
+
+
+def _automatic_parameter_space(
+    family: _LearnerFamily,
+    design_samples: FloatArray,
+    measures: FloatArray,
+) -> dict[str, Sequence[object] | SupportsRandomVariates]:
+    """Return the default ``"auto"`` hyperparameter set of a learner family.
+
+    Parameters
+    ----------
+    family : {"tree", "ensemble", "kernel", "network", "svm"}
+        Learner family of the factory.
+    design_samples : ndarray of shape (n_samples, n_dimensions)
+        Training designs of the fit.
+    measures : ndarray of shape (n_samples,)
+        Training responses of the fit.
+
+    Returns
+    -------
+    dict
+        Distributions keyed by bare scikit-learn parameter names.
+
+    Raises
+    ------
+    ValueError
+        If ``family`` is unknown.
+
+    Notes
+    -----
+    The ranges use scikit-learn parameter names. ``n`` is the training row count and
+    ``r = iqr(y) / 1.349`` estimates the response standard deviation (``r = 1 / 1.349``
+    when the interquartile range is zero). Every continuous range is log-uniform.
+
+    * tree: ``min_samples_leaf``, integer on
+      ``[1, max(2, floor(n / 2))]``.
+    * ensemble: ``n_estimators``, integer
+      on ``[10, 500]``, and ``min_samples_leaf``.
+    * kernel: ``kernel_scale`` on ``[1e-3, 1e3]``,
+      ``regularization`` on ``[1e-3, 1e3] / n``, and ``epsilon`` on
+      ``[1e-3, 1e2] * r``.
+    * network: ``hidden_layer_sizes`` (1 to 3 layers of 1 to 300 units),
+      ``alpha`` on ``[1e-5, 1e5]``, and ``activation`` among relu, tanh, logistic
+      (sigmoid), and identity (no activation). scikit-learn divides its penalty by
+      the row count, ``alpha / (2 n) * ||W||**2``, so the ``alpha`` range ``[1e-5, 1e5]``
+      is the per-row penalty range ``[1e-5, 1e5] / n``.
+    * svm: ``C`` on ``[1e-3, 1e3]``, ``gamma`` on
+      ``[1e-6, 1e6]``, which is ``1 / s**2`` for a kernel scale ``s`` on
+      ``[1e-3, 1e3]``, and ``epsilon`` on ``[1e-3, 1e2] * r``.
+
+    The kernel learner and the pipelines always standardize, so standardization is not
+    searched.
+    """
+
+    from scipy.stats import loguniform
+
+    rows = design_samples.shape[0]
+    leaf_limit = max(2, rows // 2)
+    spread = _interquartile_range(measures)
+    response_scale = (spread if spread > 0.0 else 1.0) / 1.349
+    if family == "tree":
+        return {"min_samples_leaf": _IntegerLogUniform(1, leaf_limit)}
+    if family == "ensemble":
+        return {
+            "n_estimators": _IntegerLogUniform(10, 500),
+            "min_samples_leaf": _IntegerLogUniform(1, leaf_limit),
+        }
+    if family == "kernel":
+        return {
+            "kernel_scale": loguniform(1e-3, 1e3),
+            "regularization": loguniform(1e-3 / rows, 1e3 / rows),
+            "epsilon": loguniform(1e-3 * response_scale, 1e2 * response_scale),
+        }
+    if family == "network":
+        return {
+            "hidden_layer_sizes": _LayerSizesDistribution(3, 300),
+            "alpha": loguniform(1e-5, 1e5),
+            "activation": ["relu", "tanh", "logistic", "identity"],
+        }
+    if family == "svm":
+        return {
+            "C": loguniform(1e-3, 1e3),
+            "gamma": loguniform(1e-6, 1e6),
+            "epsilon": loguniform(1e-3 * response_scale, 1e2 * response_scale),
+        }
+    raise ValueError(f"unknown learner family {family!r}")
+
+
+class _AutoSearchRegressor(_DeferredRegressor):
+    """Tune an estimator over its ``"auto"`` hyperparameter set when it is fitted.
+
+    Parameters
+    ----------
+    estimator : object
+        Unfitted scikit-learn regressor or pipeline.
+    family : {"tree", "ensemble", "kernel", "network", "svm"}
+        Learner family that selects the parameter space.
+    search_options : mapping or None, default=None
+        Options forwarded to ``RandomizedSearchCV``. They override the defaults
+        ``n_iter=50``, ``cv=5``, ``random_state=0``, ``error_score="raise"``, and
+        ``scoring="neg_mean_squared_error"``.
+
+    Attributes
+    ----------
+    search_ : object
+        Fitted ``RandomizedSearchCV``.
+    best_estimator_, best_params_, best_score_, cv_results_ : object
+        The corresponding search results.
+
+    Notes
+    -----
+    The ranges depend on the training data (row count and response spread), so the
+    space is built from the rows of each fit. The default score is the 5-fold
+    cross-validated mean squared error of 50 random trials. Random search finds good
+    settings with fewer trials than grid search (Bergstra and Bengio, 2012).
+    """
+
+    _parameter_names = ("estimator", "family", "search_options")
+
+    def __init__(
+        self,
+        estimator: object,
+        family: _LearnerFamily,
+        search_options: Mapping[str, object] | None = None,
+    ) -> None:
+        self.estimator = estimator
+        self.family = family
+        self.search_options = search_options
+
+    def fit(
+        self,
+        design_samples: FloatArray,
+        measures: FloatArray,
+        **fit_parameters: object,
+    ) -> Self:
+        """Build the data-dependent space, run the search, and refit the best setting.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Training designs.
+        measures : ndarray of shape (n_samples,)
+            Scalar training target.
+        **fit_parameters : object
+            Fit keywords for the estimator, such as routed observation weights.
+
+        Returns
+        -------
+        Self
+            This fitted estimator.
+
+        Raises
+        ------
+        ValueError
+            If the search configuration is invalid or a candidate fit fails.
+        """
+
+        x = _real_numeric_array(design_samples, "design_samples")
+        y = _real_numeric_array(measures, "measures").reshape(-1)
+        options: dict[str, object] = {"scoring": "neg_mean_squared_error"}
+        options.update(self.search_options or {})
+        search = _search_estimator(
+            self.estimator, _automatic_parameter_space(self.family, x, y), "random", options
+        )
+        search.fit(x, y, **fit_parameters)
+        self.search_ = search
+        self.best_estimator_ = search.best_estimator_
+        self.best_params_ = search.best_params_
+        self.best_score_ = search.best_score_
+        self.cv_results_ = search.cv_results_
+        return self
+
+    def predict(self, design_samples: FloatArray) -> FloatArray:
+        """Predict with the refitted best setting.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Query designs.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Predicted scalar target for each design.
+
+        Raises
+        ------
+        RuntimeError
+            If the estimator has not been fitted.
+        """
+
+        search = getattr(self, "search_", None)
+        if search is None:
+            raise RuntimeError("the search estimator has not been fitted")
+        return np.asarray(search.predict(design_samples), dtype=np.float64)
 
 
 @dataclass(slots=True)
@@ -532,9 +1405,72 @@ class SklearnRegressorSurrogate:
         return self.predict(design_samples, measure_index=measure_index)
 
 
+def _search_estimator(
+    estimator: object,
+    parameter_space: ParameterSpace,
+    method: Literal["grid", "random"],
+    search_options: Mapping[str, object] | None,
+) -> GridSearchCV | RandomizedSearchCV:
+    """Build an unfitted cross-validated grid or randomized search object.
+
+    Parameters
+    ----------
+    estimator : object
+        Scikit-learn-compatible estimator or pipeline to tune.
+    parameter_space : mapping
+        Candidate sequences or distributions keyed by parameter name. Unambiguous bare
+        names are resolved through nested pipeline parameters.
+    method : {"grid", "random"}
+        Exhaustive grid search or randomized search.
+    search_options : mapping or None
+        Options forwarded to ``GridSearchCV`` or ``RandomizedSearchCV``.
+
+    Returns
+    -------
+    GridSearchCV or RandomizedSearchCV
+        Unfitted search object with the defaults ``error_score="raise"`` and ``cv=5``,
+        plus ``n_iter=50`` and ``random_state=0`` for randomized search.
+
+    Raises
+    ------
+    ValueError
+        If ``parameter_space`` is empty, a name does not identify exactly one estimator
+        parameter, or ``method`` is neither ``"grid"`` nor ``"random"``.
+    """
+
+    from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
+
+    if not parameter_space:
+        raise ValueError("parameter_space must contain at least one parameter")
+    available = cast(Any, estimator).get_params(deep=True)
+    normalized: dict[str, Sequence[object] | SupportsRandomVariates] = {}
+    for name, values in parameter_space.items():
+        if name in available:
+            resolved_name = name
+        else:
+            matches = [candidate for candidate in available if candidate.endswith(f"__{name}")]
+            if len(matches) != 1:
+                raise ValueError(
+                    f"search parameter {name!r} does not identify one estimator parameter"
+                )
+            resolved_name = matches[0]
+        normalized[resolved_name] = values
+    options = {} if search_options is None else dict(search_options)
+    # A failing candidate fit must not become a warning and a "successful" model.
+    options.setdefault("error_score", "raise")
+    options.setdefault("cv", 5)
+    if method == "grid":
+        return GridSearchCV(estimator, normalized, **options)
+    if method == "random":
+        options.setdefault("n_iter", 50)
+        options.setdefault("random_state", 0)
+        return RandomizedSearchCV(estimator, normalized, **options)
+    raise ValueError("method must be 'grid' or 'random'")
+
+
 def hyperparameter_search_surrogate(
     estimator: object,
-    parameter_space: Mapping[str, Sequence[object]],
+    parameter_space: ParameterSpace,
     *,
     method: Literal["grid", "random"] = "random",
     search_options: Mapping[str, object] | None = None,
@@ -542,8 +1478,8 @@ def hyperparameter_search_surrogate(
     """Wrap an estimator in cross-validated grid or randomized model search.
 
     Bare parameter names are accepted when they identify one unique nested
-    pipeline parameter, so ``{"alpha": [...]}`` works for the standardized
-    kernel-ridge factory without exposing scikit-learn's generated step name.
+    pipeline parameter, so ``{"C": [...]}`` works for the standardized
+    support-vector factory without exposing scikit-learn's generated step name.
     Search diagnostics remain available on each entry of
     :attr:`SklearnRegressorSurrogate.fitted_models` through ``cv_results_`` and
     ``best_params_``.
@@ -552,15 +1488,17 @@ def hyperparameter_search_surrogate(
     ----------
     estimator : object
         Scikit-learn-compatible estimator or pipeline to tune.
-    parameter_space : mapping of str to sequence
-        Candidate values keyed by estimator parameter name. Unambiguous bare
-        names are resolved through nested pipeline parameters.
+    parameter_space : mapping of str to sequence or distribution
+        Candidate values keyed by estimator parameter name. A value is a sequence of
+        candidates or, for randomized search, a distribution with an ``rvs`` method,
+        such as ``scipy.stats.loguniform(1e-3, 1e3)``. Unambiguous bare names are
+        resolved through nested pipeline parameters.
     method : {"grid", "random"}, default="random"
         Exhaustive grid search or randomized search strategy.
     search_options : mapping, optional
         Options forwarded to ``GridSearchCV`` or ``RandomizedSearchCV``.
-        Both searches supply ``error_score="raise"`` unless overridden.
-        Random search also supplies ``n_iter=20`` and ``random_state=0`` unless overridden.
+        Both searches supply ``error_score="raise"`` and ``cv=5`` unless overridden.
+        Random search also supplies ``n_iter=50`` and ``random_state=0`` unless overridden.
 
     Returns
     -------
@@ -578,10 +1516,12 @@ def hyperparameter_search_surrogate(
     -----
     Compare candidate parameter settings on held-out folds. Grid search checks every
     configured combination; randomized search samples configured settings. Clone the
-    search wrapper separately for each response output. Random search tries up to 20
-    configurations per output by default. Increase n_iter through search_options to
-    explore more configurations at added fitting cost. This can improve selection,
-    but it does not guarantee a better fit or an exhaustive search.
+    search wrapper separately for each response output. Random search tries 50
+    configurations per output with 5 folds by default, the
+    ``MaxObjectiveEvaluations`` budget. Each output therefore needs about
+    ``50 * 5 + 1 = 251`` estimator fits. Decrease ``n_iter`` through ``search_options`` to
+    reduce the cost at the risk of a worse selection; increase it to explore more
+    configurations. Neither guarantees a better fit or an exhaustive search.
     The zero random seed reproduces configuration choices for the same inputs.
     scikit-learn's own default ``error_score=nan`` records a failed candidate fit as a
     warning and keeps searching. The search then returns a fitted model even when a
@@ -592,43 +1532,18 @@ def hyperparameter_search_surrogate(
     strengths.
     A pipeline applies processing steps before its estimator. A validation fold is
     withheld from fitting to assess each setting.
-    A mapping stores parameter names as keys and candidate values as ordered sequences.
+    A mapping stores parameter names as keys and candidate values as values.
     """
 
-    from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
-
-    if not parameter_space:
-        raise ValueError("parameter_space must contain at least one parameter")
-    available = cast(Any, estimator).get_params(deep=True)
-    normalized: dict[str, Sequence[object]] = {}
-    for name, values in parameter_space.items():
-        if name in available:
-            resolved_name = name
-        else:
-            matches = [candidate for candidate in available if candidate.endswith(f"__{name}")]
-            if len(matches) != 1:
-                raise ValueError(
-                    f"search parameter {name!r} does not identify one estimator parameter"
-                )
-            resolved_name = matches[0]
-        normalized[resolved_name] = values
-    options = {} if search_options is None else dict(search_options)
-    # A failing candidate fit must not become a warning and a "successful" model.
-    options.setdefault("error_score", "raise")
-    if method == "grid":
-        search = GridSearchCV(estimator, normalized, **options)
-    elif method == "random":
-        options.setdefault("n_iter", 20)
-        options.setdefault("random_state", 0)
-        search = RandomizedSearchCV(estimator, normalized, **options)
-    else:
-        raise ValueError("method must be 'grid' or 'random'")
-    return SklearnRegressorSurrogate(search)
+    return SklearnRegressorSurrogate(
+        _search_estimator(estimator, parameter_space, method, search_options)
+    )
 
 
 def _surrogate_with_optional_search(
     estimator: object,
-    parameter_space: Mapping[str, Sequence[object]] | None,
+    family: _LearnerFamily,
+    parameter_space: ParameterSpace | Literal["auto"] | None,
     search_method: Literal["grid", "random"],
     search_options: Mapping[str, object] | None,
 ) -> SklearnRegressorSurrogate:
@@ -638,10 +1553,14 @@ def _surrogate_with_optional_search(
     ----------
     estimator : object
         Unfitted scikit-learn estimator or pipeline.
-    parameter_space : mapping or None
-        Search candidates. None disables the search.
+    family : {"tree", "ensemble", "kernel", "network", "svm"}
+        Learner family that selects the ``"auto"`` space.
+    parameter_space : mapping, "auto", or None
+        Search candidates. ``"auto"`` uses the default search space of ``family``;
+        see :func:`_automatic_parameter_space`. None disables the search.
     search_method : {"grid", "random"}
-        Search strategy used with ``parameter_space``.
+        Search strategy used with ``parameter_space``. ``"auto"`` requires
+        ``"random"``, because its ranges are continuous distributions.
     search_options : mapping or None
         Options for the search object.
 
@@ -659,6 +1578,12 @@ def _surrogate_with_optional_search(
 
     if parameter_space is None:
         return SklearnRegressorSurrogate(estimator)
+    if isinstance(parameter_space, str):
+        if parameter_space != "auto":
+            raise ValueError("parameter_space must be a mapping, 'auto', or None")
+        if search_method != "random":
+            raise ValueError("parameter_space='auto' requires search_method='random'")
+        return SklearnRegressorSurrogate(_AutoSearchRegressor(estimator, family, search_options))
     return hyperparameter_search_surrogate(
         estimator,
         parameter_space,
@@ -669,7 +1594,7 @@ def _surrogate_with_optional_search(
 
 def regression_tree_surrogate(
     *,
-    parameter_space: Mapping[str, Sequence[object]] | None = None,
+    parameter_space: ParameterSpace | Literal["auto"] | None = "auto",
     search_method: Literal["grid", "random"] = "random",
     search_options: Mapping[str, object] | None = None,
     **estimator_options: object,
@@ -678,13 +1603,19 @@ def regression_tree_surrogate(
 
     Parameters
     ----------
-    parameter_space : mapping of str to sequence, optional
-        Candidate estimator parameters; omit to disable model search.
+    parameter_space : mapping, "auto", or None, default="auto"
+        Hyperparameter search space. ``"auto"`` searches ``min_samples_leaf``, the
+        minimum leaf size, integer log-uniform on
+        ``[1, max(2, floor(n / 2))]`` for ``n`` training rows. A mapping gives explicit
+        candidates or distributions. None fits the estimator once without search.
     search_method : {"grid", "random"}, default="random"
-        Cross-validation search strategy used with ``parameter_space``.
+        Cross-validation search strategy used with ``parameter_space``. ``"auto"``
+        requires ``"random"``.
     search_options : mapping, optional
         Options forwarded to the selected scikit-learn search object. They override the
-        defaults of :func:`hyperparameter_search_surrogate`, such as ``error_score="raise"``.
+        defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
+        ``error_score="raise"``; ``"auto"`` also sets
+        ``scoring="neg_mean_squared_error"``.
     **estimator_options : object
         Options forwarded to ``DecisionTreeRegressor``.
 
@@ -703,14 +1634,17 @@ def regression_tree_surrogate(
     -----
     A regression tree splits the design region into branches and predicts a response
     value in each terminal region.
-    A mapping stores parameter names and candidate values. Cross-validation assesses
-    settings using groups withheld from fitting.
+    The default search runs
+    50 randomized configurations, each scored by 5-fold cross-validated mean squared
+    error, plus one refit, about 251 tree fits per output for every fit and update.
+    ``parameter_space=None`` gives one cheaper untuned fit.
     """
 
     from sklearn.tree import DecisionTreeRegressor
 
     return _surrogate_with_optional_search(
-        DecisionTreeRegressor(**estimator_options),
+        DecisionTreeRegressor(**cast(dict[str, Any], estimator_options)),
+        "tree",
         parameter_space,
         search_method,
         search_options,
@@ -719,7 +1653,7 @@ def regression_tree_surrogate(
 
 def ensemble_tree_surrogate(
     *,
-    parameter_space: Mapping[str, Sequence[object]] | None = None,
+    parameter_space: ParameterSpace | Literal["auto"] | None = "auto",
     search_method: Literal["grid", "random"] = "random",
     search_options: Mapping[str, object] | None = None,
     **estimator_options: object,
@@ -728,13 +1662,19 @@ def ensemble_tree_surrogate(
 
     Parameters
     ----------
-    parameter_space : mapping of str to sequence, optional
-        Candidate estimator parameters; omit to disable model search.
+    parameter_space : mapping, "auto", or None, default="auto"
+        Hyperparameter search space. ``"auto"`` searches ``n_estimators``, integer
+        log-uniform on ``[10, 500]``, and ``min_samples_leaf``,
+        integer log-uniform on ``[1, max(2, floor(n / 2))]``. A mapping gives explicit candidates or
+        distributions. None fits the estimator once without search.
     search_method : {"grid", "random"}, default="random"
-        Cross-validation search strategy used with ``parameter_space``.
+        Cross-validation search strategy used with ``parameter_space``. ``"auto"``
+        requires ``"random"``.
     search_options : mapping, optional
         Options forwarded to the selected scikit-learn search object. They override the
-        defaults of :func:`hyperparameter_search_surrogate`, such as ``error_score="raise"``.
+        defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
+        ``error_score="raise"``; ``"auto"`` also sets
+        ``scoring="neg_mean_squared_error"``.
     **estimator_options : object
         Options forwarded to ``RandomForestRegressor``; overrides the default
         ``n_estimators=100`` and ``random_state=0`` when supplied.
@@ -754,17 +1694,21 @@ def ensemble_tree_surrogate(
     -----
     A random forest combines predictions from several trees fitted using random
     observation and feature choices.
-    A mapping stores parameter names and candidate values. Cross-validation assesses
-    settings using groups withheld from fitting.
     More trees require more fitting and prediction work. They can reduce averaging variability,
     but do not guarantee lower error. The zero random seed reproduces choices for the same inputs.
+    The default search runs
+    50 randomized configurations, each scored by 5-fold cross-validated mean squared
+    error, plus one refit, about 251 forest fits per output for every fit and update.
+    ``parameter_space=None`` gives one
+    cheaper untuned fit.
     """
 
     from sklearn.ensemble import RandomForestRegressor
 
-    options = {"n_estimators": 100, "random_state": 0, **estimator_options}
+    options: dict[str, Any] = {"n_estimators": 100, "random_state": 0, **estimator_options}
     return _surrogate_with_optional_search(
         RandomForestRegressor(**options),
+        "ensemble",
         parameter_space,
         search_method,
         search_options,
@@ -773,56 +1717,84 @@ def ensemble_tree_surrogate(
 
 def kernel_surrogate(
     *,
-    parameter_space: Mapping[str, Sequence[object]] | None = None,
+    parameter_space: ParameterSpace | Literal["auto"] | None = "auto",
     search_method: Literal["grid", "random"] = "random",
     search_options: Mapping[str, object] | None = None,
     **estimator_options: object,
 ) -> SklearnRegressorSurrogate:
-    """Create a standardized kernel-ridge regression surrogate.
+    """Create a standardized random-feature kernel surrogate.
+
+    The learner standardizes the designs, maps them to random Fourier features of a
+    Gaussian kernel, and fits a linear epsilon-insensitive support-vector regression
+    (SVR).
 
     Parameters
     ----------
-    parameter_space : mapping of str to sequence, optional
-        Candidate estimator parameters; omit to disable model search.
+    parameter_space : mapping, "auto", or None, default="auto"
+        Hyperparameter search space. ``"auto"`` searches this default set:
+        ``kernel_scale`` log-uniform on ``[1e-3, 1e3]``,
+        ``regularization`` log-uniform on ``[1e-3, 1e3] / n``, and ``epsilon``
+        log-uniform on ``[1e-3, 1e2] * iqr(y) / 1.349``. A mapping gives explicit
+        candidates or distributions. None fits the estimator once without search.
     search_method : {"grid", "random"}, default="random"
-        Cross-validation search strategy used with ``parameter_space``.
+        Cross-validation search strategy used with ``parameter_space``. ``"auto"``
+        requires ``"random"``.
     search_options : mapping, optional
         Options forwarded to the selected scikit-learn search object. They override the
-        defaults of :func:`hyperparameter_search_surrogate`, such as ``error_score="raise"``.
+        defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
+        ``error_score="raise"``; ``"auto"`` also sets
+        ``scoring="neg_mean_squared_error"``.
     **estimator_options : object
-        Options forwarded to ``KernelRidge``; ``kernel="rbf"`` is the default.
+        Options of the kernel learner: ``kernel_scale`` (default 1), ``n_components``
+        (default ``2**ceil(min(log2(n_dimensions) + 5, 15))``), ``regularization``
+        (default ``1 / n``), ``epsilon`` (default ``iqr(y) / 13.49``), ``max_iter``
+        (default 1000), and ``random_state`` (default 0).
 
     Returns
     -------
     SklearnRegressorSurrogate
-        Unfitted standardized kernel-ridge adapter.
+        Unfitted standardized random-feature kernel adapter. Each entry of
+        ``fitted_models`` is the fitted learner, or its search wrapper.
 
     Raises
     ------
     ValueError
         If a supplied search configuration is invalid; see
         :func:`hyperparameter_search_surrogate`.
+    TypeError
+        If an estimator option is not a kernel-learner option.
 
     Notes
     -----
-    A kernel compares designs as if mapped to transformed input coordinates, called
-    a feature space. Ridge regression penalizes squared coefficient size in that space.
-    This is L2 regularization, which can stabilize fitting.
-    The default radial basis function (RBF) kernel gives higher similarity to nearby
-    designs.
-    Standardization subtracts training-column means and divides by their standard
-    deviations.
-    A mapping stores parameter names and candidate values. Cross-validation assesses
-    settings using observations withheld from fitting.
+    A kernel compares designs as if mapped to transformed input coordinates, called a
+    feature space. The Gaussian kernel ``exp(-||u - u'||**2 / kernel_scale**2)`` of the
+    standardized designs ``u`` gives higher similarity to nearby designs; the
+    scikit-learn ``gamma`` is ``1 / kernel_scale**2``. Random Fourier features
+    approximate that
+    feature space with ``n_components`` explicit columns, so a linear model on them is
+    an approximate kernel model (Rahimi and Recht, 2007). The fit then costs about
+    ``O(n * n_components)`` instead of the ``O(n**3)`` of an exact kernel solve. The
+    approximation error decreases with ``n_components``; the features use a fixed seed.
+    The epsilon-insensitive loss ignores residuals inside ``+-epsilon``.
+    Standardization subtracts the weighted training-column means and divides by the
+    weighted sample standard deviations. Observation weights
+    are normalized: zero-weight rows do not enter the fit, and a common weight
+    factor does not change it.
+
+    The default search runs 50 randomized configurations per output, each scored by
+    5-fold cross-validated mean squared error, plus one refit, per output.
+    ``parameter_space=None`` gives one cheaper untuned fit.
+
+    For exact kernel ridge regression, which is more accurate on small data, wrap the
+    scikit-learn estimator directly:
+    ``SklearnRegressorSurrogate(make_pipeline(StandardScaler(),
+    KernelRidge(kernel="rbf", alpha=1e-3, gamma=1.0)))``.
     """
 
-    from sklearn.kernel_ridge import KernelRidge
-    from sklearn.pipeline import make_pipeline
-    from sklearn.preprocessing import StandardScaler
-
-    options = {"kernel": "rbf", **estimator_options}
+    learner = _RandomFeatureKernelRegressor(**cast(dict[str, Any], estimator_options))
     return _surrogate_with_optional_search(
-        make_pipeline(StandardScaler(), KernelRidge(**options)),
+        learner,
+        "kernel",
         parameter_space,
         search_method,
         search_options,
@@ -831,7 +1803,7 @@ def kernel_surrogate(
 
 def svm_regression_surrogate(
     *,
-    parameter_space: Mapping[str, Sequence[object]] | None = None,
+    parameter_space: ParameterSpace | Literal["auto"] | None = "auto",
     search_method: Literal["grid", "random"] = "random",
     search_options: Mapping[str, object] | None = None,
     **estimator_options: object,
@@ -840,13 +1812,21 @@ def svm_regression_surrogate(
 
     Parameters
     ----------
-    parameter_space : mapping of str to sequence, optional
-        Candidate estimator parameters; omit to disable model search.
+    parameter_space : mapping, "auto", or None, default="auto"
+        Hyperparameter search space. ``"auto"`` searches this default set:
+        ``C`` (box constraint) log-uniform on ``[1e-3, 1e3]``,
+        ``gamma`` log-uniform on ``[1e-6, 1e6]`` (``1 / s**2`` for a kernel scale ``s``
+        on ``[1e-3, 1e3]``), and ``epsilon`` log-uniform on
+        ``[1e-3, 1e2] * iqr(y) / 1.349``. A mapping gives explicit candidates or
+        distributions. None fits the estimator once without search.
     search_method : {"grid", "random"}, default="random"
-        Cross-validation search strategy used with ``parameter_space``.
+        Cross-validation search strategy used with ``parameter_space``. ``"auto"``
+        requires ``"random"``.
     search_options : mapping, optional
         Options forwarded to the selected scikit-learn search object. They override the
-        defaults of :func:`hyperparameter_search_surrogate`, such as ``error_score="raise"``.
+        defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
+        ``error_score="raise"``; ``"auto"`` also sets
+        ``scoring="neg_mean_squared_error"``.
     **estimator_options : object
         Options forwarded to ``SVR``; ``kernel="rbf"`` is the default.
 
@@ -868,17 +1848,20 @@ def svm_regression_surrogate(
     The default radial basis function (RBF) kernel compares designs by their separation.
     Standardization subtracts training-column means and divides by their standard
     deviations.
-    A mapping stores parameter names and candidate values. Cross-validation assesses
-    settings using observations withheld from fitting.
+    The default search has this budget:
+    50 randomized configurations, each scored by 5-fold cross-validated mean squared
+    error, plus one refit, about 251 SVR fits per output for every fit and update.
+    ``parameter_space=None`` gives one cheaper untuned fit.
     """
 
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler
     from sklearn.svm import SVR
 
-    options = {"kernel": "rbf", **estimator_options}
+    options: dict[str, Any] = {"kernel": "rbf", **estimator_options}
     return _surrogate_with_optional_search(
         make_pipeline(StandardScaler(), SVR(**options)),
+        "svm",
         parameter_space,
         search_method,
         search_options,
@@ -887,7 +1870,7 @@ def svm_regression_surrogate(
 
 def neural_network_surrogate(
     *,
-    parameter_space: Mapping[str, Sequence[object]] | None = None,
+    parameter_space: ParameterSpace | Literal["auto"] | None = "auto",
     search_method: Literal["grid", "random"] = "random",
     search_options: Mapping[str, object] | None = None,
     **estimator_options: object,
@@ -896,13 +1879,21 @@ def neural_network_surrogate(
 
     Parameters
     ----------
-    parameter_space : mapping of str to sequence, optional
-        Candidate estimator parameters; omit to disable model search.
+    parameter_space : mapping, "auto", or None, default="auto"
+        Hyperparameter search space. ``"auto"`` searches this default set:
+        ``hidden_layer_sizes`` with 1 to 3 layers of 1 to 300 units
+        (integer log-uniform sizes), ``alpha`` log-uniform on ``[1e-5, 1e5]``
+        (a per-row penalty on ``[1e-5, 1e5] / n``), and ``activation`` among ``"relu"``,
+        ``"tanh"``, ``"logistic"``, and ``"identity"``. A mapping gives explicit
+        candidates or distributions. None fits the estimator once without search.
     search_method : {"grid", "random"}, default="random"
-        Cross-validation search strategy used with ``parameter_space``.
+        Cross-validation search strategy used with ``parameter_space``. ``"auto"``
+        requires ``"random"``.
     search_options : mapping, optional
         Options forwarded to the selected scikit-learn search object. They override the
-        defaults of :func:`hyperparameter_search_surrogate`, such as ``error_score="raise"``.
+        defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
+        ``error_score="raise"``; ``"auto"`` also sets
+        ``scoring="neg_mean_squared_error"``.
     **estimator_options : object
         Options forwarded to ``MLPRegressor``. Wrapper defaults are
         ``hidden_layer_sizes=(100,)``, ``max_iter=1000``, and ``random_state=0``.
@@ -932,16 +1923,21 @@ def neural_network_surrogate(
     optimization.
     Neither change guarantees lower validation error. The cap alone does not establish convergence.
     The zero random seed reproduces initial random choices for the same inputs.
+    The default search has this budget:
+    50 randomized configurations, each scored by 5-fold cross-validated mean squared
+    error, plus one refit, about 251 network fits per output for every fit and update.
+    ``parameter_space=None`` gives one cheaper untuned fit.
     """
 
     from sklearn.neural_network import MLPRegressor
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler
 
-    options = {"hidden_layer_sizes": (100,), "max_iter": 1_000, "random_state": 0}
+    options: dict[str, Any] = {"hidden_layer_sizes": (100,), "max_iter": 1_000, "random_state": 0}
     options.update(estimator_options)
     return _surrogate_with_optional_search(
         make_pipeline(StandardScaler(), MLPRegressor(**options)),
+        "network",
         parameter_space,
         search_method,
         search_options,
@@ -950,61 +1946,54 @@ def neural_network_surrogate(
 
 def stepwise_linear_surrogate(
     *,
-    number_features: int | float | Literal["auto"] = "auto",
-    direction: Literal["forward", "backward"] = "forward",
-    tolerance: float | None = None,
-    cross_validation: int = 5,
-    **selector_options: object,
+    p_enter: float = 0.05,
+    p_remove: float = 0.10,
+    upper: Literal["linear", "interactions"] = "interactions",
 ) -> SklearnRegressorSurrogate:
-    """Create linear regression with sequential feature selection.
+    """Create a stepwise linear regression that selects terms by partial F-tests.
+
+    The selection uses partial F-tests with the thresholds ``p_enter`` and ``p_remove``.
+    It starts from the constant model
+    and adds or removes one linear or pairwise-interaction term per step.
 
     Parameters
     ----------
-    number_features : int, float, or {"auto"}, default="auto"
-        Number or fraction of features selected by scikit-learn.
-    direction : {"forward", "backward"}, default="forward"
-        Sequential feature-selection direction.
-    tolerance : float, optional
-        Score-improvement tolerance used when ``number_features="auto"``.
-    cross_validation : int, default=5
-        Number of cross-validation folds; must be at least two.
-    **selector_options : object
-        Additional options forwarded to ``SequentialFeatureSelector``.
+    p_enter : float, default=0.05
+        A candidate term can enter when its p-value is below ``p_enter``.
+    p_remove : float, default=0.10
+        An included term can leave when its p-value is above ``p_remove``.
+        The thresholds must satisfy ``0 < p_enter < p_remove < 1``.
+    upper : {"linear", "interactions"}, default="interactions"
+        Largest candidate model: every linear term, plus every pairwise
+        product ``x_i * x_j`` with ``"interactions"``.
 
     Returns
     -------
     SklearnRegressorSurrogate
-        Unfitted standardized stepwise-linear adapter.
+        Unfitted stepwise-linear adapter. Each entry of ``fitted_models`` reports its
+        ``selected_terms_``, ``term_names_``, ``coefficients_``, and ``steps_``.
 
     Raises
     ------
     ValueError
-        If ``cross_validation`` is not an integer of at least two.
+        If the thresholds or ``upper`` lie outside their domains.
 
     Notes
     -----
-    Add or remove predictors sequentially according to cross-validation improvement. Fit
-    the final linear model using the selected feature columns.
+    Steps: start from the intercept; add the candidate with the smallest partial F-test
+    p-value while it is below ``p_enter``; otherwise remove the included term with the
+    largest p-value while it is above ``p_remove``; stop when no step applies. An
+    interaction enters only after both of its linear terms and a linear term leaves only
+    after its interactions (the hierarchy rule). Least squares runs on the
+    raw design coordinates. See :class:`_StepwiseLinearRegressor` for the F-test.
 
-    A feature is an input predictor column. Forward selection adds predictors; backward
-    selection removes them.
-    A validation fold is withheld from fitting and used to compare selection choices.
+    A term is one column of the linear model, such as ``x1`` or ``x1:x2``. A partial
+    F-test asks whether adding a term reduces the residual sum of squares more than
+    noise alone would; its p-value is the probability of that reduction under noise.
+    Each step costs a few small least-squares fits, so the selection is cheap.
     """
 
-    from sklearn.pipeline import make_pipeline
-    from sklearn.preprocessing import StandardScaler
-
-    if (
-        isinstance(cross_validation, bool)
-        or not isinstance(cross_validation, int)
-        or cross_validation < 2
-    ):
-        raise ValueError("cross_validation must be an integer of at least two")
-    estimator = _AdaptiveStepwiseRegressor(
-        number_features=number_features,
-        direction=direction,
-        tolerance=tolerance,
-        cross_validation=cross_validation,
-        selector_options=selector_options,
+    _validate_stepwise_options(p_enter, p_remove, upper)
+    return SklearnRegressorSurrogate(
+        _StepwiseLinearRegressor(p_enter=p_enter, p_remove=p_remove, upper=upper)
     )
-    return SklearnRegressorSurrogate(make_pipeline(StandardScaler(), estimator))

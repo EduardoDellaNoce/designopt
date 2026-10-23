@@ -1,8 +1,9 @@
 """Fit and predict total-degree polynomial response models.
 
 Enumerate only retained exponent combinations and evaluate their monomial features.
-An enumeration budget bounds the number of basis terms. Features use fixed-size tiles.
-This module depends on core arrays and shared model interfaces.
+An enumeration budget bounds the number of basis terms. A byte budget bounds the
+estimated model-owned feature arrays of each fit and prediction. Features use fixed-size
+tiles. This module depends on core arrays and shared model interfaces.
 
 A monomial multiplies variables raised to nonnegative integer powers. Total degree is
 the sum of those powers.
@@ -33,8 +34,78 @@ from designopt.surrogate.model_protocols import (
 )
 
 _DEFAULT_MAXIMUM_POLYNOMIAL_TERMS = 100_000
+# 512 MiB.
+_DEFAULT_MAXIMUM_FEATURE_BYTES = 536_870_912
 # Each temporary feature tile holds at most 2,097,152 float64 values (16 MiB).
 _FEATURE_TILE_VALUES = 2 * 1024**2
+
+
+def _checked_term_count(n_dimensions: int, degree: int, maximum_terms: int) -> int:
+    """Count the basis terms and reject a basis above the term budget.
+
+    Parameters
+    ----------
+    n_dimensions : int
+        Validated positive number of input variables.
+    degree : int
+        Validated nonnegative maximum total degree.
+    maximum_terms : int
+        Validated positive term budget.
+
+    Returns
+    -------
+    int
+        ``comb(n_dimensions + degree, degree)``, the number of monomials with total degree
+        at most ``degree``, including the constant term.
+
+    Raises
+    ------
+    ValueError
+        If the term count exceeds ``maximum_terms``. The message names ``maximum_terms``.
+    """
+    term_count = comb(n_dimensions + degree, degree)
+    if term_count > maximum_terms:
+        raise ValueError(
+            f"polynomial basis requires {term_count} terms, exceeding maximum_terms={maximum_terms}"
+        )
+    return term_count
+
+
+def _require_feature_byte_budget(
+    n_samples: int, n_dimensions: int, n_terms: int, maximum_feature_bytes: int
+) -> None:
+    """Reject a feature expansion whose estimated model-owned arrays exceed the byte budget.
+
+    Parameters
+    ----------
+    n_samples : int
+        Nonnegative number of design rows to expand.
+    n_dimensions : int
+        Positive number of input variables.
+    n_terms : int
+        Positive basis term count, including the constant term.
+    maximum_feature_bytes : int
+        Validated positive byte budget.
+
+    Raises
+    ------
+    ValueError
+        If ``8 * ((2 * n_samples + 3 * n_dimensions + 2) * (n_terms - 1) + n_samples)``
+        exceeds ``maximum_feature_bytes``. The message names ``maximum_feature_bytes``.
+
+    Notes
+    -----
+    The estimate counts 8 bytes per value, and ``n_terms - 1`` is the number of
+    nonconstant monomials (features). Python integers are exact, so the estimate cannot
+    overflow.
+    """
+    n_features = n_terms - 1
+    estimated_bytes = 8 * ((2 * n_samples + 3 * n_dimensions + 2) * n_features + n_samples)
+    if estimated_bytes > maximum_feature_bytes:
+        raise ValueError(
+            f"estimated polynomial feature arrays require {estimated_bytes} bytes, "
+            f"exceeding maximum_feature_bytes={maximum_feature_bytes}"
+        )
 
 
 def polynomial_exponents(
@@ -87,11 +158,7 @@ def polynomial_exponents(
     n_dimensions = validate_integer(n_dimensions, "n_dimensions", minimum=1)
     degree = validate_integer(degree, "degree", minimum=0)
     term_limit = validate_integer(maximum_terms, "maximum_terms", minimum=1)
-    term_count = comb(n_dimensions + degree, degree)
-    if term_count > term_limit:
-        raise ValueError(
-            f"polynomial basis requires {term_count} terms, exceeding maximum_terms={term_limit}"
-        )
+    term_count = _checked_term_count(n_dimensions, degree, term_limit)
 
     rows = np.zeros((term_count, n_dimensions), dtype=np.int64)
     if degree <= 1:
@@ -200,13 +267,24 @@ class PolynomialSurrogate:
     ``comb(n_dimensions + degree, degree)`` terms. Fitting stores an
     ``n_samples``-by-``n_terms`` feature matrix, ``8 * n_samples * n_terms`` bytes, and
     the least-squares solve takes on the order of ``n_samples * n_terms**2`` operations.
+    ``maximum_feature_bytes`` bounds the estimated model-owned arrays of each fit and of
+    each prediction call before the features are allocated.
 
     Parameters
     ----------
     degree : int, default=2
-        Nonnegative maximum total degree.
+        Nonnegative maximum total degree. Degree 0 keeps only the constant term, so the
+        fit is the constant mean model: each output's prediction is its training mean.
     maximum_terms : int, default=100000
-        Positive enumeration budget for the basis.
+        Positive enumeration budget for the basis. It counts every basis term,
+        including the constant (intercept) term, so it equals the coefficient count per
+        output. A basis with more terms raises ``ValueError`` before enumeration.
+    maximum_feature_bytes : int, default=536870912
+        Positive budget, in bytes, for the estimated model-owned feature arrays (512 MiB by
+        default). Each fit and each prediction call estimates
+        ``8 * ((2 * n_rows + 3 * n_dimensions + 2) * (n_terms - 1) + n_rows)`` bytes for
+        its ``n_rows`` design rows. A larger estimate raises ``ValueError`` before the
+        features are allocated.
 
     Attributes
     ----------
@@ -220,9 +298,10 @@ class PolynomialSurrogate:
     Raises
     ------
     TypeError
-        If ``degree`` or ``maximum_terms`` is not an integer.
+        If ``degree``, ``maximum_terms``, or ``maximum_feature_bytes`` is not an integer.
     ValueError
-        If ``degree`` is negative or ``maximum_terms`` is below one.
+        If ``degree`` is negative, or ``maximum_terms`` or ``maximum_feature_bytes`` is
+        below one.
 
     Notes
     -----
@@ -230,10 +309,30 @@ class PolynomialSurrogate:
     of those powers. Least squares fits coefficients by minimizing squared response
     errors. When the feature matrix is rank deficient, for example with fewer samples
     than terms, :func:`numpy.linalg.lstsq` returns the minimum-norm coefficients.
+
+    The term count alone does not bound memory, because the feature matrix also grows
+    with the number of rows. For example, 100,000 query rows with a 1,000-term basis need
+    about 800 MB of features. The byte budget therefore checks a row-dependent estimate
+    before allocation. A request above the budget raises a ``ValueError`` that names
+    ``maximum_feature_bytes``, instead of a :class:`MemoryError` or swapping after part
+    of the work. With the default budget, a quadratic basis in two variables (6 terms)
+    accepts up to about 6.1 million rows per call. A candidate pool of 1,000,000 rows, the
+    default of the samplers up to 15 variables, passes only for a basis of at most 34
+    terms, for example a quadratic in six variables (28 terms). Split a larger query into
+    row batches, or raise the budget explicitly.
+
+    When the basis has a nonconstant term, the estimate is at least the size of the
+    feature matrix, ``8 * n_rows * n_terms`` bytes, plus the size of the exponent matrix,
+    ``8 * n_terms * n_dimensions`` bytes. It is therefore conservative for these two
+    arrays, which grow with the row count and the basis size. The coefficients,
+    the predictions, the least-squares workspace of :func:`numpy.linalg.lstsq`, and the
+    16 MiB feature tiles lie outside the estimate. The model applies the byte check to
+    each fit and each prediction call.
     """
 
     degree: int = 2
     maximum_terms: int = _DEFAULT_MAXIMUM_POLYNOMIAL_TERMS
+    maximum_feature_bytes: int = _DEFAULT_MAXIMUM_FEATURE_BYTES
     design_samples: FloatArray | None = field(default=None, init=False)
     measures: FloatArray | None = field(default=None, init=False)
     exponents: IntArray | None = field(default=None, init=False)
@@ -242,6 +341,9 @@ class PolynomialSurrogate:
     def __post_init__(self) -> None:
         self.degree = validate_integer(self.degree, "degree", minimum=0)
         self.maximum_terms = validate_integer(self.maximum_terms, "maximum_terms", minimum=1)
+        self.maximum_feature_bytes = validate_integer(
+            self.maximum_feature_bytes, "maximum_feature_bytes", minimum=1
+        )
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
         """Fit total-degree polynomial coefficients by least squares.
@@ -261,18 +363,23 @@ class PolynomialSurrogate:
         Raises
         ------
         ValueError
-            If no training row is finite or the basis exceeds ``maximum_terms``.
+            If no training row is finite, the basis exceeds ``maximum_terms``, or the
+            estimated feature arrays of the finite training rows exceed
+            ``maximum_feature_bytes``.
 
         Notes
         -----
         Construct the total-degree monomial basis and solve multi-output least squares
-        for its coefficients. Check the term budget before feature allocation.
+        for its coefficients. Check the term budget first and the byte budget second,
+        both before the exponent enumeration and the feature allocation.
 
         A monomial multiplies coordinates raised to integer powers. Total degree is the
         sum of those powers.
         Least squares chooses coefficients that minimize squared prediction errors.
         """
         x, y = _training_matrices(design_samples, measures)
+        n_terms = _checked_term_count(x.shape[1], self.degree, self.maximum_terms)
+        _require_feature_byte_budget(x.shape[0], x.shape[1], n_terms, self.maximum_feature_bytes)
         exponents = polynomial_exponents(x.shape[1], self.degree, maximum_terms=self.maximum_terms)
         features = polynomial_features(x, exponents)
         self.coefficients = np.linalg.lstsq(features, y, rcond=None)[0]
@@ -299,8 +406,9 @@ class PolynomialSurrogate:
         Raises
         ------
         ValueError
-            If no new row is finite, the new data widths differ from the fitted widths, or
-            the basis exceeds ``maximum_terms``.
+            If no new row is finite, the new data widths differ from the fitted widths, the
+            basis exceeds ``maximum_terms``, or the estimated feature arrays of all retained
+            rows exceed ``maximum_feature_bytes``.
         """
         x, y = _appended_training_matrices(
             design_samples, measures, self.design_samples, self.measures
@@ -325,11 +433,19 @@ class PolynomialSurrogate:
         RuntimeError
             If the model has not been fitted.
         ValueError
-            If the queries are not finite or their width differs from the fitted width.
+            If the queries are not finite, their width differs from the fitted width, or
+            the estimated feature arrays of the query rows exceed ``maximum_feature_bytes``.
+
+        Notes
+        -----
+        The byte check covers this whole call before the features are allocated. Split a
+        larger query into row batches when it exceeds the budget.
         """
         if self.coefficients is None or self.exponents is None or self.design_samples is None:
             raise RuntimeError("the surrogate has not been fitted")
         x = _matrix(design_samples, "design_samples")
+        n_terms, n_dimensions = self.exponents.shape
+        _require_feature_byte_budget(x.shape[0], n_dimensions, n_terms, self.maximum_feature_bytes)
         features = polynomial_features(x, self.exponents)
         return Prediction(features @ self.coefficients)
 
