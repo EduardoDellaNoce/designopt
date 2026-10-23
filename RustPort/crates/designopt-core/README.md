@@ -1,0 +1,393 @@
+# DesignOpt core
+
+This crate supplies Rust-native numerical contracts. It has no Python or sibling-crate dependency.
+All numerical matrices use `ndarray` 0.17 and `f64`. Each sample occupies one row.
+
+## Design domains and evaluations
+
+`DesignBox::new` validates finite, nonempty, ordered bounds. Equal bounds define fixed coordinates.
+`contains` uses inclusive faces. `grow` moves faces by a fraction of domain lengths and clips them.
+`sample_box` draws finite uniform rows using a caller-owned `rand` generator.
+Fixed coordinates stay exact. Convex interpolation avoids overflowing opposite-bound differences.
+
+`DesignEvaluation::new` validates equal row counts and rejects NaN deficits.
+Empty requirement groups are valid. `DesignEvaluator` supports mutable closures without thread-safety constraints.
+Solvers must check that an evaluator returns one row per input sample.
+Boxes and evaluations support serialization. Their constructors remain the only public construction path.
+
+## Signed requirement deficits
+
+A nonpositive deficit satisfies a requirement. A positive deficit violates it.
+Negative infinity disables a requirement. Positive infinity explicitly rejects a sample.
+`score_deficits` returns labels and scores. Labels depend on deficits, independently of score magnitudes.
+
+Feasible scores use negative weighted geometric means of finite active margins.
+Weights act as exponents, normalized over active requirements in each row.
+Logarithmic reduction avoids products that overflow. An active zero margin gives score zero.
+An empty or entirely inactive group is feasible with score -1.
+Violating scores use Euclidean norms of weighted positive deficits.
+The `hypot` reduction avoids unnecessary overflow and underflow from squared values.
+Unrepresentable scores return numerical errors. Explicit rejection retains its positive infinity score.
+
+## Measure conversion
+
+`measure_to_deficit(measures.view(), &policy)` returns `(deficits, normalization_factors)`.
+The output matrix retains the input shape. The factor vector contains one positive finite scale per measure.
+Use `DeficitConversionPolicy::default()` for upper limits of zero and no lower limits.
+Policy arrays accept one shared value or one value per measure column.
+
+Each active side calculates `(lower - measure) / factor` or `(measure - upper) / factor`.
+Positive side deficits multiply by their weight. Nonpositive side deficits divide by their weight.
+The largest side deficit determines the result. Both inactive sides produce negative infinity.
+NaN limit entries disable that side. NaN factors request automatic scales.
+Automatic scales try the positive finite limit span, absolute upper limit, and absolute lower limit.
+The final fallback is one. `normalize_with_measure` permits observed range and absolute mean before this fallback.
+Observed factors depend on all batch rows. Avoid these factors inside stochastic evaluators.
+Explicit factors permit stable batch-independent normalization.
+
+Zero-row batches validate options and return their declared width. Zero-column batches retain their row count.
+Finite arithmetic failures return `DesignOptError::Numerical`; they do not silently reject valid finite input.
+Signed infinite measures follow the active physical limits during ordinary conversion.
+Restrictive infinite limits are configuration errors. An upper limit of negative infinity or lower limit of positive infinity fails.
+Scalar factors and weights are validated before expansion, including for zero-column groups.
+`finite_solver_residuals` replaces signed infinities with signed unit placeholders, then applies positive finite column weights.
+The result is finite solver data. Original deficits remain necessary as engineering evidence.
+Solver adapters must append an independent unweighted rejection inequality and qualify final designs against raw evaluations.
+Overflow and nonzero product underflow return numerical errors. Solver tolerances can still accept small positive residuals.
+
+## Additional sampling and mapping
+
+`sample_latin_hypercube` uses random permutations and jitter, without a maximin optimization stage.
+`sample_full_factorial` enumerates all combinations, with the first coordinate changing fastest.
+`sample_rejection` uses a finite proposal budget and returns an explicit completion or partial-result status.
+Optional sampling history retains all proposals and criterion labels.
+`sample_box_region` selects uniform or Latin proposals with the source utility's complete-batch iteration controls.
+Each iteration proposes the original target row count, then retains accepted rows in their original order.
+An absent criterion accepts every proposal. A zero target makes no random draws or criterion calls.
+Iteration exhaustion returns the accepted prefix and an explicit partial status.
+`BoxRegionSamplingResult::sampling` retains counts and optional proposal membership history.
+The separate `latin_batches` field retains candidate-quality evidence when the Latin settings request history.
+Rejection, truncation, and combining batches can remove final Latin strata or orthogonal-array pair balance.
+
+`sample_latin_hypercube_with_options` adds explicit scrambling, orthogonal-array strength, and quality-search controls.
+The default remains one scrambled, unoptimized candidate. Fixed coordinates stay exact and do not affect Latin quality.
+Strength two requires a squared prime sample count and at most prime-plus-one free dimensions.
+Before optimization, every pair of coarse coordinate symbols occurs once.
+Maximin and correlation criteria compare independently generated candidates.
+Their automatic optimization uses bounded column swaps to reduce centered discrepancy, a measure of uneven unit-box coverage.
+Column swaps preserve marginal Latin strata but can change strength-two pair balance.
+An explicit optimization setting can disable this search or change its work limits.
+More candidates or swaps cost more work and can change sample quality. They do not guarantee an optimal design.
+Optional history retains each candidate's samples, quality, discrepancy, and swap counts.
+Explicit `LatinOptimization::Lloyd` selects the separately implemented modified Voronoi-vertex relaxation.
+It can remove marginal Latin strata and pair balance. Defaults remain unchanged.
+Its results retain actual per-candidate work caps, stopping reasons, and optional geometry and iteration evidence.
+Read [LATIN_HYPERCUBE.md](LATIN_HYPERCUBE.md) for its defining steps, numerical domain, and limits.
+
+`sample_hit_and_run` constructs an accepted chain inside a finite box using a caller-owned random generator.
+Initialization tests a preferred point, uniform draws, and bounded random ray scans.
+An unsuccessful search reports initialization failure. It does not establish that the region is empty.
+Directional moves probe both rays and refine sampled label changes by bisection.
+Every proposed state is checked again. Missed holes in nonconvex regions cannot enter the returned accepted chain.
+The hybrid method also proposes adaptive fixed-radius shell moves in unit box coordinates.
+Defaults match Python's burn-in, thinning, shell probability, radius adaptation, and bounded ray controls.
+Fixed coordinates remain exact. Optional history keeps actual predicate evaluations and completed transitions.
+A predicate-row budget returns a completed sample prefix and the current accepted state separately.
+Distance-based thinning selects the state farthest from previous samples under explicit metric settings.
+More transitions and ray probes cost more model evaluations and can change the returned sample quality.
+Adaptation, local ray evidence, and distance selection do not guarantee independent or uniformly distributed samples.
+
+`BottomUpMapping` supports mutable response-model closures. `FixedVariableMapping` inserts prescribed values.
+`FixedVariableMapping::from_mask` accepts a Boolean fixed-coordinate mask and its finite fixed values.
+`free_indices`, `reduce_bounds`, and `transform_design_data` reduce full-design setup data in free-coordinate order.
+Component conversion removes fixed indices while preserving order, repeated entries, and empty groups.
+Absent or empty optional vectors remain unavailable. An available all-fixed vector reduces to an available empty vector.
+`MappedDesignEvaluator` converts physical measures using separate requirement-group policies.
+Every positive-infinity mapped response preserves model rejection, including lower-only and fully inactive limits.
+It rejects observed-scale normalization to keep requirement scales independent of stochastic batches.
+Optional mapping diagnostics retain successful-call counts, time, and the latest physical responses.
+
+`ContinuousVariableMapping` reconstructs functional variables from independent nodal values and prescribed fixed supports.
+Fixed nodes replace coincident free nodes. Contradictory fixed constraints fail during construction.
+Each system-model input row contains one native `InterpolationCurve` per functional variable.
+Default curves use a piecewise cubic Hermite interpolating polynomial, abbreviated PCHIP, with extrapolation.
+Weighted harmonic support slopes preserve monotone shapes between support locations.
+Optional linear interpolation exposes a simpler piecewise rule. One support point defines a constant function everywhere.
+Cubic extrapolation can create extrema outside the support interval.
+`ContinuousVariableMapping::from_design_spaces` builds node grids and expands value bounds, initial designs, and component indices.
+One node uses the location midpoint. Larger grids include both location bounds with equal unit-coordinate spacing.
+Fixed supports replace coincident free nodes before expansion. NaN location markers omit absent fixed points.
+The setup accepts ordered infinite value bounds and finite initial values inside those bounds.
+All-fixed variables contribute no independent values. Their prescribed supports remain available to the functional model.
+`with_interpolator_factory` selects a caller-owned mutable interpolation factory without changing native curve defaults.
+The factory receives sorted finite support locations and values. Its returned curves can capture owned or borrowed state.
+`ContinuousVariableMappingWithFactory` passes mutable curves to the system model and propagates callback failures unchanged.
+Custom curves define their query shapes, extrapolation, and treatment of nonfinite queries.
+
+`evaluate_samples` adapts mutable real-array callbacks to vectorized or per-row calling conventions.
+The vectorized mode passes the complete sample matrix once. The per-row mode passes one design vector per call.
+Scalar and vector responses acquire a sample axis. Higher-dimensional responses retain their trailing dimensions.
+All samples and responses must be finite. A declared output shape enables empty per-row batches without callback calls.
+Callback errors keep their original error category. Shape or response-domain failures return evaluation errors.
+
+`MappingResult<M>` adds optional physical groups and caller-selected typed metadata without changing `MappingResponse`.
+The declared sample count remains available when both groups are absent. Available zero-column groups remain distinct from absence.
+`CallableMapping::new` accepts a mutable typed system callback. Builder methods add a default feasibility row or separate feasibility callback.
+System-provided feasibility takes precedence, including an available zero-column group.
+The separate callback overrides the default. A default is validated only when used, following Python's response-time behavior.
+Callable physical measures retain signed infinity. NaN and mismatched row counts remain errors.
+Untouched system metadata uses `CallableMappingMetadata::System`. Separate feasibility execution creates `CallableMappingOutput` with both auxiliary outputs.
+Callbacks capture typed parameters directly. No dynamic argument expansion or opaque Python object is required.
+
+`SurrogateMapping` accepts separate mutable performance and feasibility predictors, plus independently configured default rows.
+Predictors return `MappingPrediction<M>`, separating finite mean matrices from retained original typed model output.
+`MappingPrediction::from_values` retains a bare matrix as its own output and copies it once for independent ownership.
+Missing predictors use their defaults. Absent or empty defaults keep groups unavailable; they do not become zero-valued substitute predictions.
+Prediction callbacks execute on empty batches too. Used surrogate defaults and prediction means must be finite.
+`SurrogateMappingOutput` retains outputs only for configured predictors, independently of default mean values.
+
+Both typed adapters offer explicit `response` methods that return metadata to the caller.
+Their `BottomUpMapping::map` implementations bridge unavailable groups to zero-column matrices for existing consumers.
+That explicit bridge keeps moved metadata in `last_output`; `take_output` retrieves it without a clone requirement.
+Metadata and callbacks can borrow caller state. No universal `Send`, `Sync`, or static-lifetime bound applies.
+
+`score_deficits_with_policy` selects independent good-design and bad-design policies.
+Worst-case scores use the tightest weighted requirement. This changes ranking without changing labels.
+Ranking weights multiply all active deficits, following the Python contract.
+Conversion weights instead multiply positive margins and divide nonpositive margins.
+`score_deficits_with_callbacks` supports independent mutable good-design and bad-design scorers.
+Custom scores never redefine labels. Explicit model rejection bypasses custom scoring.
+Custom good rows mark inactive entries with NaN. Custom bad rows contain only finite nonnegative violations.
+Each callback must return one finite score per supplied row.
+
+## Ordinary differential equations
+
+`integrate_ode_runge_kutta` advances coupled states across a supplied increasing time grid.
+The callback receives the full state, an external-input vector, and physical time.
+External inputs have one row per requested time. Each interval holds its starting input row constant.
+Returned states use one time point per row, consistent with the native sample-major convention.
+
+Select Euler, Heun, midpoint, third-order Kutta, classical fourth-order, three-eighths, or Dormand-Prince fifth-order.
+The default remains forward Euler. A custom explicit tableau can override the selected built-in method.
+Tableau validation checks dimensions, explicitness, row sums, and first-order consistency.
+It does not prove a claimed higher order. Every method uses fixed steps without adaptive error control.
+The requested grid must resolve the dynamics and satisfy the method's stability limits.
+
+An evaluation budget stops before an incomplete interval and returns only reached time rows.
+Optional history retains stage states and derivatives. Numerical failures return typed errors.
+`integrate_ode_runge_kutta_with_outputs` accepts derivatives and optional auxiliary output vectors.
+Auxiliary evaluations use stored states, stored times, and the external-input row at that exact time.
+Automatic, required, and disabled output policies follow Python's default and explicit controls.
+Additional output calls are counted separately from derivative stages.
+
+## Numerical differentiation
+
+`finite_differences_coefficients` calculates polynomial derivative weights with the Fornberg recurrence.
+`finite_differences_derivative` applies shifted stencils to uniformly spaced finite signal samples.
+`differentiate` returns model values and Jacobians, with optional Hessians.
+Jacobian dimensions are samples by outputs by design coordinates.
+Hessian dimensions are samples by outputs by first coordinate by second coordinate.
+
+Three-point central stencils shift near finite box faces. Their weights use actual representable node coordinates.
+Fixed coordinates return zero derivatives along permitted box motions.
+Default physical steps scale with `max(abs(x), typical_x)`.
+Jacobian steps start at `EPSILON.cbrt()`. Hessian steps start at `1e-4`.
+Small steps reduce truncation error but amplify roundoff and model noise.
+Unrepresentable stencils fail before model evaluation. Polynomial-moment checks reject unusable weights.
+The evaluation budget admits only complete sample stencils and returns a completed prefix on exhaustion.
+Optional diagnostics retain evaluated rows, model values, physical step sizes, and callback batch counts.
+
+`gradient_from_function_values` reconstructs Jacobians from stored finite-difference response blocks without model calls.
+Each sample block contains an optional shared base response, then perturbations grouped by coordinate.
+Supplied coefficients retain their literal constant contribution, even when their sum is small and nonzero.
+Compensated addition and product residuals reduce cancellation. Unrepresentable arithmetic returns numerical errors.
+This reuse path requires positive normal spacings and does not infer smoothness or derivative accuracy.
+
+`differentiate_stencil` adds caller-selected integer stencils and independently differentiated output groups.
+The mutable model returns a nonempty vector of finite response matrices. A group can contain zero output columns.
+An optional mutable `StencilEvaluationAdapter` receives the original model and the complete validated evaluation matrix.
+Neither callback needs `Send`, `Sync`, or a static lifetime.
+
+`StencilDifferentiationOptions` defaults to the Python utility convention: absolute steps and retained evaluation traces.
+`StencilStepSize::Default` infers Jacobian steps from the stencil's leading error moment and uses `1e-4` for Hessians.
+`Automatic` also infers Hessian steps. `Fixed` accepts a positive scalar or one positive step per coordinate.
+Relative scaling is an explicit option and uses `max(abs(x * step), step)`.
+Physical step products must be normal finite numbers. Collapsed or materially rounded offsets fail before callbacks.
+
+`StencilDifferentiationPlan::new` separates point construction from model evaluation and derivative assembly.
+`evaluation_points()` exposes sample-first blocks: an optional shared base, axial points, then mixed-coordinate pairs.
+`from_function_values` assembles stored outputs without model calls. Each participating base response is reused across all coordinates.
+The plan exposes active offsets and ordered coefficients for independent stored-gradient reuse.
+Hessian pruning retains all offsets when dropping a small coefficient would change a reproduced polynomial moment.
+Results always retain original offsets and physical steps. Disabling trace retention returns empty point and response matrices with declared widths.
+This custom-stencil path has no finite-box shifts. The existing `differentiate` API retains its bounded three-point behavior.
+`finite_differences_coefficients_with_diagnostics` adds a caller-selected conditioning threshold and a two-norm reciprocal condition estimate.
+The estimate uses singular values of the raw polynomial moment matrix. A small value identifies sensitivity to input perturbations.
+Ill-conditioned weights remain available when their finite polynomial checks pass. Native diagnostics never print or alter global warning state.
+Stencil plans and results expose this evidence for caller-owned warnings, using Python's `1e-12` threshold.
+
+`signal_derivative` accepts explicit spacing or a complete physical coordinate vector.
+Its odd shifted stencils reproduce the source signal utility's endpoint rules and normal step-product domain.
+Grid interval tolerance uses both coordinate roundoff and the interval magnitude, so a large origin cannot hide irregular spacing.
+The result keeps derivative values and the worst reciprocal condition estimate across used windows.
+
+## Signal filters
+
+`low_pass_filter_first_order` and `derivative_with_low_pass_filter` follow the Python trapezoidal recurrences.
+They accept irregular increasing time samples and clamp time constants to the largest interval.
+This clamp prevents alternating transients. It is more conservative than the stability requirement.
+Derivative startup uses polynomial interpolation at actual sample coordinates.
+`spencer_smoothing` combines fifteen-point interior weights with five-point edge filters and preserves three samples at each end.
+These symmetric filters preserve cubic trends on uniform grids, but negative weights can overshoot abrupt transitions.
+
+`filter_first_order` adds explicit clamp/error policy, startup overrides, and validated chunk continuation.
+Continuation retains the effective time constant and rejects longer new intervals.
+
+## Basic geometry and distances
+
+Boxes support interpolation, unit coordinates, signed membership scores, and an owned bounds matrix.
+Fixed box coordinates map to zero when matching and positive infinity otherwise, following Python conventions.
+Scaled coordinate differences support some finite boxes whose raw domain widths overflow.
+`box_relative_change` uses scaled differences so overflowing domain widths cannot hide nonzero face changes.
+`bounding_boxes` returns included-point extrema and relaxed faces limited by projected excluded points.
+Its relaxed result describes the supplied data and does not certify a feasible region.
+
+`Ellipsoid` validates centers, positive semi-axes, and orthonormal local-to-global rotation columns.
+Membership uses principal-axis coordinates. Quadratic forms separately validate inverse-square representability.
+Circle, ellipse, sphere, and three-dimensional ellipsoid constructors use the Python rotation conventions.
+Volume uses the unit-ball recurrence and logarithmic axis products.
+
+`PreparedDistanceMetric` fixes metric parameters before comparisons.
+Supported metrics include Euclidean, squared Euclidean, Manhattan, Chebyshev, Minkowski, standardized Euclidean, Mahalanobis, cosine, and correlation.
+Mahalanobis preparation validates positive definiteness and stores a Cholesky factor.
+Singular metrics fail explicitly. No hidden fallback changes the geometry.
+`PreparedDistanceMetric::from_population` estimates unbiased pooled variances or covariance exactly once.
+Apply coordinate normalization before preparation and reuse the result for every participating comparison.
+Singular estimates require an explicit error, Euclidean fallback, or Mahalanobis pseudoinverse policy.
+The native symmetric Jacobi eigensolver removes unresolved covariance directions under the pseudoinverse policy.
+That result is a seminorm: distinct points can have zero distance along discarded directions.
+The `metric()` getter exposes effective parameters and any explicitly selected fallback.
+The existing `new` constructor keeps supplied statistical parameters authoritative and requires positive definiteness.
+`new_with_policy` additionally permits supplied positive-semidefinite inverse covariance under the explicit pseudoinverse policy.
+The supplied matrix is already an inverse covariance. Its nonzero eigenvalues keep their original scale without reinversion or rank truncation.
+Its null directions retain legitimate zero distances. Invalid supplied parameters never select a Euclidean fallback.
+`pairwise_distances` returns one row per first point and one column per second point.
+Stable norm and scaled cosine reductions support extreme representable distances.
+Unrepresentable positive weighted products and squared distances return numerical errors instead of exact zero distances.
+
+Pairwise batches validate finite input matrices once and reuse prepared metric data.
+Ordinary Euclidean, squared Euclidean, and standardized Euclidean matrices use four positive squared-difference sums.
+The final square root gives a norm. Squared Euclidean returns the sum directly.
+Shorter sum chains avoid repeated stable hypotenuse calculations. Their rounding can differ from scalar `distance` results.
+Numerical guards admit only normal, finite products and sums. They retain positive exact zeros and real nonzero distances.
+A whole-input bound permits contiguous ordinary rows to skip repeated coordinate guards.
+Strided rows use checked coordinate reductions. Extreme inputs and dimensions above 1024 retain stable norm calculations.
+The earliest row-major pair error and its coordinate-error priority remain unchanged.
+Standardized comparisons subtract coordinates before dividing by cached square roots of fixed variances.
+Cosine and correlation batches prepare scaled coordinates and stable norms once per row.
+Their temporary cache stores one scaled copy of each input row, plus row metadata.
+Their pair products retain the scalar method's coordinate and division order.
+Bounded contiguous Manhattan, Chebyshev, cosine, and correlation batches evaluate four independent pairs per coordinate loop.
+Each pair retains its scalar reduction order and output bits. Packing adds one copy of the second input's relevant coordinates.
+Undefined rows still fail at their original first pair. Empty pair matrices skip row-domain checks.
+Bounded contiguous Mahalanobis batches subtract each input pair before applying the fixed factor.
+Factor columns use contiguous temporary storage. Each column skips only exact leading zeros.
+This retains the original transformed vector, including cancellation and semidefinite null directions.
+Both triangular Cholesky factors and general pseudoinverse factors retain their original nonzero product order.
+Ordinary transformed vectors use four positive squared sums and a final square root.
+Every nonzero transformed magnitude must lie in `[2^-450, 2^450]`. Otherwise, the vector keeps scalar-order hypot.
+Compared with scalar hypot, guarded Mahalanobis norms use the conditional relative envelope `1024 * EPS * (d + 1)`.
+Here `d` is the dimension, `EPS = 2^-52`, `u = EPS/2`, and `gamma(n) = n*u / (1 - n*u)`.
+This assumes each library hypot has relative error at most `256*EPS` for nonzero exact norms.
+Representable norms must return finite nonnegative results. Hypot of two zeros must return positive zero.
+These are explicit library assumptions. Rust does not guarantee this precision on every platform.
+Basic squared-sum arithmetic uses the ordinary round-to-nearest model with unit roundoff `u`.
+Let `N` be the shared transformed vector's exact norm, `F` its guarded result, and `H` its scalar hypot result.
+Then `|F-N| <= alpha*N`, with `alpha = gamma(d+8)`.
+The library model gives `|H-N| <= beta*N`, with `beta = gamma(512*d)`.
+Thus `|F-H| <= ((alpha+beta)/(1-alpha))*F < 1024*EPS*(d+1)*F` for widths `1..=1024`.
+Independent checks against the true mathematical metric retain their separate quality budgets.
+Whole-input coordinate and factor bounds exclude original product underflow and overflow before entering this path.
+Coordinates must be zero or have magnitude in `[2^-256, 2^256]`; factor entries use `[2^-128, 2^128]`.
+Width must lie in `1..=1024`. Other ranges and layouts keep the checked stable path.
+Mahalanobis temporary memory uses factor coefficients, column starts, and four independent transformed-vector lanes.
+Each lane keeps the original difference-first transformation and coordinate order.
+Manhattan, Chebyshev, cosine, and correlation retain scalar result bits while calculating independent pairs together.
+
+Nearest-point and boundary scans can first calculate bounded distance estimates, then refine possible winners with scalar arithmetic.
+The same conditional library envelope bounds the difference from stable scalar norm reductions.
+Overlapping or tied candidates receive the original scalar calculation before any selection update.
+This preserves first-index ties, selected indices, and returned winning distance bits under that envelope.
+Block-local row and column minima can exclude pairs that cannot win either comparison.
+The original row-major strict updates still select the winners. Block size does not select a cheaper search policy.
+Farthest-first selection updates its nearest distances after every accepted point.
+Its bounded reference batch can store at most one million distance entries; larger batches retain streaming scans.
+Extra estimate storage is bounded by the existing boundary block limit or that reference-batch limit.
+Distance paths retain their stable scalar matrix and original tie rules.
+Logical pair counts count compared point pairs. Internal rounding refinement does not count a pair twice.
+Logical pair counts remain unchanged. Wall-clock timings can change.
+Undefined zero-vector cosine and constant-vector correlation return numerical errors.
+
+## Region point utilities
+
+`prepare_distance_metric` selects authoritative supplied parameters or one pooled statistical estimate through `DistanceMetricSource`.
+`RegionDistanceOptions` makes singular handling explicit. Supplied invalid parameters never silently select an estimated-statistic fallback.
+`closest_points_with_different_labels` marks the nearest opposite-class neighbor of every sample.
+`boundary_samples` combines these masks under its selected metrics. Its five defaults match Python's geometric choices.
+One fixed population estimate serves every block. Block limits change stored matrix size and actual block counts, without changing tie rules.
+Ties retain the lower original row index. Single-class inputs return no selected rows without preparing a metric.
+
+`select_max_distance` chooses the query farthest from its nearest reference or earlier selected row at each step.
+An empty reference population starts with query zero. Its initial infinite distance denotes absent references, not a computed metric failure.
+`sort_min_distance` compares greedy nearest-neighbor paths from the requested leading starts and minimizes the longest segment.
+Both use `PointDistanceOptions`, which defaults to pooled-box unit coordinates and Euclidean distance.
+Coordinate normalization precedes metric preparation and changes origin-sensitive geometries such as cosine.
+Fewer path starts reduce work and can worsen path quality. Neither greedy algorithm guarantees a global optimum.
+Results retain effective metric parameters, normalization bounds, and actual pair counts. Path sorting stores the full quadratic-memory distance matrix.
+
+`region_limit_line_search` probes bounded rays and refines observed state changes with interval halving, called bisection.
+It reuses `RaySearchStrategy` and mutable `BoxRegionCriterion` callbacks, with optional complete row-level history.
+Initial states can be true or false. Returned endpoint names describe agreement with that initial state.
+No sampled change does not prove constant membership. Multiple crossings and narrow intervals can be missed.
+Per-ray results distinguish absent predicates, undetected transitions, initial search limits, requested tolerance, refinement limits, and representational limits.
+Work counters retain actual callback calls, rows, and per-ray refinement evaluations. Box-only queries make no callbacks.
+
+`grow_positive_label_region` moves points outward and inward about the positive centroid in unit-box coordinates.
+The centroid calculation sums the binary unit coordinates exactly using floating-point expansions.
+An expansion retains rounding remainders as separate terms. It costs more arithmetic than an ordinary rounded sum.
+For each coordinate, the exact numerator `n * point - positive_sum` determines its direction; `n` counts positive samples.
+The common count cancels during L1 normalization. Exactly zero numerators stay stationary, including asymmetric nonconstant populations.
+The returned centroid rounds the exact mean to nearest `f64`, with ties to even.
+Directions use exact numerators before binary row scaling and final rounding, without an epsilon cutoff.
+This preserves real normal and subnormal offsets even when the reported centroid rounds to an input point or zero.
+Each nonzero radial direction has unit L1 length, the sum of absolute coordinate displacements.
+Zero offsets remain stationary. Fixed coordinates remain unchanged.
+Unrepresentable nonzero direction components return numerical errors instead of false zeros.
+Unique moved points receive labels from their nearest original positive sample using separately prepared distance parameters.
+The growth rate controls radial L1 displacement and the separate labeling threshold. Changing the metric changes labels without changing directions.
+These sample-derived region utilities do not certify a physical feasible region.
+
+## Structured grids and classification
+
+`compute_design_space_grid_value` evaluates scalar primary and optional secondary outputs over one to three free coordinates.
+Grid counts accept one shared value or one value per free coordinate.
+NaN fixed-variable entries mark free coordinates. Other entries must be finite and within the domain.
+A single grid level uses its interval midpoint. Larger counts include both bounds.
+Two-dimensional and three-dimensional grids follow Python meshgrid xy indexing.
+Returned data keeps full design rows, raw output groups, structured grids, and optional typed caller metadata.
+Invalid fixed slices fail before model evaluation.
+
+`confusion_matrix` returns Boolean classification masks with the input label shape.
+`classification_metrics` calculates accuracy, precision, recall, specificity, F1, balanced accuracy, error rates, and Matthews correlation.
+Boolean true is the positive class. `ClassificationCounts` also accepts finite nonnegative externally weighted counts.
+Undefined ratios return NaN, following Python. A missing participating population does not become a zero score.
+`classification_membership_metrics` reduces four Boolean membership arrays along sample axis zero.
+Its five metric arrays preserve every remaining test dimension, including scalar outputs from one-dimensional memberships.
+Empty sample populations retain NaN ratios. Membership arrays need not form mutually exclusive masks, following Python's count interface.
+
+## Qualification
+
+Run `cargo test -p designopt-core` from `RustPort` with the toolchain environment in `../../PORTING.md`.
+Behavior tests live in `tests`. Historical result logs live under `artifacts/2026-10-22_rust-port/core`.
+Continuation checks live under `artifacts/2026-10-22_rust-parity-continuation/core`.
+This crate does not yet claim full PythonPort feature parity.

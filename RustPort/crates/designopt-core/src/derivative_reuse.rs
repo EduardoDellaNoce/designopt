@@ -1,0 +1,118 @@
+//! Reconstruct Jacobians from previously evaluated finite-difference response blocks.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use ndarray::{Array3, ArrayView1, ArrayView2};
+
+use crate::{DesignOptError, Result};
+
+/// Reconstruct sample-major Jacobians from stored finite response rows without calling a model.
+///
+/// `step_sizes` has shape samples by design coordinates and contains positive normal finite spacings.
+/// Each sample block starts with one shared base response when `is_base_point_included` is true.
+/// Remaining rows contain perturbations grouped by coordinate, in coefficient order.
+/// `active_coefficients` contains the optional base weight first, then at least one perturbation weight.
+/// All coefficients and response values must be finite. Zero samples preserve declared output and coordinate widths.
+/// Return shape samples by outputs by design coordinates.
+///
+/// Each derivative is the literal weighted response sum divided by its physical spacing.
+/// Supplied weights need not sum to zero. Small nonzero constant contributions remain present.
+/// Compensated addition and fused multiply-add residuals reduce cancellation in the weighted sum.
+/// Nonfinite products or sums, product underflow, and derivative underflow return numerical errors.
+/// These checks diagnose the supported arithmetic domain; they do not prove derivative accuracy or smoothness.
+pub fn gradient_from_function_values(
+    function_values: ArrayView2<'_, f64>,
+    is_base_point_included: bool,
+    active_coefficients: ArrayView1<'_, f64>,
+    step_sizes: ArrayView2<'_, f64>,
+) -> Result<Array3<f64>> {
+    let base_count = usize::from(is_base_point_included);
+    if active_coefficients.len() <= base_count
+        || active_coefficients.iter().any(|value| !value.is_finite())
+        || function_values.iter().any(|value| !value.is_finite())
+        || step_sizes
+            .iter()
+            .any(|value| *value <= 0.0 || !value.is_normal())
+    {
+        return Err(DesignOptError::InvalidInput(
+            "gradient reuse requires finite values and weights, perturbation coefficients, and positive normal steps".into(),
+        ));
+    }
+    let perturbations = active_coefficients.len() - base_count;
+    let block_size = perturbations
+        .checked_mul(step_sizes.ncols())
+        .and_then(|count| count.checked_add(base_count));
+    if block_size.and_then(|count| count.checked_mul(step_sizes.nrows()))
+        != Some(function_values.nrows())
+    {
+        return Err(DesignOptError::InvalidInput(
+            "stored gradient response rows do not match the sample-first stencil block layout"
+                .into(),
+        ));
+    }
+    let shape = (
+        step_sizes.nrows(),
+        function_values.ncols(),
+        step_sizes.ncols(),
+    );
+    if shape
+        .0
+        .checked_mul(shape.1)
+        .and_then(|count| count.checked_mul(shape.2))
+        .and_then(|count| count.checked_mul(std::mem::size_of::<f64>()))
+        .is_none_or(|bytes| bytes > isize::MAX as usize)
+    {
+        return Err(DesignOptError::InvalidInput(
+            "reused Jacobian exceeds addressable memory".into(),
+        ));
+    }
+    let mut jacobian = Array3::zeros(shape);
+    let mut cursor = 0;
+    for sample in 0..step_sizes.nrows() {
+        let base_row = cursor;
+        cursor += base_count;
+        for coordinate in 0..step_sizes.ncols() {
+            for output in 0..function_values.ncols() {
+                let mut sum = 0.0;
+                let mut correction = 0.0;
+                for (index, &weight) in active_coefficients.iter().enumerate() {
+                    let row = if is_base_point_included && index == 0 {
+                        base_row
+                    } else {
+                        cursor + index - base_count
+                    };
+                    let value = function_values[(row, output)];
+                    let product = weight * value;
+                    if !product.is_finite() || (product == 0.0 && weight != 0.0 && value != 0.0) {
+                        return Err(DesignOptError::Numerical(
+                            "a stored gradient weighted product is not representable".into(),
+                        ));
+                    }
+                    let residual = weight.mul_add(value, -product);
+                    let next = sum + product;
+                    correction += if sum.abs() >= product.abs() {
+                        (sum - next) + product
+                    } else {
+                        (product - next) + sum
+                    };
+                    correction += residual;
+                    sum = next;
+                }
+                let numerator = sum + correction;
+                let derivative = numerator / step_sizes[(sample, coordinate)];
+                if !numerator.is_finite()
+                    || !derivative.is_finite()
+                    || (numerator != 0.0 && derivative == 0.0)
+                {
+                    return Err(DesignOptError::Numerical(
+                        "a reused gradient is outside the representable numerical range".into(),
+                    ));
+                }
+                jacobian[(sample, output, coordinate)] = derivative;
+            }
+            cursor += perturbations;
+        }
+    }
+    Ok(jacobian)
+}

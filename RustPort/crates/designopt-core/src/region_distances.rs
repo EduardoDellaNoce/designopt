@@ -1,0 +1,256 @@
+//! Region utilities prepare supplied or pooled distance geometry once before comparisons.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use ndarray::{Array1, Array2, ArrayView2, Axis, Slice};
+use serde::{Deserialize, Serialize};
+
+use crate::distance::{DecisionDistances, DistanceWorkspace};
+use crate::{
+    DegenerateDistancePolicy, DesignBox, DesignOptError, DistanceMetric, PreparedDistanceMetric,
+    Result, StatisticalDistance,
+};
+
+/// Source of the distance parameters used throughout one region operation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum DistanceMetricSource {
+    /// Authoritative supplied parameters. Invalid parameters never trigger an estimated-statistic fallback.
+    Supplied(DistanceMetric),
+    /// Estimate unbiased variance or covariance once from every point participating in the operation.
+    Pooled(StatisticalDistance),
+}
+
+impl Default for DistanceMetricSource {
+    /// Select ordinary Euclidean distance, which needs no population statistics.
+    fn default() -> Self {
+        Self::Supplied(DistanceMetric::Euclidean)
+    }
+}
+
+/// Fixed distance preparation and an explicit response to degenerate statistical geometry.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RegionDistanceOptions {
+    /// Supplied or pooled metric parameters. Defaults to supplied Euclidean distance.
+    pub metric: DistanceMetricSource,
+    /// Error by default. Euclidean fallback applies only to estimates; pseudoinverse also permits supplied semidefinite inverse covariance.
+    pub degenerate_distance_policy: DegenerateDistancePolicy,
+}
+
+/// Prepare fixed checked distance parameters from a finite sample-major participating population.
+///
+/// Supplied variance and inverse covariance remain authoritative. Pooled parameters use all rows with the unbiased divisor.
+/// Apply coordinate normalization before this call, then reuse the returned metric for every comparison.
+/// Return an effective Euclidean metric only when the explicit estimate fallback selects it.
+/// A pseudoinverse can give zero distance between distinct points in discarded covariance directions.
+/// Pooled statistical metrics require at least one coordinate, following their checked native constructor.
+/// Invalid supplied settings return input errors. Unrepresentable arithmetic keeps the checked metric's numerical errors.
+pub fn prepare_distance_metric(
+    population: ArrayView2<'_, f64>,
+    options: &RegionDistanceOptions,
+) -> Result<PreparedDistanceMetric> {
+    validate_points(population)?;
+    match &options.metric {
+        DistanceMetricSource::Supplied(metric) => PreparedDistanceMetric::new_with_policy(
+            metric.clone(),
+            population.ncols(),
+            options.degenerate_distance_policy,
+        ),
+        DistanceMetricSource::Pooled(metric) => PreparedDistanceMetric::from_population(
+            population,
+            *metric,
+            options.degenerate_distance_policy,
+        ),
+    }
+}
+
+/// Coordinate normalization and fixed metric settings for greedy point selection and path ordering.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PointDistanceOptions {
+    /// Normalize the pooled bounding box to unit coordinates before metric preparation. Defaults to true.
+    /// This changes origin-sensitive metrics and can create undefined zero-vector cosine inputs.
+    pub normalize_dimensions: bool,
+    /// Operation-fixed distance settings. Defaults to Euclidean distance without statistical fallback.
+    pub distance: RegionDistanceOptions,
+}
+
+impl Default for PointDistanceOptions {
+    /// Use source defaults: pooled-box coordinate normalization and ordinary Euclidean distance.
+    fn default() -> Self {
+        Self {
+            normalize_dimensions: true,
+            distance: RegionDistanceOptions::default(),
+        }
+    }
+}
+
+/// Validate finite point values without requiring any sample rows or positive coordinate count.
+pub(super) fn validate_points(points: ArrayView2<'_, f64>) -> Result<()> {
+    if points.iter().any(|value| !value.is_finite()) {
+        return Err(DesignOptError::InvalidInput(
+            "region point coordinates must be finite".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate finite points and exactly one Boolean label per sample row.
+pub(super) fn validate_labels(
+    points: ArrayView2<'_, f64>,
+    labels: ndarray::ArrayView1<'_, bool>,
+) -> Result<()> {
+    validate_points(points)?;
+    if labels.len() != points.nrows() {
+        return Err(DesignOptError::InvalidInput(
+            "region labels must contain one Boolean per sample row".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a numerical matrix's address domain and return its element count without allocating it.
+pub(super) fn checked_matrix_size(rows: usize, columns: usize) -> Result<usize> {
+    let elements = rows.checked_mul(columns).ok_or_else(|| {
+        DesignOptError::InvalidInput("region matrix element count overflowed".into())
+    })?;
+    if rows
+        .max(1)
+        .checked_mul(columns.max(1))
+        .is_none_or(|size| size > isize::MAX as usize)
+        || elements
+            .checked_mul(std::mem::size_of::<f64>())
+            .is_none_or(|bytes| bytes > isize::MAX as usize)
+    {
+        return Err(DesignOptError::InvalidInput(
+            "region matrix exceeds addressable memory".into(),
+        ));
+    }
+    Ok(elements)
+}
+
+/// Join equally wide finite point matrices in their original row order for one metric population.
+pub(super) fn pooled_points(
+    first: ArrayView2<'_, f64>,
+    second: ArrayView2<'_, f64>,
+) -> Result<Array2<f64>> {
+    validate_points(first)?;
+    validate_points(second)?;
+    if first.ncols() != second.ncols() {
+        return Err(DesignOptError::InvalidInput(
+            "region point widths must match".into(),
+        ));
+    }
+    let rows = first
+        .nrows()
+        .checked_add(second.nrows())
+        .ok_or_else(|| DesignOptError::InvalidInput("pooled region row count overflowed".into()))?;
+    checked_matrix_size(rows, first.ncols())?;
+    let mut result = Array2::zeros((rows, first.ncols()));
+    result
+        .slice_axis_mut(Axis(0), Slice::from(..first.nrows()))
+        .assign(&first);
+    result
+        .slice_axis_mut(Axis(0), Slice::from(first.nrows()..))
+        .assign(&second);
+    Ok(result)
+}
+
+/// Copy points, optionally translating and scaling the complete nonempty population by its bounding box.
+/// Return that box for diagnostic reconstruction. Normalization needs at least one coordinate and one row.
+pub(super) fn normalize_points(
+    points: ArrayView2<'_, f64>,
+    normalize: bool,
+) -> Result<(Array2<f64>, Option<DesignBox>)> {
+    validate_points(points)?;
+    if !normalize {
+        return Ok((points.to_owned(), None));
+    }
+    if points.nrows() == 0 || points.ncols() == 0 {
+        return Err(DesignOptError::InvalidInput(
+            "point normalization requires a nonempty population with at least one coordinate"
+                .into(),
+        ));
+    }
+    let lower = Array1::from_iter(
+        points
+            .columns()
+            .into_iter()
+            .map(|column| column.iter().copied().fold(f64::INFINITY, f64::min)),
+    );
+    let upper = Array1::from_iter(
+        points
+            .columns()
+            .into_iter()
+            .map(|column| column.iter().copied().fold(f64::NEG_INFINITY, f64::max)),
+    );
+    let bounds = DesignBox::new(lower, upper)?;
+    let normalized = bounds.unit_coordinates(points)?;
+    Ok((normalized, Some(bounds)))
+}
+
+/// Calculate one minimum finite distance per query from a nonempty reference set using fixed parameters.
+/// Validate both matrices' widths and finite coordinates once. References must contain a row.
+/// Callers prepare this same metric from their complete finite participating population.
+/// Return one nearest distance per query row. Checked numerical metric errors remain errors.
+/// Reuse local workspace. Products of at most one million pairs may store bounded estimates.
+/// Larger products stream the pairs. Increment work once for each completed logical pair.
+pub(super) fn nearest_distances(
+    query: ArrayView2<'_, f64>,
+    reference: ArrayView2<'_, f64>,
+    metric: &PreparedDistanceMetric,
+    work: &mut usize,
+) -> Result<Array1<f64>> {
+    if reference.nrows() == 0 {
+        return Err(DesignOptError::InvalidInput(
+            "nearest-distance references must not be empty".into(),
+        ));
+    }
+    if query.ncols() != metric.dimension()
+        || reference.ncols() != metric.dimension()
+        || query
+            .iter()
+            .chain(reference.iter())
+            .any(|value| !value.is_finite())
+    {
+        return Err(DesignOptError::InvalidInput(
+            "distance points must be finite vectors matching the prepared dimension".into(),
+        ));
+    }
+    let mut workspace = DistanceWorkspace::new(metric);
+    let mut nearest = Array1::from_elem(query.nrows(), f64::INFINITY);
+    // Keep extra storage bounded for a formerly streaming operation.
+    // Larger products retain the original row streaming and its error order.
+    if query
+        .nrows()
+        .checked_mul(reference.nrows())
+        .is_some_and(|pairs| pairs <= 1_000_000)
+    {
+        let distances = DecisionDistances::new(query, reference, metric)?;
+        for row in 0..query.nrows() {
+            for column in 0..reference.nrows() {
+                if let Some(value) =
+                    distances.competitive(row, column, nearest[row], &mut workspace)?
+                {
+                    nearest[row] = nearest[row].min(value);
+                }
+                *work = work.checked_add(1).ok_or_else(|| {
+                    DesignOptError::Numerical("region distance-work counter overflowed".into())
+                })?;
+            }
+        }
+        return Ok(nearest);
+    }
+    for (row, query_point) in query.rows().into_iter().enumerate() {
+        for reference_point in reference.rows() {
+            nearest[row] = nearest[row].min(metric.distance_prevalidated(
+                query_point,
+                reference_point,
+                &mut workspace,
+            )?);
+            *work = work.checked_add(1).ok_or_else(|| {
+                DesignOptError::Numerical("region distance-work counter overflowed".into())
+            })?;
+        }
+    }
+    Ok(nearest)
+}
