@@ -26,7 +26,7 @@ from designopt.point.methods.levenberg_marquardt import (
     LevenbergMarquardtOptions,
     levenberg_marquardt,
 )
-from designopt.point.problem import OptimizationProblem
+from designopt.point.problem import Bounds, EvaluationBudget, OptimizationProblem
 from designopt.point.results import IterationRecord, OptimizationStatus
 
 type LeastSquaresSolver = Callable[..., LeastSquaresResult]
@@ -124,7 +124,10 @@ def test_gauss_newton_backtracks_when_full_linearized_step_increases_cost() -> N
     assert first.step_accepted
     assert first.objective_value < result.initial_objective_value
     assert first.line_search is not None
-    assert first.line_search.iterations[0].objective > result.initial_objective_value
+    # The search keeps the start record (step 0), then the rejected full step.
+    assert first.line_search.iterations[0].step_size == 0.0
+    assert first.line_search.iterations[1].step_size == 1.0
+    assert first.line_search.iterations[1].objective > result.initial_objective_value
     assert_allclose(first.line_search.iterations[-1].objective, first.objective_value, atol=1e-12)
     assert_allclose(
         first.point, first.starting_point + first.step_size * first.search_direction, atol=1e-12
@@ -142,6 +145,88 @@ def test_gauss_newton_rejected_search_does_not_claim_convergence() -> None:
     assert_allclose(result.point, [0.1], atol=1e-12)
     assert not result.history[0].step_accepted
     assert result.history[0].trial_objective > result.objective_value
+
+
+def test_gauss_newton_non_descent_direction_falls_back_to_projected_gradient() -> None:
+    """A truncated minimum-norm direction with g @ p = 0 takes the projected-gradient step.
+
+    The residual r = (x0, 1e-17 * x1 + 1e10) has the Jacobian diag(1, 1e-17). At x = 0 the
+    minimum-norm solve truncates the singular value 1e-17, so p = 0 and g @ p = 0, while the
+    gradient g = (0, 1e-7) is nonzero. The solver uses -g instead of stopping. The cost change
+    along -g is below the cost resolution, so the Armijo inequality holds with an equal cost.
+    """
+    problem = LeastSquaresProblem(
+        lambda points: np.column_stack((points[:, 0], 1e-17 * points[:, 1] + 1e10)),
+        np.array([0.0, 0.0]),
+        jacobian=lambda point: np.diag([1.0, 1e-17]),
+    )
+    result = gauss_newton(problem, options=GaussNewtonOptions(max_iterations=1))
+    first = result.history[0]
+    assert first.jacobian_rank == 1
+    assert first.descent_fallback
+    assert first.step_accepted
+    assert_allclose(first.search_direction, [0.0, -1e-7], rtol=1e-12)
+    assert result.status is OptimizationStatus.MAX_ITERATIONS
+
+
+@pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
+def test_bounded_linear_fit_converges_on_the_bound_with_zero_projected_gradient(
+    solver: LeastSquaresSolver,
+) -> None:
+    """The fit of x to observations 1 and 3 in [0, 1.5] ends on the upper bound 1.5.
+
+    The unconstrained minimizer 2 lies outside the box. At x = 1.5 the gradient
+    J.T @ r = 0.5 - 1.5 = -1 points out of the box, so the projected gradient is zero.
+    """
+    problem = LeastSquaresProblem(
+        residual=lambda points: points[:, :1] - np.array([1.0, 3.0]),
+        initial_design=np.array([0.0]),
+        jacobian=lambda point: np.ones((2, 1)),
+        bounds=Bounds([0.0], [1.5]),
+    )
+    result = solver(problem)
+    assert result.status is OptimizationStatus.CONVERGED
+    assert result.success
+    np.testing.assert_array_equal(result.point, [1.5])
+    assert result.final_residuals is not None
+    assert_allclose(result.final_residuals, [0.5, -1.5], atol=1e-12)
+
+
+@pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
+@pytest.mark.parametrize("total", [0, 4])
+def test_evaluation_budget_stops_at_the_last_accepted_design(
+    solver: LeastSquaresSolver, total: int
+) -> None:
+    """A denied residual row ends the run with MAX_EVALUATIONS and keeps the last accepted design.
+
+    A zero budget denies the initial evaluation: the result keeps the start with objective NaN
+    and no residuals. For r = x - 2 from x = 0 with a numerical Jacobian, four rows admit the
+    start, the two central-difference probes (the stencil reuses the known residual at x), and
+    the first trial, which is accepted. The next Jacobian then does not fit.
+    """
+    observed_rows: list[int] = []
+
+    def residual(points: FloatArray) -> FloatArray:
+        """Record each callback row of the linear residual x - 2."""
+        observed_rows.append(points.shape[0])
+        return points - 2.0
+
+    problem = LeastSquaresProblem(
+        residual, np.array([0.0]), evaluation_budget=EvaluationBudget(total=total)
+    )
+    result = solver(problem)
+    assert result.status is OptimizationStatus.MAX_EVALUATIONS
+    assert not result.success
+    assert result.counts.objective == sum(observed_rows) == total
+    if total == 0:
+        assert np.isnan(result.objective_value)
+        assert result.final_residuals is None
+        np.testing.assert_array_equal(result.point, [0.0])
+    else:
+        assert result.n_iterations == 1
+        np.testing.assert_array_equal(result.point, result.history[-1].point)
+        assert result.final_residuals is not None
+        assert_allclose(result.final_residuals, result.point - 2.0, atol=1e-12)
 
 
 def test_lm_rejection_preserves_iterate_and_increases_damping() -> None:

@@ -1,12 +1,14 @@
-"""Minimize unconstrained residuals with adaptive Levenberg-Marquardt damping.
+"""Minimize bounded residuals with adaptive Levenberg-Marquardt damping.
 
-Accept one initial point and a residual model with optional analytic Jacobian. Return the accepted
-design, residual vector, half-squared cost, counts, and model-agreement records. Accept a trial only
-when its true cost decreases and its agreement ratio exceeds the configured threshold. If a trial is
-rejected, retain the current point and its residual linearization. Before every trial, test
-``||J.T @ r||_inf <= gradient_tolerance * max(1, ||J.T @ r0||_inf)``, with ``r0`` the initial
-residuals. A small trial step requests one more pass, which tests the resulting design:
-``CONVERGED`` when the test passes, ``STALLED`` otherwise. A trial rejected at
+Accept one initial point and a residual model with optional analytic Jacobian, optional design
+bounds, and an optional residual row budget. Return the accepted design, residual vector,
+half-squared cost, counts, and model-agreement records. Accept a trial only when its true cost
+decreases and its agreement ratio exceeds the configured threshold. If a trial is rejected,
+retain the current point and its residual linearization. Before every trial, test
+``||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)``. Here ``pg`` is the projected
+gradient (``J.T @ r`` with each component zero whose descent an active bound blocks) and ``pg0``
+its value at the initial design. A small trial step requests one more pass, which tests the
+resulting design: ``CONVERGED`` when the test passes, ``STALLED`` otherwise. A trial rejected at
 ``maximum_damping`` reports ``NO_FEASIBLE_STEP``.
 
 The model ``r(x+p) ≈ r + Jp`` gives ``(J.T@J + damping*I)p = -J.T@r``. Solve the equivalent
@@ -22,10 +24,22 @@ Normal equations multiply by J.T and can worsen numerical conditioning. Ill-cond
 small input errors can cause large solution changes.
 Isotropic damping uses the same added curvature in every coordinate.
 
-This solver has no design bounds and no ``evaluation_budget``: a
-LeastSquaresProblem holds neither, and no accounting boundary wraps the solver.
-Its own evaluator counts the residual and Jacobian work; ``max_iterations`` limits the attempts.
-The result's ``elapsed_seconds`` is the wall-clock time of this solver loop.
+Bounds: coordinates whose descent an active bound blocks keep ``p_i = 0``, and the damped model is
+solved on the free columns ``J_F``. The trial then removes outward components at active bounds and
+shortens the step along its ray to the first bound that it reaches, ``min(1, maximum_step)``.
+Coordinates that reach a bound within rounding are placed on it. The predicted reduction uses the
+step of the trial design that was actually evaluated, ``trial_point - x``. The undamped model
+decreases from ``t = 0`` to ``t = 1`` along the damped step, so the prediction stays positive along
+the shortened ray. Removing an outward component cannot remove descent: each removed term
+``g_i * p_i`` is nonnegative.
+
+``LeastSquaresProblem.evaluation_budget`` caps the residual callback rows, including the
+finite-difference probes; analytic Jacobian calls cost no row. A row that does not fit ends the
+run with ``MAX_EVALUATIONS`` at the last accepted design; a denied initial evaluation returns the
+initial design, objective NaN, and ``final_residuals=None``. No accounting boundary wraps the
+solver: its own evaluator counts the residual and Jacobian work and enforces the cap.
+``max_iterations`` limits the attempts. The result's ``elapsed_seconds`` is the wall-clock time of
+this solver loop.
 
 Examples
 --------
@@ -60,8 +74,18 @@ from designopt.point.least_squares import (
     _LeastSquaresEvaluator,
     _residual_cost,
 )
+from designopt.point.methods._gradient import (
+    _bounded_step_point,
+    _budget_message,
+    _projected_gradient,
+)
 from designopt.point.problem import _normalize_real_fields
-from designopt.point.results import GradientIteration, OptimizationStatus, _retain_history
+from designopt.point.results import (
+    EvaluationBudgetExceededError,
+    GradientIteration,
+    OptimizationStatus,
+    _retain_history,
+)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -122,11 +146,13 @@ class LevenbergMarquardtOptions(LeastSquaresOptions):
 class LevenbergMarquardtIteration(GradientIteration):
     """Record one damped residual trial and its cost-model agreement.
 
-    residuals, jacobian, and gradient belong to starting_point. search_direction reaches
-    trial_point, while point stores the accepted endpoint. step_size is one on acceptance and zero
-    on rejection; a rejected point equals its start. damping generated the trial, and next_damping
-    is the updated control. predicted_reduction uses the undamped residual model. actual_reduction
-    and agreement_ratio use the true trial cost, including rejected trials.
+    residuals, jacobian, and gradient belong to starting_point. search_direction is the evaluated
+    trial step ``trial_point - starting_point``, after the bound projection and the shortening to
+    the box; point stores the accepted endpoint. step_size is one on acceptance and zero on
+    rejection; a rejected point equals its start. damping generated the trial, and next_damping
+    is the updated control. predicted_reduction uses the undamped residual model along the
+    evaluated trial step. actual_reduction and agreement_ratio use the true trial cost, including
+    rejected trials.
     """
 
     residuals: FloatArray
@@ -147,17 +173,19 @@ def levenberg_marquardt(
     """Minimize half the squared residual norm with adaptive Levenberg-Marquardt damping.
 
     Use the supplied options or their defaults and the problem's analytic or numerical residual
-    Jacobian. Solve an augmented least-squares model to penalize long steps without forming normal
-    equations. Accept only a decreasing trial with sufficient actual-to-predicted agreement. Return
-    the retained endpoint, residuals, counts, and accepted/rejected model records. A sufficiently
-    small residual gradient is required for convergence.
+    Jacobian. Solve an augmented least-squares model on the free coordinates to penalize long
+    steps without forming normal equations, and keep the trial inside the box. Accept only a
+    decreasing trial with sufficient actual-to-predicted agreement. Return the retained endpoint,
+    residuals, counts, and accepted/rejected model records. A sufficiently small projected
+    residual gradient is required for convergence.
 
-    Each pass tests ``||J.T @ r||_inf <= gradient_tolerance * max(1, ||J.T @ r0||_inf)`` before
-    its trial. Only an accepted trial needs a new Jacobian. A small trial step
-    (``step_tolerance``) requests one more pass, also after the last permitted trial, so the test
-    runs at the resulting design; a failed test reports ``STALLED``. A trial rejected at
-    ``maximum_damping`` reports ``NO_FEASIBLE_STEP``. Without these stops the run ends with
-    ``MAX_ITERATIONS`` after the last permitted trial and evaluates no further Jacobian.
+    Each pass tests ``||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)`` before its trial,
+    with ``pg`` the projected gradient of ``J.T @ r``. Only an accepted trial needs a new
+    Jacobian. A small trial step (``step_tolerance``) requests one more pass, also after the last
+    permitted trial, so the test runs at the resulting design; a failed test reports ``STALLED``.
+    A trial rejected at ``maximum_damping`` reports ``NO_FEASIBLE_STEP``. Without these stops the
+    run ends with ``MAX_ITERATIONS`` after the last permitted trial and evaluates no further
+    Jacobian.
 
     Damping adds a penalty on squared step length to the linear residual model. This stabilization
     by an added penalty is regularization.
@@ -167,18 +195,28 @@ def levenberg_marquardt(
     Parameters
     ----------
     problem : LeastSquaresProblem
-        Explicit residual model and optional analytic Jacobian.
+        Explicit residual model, optional analytic Jacobian, optional ``bounds`` (outward
+        infinite limits allowed), and optional ``evaluation_budget`` on the residual rows.
     options : LevenbergMarquardtOptions | None
         Residual-gradient convergence, numerical differentiation, damping, and history controls.
-
-    The solver has no design bounds and no ``evaluation_budget``; ``max_iterations`` limits
-    its work.
 
     Returns
     -------
     LeastSquaresResult
         Residual vector and half-squared cost, callback counts, elapsed time, and read-only
-        model-agreement records for all retained accepted or rejected attempts.
+        model-agreement records for all retained accepted or rejected attempts. Status
+        ``CONVERGED`` (the only success), ``STALLED``, ``NO_FEASIBLE_STEP``, ``MAX_ITERATIONS``,
+        ``MAX_EVALUATIONS`` (a denied residual row; the last accepted design and its residuals
+        stay, and a denied initial evaluation gives objective NaN and ``final_residuals=None``),
+        ``STOPPED``, or ``NUMERICAL_ERROR``.
+
+    Raises
+    ------
+    TypeError
+        ``problem`` is not a LeastSquaresProblem, or ``options`` is not
+        LevenbergMarquardtOptions.
+    ValueError
+        A residual or Jacobian output violates its contract, or the cost overflows.
     """
     if not isinstance(problem, LeastSquaresProblem):
         raise TypeError("levenberg_marquardt requires LeastSquaresProblem.")
@@ -187,114 +225,143 @@ def levenberg_marquardt(
     if not isinstance(options, LevenbergMarquardtOptions):
         raise TypeError("options must be LevenbergMarquardtOptions.")
     evaluator = _LeastSquaresEvaluator(problem, options.jacobian_step)
+    bounds = problem.design_bounds
+    movable = bounds.lower < bounds.upper
     current = problem.initial_design.copy()
-    residuals = evaluator.residual(current)
-    current_value = initial_value = _residual_cost(residuals)
+    residuals: FloatArray | None = None
+    current_value = initial_value = float("nan")
     history: list[LevenbergMarquardtIteration] = []
     damping = options.initial_damping
-    identity = np.eye(current.size)
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     completed_iterations = 0
     linearized_jacobian: FloatArray | None = None
     gradient = np.zeros(current.size)
+    blocked = np.zeros(current.size, dtype=bool)
     gradient_norm = np.inf
     stationarity_scale: float | None = None
     stagnant = False
-    iteration = 1
-    # After a small trial step, one more pass tests stationarity at the resulting design.
-    while iteration <= options.max_iterations or stagnant:
-        # Linearize at a new design. A rejected trial keeps the design and its linearization.
-        if linearized_jacobian is None:
-            linearized_jacobian = evaluator.jacobian(current)
-            with np.errstate(over="ignore", invalid="ignore"):
-                gradient = linearized_jacobian.T @ residuals
-            if not np.all(np.isfinite(gradient)):
-                status = OptimizationStatus.NUMERICAL_ERROR
-                message = "The residual gradient overflowed; rescale the residual model."
+    try:
+        residuals = evaluator.residual(current)
+        current_value = initial_value = _residual_cost(residuals)
+        iteration = 1
+        # After a small trial step, one more pass tests stationarity at the resulting design.
+        while iteration <= options.max_iterations or stagnant:
+            # Linearize at a new design. A rejected trial keeps the design and its linearization.
+            if linearized_jacobian is None:
+                linearized_jacobian = evaluator.jacobian(current, residuals)
+                with np.errstate(over="ignore", invalid="ignore"):
+                    gradient = linearized_jacobian.T @ residuals
+                if not np.all(np.isfinite(gradient)):
+                    status = OptimizationStatus.NUMERICAL_ERROR
+                    message = "The residual gradient overflowed; rescale the residual model."
+                    break
+                projected_gradient, blocked = _projected_gradient(gradient, current, bounds)
+                gradient_norm = float(np.linalg.norm(projected_gradient, ord=np.inf))
+                if stationarity_scale is None:
+                    stationarity_scale = max(1.0, gradient_norm)
+            jacobian = linearized_jacobian
+            assert stationarity_scale is not None
+            # Converge at first-order stationarity: a small projected gradient.
+            if gradient_norm <= options.gradient_tolerance * stationarity_scale:
+                status = OptimizationStatus.CONVERGED
+                message = "Projected residual gradient is within tolerance."
                 break
-            gradient_norm = float(np.linalg.norm(gradient, ord=np.inf))
-            if stationarity_scale is None:
-                stationarity_scale = max(1.0, gradient_norm)
-        jacobian = linearized_jacobian
-        assert stationarity_scale is not None
-        # Converge at first-order stationarity, relative to the initial gradient.
-        if gradient_norm <= options.gradient_tolerance * stationarity_scale:
-            status = OptimizationStatus.CONVERGED
-            message = "Residual gradient is within tolerance."
-            break
-        if stagnant:
-            status = OptimizationStatus.STALLED
-            message = "Step stagnated with a nonstationary residual gradient."
-            break
-        # The added identity rows penalize step length without forming J.T @ J.
-        augmented_jacobian = np.vstack((jacobian, np.sqrt(damping) * identity))
-        augmented_target = np.concatenate((-residuals, np.zeros(current.size)))
-        step = np.linalg.lstsq(augmented_jacobian, augmented_target, rcond=None)[0]
-        if not np.all(np.isfinite(step)):
-            status = OptimizationStatus.NUMERICAL_ERROR
-            message = "The damped residual model produced a nonfinite step."
-            break
-        trial_point = current + step
-        trial_residuals = evaluator.residual(trial_point)
-        trial_value = _residual_cost(trial_residuals)
-        linear_residual_change = jacobian @ step
-        predicted_reduction = -float(gradient @ step) - 0.5 * float(
-            linear_residual_change @ linear_residual_change
-        )
-        actual_reduction = current_value - trial_value
-        agreement = actual_reduction / predicted_reduction if predicted_reduction > 0.0 else -np.inf
-        accepted = actual_reduction > 0.0 and agreement > options.acceptance_threshold
-        next_damping = damping
-        if agreement < 0.25:
-            next_damping = min(options.maximum_damping, damping * options.damping_increase)
-        elif agreement > 0.75:
-            next_damping = max(options.minimum_damping, damping * options.damping_decrease)
-        endpoint = trial_point if accepted else current
-        endpoint_value = trial_value if accepted else current_value
-        history.append(
-            LevenbergMarquardtIteration(
-                iteration=iteration,
-                point=endpoint,
-                objective_value=endpoint_value,
-                starting_point=current,
-                residuals=residuals,
-                jacobian=jacobian,
-                gradient=gradient,
-                search_direction=step,
-                step_size=1.0 if accepted else 0.0,
-                trial_point=trial_point,
-                trial_objective=trial_value,
-                damping=damping,
-                next_damping=next_damping,
-                predicted_reduction=predicted_reduction,
-                actual_reduction=actual_reduction,
-                agreement_ratio=float(agreement),
-                step_accepted=accepted,
+            if stagnant:
+                status = OptimizationStatus.STALLED
+                message = "Step stagnated with a nonstationary projected residual gradient."
+                break
+            # Damped step on the free coordinates: [J_F; sqrt(damping) I] p_F ≈ [-r; 0].
+            # The added identity rows penalize step length without forming J.T @ J.
+            free = ~blocked & movable
+            free_count = int(np.count_nonzero(free))
+            augmented_jacobian = np.vstack(
+                (jacobian[:, free], np.sqrt(damping) * np.eye(free_count))
             )
-        )
-        _retain_history(history, options.history_stride, options.history_limit)
-        completed_iterations = iteration
-        small_step = np.linalg.norm(step) <= options.step_tolerance * (
-            1.0 + np.linalg.norm(current)
-        )
-        current, current_value = endpoint, endpoint_value
-        if accepted:
-            # The new design needs a new linearization and stationarity test.
-            residuals = trial_residuals
-            linearized_jacobian = None
-        if options.stop_callback is not None and options.stop_callback(history[-1]):
-            status, message = OptimizationStatus.STOPPED, "Stopped by callback."
-            break
-        # A small step detects lost progress; the next pass decides convergence.
-        if small_step:
-            stagnant = True
-        elif not accepted and damping == options.maximum_damping:
-            status = OptimizationStatus.NO_FEASIBLE_STEP
-            message = "Damping reached its maximum without an acceptable trial."
-            break
-        damping = next_damping
-        iteration += 1
+            augmented_target = np.concatenate((-residuals, np.zeros(free_count)))
+            step = np.zeros_like(current)
+            step[free] = np.linalg.lstsq(augmented_jacobian, augmented_target, rcond=None)[0]
+            if not np.all(np.isfinite(step)):
+                status = OptimizationStatus.NUMERICAL_ERROR
+                message = "The damped residual model produced a nonfinite step."
+                break
+            # Keep the trial inside the box: remove outward components at active bounds (the
+            # box-projection rule), shorten the step along its ray to the first
+            # bound, and place coordinates that reach a bound within rounding on it.
+            outward = ((current <= bounds.lower) & (step < 0.0)) | (
+                (current >= bounds.upper) & (step > 0.0)
+            )
+            step[outward] = 0.0
+            fraction = min(1.0, float(bounds.maximum_step(current, step)[0]))
+            trial_point = _bounded_step_point(current, fraction, step, bounds)
+            trial_step = trial_point - current
+            trial_residuals = evaluator.residual(trial_point)
+            trial_value = _residual_cost(trial_residuals)
+            # Compare the actual reduction with the reduction of the undamped linear model.
+            linear_residual_change = jacobian @ trial_step
+            predicted_reduction = -float(gradient @ trial_step) - 0.5 * float(
+                linear_residual_change @ linear_residual_change
+            )
+            actual_reduction = current_value - trial_value
+            agreement = (
+                actual_reduction / predicted_reduction if predicted_reduction > 0.0 else -np.inf
+            )
+            accepted = actual_reduction > 0.0 and agreement > options.acceptance_threshold
+            # Poor agreement increases the damping; good agreement decreases it.
+            next_damping = damping
+            if agreement < 0.25:
+                next_damping = min(options.maximum_damping, damping * options.damping_increase)
+            elif agreement > 0.75:
+                next_damping = max(options.minimum_damping, damping * options.damping_decrease)
+            endpoint = trial_point if accepted else current
+            endpoint_value = trial_value if accepted else current_value
+            history.append(
+                LevenbergMarquardtIteration(
+                    iteration=iteration,
+                    point=endpoint,
+                    objective_value=endpoint_value,
+                    starting_point=current,
+                    residuals=residuals,
+                    jacobian=jacobian,
+                    gradient=gradient,
+                    search_direction=trial_step,
+                    step_size=1.0 if accepted else 0.0,
+                    trial_point=trial_point,
+                    trial_objective=trial_value,
+                    damping=damping,
+                    next_damping=next_damping,
+                    predicted_reduction=predicted_reduction,
+                    actual_reduction=actual_reduction,
+                    agreement_ratio=float(agreement),
+                    step_accepted=accepted,
+                )
+            )
+            _retain_history(history, options.history_stride, options.history_limit)
+            completed_iterations = iteration
+            small_step = np.linalg.norm(trial_step) <= options.step_tolerance * (
+                1.0 + np.linalg.norm(current)
+            )
+            current, current_value = endpoint, endpoint_value
+            if accepted:
+                # The new design needs a new linearization and stationarity test.
+                residuals = trial_residuals
+                linearized_jacobian = None
+            if options.stop_callback is not None and options.stop_callback(history[-1]):
+                status, message = OptimizationStatus.STOPPED, "Stopped by callback."
+                break
+            # A small step detects lost progress; the next pass decides convergence.
+            if small_step:
+                stagnant = True
+            elif not accepted and damping == options.maximum_damping:
+                status = OptimizationStatus.NO_FEASIBLE_STEP
+                message = "Damping reached its maximum without an acceptable trial."
+                break
+            damping = next_damping
+            iteration += 1
+    except EvaluationBudgetExceededError as error:
+        # A budget stop is a normal termination at the last accepted design.
+        status = OptimizationStatus.MAX_EVALUATIONS
+        message = _budget_message(error)
     return LeastSquaresResult(
         problem=problem.to_optimization_problem(),
         least_squares_problem=problem,
