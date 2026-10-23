@@ -59,10 +59,11 @@ def test_gauss_newton_linear_step_is_minimum_norm_solution() -> None:
     iteration.
 
     The linearized residual model is exact for affine residuals, so one full step reaches its
-    least-squares solution.
+    least-squares solution. The second permitted pass only tests stationarity there.
     """
-    result = gauss_newton(_linear_fit(), options=GaussNewtonOptions(max_iterations=1))
+    result = gauss_newton(_linear_fit(), options=GaussNewtonOptions(max_iterations=2))
     assert result.success
+    assert result.n_iterations == 1
     first = result.history[0]
     assert_allclose(first.starting_point, [0.0], atol=1e-12)
     assert_allclose(first.residuals, [-1.0, -3.0], atol=1e-12)
@@ -301,13 +302,35 @@ def test_small_nonstationary_step_is_failure(
     """A permissive stagnation tolerance cannot turn a remaining gradient into success.
 
     A small displacement does not establish stationarity when the residual gradient remains
-    nonzero.
+    nonzero. The stop rule requests the stationarity test at the new design, which fails.
     """
     result = solver(
         LeastSquaresProblem(lambda points: points**2 - 1.0, np.array([2.0])), options=options
     )
-    assert result.status is OptimizationStatus.NO_FEASIBLE_STEP
+    assert result.status is OptimizationStatus.STALLED
     assert not result.success
+    assert result.n_iterations == 1
+
+
+def test_stationarity_threshold_scales_with_the_initial_gradient() -> None:
+    """The test ``|g| <= tolerance * max(1, |g0|)`` accepts |g| = 1 after g0 = -2.
+
+    For r = x - 2 at x = 0, J = 1 and damping 1, the first damped step is 1. At x = 1 the
+    gradient is -1. The tolerance 0.6 scaled by |g0| = 2 gives the threshold 1.2, so the run
+    converges there; an absolute threshold of 0.6 would not.
+    """
+    problem = LeastSquaresProblem(
+        lambda points: points - 2.0, np.array([0.0]), jacobian=lambda point: np.ones((1, 1))
+    )
+    result = levenberg_marquardt(
+        problem,
+        options=LevenbergMarquardtOptions(
+            initial_damping=1.0, gradient_tolerance=0.6, max_iterations=2
+        ),
+    )
+    assert result.status is OptimizationStatus.CONVERGED
+    assert result.n_iterations == 1
+    assert_allclose(result.point, [1.0], atol=1e-12)
 
 
 def test_scalar_adapter_preserves_sample_major_cost_and_problem_name() -> None:

@@ -3,8 +3,11 @@
 Accept one initial point and a residual model with optional analytic Jacobian. Return the accepted
 design, residual vector, half-squared cost, counts, and model-agreement records. Accept a trial only
 when its true cost decreases and its agreement ratio exceeds the configured threshold. If a trial is
-rejected, retain the current point and its residual linearization. Check the residual gradient
-before reporting convergence.
+rejected, retain the current point and its residual linearization. Before every trial, test
+``||J.T @ r||_inf <= gradient_tolerance * max(1, ||J.T @ r0||_inf)``, with ``r0`` the initial
+residuals. A small trial step requests one more pass, which tests the resulting design:
+``CONVERGED`` when the test passes, ``STALLED`` otherwise. A trial rejected at
+``maximum_damping`` reports ``NO_FEASIBLE_STEP``.
 
 The model ``r(x+p) ≈ r + Jp`` gives ``(J.T@J + damping*I)p = -J.T@r``. Solve the equivalent
 augmented least-squares model ``[J; sqrt(damping)*I] p ≈ [-r; 0]``. This calculation avoids forming
@@ -149,6 +152,13 @@ def levenberg_marquardt(
     the retained endpoint, residuals, counts, and accepted/rejected model records. A sufficiently
     small residual gradient is required for convergence.
 
+    Each pass tests ``||J.T @ r||_inf <= gradient_tolerance * max(1, ||J.T @ r0||_inf)`` before
+    its trial. Only an accepted trial needs a new Jacobian. A small trial step
+    (``step_tolerance``) requests one more pass, also after the last permitted trial, so the test
+    runs at the resulting design; a failed test reports ``STALLED``. A trial rejected at
+    ``maximum_damping`` reports ``NO_FEASIBLE_STEP``. Without these stops the run ends with
+    ``MAX_ITERATIONS`` after the last permitted trial and evaluates no further Jacobian.
+
     Damping adds a penalty on squared step length to the linear residual model. This stabilization
     by an added penalty is regularization.
     The added identity rows produce that penalty without multiplying J.T by J.
@@ -185,19 +195,37 @@ def levenberg_marquardt(
     identity = np.eye(current.size)
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
-    jacobian = evaluator.jacobian(current) if options.max_iterations else None
     completed_iterations = 0
-    for iteration in range(1, options.max_iterations + 1):
-        assert jacobian is not None
-        with np.errstate(over="ignore", invalid="ignore"):
-            gradient = jacobian.T @ residuals
-        if not np.all(np.isfinite(gradient)):
-            status = OptimizationStatus.NUMERICAL_ERROR
-            message = "The residual gradient overflowed; rescale the residual model."
-            break
-        if np.linalg.norm(gradient, ord=np.inf) <= options.gradient_tolerance:
+    linearized_jacobian: FloatArray | None = None
+    gradient = np.zeros(current.size)
+    gradient_norm = np.inf
+    stationarity_scale: float | None = None
+    stagnant = False
+    iteration = 1
+    # After a small trial step, one more pass tests stationarity at the resulting design.
+    while iteration <= options.max_iterations or stagnant:
+        # Linearize at a new design. A rejected trial keeps the design and its linearization.
+        if linearized_jacobian is None:
+            linearized_jacobian = evaluator.jacobian(current)
+            with np.errstate(over="ignore", invalid="ignore"):
+                gradient = linearized_jacobian.T @ residuals
+            if not np.all(np.isfinite(gradient)):
+                status = OptimizationStatus.NUMERICAL_ERROR
+                message = "The residual gradient overflowed; rescale the residual model."
+                break
+            gradient_norm = float(np.linalg.norm(gradient, ord=np.inf))
+            if stationarity_scale is None:
+                stationarity_scale = max(1.0, gradient_norm)
+        jacobian = linearized_jacobian
+        assert stationarity_scale is not None
+        # Converge at first-order stationarity, relative to the initial gradient.
+        if gradient_norm <= options.gradient_tolerance * stationarity_scale:
             status = OptimizationStatus.CONVERGED
             message = "Residual gradient is within tolerance."
+            break
+        if stagnant:
+            status = OptimizationStatus.STALLED
+            message = "Step stagnated with a nonstationary residual gradient."
             break
         # The added identity rows penalize step length without forming J.T @ J.
         augmented_jacobian = np.vstack((jacobian, np.sqrt(damping) * identity))
@@ -252,27 +280,21 @@ def levenberg_marquardt(
         )
         current, current_value = endpoint, endpoint_value
         if accepted:
+            # The new design needs a new linearization and stationarity test.
             residuals = trial_residuals
+            linearized_jacobian = None
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status, message = OptimizationStatus.STOPPED, "Stopped by callback."
             break
-        if accepted:
-            jacobian = evaluator.jacobian(current)
-            with np.errstate(over="ignore", invalid="ignore"):
-                endpoint_gradient = jacobian.T @ residuals
-            if not np.all(np.isfinite(endpoint_gradient)):
-                status = OptimizationStatus.NUMERICAL_ERROR
-                message = "The residual gradient overflowed; rescale the residual model."
-                break
-            if np.linalg.norm(endpoint_gradient, ord=np.inf) <= options.gradient_tolerance:
-                status = OptimizationStatus.CONVERGED
-                message = "Residual gradient is within tolerance."
-                break
-        if small_step or (not accepted and damping == options.maximum_damping):
+        # A small step detects lost progress; the next pass decides convergence.
+        if small_step:
+            stagnant = True
+        elif not accepted and damping == options.maximum_damping:
             status = OptimizationStatus.NO_FEASIBLE_STEP
-            message = "Damping or step stagnated with a nonstationary residual gradient."
+            message = "Damping reached its maximum without an acceptable trial."
             break
         damping = next_damping
+        iteration += 1
     return LeastSquaresResult(
         problem=problem.to_optimization_problem(),
         least_squares_problem=problem,

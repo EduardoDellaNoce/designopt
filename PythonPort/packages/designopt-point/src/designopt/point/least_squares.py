@@ -168,18 +168,29 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     Set work limits, derivative controls, stopping thresholds, and iteration retention.
     A stationary least-squares objective requires a small J.T @ r, even when residuals are nonzero.
 
-    ``gradient_tolerance`` bounds ``||J.T @ r||_inf`` and is the only success
-    criterion. ``step_tolerance`` detects stagnation relative to ``1 + ||x||``;
-    stagnation with a nonstationary gradient is a failure. ``jacobian_step``
-    controls relative finite differences. ``max_iterations`` counts attempted
-    steps (including rejected ones). ``history_stride`` retains first, latest,
-    and stride-aligned records; ``history_limit`` (None or positive) keeps only the most recent
-    retained records; ``stop_callback`` observes every attempt. Counts and ``n_iterations``
-    include every attempt.
+    ``gradient_tolerance`` (default ``1e-8``) is relative to the gradient at the start: a run
+    converges when ``||J.T @ r||_inf <= gradient_tolerance * max(1, ||J.T @ r0||_inf)``, with
+    ``r0`` the initial residuals. This is the only success criterion, and the methods test it
+    before every attempted step. Below an initial gradient norm of one the threshold is absolute.
+    ``step_tolerance`` (default ``1e-12``) is the stop rule: a step with
+    ``||step|| <= step_tolerance * (1 + ||x||)`` requests the stationarity test at the resulting
+    design. A failed test reports ``STALLED``. ``jacobian_step`` (default ``cbrt(eps)``) controls
+    relative central finite differences. ``max_iterations`` counts attempted steps (including
+    rejected ones); after the last permitted step the run ends with ``MAX_ITERATIONS`` without a
+    new Jacobian, unless the stop rule requested the stationarity test. ``history_stride``
+    retains first, latest, and stride-aligned records; ``history_limit`` (None or positive) keeps
+    only the most recent retained records; ``stop_callback`` observes every attempt. Counts and
+    ``n_iterations`` include every attempt.
 
     Here, J is the residual Jacobian and r is the residual vector.
     The infinity norm is the largest absolute component.
     Stationarity means no first-order objective decrease remains, even when residuals are nonzero.
+    The threshold is relative: it scales with the initial gradient norm when that norm exceeds one.
+    It keeps the test reachable for large residual scales, where finite-difference noise exceeds
+    an absolute ``1e-8``. Tradeoff: for an initial gradient norm above one, the test is looser
+    than an absolute threshold of the same value. The default ``1e-8`` is stricter than the
+    ``1e-6`` of the scalar gradient methods, because residual methods converge fast near a
+    solution with small residuals.
     """
 
     max_iterations: int = 100

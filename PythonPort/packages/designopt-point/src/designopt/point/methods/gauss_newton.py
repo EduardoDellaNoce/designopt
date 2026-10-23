@@ -3,8 +3,10 @@
 Accept a LeastSquaresProblem with one initial point and optional analytic residual Jacobian. Return
 the accepted design, final residual vector, half-squared cost, counts, and retained step records.
 Backtrack until the true cost strictly decreases and satisfies the Armijo sufficient-decrease
-inequality. Only ``||J.T @ r||_inf <= gradient_tolerance`` certifies the selected first-order
-convergence check. A small step with a remaining gradient reports stagnation.
+inequality. Only ``||J.T @ r||_inf <= gradient_tolerance * max(1, ||J.T @ r0||_inf)``, with
+``r0`` the initial residuals, certifies the first-order convergence check. The method tests it
+at the start of every pass, before the step. A small accepted step requests one more pass, which
+tests the new design: ``CONVERGED`` when the test passes, ``STALLED`` otherwise.
 
 For ``F(x) = 0.5 ||r(x)||²``, linearize ``r(x+p) ≈ r + Jp`` and solve ``min_p
 ||Jp+r||``.
@@ -79,8 +81,8 @@ class GaussNewtonOptions(LeastSquaresOptions):
     Default step_contraction_factor=0.5 halves a rejected step.
     Require both factors strictly between zero and one.
     max_backtracks=30 permits 30 reductions after the first full-step attempt.
-    LeastSquaresOptions supplies default 100 iterations, gradient_tolerance=1e-8,
-    step_tolerance=1e-12, and numerical Jacobian controls.
+    LeastSquaresOptions supplies default 100 iterations, gradient_tolerance=1e-8 relative to the
+    initial gradient, step_tolerance=1e-12, and numerical Jacobian controls.
     """
 
     sufficient_decrease_fraction: float = 1e-4
@@ -137,7 +139,13 @@ def gauss_newton(
     residual Jacobian. Solve the residual linearization directly, then backtrack for strict cost
     decrease and Armijo sufficient decrease. Return the accepted endpoint and final residuals with
     exact callback counts and retained search records. Only a sufficiently small residual gradient
-    reports convergence; a small nonstationary step reports stagnation.
+    reports convergence; a small nonstationary step reports ``STALLED``.
+
+    Each pass linearizes the residuals at the current design and tests
+    ``||J.T @ r||_inf <= gradient_tolerance * max(1, ||J.T @ r0||_inf)`` before its step.
+    A small accepted step (``step_tolerance``) requests one more pass, also after the last
+    permitted iteration, so the test runs at the new design. Without that request the run ends
+    with ``MAX_ITERATIONS`` after the last permitted step and evaluates no further Jacobian.
 
     The residual Jacobian contains first derivatives.
     Linearization replaces residual change with J times the step.
@@ -173,19 +181,31 @@ def gauss_newton(
     history: list[GaussNewtonIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
-    jacobian = evaluator.jacobian(current) if options.max_iterations else None
     completed_iterations = 0
-    for iteration in range(1, options.max_iterations + 1):
-        assert jacobian is not None
+    stationarity_scale: float | None = None
+    stagnant = False
+    iteration = 1
+    # After a small accepted step, one more pass tests stationarity at the new design.
+    while iteration <= options.max_iterations or stagnant:
+        # Linearize the residuals at the current design: r(x + p) ≈ r + J p.
+        jacobian = evaluator.jacobian(current)
         with np.errstate(over="ignore", invalid="ignore"):
             gradient = jacobian.T @ residuals
         if not np.all(np.isfinite(gradient)):
             status = OptimizationStatus.NUMERICAL_ERROR
             message = "The residual gradient overflowed; rescale the residual model."
             break
-        if np.linalg.norm(gradient, ord=np.inf) <= options.gradient_tolerance:
+        # Converge at first-order stationarity, relative to the initial gradient.
+        gradient_norm = float(np.linalg.norm(gradient, ord=np.inf))
+        if stationarity_scale is None:
+            stationarity_scale = max(1.0, gradient_norm)
+        if gradient_norm <= options.gradient_tolerance * stationarity_scale:
             status = OptimizationStatus.CONVERGED
             message = "Residual gradient is within tolerance."
+            break
+        if stagnant:
+            status = OptimizationStatus.STALLED
+            message = "Step stagnated with a nonstationary residual gradient."
             break
         # Solve the linear residual model directly. Dependent Jacobian columns are allowed.
         direction, _, rank, _ = np.linalg.lstsq(jacobian, -residuals, rcond=None)
@@ -265,22 +285,9 @@ def gauss_newton(
             status = OptimizationStatus.NO_FEASIBLE_STEP
             message = "Backtracking could not find sufficient decrease."
             break
-        # Check stationarity at each accepted point, including the final permitted step.
-        jacobian = evaluator.jacobian(current)
-        with np.errstate(over="ignore", invalid="ignore"):
-            endpoint_gradient = jacobian.T @ residuals
-        if not np.all(np.isfinite(endpoint_gradient)):
-            status = OptimizationStatus.NUMERICAL_ERROR
-            message = "The residual gradient overflowed; rescale the residual model."
-            break
-        if np.linalg.norm(endpoint_gradient, ord=np.inf) <= options.gradient_tolerance:
-            status = OptimizationStatus.CONVERGED
-            message = "Residual gradient is within tolerance."
-            break
-        if small_step:
-            status = OptimizationStatus.NO_FEASIBLE_STEP
-            message = "Step stagnated with a nonstationary residual gradient."
-            break
+        # A small step detects lost progress; the next pass decides convergence.
+        stagnant = bool(small_step)
+        iteration += 1
     return LeastSquaresResult(
         problem=problem.to_optimization_problem(),
         least_squares_problem=problem,
