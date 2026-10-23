@@ -343,9 +343,14 @@ def _contour_scores(inside: BoolArray, score: FloatArray) -> tuple[FloatArray, f
        from ``border`` to the next float64 number.
     2. Replace ``+inf`` by ``border`` and ``-inf`` by ``-border``. Signed infinity is a
        membership signal; it has no distance magnitude for interpolation.
-    3. Replace an exact zero by ``-tiny``. A zero-score node belongs to the inclusive
-       region. The tiny negative value gives the zero level an interior side there and
-       moves the boundary only by rounding.
+    3. Replace an exact zero by ``-tiny`` (the zero-score replacement). A zero-score node
+       belongs to the inclusive region. The tiny negative value gives the zero level an
+       interior side there. On an edge from that node to a neighbor with score ``s > 0``,
+       the crossing lies at the fraction ``tiny / (tiny + s)`` of the edge from the node,
+       not at the node. This shift is a rounding error when ``s`` is much larger than
+       ``tiny``. It approaches one grid step when ``s`` is near ``tiny`` or smaller, for
+       example for an affine score whose values are all far below one. The node labels do
+       not change.
 
     The plotters also pad the grid with the value ``border`` on the outside, so that a
     region that reaches the envelope gets a closed boundary there.
@@ -397,7 +402,9 @@ def _closed_surface(
        vertices, and remove collapsed and duplicate triangles.
 
     The steps interpolate linearly along grid edges, so the surface is exact for an
-    affine score.
+    affine score that step 1 keeps unchanged: no exact zero score and no score of the wrong
+    sign. The zero-score replacement of :func:`_contour_scores` can move a crossing by up to
+    one grid step.
     """
     empty = (np.empty((0, 3), dtype=float), np.empty((0, 3), dtype=np.int64))
     fixed_axes = envelope.lower == envelope.upper
@@ -653,7 +660,9 @@ def plot_candidate_space_2d(
        a region that reaches the envelope. The layer sits on the envelope boundary, so the
        closing edges lie exactly on it.
     3. Fill between the levels ``-border`` and ``0``. Linear interpolation along the grid
-       edges (marching squares) locates the zero crossings. It is exact for an affine score.
+       edges (marching squares) locates the zero crossings. It is exact for an affine score,
+       except next to an exact zero score: the zero-score replacement of
+       :func:`_contour_scores` can move such a crossing by up to one grid step.
        When the scores carry no magnitude, the boundary falls at the midpoints between nodes
        of different labels.
 
@@ -766,8 +775,35 @@ def plot_candidate_space_3d(
     membership at every grid node. An outside layer around the grid closes a region that
     reaches the envelope with caps on the envelope faces (:func:`_closed_surface`). Marching
     tetrahedra interpolates linearly along grid edges, so the surface is exact for an affine
-    score. When the scores carry no magnitude, the surface passes through the midpoints
-    between nodes of different labels.
+    score, except next to an exact zero score (see Accuracy). When the scores carry no
+    magnitude, the surface passes through the midpoints between nodes of different labels.
+
+    Accuracy. The drawn surface is exact for an affine score, a weighted sum of the
+    coordinates plus a constant, when the score preprocessing keeps the affine values: every
+    score agrees in sign with its label and no grid node has an exact zero score. For any
+    score each vertex lies within one grid step of a membership change in each coordinate.
+    One grid step is the node spacing of a coordinate, at most ``step_size`` times its
+    envelope interval. Both statements also hold for the cut edges on the envelope faces,
+    the curves where the boundary meets a face of ``plot_envelope``. Each boundary vertex
+    lies on a tetrahedron edge (a cell edge or a cell diagonal) whose two end nodes have
+    different labels, so the membership changes on that edge. The interpolated crossing is
+    exact for an affine score; otherwise it can lie anywhere on the edge, which spans at
+    most one grid step in each coordinate.
+
+    Zero-score exception. The preprocessing replaces an accepted zero score by ``-e``, with
+    ``e = numpy.spacing(max(1, max |finite score|))``, the zero-score
+    replacement. On an edge from that node to a neighbor with score ``s > 0``, the crossing
+    then lies at the fraction ``e / (e + s)`` of the edge from the node, not at the node.
+    This shift is a rounding error when ``s`` is much larger than ``e``. It approaches one
+    grid step when ``s`` is near ``e`` or smaller, for example for an affine score whose
+    values are all far below one. The one-grid-step bound still holds, because the
+    replacement keeps the node labels.
+
+    The triangles between the vertices are not checked against the membership, so the bound
+    applies to the vertices. A cap vertex on an envelope face starts
+    on an edge to the outside layer, and clipping moves it back to its inside face node. The
+    cut edge therefore joins the crossings on the face edges only. It has the same accuracy
+    as the other boundary vertices.
 
     Features and gaps thinner than the spacing can be missed. The work is the classification
     of ``(ceil(1 / step_size) + 1) ** 3`` grid nodes plus a loop over the grid cells that the
