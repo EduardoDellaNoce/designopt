@@ -123,10 +123,7 @@ metrics = regression_metrics([[1.0], [2.0], [3.0]], [[1.0], [2.0], [3.0]])
 np.testing.assert_allclose(metrics.mae, [0.0])
 np.testing.assert_allclose(metrics.r_squared, [1.0])
 
-schemes = {
-    scheme.groups
-    for scheme in iter_assignment_schemes(3, order="rgs", maximum_schemes=5)
-}
+schemes = {scheme.groups for scheme in iter_assignment_schemes(3, order="rgs")}
 assert schemes == {
     (0, 0, 0),
     (0, 0, 1),

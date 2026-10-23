@@ -21,7 +21,8 @@ from designopt.point.coefficients import (
     CoefficientProbeOptions,
     QuadraticCoefficients,
     _evaluate_outputs,
-    _objective_model_matches,
+    _model_values_match,
+    _validation_designs,
     extract_affine_coefficients,
     extract_quadratic_coefficients,
 )
@@ -31,7 +32,7 @@ from designopt.point.methods.active_set import (
     QuadraticProgrammingResult,
     solve_quadratic_program,
 )
-from designopt.point.methods.linear_program import LPBackendOptions, solve_linear_program
+from designopt.point.methods.simplex import SimplexOptions, simplex
 from designopt.point.problem import Bounds, _as_real_scalar
 from designopt.point.program_models import LinearProgram, QuadraticProgram
 from designopt.point.results import (
@@ -48,19 +49,27 @@ def optimization_linear_programming(
     *,
     objective_options: Mapping[str, object] | None = None,
     constraint_options: Mapping[str, object] | None = None,
-    options: LPBackendOptions | None = None,
+    options: SimplexOptions | None = None,
     validate_model: bool = True,
     validation_tolerance: float = 1e-8,
     probe_options: CoefficientProbeOptions | None = None,
 ) -> LinearProgrammingResult:
-    """Recover an affine (linear terms plus a constant) callback model and solve it with HiGHS.
+    """Recover an affine callback model and solve it with the Python dense two-phase simplex.
 
-    Return a SciPy HiGHS solve result with callback recovery and validation counts included. Probe
-    the callback within its design domain, convert residual constants to right-hand sides, and solve
-    the coefficient model. Independent finite samples check the affine assumption but cannot prove
-    it globally. The returned problem evaluates the recovered coefficient model, not the original
-    callback. Its objective and residuals therefore describe that model; callback counts include
-    recovery and validation.
+    Return a :func:`~designopt.point.simplex` result with callback recovery and validation counts
+    included. Probe the callback within its design domain, convert residual constants to
+    right-hand sides, and solve the coefficient model. Independent finite samples check the affine
+    (linear terms plus a constant) assumption but cannot prove it globally. The returned problem
+    evaluates the recovered coefficient model, not the original callback. Its objective and
+    residuals therefore describe that model; callback counts include recovery and validation.
+
+    The simplex retains every pivot with its tableau, reports separate Phase I and Phase II
+    statuses, and takes its status from its own primal feasibility and dual-certificate checks.
+    These relative checks keep a small objective slope material: a solver with an absolute
+    reduced-cost tolerance can report a suboptimal vertex as optimal at a small objective scale.
+    Free coordinates (lower bound -inf) are split into two nonnegative parts. Dense tableaus grow
+    with rows times columns, so this route is slower than HiGHS for large programs. Solve a large
+    coefficient model with :func:`~designopt.point.solve_linear_program`, the HiGHS adapter.
 
     Parameters
     ----------
@@ -69,7 +78,7 @@ def optimization_linear_programming(
         Affine means linear terms plus a constant.
     initial_design : object
         One design point used only to validate design width and membership in the supplied bounds.
-        This point does not seed HiGHS or select coefficient recovery points.
+        This point does not seed the simplex or select coefficient recovery points.
     lower_bound : object
         Per-variable lower bounds.
     upper_bound : object
@@ -80,8 +89,9 @@ def optimization_linear_programming(
         Dictionary-like named arguments forwarded whenever the objective callback is probed.
     constraint_options : Mapping[str, object] | None
         Dictionary-like named arguments forwarded whenever the constraint callback is probed.
-    options : LPBackendOptions | None
-        HiGHS solver method, iteration cap, and validated solver controls.
+    options : SimplexOptions | None
+        Simplex pivot budget, relative tolerance, and pivot rule. Omitted, use
+        ``SimplexOptions()``: 100 total pivots, tolerance 1e-10, and the Dantzig rule.
     validate_model : bool
         Re-evaluate callbacks at independent points and reject non-affine behavior.
     validation_tolerance : float
@@ -96,14 +106,22 @@ def optimization_linear_programming(
     Returns
     -------
     LinearProgrammingResult
-        HiGHS design/objective, slack values, translated termination status,
-        and evaluation counts. Pivot history is empty; use simplex for tableaux.
+        Simplex design/objective, slack values, Phase I and Phase II statuses, termination
+        status, evaluation counts, and every pivot as a ``SimplexIteration``.
+
+    Raises
+    ------
+    TypeError
+        ``options`` is not SimplexOptions or ``probe_options`` is not CoefficientProbeOptions.
+    ValueError
+        The design, bounds, or callback outputs are invalid, or validation rejects the model.
 
     Notes
     -----
-    HiGHS solves the recovered coefficient model independently of initial_design.
+    The simplex solves the recovered coefficient model independently of initial_design.
     CoefficientProbeOptions and the design bounds determine the callback probes.
     The supplied point must satisfy the bounds but does not control the linear-program search.
+    The pivot budget counts pivots of both simplex phases, not HiGHS iterations.
     """
 
     initial = as_float_array(initial_design, name="initial_design").reshape(-1)
@@ -115,6 +133,8 @@ def optimization_linear_programming(
         raise ValueError("initial_design and bounds have incompatible dimensions.")
     if not bool(bounds.contains(initial)[0]):
         raise ValueError("initial_design must lie inside the supplied bounds.")
+    if options is not None and not isinstance(options, SimplexOptions):
+        raise TypeError("options must be SimplexOptions or None.")
     probes = CoefficientProbeOptions(bounds=bounds) if probe_options is None else probe_options
     if not isinstance(probes, CoefficientProbeOptions):
         raise TypeError("probe_options must be CoefficientProbeOptions or None.")
@@ -154,7 +174,18 @@ def optimization_linear_programming(
             validation_tolerance,
             probes,
         )
-    return _add_callback_counts(solve_linear_program(program, options=options), rows, batches)
+    result = simplex(
+        program.linear,
+        program.constant,
+        program.inequality_matrix,
+        program.inequality_rhs,
+        program.equality_matrix,
+        program.equality_rhs,
+        program.bounds.lower,
+        program.bounds.upper,
+        options=options,
+    )
+    return _add_callback_counts(result, rows, batches)
 
 
 def optimization_quadratic_programming(
@@ -200,9 +231,9 @@ def optimization_quadratic_programming(
     constraint_options : Mapping[str, object] | None
         Dictionary-like named arguments forwarded whenever the constraint callback is probed.
     options : ActiveSetOptions | None
-        Active-set iteration budget, feasibility/Lagrange tolerances, and
-        tableau retention/printing controls; :class:`ActiveSetOptions` defaults
-        are used when omitted.
+        Active-set iteration budget, start-repair pivot budget (``feasibility_max_iterations``),
+        feasibility/Lagrange tolerances, and tableau retention/printing controls;
+        :class:`ActiveSetOptions` defaults are used when omitted.
     validate_model : bool
         Re-evaluate callbacks at independent points and reject a quadratic objective or affine
         constraints inconsistent with sampled callback values.
@@ -220,6 +251,8 @@ def optimization_quadratic_programming(
         active-set mask, termination evidence, and tableau history when retained.
         Optimality requires the corresponding successful termination evidence.
         Iteration-limit, infeasible, and unbounded outcomes do not certify an optimum.
+        A failed start repair returns the clipped start with its repair status and
+        ``preparation_iterations``; see :func:`~designopt.point.solve_quadratic_program`.
     """
 
     initial = as_float_array(initial_design, name="initial_design").reshape(-1)
@@ -480,12 +513,15 @@ def _validate_callback_program(
     """Compare coefficient-model and callback values at representative points.
 
     Compare callback outputs with coefficient objective and residual predictions at bounded
-    representative points. Evaluate each callback in bounded batches. Check objective changes
-    separately from its constant. Use supplied relative and absolute tolerances; finite comparisons
-    cannot establish a global polynomial identity.
+    representative points. Evaluate each callback in bounded batches. For the objective and for
+    every constraint column, check the values and also the changes from the first design, so a
+    large constant cannot hide a wrong design dependence. Use supplied relative and absolute
+    tolerances; finite comparisons cannot establish a global polynomial identity.
 
-    The three representative points are fixed off-center patterns around the probe center,
-    scaled by the probe half-steps and clipped to the bounds.
+    The four validation designs come from :func:`designopt.point.coefficients._validation_designs`,
+    the rule that :func:`~designopt.point.coefficients.extract_program_coefficients` also uses: the
+    probe center and three fixed off-center patterns, scaled by the probe half-steps and clipped to
+    the bounds.
 
     Parameters
     ----------
@@ -511,23 +547,7 @@ def _validate_callback_program(
     tolerance = _as_real_scalar(tolerance, name="validation_tolerance")
     if tolerance < 0.0 or not np.isfinite(tolerance):
         raise ValueError("validation_tolerance must be finite and nonnegative.")
-    dimension = program.bounds.dimension
-    base = np.linspace(-0.73, 0.91, dimension)
-    finite_interval = np.isfinite(program.bounds.lower) & np.isfinite(program.bounds.upper)
-    center = program.bounds.clip(np.zeros(dimension))[0]
-    center[finite_interval] = (
-        0.5 * program.bounds.lower[finite_interval] + 0.5 * program.bounds.upper[finite_interval]
-    )
-    scale = np.ones(dimension)
-    scale[finite_interval] = (
-        0.5 * program.bounds.upper[finite_interval] - 0.5 * program.bounds.lower[finite_interval]
-    )
-    if probe_options.center is not None:
-        center = np.asarray(probe_options.center)
-    if probe_options.scale is not None:
-        scale = np.asarray(probe_options.scale)
-    normalized = np.vstack((base, -0.41 * base + 0.19, 0.57 * base - 0.23))
-    points = program.bounds.clip(center + normalized * scale)
+    points = _validation_designs(program.bounds.dimension, probe_options)
     values = _evaluate_outputs(
         lambda batch: _callback_matrix(objective, batch, objective_options),
         points,
@@ -537,7 +557,7 @@ def _validate_callback_program(
     if values.shape[1] != 1:
         raise ValueError("objective_function must return one scalar per sample.")
     hessian = 2.0 * program.quadratic if isinstance(program, QuadraticProgram) else None
-    if not _objective_model_matches(
+    if not _model_values_match(
         points, values[:, 0], program.linear, program.constant, hessian, tolerance
     ):
         raise ValueError("objective_function is not of the requested polynomial degree.")
@@ -551,20 +571,20 @@ def _validate_callback_program(
         None,
         probe_options,
     )
-    expected_inequality = points @ np.asarray(program.inequality_matrix).T - np.asarray(
-        program.inequality_rhs
-    )
-    expected_equality = points @ np.asarray(program.equality_matrix).T - np.asarray(
-        program.equality_rhs
-    )
-    if inequality.shape != expected_inequality.shape or not np.allclose(
-        inequality, expected_inequality, rtol=tolerance, atol=tolerance
+    for actual, matrix, rhs, name in (
+        (inequality, program.inequality_matrix, program.inequality_rhs, "inequality"),
+        (equality, program.equality_matrix, program.equality_rhs, "equality"),
     ):
-        raise ValueError("inequality constraints are not affine.")
-    if equality.shape != expected_equality.shape or not np.allclose(
-        equality, expected_equality, rtol=tolerance, atol=tolerance
-    ):
-        raise ValueError("equality constraints are not affine.")
+        rows = np.asarray(matrix)
+        bound = np.asarray(rhs)
+        # A residual is rows @ x - bound, so its constant term is -bound.
+        if actual.shape != (points.shape[0], rows.shape[0]) or not all(
+            _model_values_match(
+                points, actual[:, column], rows[column], -float(bound[column]), None, tolerance
+            )
+            for column in range(rows.shape[0])
+        ):
+            raise ValueError(f"{name} constraints are not affine.")
 
 
 def _count_callback(

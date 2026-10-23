@@ -2,11 +2,14 @@
 
 One-variable bounds give analytic endpoints. Duplicate columns determine only the optimal sum.
 Equivalent row and coordinate units must keep the same analytic optimum.
-These cases examine results without constraining internal bases or pivot order.
+These cases examine results without constraining internal bases or pivot order. One case checks
+the documented entering column of each pivot rule through its one-pivot partial result.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
+
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -288,6 +291,36 @@ def test_simplex_constraint_implied_wide_ranges_preserve_material_costs(row_unit
     assert result.status is OptimizationStatus.OPTIMAL
     np.testing.assert_allclose(result.point, [1e12, 1.0], rtol=1e-9, atol=0.0)
     assert result.objective_value == pytest.approx(-2.0, abs=1e-9)
+
+
+@pytest.mark.parametrize(
+    ("pivot_rule", "expected_point", "expected_objective"),
+    [("dantzig", [0.0, 1.0], -2.0), ("bland", [1.0, 0.0], -1.0)],
+)
+def test_pivot_rule_selects_the_documented_entering_column(
+    pivot_rule: Literal["dantzig", "bland"],
+    expected_point: list[float],
+    expected_objective: float,
+) -> None:
+    """One pivot on min -x1 - 2*x2 over [0, 1]**2 shows which column each rule enters.
+
+    The Dantzig rule enters the largest reduced cost (x2). The Bland rule enters the
+    lowest-index improving column (x1). Both stop at the pivot budget with x still improvable.
+    """
+    result = simplex(
+        [-1.0, -2.0],
+        0.0,
+        None,
+        None,
+        None,
+        None,
+        [0.0, 0.0],
+        [1.0, 1.0],
+        options=SimplexOptions(max_iterations=1, pivot_rule=pivot_rule),
+    )
+    assert result.status is OptimizationStatus.MAX_ITERATIONS
+    assert_allclose(result.point, expected_point, rtol=0.0, atol=1e-12)
+    assert result.objective_value == pytest.approx(expected_objective, abs=1e-12)
 
 
 def test_zero_pivot_budget_reports_an_incomplete_feasible_start() -> None:

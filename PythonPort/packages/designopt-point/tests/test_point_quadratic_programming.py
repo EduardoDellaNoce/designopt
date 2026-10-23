@@ -4,6 +4,7 @@ Analytic Karush-Kuhn-Tucker (KKT) solutions give known optima and multipliers.
 Equivalent row and coordinate units must keep the same optimum.
 Tiny positive curvature has a finite minimizer. Zero curvature with a linear gain is unbounded.
 The model rejects material negative curvature, even at subnormal or overflowing scales.
+A failed start repair returns a status, and the final gap rejects a false optimality claim.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -16,7 +17,11 @@ from numpy.testing import assert_allclose
 from designopt.core.arrays import FloatArray
 from designopt.point.adapters import ScipyMinimizeOptions, scipy_minimize
 from designopt.point.coefficients import ProgramCoefficients
-from designopt.point.methods.active_set import ActiveSetOptions, solve_quadratic_program
+from designopt.point.methods.active_set import (
+    ActiveSetOptions,
+    _quadratic_optimality_message,
+    solve_quadratic_program,
+)
 from designopt.point.problem import Bounds
 from designopt.point.program_models import QuadraticProgram
 from designopt.point.results import OptimizationStatus
@@ -165,6 +170,88 @@ def test_contradictory_quadratic_program_reports_infeasibility() -> None:
     result = solve_quadratic_program(program, [0.0])
     assert result.status is OptimizationStatus.INFEASIBLE
     assert not result.success
+
+
+def test_start_repair_budget_returns_a_status_with_its_pivot_count() -> None:
+    """The clipped start x = -2.5 violates x >= 1, and its repair needs one Phase I pivot.
+
+    A zero repair budget returns the clipped start with MAX_ITERATIONS instead of raising, marks
+    it infeasible, and keeps the repair simplex result. The default budget repairs the start,
+    reports the pivot separately, and reaches x = 1.
+    """
+    program = QuadraticProgram(
+        np.array([[1.0]]),
+        np.array([0.0]),
+        0.0,
+        Bounds([-3.0], [3.0]),
+        inequality_matrix=np.array([[-1.0]]),
+        inequality_rhs=np.array([-1.0]),
+    )
+    stopped = solve_quadratic_program(
+        program, [-2.5], options=ActiveSetOptions(feasibility_max_iterations=0)
+    )
+    assert stopped.status is OptimizationStatus.MAX_ITERATIONS
+    assert not stopped.success
+    assert "feasibility_max_iterations" in stopped.message
+    assert stopped.n_iterations == 0
+    assert stopped.preparation_iterations == 0
+    assert stopped.feasible is False
+    assert stopped.preparation_result is not None
+    assert stopped.preparation_result.status is OptimizationStatus.MAX_ITERATIONS
+    assert_allclose(stopped.point, [-2.5], rtol=0.0, atol=0.0)
+    repaired = solve_quadratic_program(program, [-2.5])
+    assert repaired.status is OptimizationStatus.OPTIMAL
+    assert repaired.preparation_iterations >= 1
+    assert repaired.preparation_result is not None
+    assert repaired.preparation_result.n_iterations == repaired.preparation_iterations
+    assert_allclose(repaired.point, [1.0], rtol=0.0, atol=1e-9)
+
+
+def test_qp_certificate_rejects_a_multiplier_on_an_inactive_row() -> None:
+    """At x = 0 of min -x on [0, 1], a multiplier 0.5 on the redundant row x <= 1 hides descent.
+
+    It balances half of the gradient, but the row is inactive. The gap -lambda @ r - m adds the
+    complementarity term 0.5 and the remaining decrease 0.5, so the gap 1 rejects the claim.
+    """
+    message = _quadratic_optimality_message(
+        np.zeros((1, 1)),
+        np.array([-1.0]),
+        np.array([0.0]),
+        np.array([0.0]),
+        np.array([1.0]),
+        np.array([[1.0]]),
+        np.array([1.0]),
+        np.empty((0, 1)),
+        np.empty(0),
+        np.array([0.5]),
+        np.empty(0),
+        1e-10,
+    )
+    assert message is not None
+    assert "gap" in message
+
+
+def test_rotated_equality_gradient_does_not_create_a_flat_descent_ray() -> None:
+    """A large gradient normal to a rotated equality leaves only rounding in its tangent space.
+
+    The objective 1e6 * a @ x is zero on the plane a @ x = 0, so every feasible design is optimal.
+    The rounding left by cancelling the normal gradient is not a descent slope, so a solve over
+    an infinite box must not report an unbounded ray.
+    """
+    rng = np.random.default_rng(1)
+    for _ in range(5):
+        row = rng.normal(size=3)
+        program = QuadraticProgram(
+            np.zeros((3, 3)),
+            1e6 * row,
+            0.0,
+            Bounds([-np.inf] * 3, [np.inf] * 3),
+            equality_matrix=row.reshape(1, -1),
+            equality_rhs=np.array([0.0]),
+        )
+        result = solve_quadratic_program(program, np.zeros(3))
+        assert result.status is OptimizationStatus.OPTIMAL
+        assert result.objective_value == pytest.approx(0.0, abs=1e-6)
 
 
 def test_semidefinite_qp_follows_a_null_space_descent_direction() -> None:

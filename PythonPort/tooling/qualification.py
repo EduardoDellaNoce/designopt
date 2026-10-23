@@ -796,6 +796,8 @@ def _tool_versions() -> dict[str, str | None]:
         "ruff",
         "scikit-learn",
         "scipy",
+        # Optional extra designopt-point[symbolic]; None when it is not installed.
+        "sympy",
         "uv",
     ):
         try:
