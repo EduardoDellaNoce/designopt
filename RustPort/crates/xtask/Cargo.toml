@@ -1,0 +1,18 @@
+[package]
+name = "xtask"
+description = "Local Rust qualification with separate checks and retained command evidence"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[package.metadata.qualification]
+lane = "development"
+
+[lints]
+workspace = true

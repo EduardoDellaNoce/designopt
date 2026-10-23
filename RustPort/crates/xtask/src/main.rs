@@ -1,0 +1,1115 @@
+//! Run local quality assurance without reading Git metadata.
+//!
+//! Cargo metadata supplies package names, source targets, and declared dependencies.
+//! The result describes executed checks. It does not establish language or feature parity.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::env;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+const HELP: &str = "Local Rust qualification
+
+Usage: xtask <inventory|test|static|package|all> --artifacts <directory> [options]
+
+Commands:
+  inventory       Save Cargo package, target, feature, and dependency metadata.
+  test            Run behavior tests and native binary entry points.
+  static          Check formatting, Clippy warnings, and Rust documentation.
+  package         List package contents, build eligible archives, and build release examples.
+  all             Run test, static, and package lanes separately, in that order.
+
+Options:
+  --artifacts PATH     Required new folder beneath the repository artifacts folder.
+  --manifest-path PATH Workspace Cargo.toml (default: this source workspace).
+  --target-dir PATH    Explicit Cargo build directory; useful for short snapshot paths.
+  --package NAME       Select an exact workspace package; repeat for more packages.
+  --lane NAME          native (default), python, gui, or development.
+  --fail-fast          Stop after the first failed command (default).
+  --continue-all       Continue independent checks after failures; still exit with failure.
+  --offline            Disallow Cargo network access.
+  --locked             Require an unchanged Cargo.lock.
+  --cargo PATH         Cargo executable (default: CARGO, or cargo on PATH).
+  -h, --help           Print this help.
+
+Native selection excludes optional runtime and development packages.
+Python and GUI lanes activate matching python or gui features when present.
+Native binaries with a headless runtime policy run without arguments.
+Unknown GUI-capable binary runtimes require explicit invocation.
+Examples are compiled, never executed.
+No toolchain is installed.
+Exit codes: 0 = selected checks passed; 1 = a check failed; 2 = invalid input or report error.
+";
+
+#[derive(Debug)]
+struct Options {
+    action: String,
+    artifacts: PathBuf,
+    manifest: PathBuf,
+    target: Option<PathBuf>,
+    packages: BTreeSet<String>,
+    lane: String,
+    continue_all: bool,
+    offline: bool,
+    locked: bool,
+    cargo: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Dependency {
+    name: String,
+    rename: Option<String>,
+    path: Option<PathBuf>,
+    kind: Option<String>,
+    optional: bool,
+    uses_default_features: bool,
+    features: Vec<String>,
+    target: Option<String>,
+    req: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Target {
+    name: String,
+    kind: Vec<String>,
+    src_path: PathBuf,
+    #[serde(default, rename = "required-features")]
+    required_features: Vec<String>,
+    test: bool,
+    doctest: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Package {
+    id: String,
+    name: String,
+    version: String,
+    manifest_path: PathBuf,
+    dependencies: Vec<Dependency>,
+    targets: Vec<Target>,
+    features: BTreeMap<String, Vec<String>>,
+    metadata: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+struct Metadata {
+    workspace_root: PathBuf,
+    workspace_members: Vec<String>,
+    packages: Vec<Package>,
+    resolve: Option<Resolution>,
+}
+
+#[derive(Deserialize)]
+struct Resolution {
+    nodes: Vec<ResolvedPackage>,
+}
+
+#[derive(Deserialize)]
+struct ResolvedPackage {
+    id: String,
+    deps: Vec<ResolvedDependency>,
+}
+
+#[derive(Deserialize)]
+struct ResolvedDependency {
+    name: String,
+    pkg: String,
+}
+
+#[derive(Serialize)]
+struct PackageInventory {
+    #[serde(flatten)]
+    package: Package,
+    lane: String,
+    available_lanes: Vec<String>,
+    binary_runtime: String,
+    workspace_dependencies: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct Step {
+    group: String,
+    label: String,
+    program: String,
+    arguments: Vec<String>,
+    status: String,
+    exit_code: Option<i32>,
+    error: Option<String>,
+    elapsed_ms: u128,
+    stdout: PathBuf,
+    stderr: PathBuf,
+}
+
+#[derive(Serialize)]
+struct Report {
+    schema_version: u32,
+    status: String,
+    action: String,
+    lane: String,
+    failure_policy: String,
+    started_unix_ms: u128,
+    elapsed_ms: u128,
+    workspace_root: PathBuf,
+    cargo_home: PathBuf,
+    target_directory: PathBuf,
+    selected_packages: Vec<String>,
+    packages: Vec<PackageInventory>,
+    limitations: Vec<String>,
+    error: Option<String>,
+    steps: Vec<Step>,
+}
+
+struct Runner {
+    options: Options,
+    report: Report,
+    started: Instant,
+    stopped: bool,
+}
+
+/// Parse process arguments, run selected checks, and return a truthful process exit code.
+/// Inputs come from the command line. Outputs include diagnostics and an optional result file.
+fn main() -> ExitCode {
+    let arguments: Vec<String> = env::args().skip(1).collect();
+    if arguments
+        .iter()
+        .any(|value| value == "--help" || value == "-h")
+    {
+        print!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
+    match parse_options(arguments).and_then(run) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(error) => {
+            eprintln!("xtask: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Validate argument strings and return explicit command settings or an input error.
+/// Relative paths use the caller's current directory. No file is written here.
+fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
+    let mut values = arguments.into_iter();
+    let action = values.next().ok_or_else(|| HELP.to_owned())?;
+    if !["inventory", "test", "static", "package", "all"].contains(&action.as_str()) {
+        return Err(format!("unknown command {action:?}; use --help"));
+    }
+    let mut options = Options {
+        action,
+        artifacts: PathBuf::new(),
+        manifest: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml"),
+        target: None,
+        packages: BTreeSet::new(),
+        lane: "native".to_owned(),
+        continue_all: false,
+        offline: false,
+        locked: false,
+        cargo: env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()),
+    };
+    let mut failure_policy = None;
+    while let Some(argument) = values.next() {
+        match argument.as_str() {
+            "--artifacts" | "--manifest-path" | "--target-dir" | "--package" | "--lane"
+            | "--cargo" => {
+                let value = values
+                    .next()
+                    .filter(|value| !value.starts_with("--"))
+                    .ok_or_else(|| format!("{argument} requires a value"))?;
+                match argument.as_str() {
+                    "--artifacts" => options.artifacts = PathBuf::from(value),
+                    "--manifest-path" => options.manifest = PathBuf::from(value),
+                    "--target-dir" => options.target = Some(PathBuf::from(value)),
+                    "--package" => {
+                        options.packages.insert(value);
+                    }
+                    "--lane" => options.lane = value,
+                    _ => options.cargo = value,
+                }
+            }
+            "--continue-all" | "--fail-fast" => {
+                if failure_policy
+                    .as_ref()
+                    .is_some_and(|previous| previous != &argument)
+                {
+                    return Err("--fail-fast and --continue-all are mutually exclusive".to_owned());
+                }
+                options.continue_all = argument == "--continue-all";
+                failure_policy = Some(argument);
+            }
+            "--offline" => options.offline = true,
+            "--locked" => options.locked = true,
+            _ => return Err(format!("unknown option {argument:?}")),
+        }
+    }
+    if options.artifacts.as_os_str().is_empty() {
+        return Err("--artifacts requires a new result folder".to_owned());
+    }
+    if !["native", "python", "gui", "development"].contains(&options.lane.as_str()) {
+        return Err(format!("unknown lane {:?}", options.lane));
+    }
+    Ok(options)
+}
+
+/// Prepare local output paths and return whether every required check passed.
+/// An existing result directory is rejected, so earlier evidence cannot be overwritten.
+fn run(mut options: Options) -> Result<bool, String> {
+    options.manifest = options
+        .manifest
+        .canonicalize()
+        .map_err(|error| format!("workspace manifest: {error}"))?;
+    let workspace = options
+        .manifest
+        .parent()
+        .ok_or("manifest has no parent directory")?
+        .to_path_buf();
+    let repository = workspace
+        .parent()
+        .ok_or("workspace has no repository parent")?
+        .to_path_buf();
+    // The workspace location supplies paths. Git metadata is neither read nor required.
+    let artifact_root = repository.join("artifacts");
+    fs::create_dir_all(&artifact_root).map_err(io_error)?;
+    let artifact_root = artifact_root.canonicalize().map_err(io_error)?;
+    let requested = if options.artifacts.is_absolute() {
+        options.artifacts.clone()
+    } else {
+        env::current_dir()
+            .map_err(io_error)?
+            .join(&options.artifacts)
+    };
+    // Canonicalize the parent before writing. This also rejects symlinks outside artifacts.
+    let name = requested
+        .file_name()
+        .ok_or("result folder needs a final directory name")?;
+    let parent = requested
+        .parent()
+        .ok_or("result folder needs a parent directory")?;
+    let parent = parent
+        .canonicalize()
+        .map_err(|error| format!("result parent must exist: {error}"))?;
+    if !parent.starts_with(&artifact_root) {
+        return Err(format!(
+            "result folder must be below {}",
+            artifact_root.display()
+        ));
+    }
+    options.artifacts = parent.join(name);
+    fs::create_dir(&options.artifacts).map_err(|error| format!("new result folder: {error}"))?;
+    // An explicit directory can avoid Windows linker limits for deeply nested snapshots.
+    // Do not inherit CARGO_TARGET_DIR: a parent Cargo test can hold that directory's lock.
+    let target_directory = if let Some(target) = &options.target {
+        if target.as_os_str().is_empty() {
+            return Err("--target-dir requires a nonempty directory path".to_owned());
+        }
+        let target = if target.is_absolute() {
+            target.clone()
+        } else {
+            env::current_dir().map_err(io_error)?.join(target)
+        };
+        fs::create_dir_all(&target).map_err(|error| format!("Cargo target directory: {error}"))?;
+        target
+            .canonicalize()
+            .map_err(|error| format!("Cargo target directory: {error}"))?
+    } else {
+        options.artifacts.join("build")
+    };
+    let report = Report {
+        schema_version: 1,
+        status: "running".to_owned(),
+        action: options.action.clone(),
+        lane: options.lane.clone(),
+        failure_policy: if options.continue_all { "continue-all" } else { "fail-fast" }.to_owned(),
+        started_unix_ms: SystemTime::now().duration_since(UNIX_EPOCH).map_err(|error| error.to_string())?.as_millis(),
+        elapsed_ms: 0,
+        workspace_root: workspace,
+        cargo_home: repository.join(".cargo-home"),
+        target_directory,
+        selected_packages: Vec::new(),
+        packages: Vec::new(),
+        limitations: vec![
+            "Results describe these commands and this source state. They do not establish feature or language parity.".to_owned(),
+            "Metadata records declared workspace dependencies, including optional and target-specific edges. It is not a resolved external dependency audit.".to_owned(),
+            "Native selection uses explicit package metadata or known Python/GUI dependency and feature markers. Default features remain enabled.".to_owned(),
+            "Native binaries with a headless runtime policy run without arguments. Manual binary runtime policies require explicit invocation. Cargo example targets are compiled, never executed. Python import, wheel installation, and graphical interaction require separate qualification.".to_owned(),
+            "Sources are not snapshotted. Run at a coherent checkpoint; concurrent edits can invalidate results.".to_owned(),
+        ],
+        error: None,
+        steps: Vec::new(),
+    };
+    let mut runner = Runner {
+        options,
+        report,
+        started: Instant::now(),
+        stopped: false,
+    };
+    runner.save()?;
+    if let Err(error) = runner.qualify() {
+        runner.report.error = Some(error);
+    }
+    let passed = runner.report.error.is_none()
+        && runner
+            .report
+            .steps
+            .iter()
+            .all(|step| step.status == "passed");
+    runner.report.status = if passed { "passed" } else { "failed" }.to_owned();
+    runner.save()?;
+    println!(
+        "{}: {}",
+        runner.report.status,
+        runner.options.artifacts.join("results.json").display()
+    );
+    Ok(passed)
+}
+
+impl Runner {
+    /// Write the current report and elapsed time to results.json, or return a write error.
+    /// A running report remains distinguishable from completed evidence after interruption.
+    fn save(&mut self) -> Result<(), String> {
+        self.report.elapsed_ms = self.started.elapsed().as_millis();
+        let output = File::create(self.options.artifacts.join("results.json")).map_err(io_error)?;
+        serde_json::to_writer_pretty(output, &self.report).map_err(|error| error.to_string())
+    }
+
+    /// Execute one command and retain both byte streams, elapsed time, and process status.
+    /// Failed spawning has no exit code. A terminated process also has no numeric exit code.
+    fn step(
+        &mut self,
+        group: &str,
+        label: String,
+        program: String,
+        arguments: Vec<String>,
+    ) -> Result<bool, String> {
+        let number = self.report.steps.len() + 1;
+        let stdout = self
+            .options
+            .artifacts
+            .join(format!("{number:03}-{group}.stdout.log"));
+        let stderr = self
+            .options
+            .artifacts
+            .join(format!("{number:03}-{group}.stderr.log"));
+        let mut step = Step {
+            group: group.to_owned(),
+            label,
+            program,
+            arguments,
+            status: if self.stopped { "not_run" } else { "running" }.to_owned(),
+            exit_code: None,
+            error: None,
+            elapsed_ms: 0,
+            stdout,
+            stderr,
+        };
+        if self.stopped {
+            step.error = Some("not run after an earlier failure under fail-fast".to_owned());
+            self.report.steps.push(step);
+            self.save()?;
+            return Ok(false);
+        }
+        let stdout_file = File::create(&step.stdout).map_err(io_error)?;
+        let stderr_file = File::create(&step.stderr).map_err(io_error)?;
+        println!("running [{group}] {}", step.label);
+        io::stdout().flush().map_err(io_error)?;
+        self.report.steps.push(step);
+        self.save()?;
+        let step = self
+            .report
+            .steps
+            .last_mut()
+            .ok_or("missing running command")?;
+        let started = Instant::now();
+        let mut command = Command::new(&step.program);
+        command
+            .args(&step.arguments)
+            .current_dir(&self.report.workspace_root)
+            .env("CARGO_HOME", &self.report.cargo_home)
+            .env("CARGO_TARGET_DIR", &self.report.target_directory)
+            .env("CARGO_TERM_COLOR", "never")
+            .env(
+                "RUSTDOCFLAGS",
+                format!(
+                    "{} -D warnings",
+                    env::var("RUSTDOCFLAGS").unwrap_or_default()
+                ),
+            )
+            .env("MPLBACKEND", "Agg")
+            .env("QT_QPA_PLATFORM", "offscreen")
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .stdin(Stdio::null())
+            .stdout(stdout_file)
+            .stderr(stderr_file);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW applies only to this process.
+        }
+        match command.status() {
+            Ok(status) => {
+                step.exit_code = status.code();
+                step.status = if status.success() { "passed" } else { "failed" }.to_owned();
+                if !status.success() {
+                    step.error = Some(format!("process returned {status}"));
+                }
+            }
+            Err(error) => {
+                step.status = "failed".to_owned();
+                step.error = Some(format!("could not execute {}: {error}", step.program));
+                let mut output = OpenOptions::new()
+                    .append(true)
+                    .open(&step.stderr)
+                    .map_err(io_error)?;
+                writeln!(
+                    output,
+                    "{}",
+                    step.error.as_deref().unwrap_or("process launch failed")
+                )
+                .map_err(io_error)?;
+            }
+        }
+        step.elapsed_ms = started.elapsed().as_millis();
+        let passed = step.status == "passed";
+        println!(
+            "{} [{group}] {} ({} ms)",
+            step.status, step.label, step.elapsed_ms
+        );
+        if !passed && !self.options.continue_all {
+            self.stopped = true;
+        }
+        self.save()?;
+        Ok(passed)
+    }
+
+    /// Add common Cargo manifest and network options to supplied subcommand arguments.
+    /// The returned vector is passed directly to Cargo, without a shell.
+    fn cargo_arguments(&self, arguments: &[&str]) -> Vec<String> {
+        let mut arguments: Vec<String> = arguments
+            .iter()
+            .map(|argument| (*argument).to_owned())
+            .collect();
+        arguments.extend([
+            "--manifest-path".to_owned(),
+            self.options.manifest.to_string_lossy().into_owned(),
+        ]);
+        if self.options.offline {
+            arguments.push("--offline".to_owned());
+        }
+        if self.options.locked {
+            arguments.push("--locked".to_owned());
+        }
+        arguments
+    }
+
+    /// Record a refused command without creating a child process or inventing an exit code.
+    /// Inputs describe the planned command and rejection. Outputs are failed evidence and the selected stop policy.
+    fn reject_command(
+        &mut self,
+        group: &str,
+        label: String,
+        arguments: Vec<String>,
+        reason: String,
+    ) -> Result<(), String> {
+        let number = self.report.steps.len() + 1;
+        let stdout = self
+            .options
+            .artifacts
+            .join(format!("{number:03}-{group}.stdout.log"));
+        let stderr = self
+            .options
+            .artifacts
+            .join(format!("{number:03}-{group}.stderr.log"));
+        File::create(&stdout).map_err(io_error)?;
+        let reason = format!("command was not executed: {reason}");
+        fs::write(&stderr, &reason).map_err(io_error)?;
+        println!("failed [{group}] {label}: {reason}");
+        self.report.steps.push(Step {
+            group: group.to_owned(),
+            label,
+            program: self.options.cargo.clone(),
+            arguments,
+            status: "failed".to_owned(),
+            exit_code: None,
+            error: Some(reason),
+            elapsed_ms: 0,
+            stdout,
+            stderr,
+        });
+        if !self.options.continue_all {
+            self.stopped = true;
+        }
+        self.save()
+    }
+
+    /// Validate one example's native feature request before compilation.
+    /// Return a rejection reason, or no reason when declared and resolved dependency checks pass.
+    /// Full metadata supplies external dependency identities. Feature expansion starts only at this package.
+    fn native_example_features(
+        &mut self,
+        package: &Package,
+        requested: &[String],
+    ) -> Result<Option<String>, String> {
+        let selected = std::slice::from_ref(package);
+        if let Err(reason) =
+            validate_native_dependencies(selected, &self.report.packages, requested, None)
+        {
+            return Ok(Some(reason));
+        }
+        let mut arguments = self.cargo_arguments(&["metadata", "--format-version", "1"]);
+        arguments.extend([
+            "--features".to_owned(),
+            requested
+                .iter()
+                .map(|feature| format!("{}/{feature}", package.name))
+                .collect::<Vec<_>>()
+                .join(","),
+        ]);
+        if !self.step(
+            "inventory",
+            format!("{}: native example feature metadata", package.name),
+            self.options.cargo.clone(),
+            arguments,
+        )? {
+            return Ok(Some(
+                "required-feature metadata failed; native safety could not be checked".to_owned(),
+            ));
+        }
+        let output = &self
+            .report
+            .steps
+            .last()
+            .ok_or("missing feature metadata step")?
+            .stdout;
+        let metadata: Metadata =
+            match serde_json::from_reader(File::open(output).map_err(io_error)?) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    return Ok(Some(format!("invalid required-feature metadata: {error}")));
+                }
+            };
+        if metadata.resolve.is_none() {
+            return Ok(Some(
+                "required-feature metadata has no resolved dependency graph".to_owned(),
+            ));
+        }
+        Ok(validate_native_dependencies(
+            selected,
+            &self.report.packages,
+            requested,
+            Some(&metadata),
+        )
+        .err())
+    }
+
+    /// Discover packages, select one runtime lane, and run independent qualification groups.
+    /// Metadata is mandatory. Continued checking cannot recover a missing package graph.
+    fn qualify(&mut self) -> Result<(), String> {
+        let arguments = self.cargo_arguments(&["metadata", "--format-version", "1", "--no-deps"]);
+        if !self.step(
+            "inventory",
+            "Cargo metadata".to_owned(),
+            self.options.cargo.clone(),
+            arguments,
+        )? {
+            return Err("Cargo metadata failed; no package selection is available".to_owned());
+        }
+        let metadata_file = self
+            .report
+            .steps
+            .last()
+            .ok_or("missing metadata result")?
+            .stdout
+            .clone();
+        let metadata: Metadata =
+            serde_json::from_reader(File::open(metadata_file).map_err(io_error)?)
+                .map_err(|error| format!("invalid Cargo metadata: {error}"))?;
+        if metadata.workspace_root.canonicalize().map_err(io_error)? != self.report.workspace_root {
+            return Err("--manifest-path must name the workspace-root Cargo.toml".to_owned());
+        }
+        let packages: Vec<Package> = metadata
+            .packages
+            .into_iter()
+            .filter(|package| metadata.workspace_members.contains(&package.id))
+            .collect();
+        for package in &packages {
+            let lane = package_lane(package)?;
+            let mut available_lanes = vec![lane.clone()];
+            if package.features.contains_key("gui") && lane != "gui" {
+                available_lanes.push("gui".to_owned());
+            }
+            let dependencies = package
+                .dependencies
+                .iter()
+                .filter_map(|dependency| {
+                    packages
+                        .iter()
+                        .find(|candidate| dependency_matches(dependency, candidate))
+                        .map(|candidate| candidate.name.clone())
+                })
+                .collect();
+            self.report.packages.push(PackageInventory {
+                package: package.clone(),
+                lane,
+                available_lanes,
+                binary_runtime: binary_runtime(package)?,
+                workspace_dependencies: dependencies,
+            });
+        }
+        self.report
+            .packages
+            .sort_by(|left, right| left.package.name.cmp(&right.package.name));
+        for requested in &self.options.packages {
+            let package = self
+                .report
+                .packages
+                .iter()
+                .find(|package| &package.package.name == requested)
+                .ok_or_else(|| format!("unknown workspace package {requested:?}"))?;
+            if !package.available_lanes.contains(&self.options.lane) {
+                return Err(format!(
+                    "package {requested} supports lanes {:?}; requested lane {}",
+                    package.available_lanes, self.options.lane
+                ));
+            }
+        }
+        let selected: Vec<Package> = self
+            .report
+            .packages
+            .iter()
+            .filter(|package| package.available_lanes.contains(&self.options.lane))
+            .filter(|package| {
+                self.options.packages.is_empty()
+                    || self.options.packages.contains(&package.package.name)
+            })
+            .map(|package| package.package.clone())
+            .collect();
+        if selected.is_empty() {
+            return Err(format!(
+                "no workspace packages matched lane {}",
+                self.options.lane
+            ));
+        }
+        if self.options.lane == "native" {
+            validate_native_dependencies(&selected, &self.report.packages, &[], None)?;
+        }
+        self.report.selected_packages = selected
+            .iter()
+            .map(|package| package.name.clone())
+            .collect();
+        self.save()?;
+        if self.options.action == "inventory" {
+            return Ok(());
+        }
+        self.step(
+            "toolchain",
+            "Cargo version".to_owned(),
+            self.options.cargo.clone(),
+            vec!["--version".to_owned()],
+        )?;
+        self.step(
+            "toolchain",
+            "Rust compiler version".to_owned(),
+            "rustc".to_owned(),
+            vec!["--version".to_owned()],
+        )?;
+        for group in ["test", "static", "package"] {
+            if self.options.action != "all" && self.options.action != group {
+                continue;
+            }
+            for package in &selected {
+                self.package_checks(group, package)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Run one check group for a selected package, including an explicit runtime feature.
+    /// Native behavior checks execute binary entry points without arguments when the runtime policy is headless.
+    /// Package archives with workspace path dependencies receive listing evidence only.
+    fn package_checks(&mut self, group: &str, package: &Package) -> Result<(), String> {
+        let mut commands: Vec<(&str, Vec<&str>, &[String])> = match group {
+            "test" => vec![("behavior tests", vec!["test"], &[])],
+            "static" => vec![
+                ("format", vec!["fmt"], &[]),
+                ("Clippy", vec!["clippy", "--all-targets"], &[]),
+                ("documentation", vec!["doc", "--no-deps"], &[]),
+            ],
+            _ => vec![(
+                "package listing",
+                vec!["package", "--list", "--allow-dirty"],
+                &[],
+            )],
+        };
+        let runtime = binary_runtime(package)?;
+        if group == "test" && self.options.lane == "native" && runtime == "manual" {
+            self.report.limitations.push(format!("{}: native engine tests run with default features. The manual binary runtime policy excludes entry-point execution; invoke the documented runtime explicitly.", package.name));
+        }
+        if group == "test" && self.options.lane == "native" && runtime == "headless" {
+            // Cargo test executes test harnesses. It does not execute each binary's main function.
+            // Discover entry points from metadata so new lessons need no runner inventory edit.
+            for target in package
+                .targets
+                .iter()
+                .filter(|target| target.kind.iter().any(|kind| kind == "bin"))
+            {
+                commands.push((
+                    target.name.as_str(),
+                    vec!["run", "--bin", &target.name],
+                    &[],
+                ));
+            }
+        }
+        if group == "package" {
+            if package
+                .dependencies
+                .iter()
+                .any(|dependency| dependency.path.is_some())
+            {
+                self.report.limitations.push(format!("{}: package listing only; path dependencies prevent an isolated publication claim. Archive creation and isolated compilation were not checked.", package.name));
+            } else {
+                commands.push((
+                    "package archive without verification",
+                    vec!["package", "--no-verify", "--allow-dirty"],
+                    &[],
+                ));
+                self.report.limitations.push(format!("{}: archive creation uses --no-verify. The extracted archive was not compiled in isolation.", package.name));
+            }
+            commands.push(("release build", vec!["build", "--release"], &[]));
+            for target in package
+                .targets
+                .iter()
+                .filter(|target| target.kind.iter().any(|kind| kind == "example"))
+            {
+                // Required features belong only to this example's build.
+                // The default library build above retains the selected lane's controls.
+                commands.push((
+                    target.name.as_str(),
+                    vec!["build", "--release", "--example", &target.name],
+                    &target.required_features,
+                ));
+            }
+        }
+        for (label, command, required_features) in commands {
+            let is_format = command[0] == "fmt";
+            let is_clippy = command[0] == "clippy";
+            // Cargo fmt is a separate product. It does not accept Cargo's network flags.
+            let mut arguments = if is_format {
+                vec![
+                    "fmt".to_owned(),
+                    "--manifest-path".to_owned(),
+                    self.options.manifest.to_string_lossy().into_owned(),
+                ]
+            } else {
+                self.cargo_arguments(&command)
+            };
+            arguments.extend(["--package".to_owned(), package.name.clone()]);
+            let mut requested = required_features.to_vec();
+            if !is_format
+                && package.features.contains_key(&self.options.lane)
+                && self.options.lane != "native"
+            {
+                requested.push(self.options.lane.clone());
+            }
+            if !requested.is_empty() {
+                arguments.extend([
+                    "--features".to_owned(),
+                    requested
+                        .iter()
+                        .map(|feature| format!("{}/{feature}", package.name))
+                        .collect::<Vec<_>>()
+                        .join(","),
+                ]);
+            }
+            if is_format {
+                arguments.extend(["--".to_owned(), "--check".to_owned()]);
+            }
+            if is_clippy {
+                arguments.extend(["--".to_owned(), "-D".to_owned(), "warnings".to_owned()]);
+            }
+            let label = if command[0] == "run" {
+                format!("{}: binary {label}", package.name)
+            } else {
+                format!("{}: {label}", package.name)
+            };
+            if self.options.lane == "native"
+                && !required_features.is_empty()
+                && !self.stopped
+                && let Some(reason) = self.native_example_features(package, required_features)?
+            {
+                self.reject_command(group, label, arguments, reason)?;
+                continue;
+            }
+            self.step(group, label, self.options.cargo.clone(), arguments)?;
+        }
+        Ok(())
+    }
+}
+
+/// Infer a default package lane from metadata, binding markers, and active default GUI dependencies.
+/// Optional disabled GUI features preserve a native engine lane. Explicit metadata must name a known lane.
+fn package_lane(package: &Package) -> Result<String, String> {
+    if let Some(lane) = package
+        .metadata
+        .get("qualification")
+        .and_then(|metadata| metadata.get("lane"))
+    {
+        let lane = lane
+            .as_str()
+            .ok_or("package.metadata.qualification.lane must be a string")?;
+        if !["native", "python", "gui", "development"].contains(&lane) {
+            return Err(format!(
+                "{} has unknown qualification lane {lane:?}",
+                package.name
+            ));
+        }
+        return Ok(lane.to_owned());
+    }
+    if package.features.contains_key("python")
+        || package
+            .dependencies
+            .iter()
+            .any(|dependency| python_dependency(&dependency.name))
+    {
+        return Ok("python".to_owned());
+    }
+    let enabled = enabled_features(package, true, &[]);
+    if enabled.contains("gui")
+        || package.dependencies.iter().any(|dependency| {
+            gui_dependency(&dependency.name) && dependency_active(dependency, &enabled)
+        })
+    {
+        return Ok("gui".to_owned());
+    }
+    Ok("native".to_owned())
+}
+
+/// Reject active GUI, Python, or nonnative workspace dependencies in a native request.
+/// Requested features apply to each selected root, with defaults retained.
+/// Optional full metadata identifies external and renamed dependency edges. Success returns no value.
+fn validate_native_dependencies(
+    selected: &[Package],
+    inventory: &[PackageInventory],
+    requested: &[String],
+    resolved: Option<&Metadata>,
+) -> Result<(), String> {
+    let mut pending: Vec<(&Package, BTreeSet<String>)> = selected
+        .iter()
+        .map(|package| (package, enabled_features(package, true, requested)))
+        .collect();
+    let mut seen: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    while let Some((package, mut enabled)) = pending.pop() {
+        if let Some(previous) = seen.get(package.id.as_str()) {
+            if enabled.is_subset(previous) {
+                continue;
+            }
+            enabled.extend(previous.iter().cloned());
+        }
+        seen.insert(&package.id, enabled.clone());
+        if enabled.contains("gui") || gui_dependency(&package.name) {
+            return Err(format!(
+                "native package {} activates GUI features or dependencies; select the GUI lane",
+                package.name
+            ));
+        }
+        if enabled.contains("python") || python_dependency(&package.name) {
+            return Err(format!(
+                "native package {} activates Python features or dependencies; select the Python lane",
+                package.name
+            ));
+        }
+        for dependency in package
+            .dependencies
+            .iter()
+            .filter(|dependency| dependency_active(dependency, &enabled))
+        {
+            let targets = dependency_targets(package, dependency, inventory, resolved);
+            if resolved.is_some() && targets.is_empty() {
+                // Registry packages can declare development dependencies absent from this resolved build graph.
+                continue;
+            }
+            if gui_dependency(&dependency.name) {
+                return Err(format!(
+                    "native package {} activates GUI features or dependencies; select the GUI lane",
+                    package.name
+                ));
+            }
+            if python_dependency(&dependency.name) {
+                return Err(format!(
+                    "native package {} activates Python features or dependencies; select the Python lane",
+                    package.name
+                ));
+            }
+            for target in targets {
+                if let Some(nonnative) = inventory.iter().find(|candidate| {
+                    candidate.package.id == target.id && candidate.lane != "native"
+                }) {
+                    return Err(format!(
+                        "native package {} requires {} from lane {}",
+                        package.name, target.name, nonnative.lane
+                    ));
+                }
+                let name = dependency.rename.as_ref().unwrap_or(&dependency.name);
+                let mut requested = dependency.features.clone();
+                // Strong dependency features activate an optional dependency. Weak features only propagate after activation.
+                for feature in &enabled {
+                    if let Some(feature) = feature
+                        .strip_prefix(&format!("{name}/"))
+                        .or_else(|| feature.strip_prefix(&format!("{name}?/")))
+                    {
+                        requested.push(feature.to_owned());
+                    }
+                }
+                pending.push((
+                    target,
+                    enabled_features(target, dependency.uses_default_features, &requested),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Find declared workspace targets or resolved dependency package identities, including aliases.
+/// Inputs are one parent edge and current metadata. Outputs can contain multiple resolved versions.
+fn dependency_targets<'a>(
+    parent: &Package,
+    dependency: &Dependency,
+    inventory: &'a [PackageInventory],
+    resolved: Option<&'a Metadata>,
+) -> Vec<&'a Package> {
+    if let Some(metadata) = resolved {
+        let alias = dependency
+            .rename
+            .as_ref()
+            .unwrap_or(&dependency.name)
+            .replace('-', "_");
+        return metadata
+            .resolve
+            .as_ref()
+            .into_iter()
+            .flat_map(|resolution| &resolution.nodes)
+            .filter(|node| node.id == parent.id)
+            .flat_map(|node| &node.deps)
+            .filter(|edge| {
+                edge.name == alias
+                    || (dependency.rename.is_none()
+                        && metadata.packages.iter().any(|package| {
+                            package.id == edge.pkg && package.name == dependency.name
+                        }))
+            })
+            .filter_map(|edge| {
+                metadata
+                    .packages
+                    .iter()
+                    .find(|package| package.id == edge.pkg)
+            })
+            .collect();
+    }
+    inventory
+        .iter()
+        .filter(|candidate| dependency_matches(dependency, &candidate.package))
+        .map(|candidate| &candidate.package)
+        .collect()
+}
+
+/// Expand requested package features and, optionally, default features through the local feature graph.
+/// Inputs use Cargo feature syntax. Outputs retain local names and dependency feature markers.
+fn enabled_features(package: &Package, defaults: bool, requested: &[String]) -> BTreeSet<String> {
+    let mut pending = requested.to_vec();
+    if defaults {
+        pending.push("default".to_owned());
+    }
+    let mut enabled = BTreeSet::new();
+    while let Some(feature) = pending.pop() {
+        if !enabled.insert(feature.clone()) {
+            continue;
+        }
+        if let Some(children) = package.features.get(&feature) {
+            pending.extend(children.iter().cloned());
+        }
+    }
+    enabled
+}
+
+/// Identify an active declared dependency from its optional flag and expanded feature markers.
+/// Inputs include dependency aliases. The output does not evaluate target-platform conditions.
+fn dependency_active(dependency: &Dependency, enabled: &BTreeSet<String>) -> bool {
+    let name = dependency.rename.as_ref().unwrap_or(&dependency.name);
+    !dependency.optional
+        || enabled.contains(name)
+        || enabled.contains(&format!("dep:{name}"))
+        || enabled
+            .iter()
+            .any(|feature| feature.starts_with(&format!("{name}/")))
+}
+
+/// Identify documented graphical runtime dependencies by their Cargo package name.
+/// The input is a Cargo package name. The boolean output does not imply that it is active.
+fn gui_dependency(name: &str) -> bool {
+    ["eframe", "egui", "tauri", "iced", "gtk4", "winit"].contains(&name)
+}
+
+/// Identify known Python binding dependencies by Cargo package name, independent of an alias or lane override.
+/// The boolean output identifies a marker. Dependency activation is checked separately.
+fn python_dependency(name: &str) -> bool {
+    ["pyo3", "numpy"].contains(&name)
+}
+
+/// Identify packages whose binaries can offer a graphical runtime, even when that runtime is optional.
+/// The output selects a conservative fallback when no binary runtime policy is declared.
+fn gui_capable(package: &Package) -> bool {
+    package.features.contains_key("gui")
+        || package
+            .dependencies
+            .iter()
+            .any(|dependency| gui_dependency(&dependency.name))
+}
+
+/// Read the package's no-argument binary runtime contract, returning headless or manual execution.
+/// Explicit metadata can declare headless defaults despite optional GUI support. Unknown GUI runtimes remain manual.
+fn binary_runtime(package: &Package) -> Result<String, String> {
+    if let Some(runtime) = package
+        .metadata
+        .get("qualification")
+        .and_then(|metadata| metadata.get("binary_runtime"))
+    {
+        let runtime = runtime
+            .as_str()
+            .ok_or("package.metadata.qualification.binary_runtime must be a string")?;
+        if !["headless", "manual"].contains(&runtime) {
+            return Err(format!(
+                "{} has unknown binary runtime policy {runtime:?}",
+                package.name
+            ));
+        }
+        return Ok(runtime.to_owned());
+    }
+    Ok(if gui_capable(package) {
+        "manual"
+    } else {
+        "headless"
+    }
+    .to_owned())
+}
+
+/// Match a path dependency to a workspace package after resolving relative path segments.
+/// Inputs come from Cargo metadata. Missing directories cannot form a matched dependency edge.
+fn dependency_matches(dependency: &Dependency, package: &Package) -> bool {
+    match (dependency.path.as_ref(), package.manifest_path.parent()) {
+        (Some(path), Some(directory)) => match (path.canonicalize(), directory.canonicalize()) {
+            (Ok(path), Ok(directory)) => path == directory,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Convert a standard input/output error into a command-line diagnostic string.
+/// The input error is consumed. The output retains its original message.
+fn io_error(error: io::Error) -> String {
+    error.to_string()
+}
