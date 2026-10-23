@@ -441,23 +441,25 @@ def test_qualified_start_skips_the_repair() -> None:
     assert_allclose(result.best_candidate, [0.2, 0.1])
 
 
-def test_stored_racer_start_is_repaired_and_checked_independently() -> None:
-    """The stored racer start misses its requirements; the result reports the truth either way.
+@pytest.mark.parametrize("variant", [2, 4], ids=["racer", "spot-sprayer"])
+def test_stored_failing_start_is_repaired_and_checked_independently(variant: int) -> None:
+    """The default repair qualifies the stored racer and spot-sprayer starts.
 
     With the voltage bound, the stored racer reaches thrust-to-weight of about 4.6, below its
-    requirement of five. The default phase I repair runs from this start. A returned seed must
-    pass the independent check: every deficit is nonpositive and the design lies inside the
-    bounds. Without a seed, the search reports the remaining seed and its best candidate.
+    requirement of five. The stored spot-sprayer has thrust below weight, so its modeled speed
+    is zero, a plateau without a speed gradient. The default phase I repair runs from each
+    start and must return a seed that passes the independent check: every deficit is
+    that passes the independent check: every deficit is nonpositive and the design lies
+    requires the same two repairs.
     """
     problem = uav_problem()
-    racer = 2
     result = uav_seed_search(
-        uav_variant_evaluator(problem, racer),
+        uav_variant_evaluator(problem, variant),
         problem.design_lower,
         problem.design_upper,
         maximum_attempts=1,
         number_seeds=1,
-        initial_samples=problem.initial_designs[racer : racer + 1],
+        initial_samples=problem.initial_designs[variant : variant + 1],
     )
     initial_residual = result.initial_residuals[0]
     final_residual = result.residuals[0]
@@ -465,15 +467,12 @@ def test_stored_racer_start_is_repaired_and_checked_independently() -> None:
     assert np.max(initial_residual) > 0.0
     assert result.attempts == 1
     assert result.repairs[0] is not None
-    if result.complete:
-        seed = result.seeds[0]
-        assert final_residual is not None
-        assert np.all(final_residual <= 0.0)
-        assert np.all((problem.design_lower <= seed) & (seed <= problem.design_upper))
-    else:
-        assert result.seeds.shape == (0, 13)
-        assert result.remaining == 1
-        assert result.best_candidate is not None
+    assert result.complete
+    assert result.seeds.shape == (1, 13)
+    seed = result.seeds[0]
+    assert final_residual is not None
+    assert np.all(final_residual <= 0.0)
+    assert np.all((problem.design_lower <= seed) & (seed <= problem.design_upper))
 
 
 @pytest.mark.parametrize("attempts,seeds", [(-1, 1), (1, 0), (1.5, 1), (True, 1)])

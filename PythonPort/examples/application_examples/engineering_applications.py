@@ -308,6 +308,16 @@ def solve_brachistochrone(
 
     A bracket identifies an angle interval containing a sign change of the scalar residual.
     A residual is the difference between the predicted endpoint relationship and its required value.
+
+    The solve accepts the cycloid only when ``abs(e_i) <= 1e-8 * d_i`` for each coordinate,
+    with the reconstructed endpoint errors ``e`` and the distances ``d = [x, y]``. The cycloid
+    is homogeneous in the endpoint: scaling ``x`` and ``y`` by ``c`` scales ``r`` by ``c`` and
+    keeps ``theta``, so each error scales by ``c`` too. A test relative to each distance
+    therefore does not depend on the length unit, and it certifies each coordinate to 1e-8 of
+    itself. Beyond an aspect ratio ``y/x`` or ``x/y`` of about 1e14, double precision cannot
+    resolve the smaller coordinate to this accuracy, and the solve raises ``RuntimeError``. The
+    acceptance test applies a
+    per-coordinate rule.
     """
 
     distances = _vector([horizontal_distance, vertical_distance], size=2, name="endpoint distances")

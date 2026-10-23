@@ -12,7 +12,7 @@ Read each model's assumptions and units before applying it to another physical s
 | Example | Physical problem | What to expect |
 | --- | --- | --- |
 | [truss_analysis.py](truss_analysis.py) | Calculate displacement and stress in a triangular three-bar structure under a downward load. | Prints nodal displacements, bar stresses, and bar forces beside hand statics, and counts the sampled tube designs that meet the strength limits. `run()` also returns reactions and strains. Start with this application. |
-| [continuous_area_stiffness.py](continuous_area_stiffness.py) | Calculate the axial stiffness of two parallel bars whose cross-sectional area varies along each bar. | Searches box, planar-trimming, and corner-removal solution spaces for a stiffness within 10 percent of the initial design, and prints the normalized measure of each region. |
+| [continuous_area_stiffness.py](continuous_area_stiffness.py) | Calculate the axial stiffness of two parallel bars whose cross-sectional area varies along each bar. | Searches box, planar-trimming, and corner-removal solution spaces for a stiffness within 10 percent of the initial design, checks each region with 64 independent validation draws, and prints the normalized measure and the validation purity of each region. |
 | [engineering_applications.py](engineering_applications.py) | Calculate gravity-driven bead motion and crash-energy absorption by two deforming structures. | Solves the bead's fastest-descent curve and prints analytical and numerical travel times. Import `car_crash_2d` or `car_crash_5d` to evaluate crash energy, peak acceleration, and deformation order. Import `car_crash_feasible_geometry` for the analytic feasible force region and its largest box. |
 | [xray_session.py](xray_session.py) | Classify crash designs by forces, vehicle mass, and deformation distances. | Evaluates two-variable projections of the five-variable design space. Direct execution saves images and data using the adjacent workbook. |
 | [quadrotor_uav.py](quadrotor_uav.py) | Calculate payload-carrying drone performance and catalogue compatibility. | Prints performance and physical-feasibility responses for a reference design using adjacent catalogue snapshots. |
@@ -50,6 +50,11 @@ PCHIP creates no new extremum, so positive samples give positive areas.
 The trapezoidal rule integrates the axial compliance `1/(E*A)` along each bar.
 The reciprocal compliance is the bar stiffness, and the stiffnesses of parallel bars add.
 Increase the integration point count until the stiffness stops changing.
+`run()` checks each returned region with `designopt.sso.estimate_solution_space_purity`.
+The keyword `validation_samples` (default 64, `0` skips the check) sets the independent draws per region.
+Each method uses a new validation generator with the seed `(seed + 104729) % 2**32`.
+The result `validation` reports the empirical purity, the accepted fraction of the in-region draws, with a 95 percent Wilson interval.
+A finite sample estimates the purity; it does not prove that every design in the region is acceptable.
 
 ## Car-crash workbook and figures
 
@@ -105,6 +110,8 @@ The keyword `battery_voltage` (default 24 V) sets the bound and the battery ener
 `uav_seed_search` checks each start, repairs only a start that fails, and checks the repaired design again.
 The repair minimizes the largest requirement deficit with SciPy Sequential Least Squares Programming (SLSQP).
 This is the phase I feasibility problem of constrained optimization.
+SLSQP has no evaluation limit, so the default limit of 60 iterations sets the work.
+On the five stored starts, the repair used 786 to 1079 model evaluations and qualified every start.
 Only the independent check qualifies a design; the solver status never does.
 
 ## Drone catalogues

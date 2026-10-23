@@ -55,9 +55,10 @@ type FloatArray = NDArray[np.float64]
 _LOGGER = logging.getLogger(__name__)
 
 #: Default solver controls of :func:`repair_seed`: SciPy Sequential Least Squares Programming
-#: (SLSQP) with at most 60 iterations. Each iteration evaluates the model about ``d + 2``
-#: times for a ``d``-variable design, so 60 iterations of the 13-variable quadrotor cost about
-#: 900 model evaluations.
+#: (SLSQP) with at most 60 iterations. SLSQP has no evaluation limit, so the iteration limit
+#: sets the work. On the five stored starts of :func:`uav_problem`, 60 SLSQP iterations used
+#: 786 to 1079 model evaluations; Racer and Spot-sprayer reached the iteration limit with
+#: qualified designs.
 DEFAULT_REPAIR_OPTIONS = ScipyMinimizeOptions(method="SLSQP", scipy_options={"maxiter": 60})
 
 
@@ -420,7 +421,11 @@ def repair_seed(
     follows the active constraints. SLSQP estimates the constraint derivatives by forward
     differences, so each iteration costs about ``d + 2`` model evaluations. It has no
     evaluation limit, so its iteration limit ``maxiter`` sets the work. The constraint
-    callback reuses the last evaluation for an identical row.
+    callback reuses the last evaluation for an identical row. On the five stored starts of
+    :func:`uav_problem`, the default 60 iterations used 786 to 1079 model evaluations, and
+    the Racer and Spot-sprayer repairs reached the iteration limit with qualified designs.
+    The independent check, not the solver status or the work limit, decides whether a
+    repaired design qualifies.
 
     The repair is local. Its result can be unqualified, and the solver status never qualifies
     a design. The repaired design moves away from the start while its margin grows.

@@ -1,8 +1,9 @@
-"""Check the continuous-area stiffness model against constant sections and a linear taper.
+"""Check the continuous-area stiffness model and the validation evidence of its study.
 
 A constant section has the stiffness ``E*A/L``, and parallel bars add their stiffnesses. A
 linear taper from ``A0`` to ``A1`` has the exact compliance ``L*ln(A1/A0)/(E*(A1 - A0))``, so
-the trapezoidal compliance must converge to it as the integration resolution grows.
+the trapezoidal compliance must converge to it as the integration resolution grows. The study
+checks every returned region with independent validation draws.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,6 +16,7 @@ import pytest
 from numpy.testing import assert_allclose
 
 from examples.application_examples.continuous_area_stiffness import (
+    run,
     two_bar_continuous_area_stiffness,
 )
 
@@ -71,3 +73,25 @@ def test_invalid_areas_or_parameters_raise(
     """
     with pytest.raises(ValueError):
         two_bar_continuous_area_stiffness(designs, parameters)
+
+
+def test_study_validates_every_returned_region_with_independent_draws() -> None:
+    """Each search reports independent validation evidence with the requested draw count.
+
+    A box is its own sampling box, so every box draw lies in the region. When draws enter a
+    region, the empirical purity lies in ``[0, 1]`` and inside its Wilson interval.
+    """
+    searches = run(samples=16, iterations=1, validation_samples=20)
+    assert [search.method for search in searches] == ["box", "planar", "corner"]
+    for search in searches:
+        validation = search.validation
+        assert validation is not None
+        assert validation.draw_count == 20
+        assert validation.design_samples.shape == (validation.in_region_count, 2)
+        if validation.in_region_count > 0:
+            assert validation.empirical_purity is not None
+            assert validation.purity_interval is not None
+            lower, upper = validation.purity_interval
+            assert 0.0 <= lower <= validation.empirical_purity <= upper <= 1.0
+    assert searches[0].validation is not None
+    assert searches[0].validation.in_region_count == 20

@@ -11,8 +11,10 @@ solution spaces.
 of this example: one area value per bar, 32 samples per iteration, two
 iterations per phase, 50 integration points, and a stiffness within 10 percent of the initial
 design. It searches a box solution space and two component solution spaces, one with planar
-trimming and one with corner removal. Running the module prints the normalized measure of each
-returned region. Importing the module runs no search.
+trimming and one with corner removal. Then it checks each returned region with 64 independent
+validation draws (:func:`designopt.sso.estimate_solution_space_purity`). Running the
+module prints the normalized measure of each returned region and its
+validation purity with a 95 percent Wilson interval. Importing the module runs no search.
 
 Supported numeric domain: ordinary engineering magnitudes in double precision. The formulas use
 their plain form. A bar compliance that leaves the positive finite range raises ValueError.
@@ -25,6 +27,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from typing import cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -36,6 +39,7 @@ from designopt.core.geometry import Box
 from designopt.sso import (
     BoxOptimizationResult,
     BoxSsoOptions,
+    CandidateRegion,
     ComponentLayout,
     ComponentOptimizationResult,
     ComponentSsoOptions,
@@ -43,6 +47,8 @@ from designopt.sso import (
     LeannessPolicy,
     MappingEvaluator,
     PlanarRegion,
+    SolutionSpacePurityEstimate,
+    estimate_solution_space_purity,
     optimize_box,
     optimize_components,
 )
@@ -64,11 +70,17 @@ class ContinuousAreaSearch(ImmutableArrayRecord):
     normalized_measure : float or None
         Returned measure divided by the volume of the design space, in ``[0, 1]``. ``None``
         means that the search reported no final measure.
+    validation : SolutionSpacePurityEstimate or None
+        Independent validation evidence of the returned region: the draw counts, the
+        in-region designs and their acceptance labels, the empirical purity, and its 95
+        percent Wilson interval. ``None`` when :func:`run` received ``validation_samples=0``.
+        The purity and its interval are ``None`` when no draw entered the region.
     """
 
     method: str
     result: BoxOptimizationResult | ComponentOptimizationResult
     normalized_measure: float | None
+    validation: SolutionSpacePurityEstimate | None
 
 
 def two_bar_continuous_area_stiffness(designs: object, system_parameters: object) -> FloatArray:
@@ -169,13 +181,17 @@ def run(
     iterations: int = 2,
     seed: int = 4,
     interpolation_points: int = 50,
+    validation_samples: int = 64,
 ) -> tuple[ContinuousAreaSearch, ...]:
-    """Search box, planar-trimming, and corner-removal solution spaces for the stiffness limit.
+    """Search box, planar-trimming, and corner-removal solution spaces and validate each region.
 
     Both bars have length 1 m and Young's modulus 45 GPa. Every area variable lies in
     ``[0.001, 1]`` square metres, and the initial design is the center of this design space.
     A design is acceptable when its stiffness lies within 10 percent of the initial stiffness.
-    The component searches treat the area samples of each bar as one component.
+    The component searches treat the area samples of each bar as one component. After each
+    search, :func:`designopt.sso.estimate_solution_space_purity` checks the returned region
+    with ``validation_samples`` independent uniform draws. The three checks evaluate at most
+    ``3 * validation_samples`` additional model rows.
 
     Parameters
     ----------
@@ -192,11 +208,16 @@ def run(
         seed.
     interpolation_points : int, default=50
         Integration points per bar, an integer of at least two.
+    validation_samples : int, default=64
+        Nonnegative number of independent validation draws for each returned region. ``0``
+        skips the check, and every ``validation`` is ``None``.
+        ``validationSamples``.
 
     Returns
     -------
     tuple of ContinuousAreaSearch
-        The box, planar, and corner searches, in this order.
+        The box, planar, and corner searches, in this order, each with its validation
+        evidence.
 
     Raises
     ------
@@ -217,6 +238,21 @@ def run(
     ``divisions`` above one to give the planar and corner geometries room to differ. The
     returned regions are candidates supported by finite samples. They do not prove that every
     design inside them is acceptable.
+
+    The validation is the independent quality signal of each returned region. It draws
+    designs uniformly from a sampling box and keeps the draws inside the region. This step is
+    called rejection sampling. It evaluates the kept draws once and reports the accepted
+    fraction, the empirical purity, with a 95 percent Wilson score interval. For the box
+    search, the region and the sampling box are the returned box. For a component search, the
+    region is the product of the returned component regions. Its sampling box joins the
+    sampling box of each component region in layout order. Each method starts a new
+    validation generator from
+    ``(seed + 104729) % 2**32``, so all methods are checked with common random numbers, and
+    the validation draws stay apart from the search draws.
+
+    Limits: a finite sample estimates the purity; it does not prove it. A small region inside
+    a large sampling box receives few draws, so its interval is wide. When no draw enters the
+    region, the purity and its interval are ``None``.
     """
 
     for name, value, minimum in (
@@ -225,6 +261,7 @@ def run(
         ("iterations", iterations, 0),
         ("seed", seed, 0),
         ("interpolation_points", interpolation_points, 2),
+        ("validation_samples", validation_samples, 0),
     ):
         if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < minimum:
             raise ValueError(f"{name} must be an integer of at least {minimum}")
@@ -249,6 +286,14 @@ def run(
     layout = ComponentLayout(
         (np.arange(divisions), divisions + np.arange(divisions)), dimension=variable_count
     )
+
+    # The estimator requires a Python int; the settings check above also accepts numpy integers.
+    validation_count = int(validation_samples)
+
+    def validation_generator() -> np.random.Generator:
+        """Return a new validation generator with the same seed for every method."""
+        return np.random.default_rng((seed + 104729) % 2**32)
+
     box = optimize_box(
         evaluator,
         initial,
@@ -264,7 +309,17 @@ def run(
         ),
         rng=np.random.default_rng(seed),
     )
-    searches = [ContinuousAreaSearch("box", box, _normalized(box.final_measure, volume))]
+    # Validate the box with fresh draws from the box itself.
+    box_validation = estimate_solution_space_purity(
+        evaluator,
+        box.candidate_box,
+        box.candidate_box,
+        validation_count,
+        rng=validation_generator(),
+    )
+    searches = [
+        ContinuousAreaSearch("box", box, _normalized(box.final_measure, volume), box_validation)
+    ]
     for method, factory in (("planar", PlanarRegion), ("corner", CornerRemovalRegion)):
         component = optimize_components(
             evaluator,
@@ -285,8 +340,29 @@ def run(
             ),
             rng=np.random.default_rng(seed),
         )
+        # Validate the product of the component regions. The draws come from the full-design
+        # box that joins the sampling box of each component region in layout order.
+        regions = cast(tuple[CandidateRegion, ...], component.candidate_regions)
+        validation_lower = np.empty(variable_count)
+        validation_upper = np.empty(variable_count)
+        for region, indices in zip(regions, layout.indices, strict=True):
+            validation_lower[indices] = region.sampling_box.lower
+            validation_upper[indices] = region.sampling_box.upper
+        component_validation = estimate_solution_space_purity(
+            evaluator,
+            regions,
+            Box(validation_lower, validation_upper),
+            validation_count,
+            component_layout=layout,
+            rng=validation_generator(),
+        )
         searches.append(
-            ContinuousAreaSearch(method, component, _normalized(component.final_measure, volume))
+            ContinuousAreaSearch(
+                method,
+                component,
+                _normalized(component.final_measure, volume),
+                component_validation,
+            )
         )
     return tuple(searches)
 
@@ -344,3 +420,14 @@ if __name__ == "__main__":
     for search in run():
         measure = "unavailable" if search.normalized_measure is None else search.normalized_measure
         print(f"{search.method}: normalized measure {measure}")
+        validation = search.validation
+        if validation is None:
+            print(f"{search.method}: no validation")
+        elif validation.empirical_purity is None:
+            print(f"{search.method}: no validation draw entered the region")
+        else:
+            print(
+                f"{search.method}: validation purity {validation.empirical_purity:.3f} from "
+                f"{validation.in_region_count} in-region draws, 95 percent Wilson interval "
+                f"{validation.purity_interval}"
+            )
