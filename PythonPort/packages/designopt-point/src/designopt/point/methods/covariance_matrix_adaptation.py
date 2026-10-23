@@ -4,9 +4,12 @@ Accept one continuous initial design, finite bounds, and no general constraints.
 evaluated design, actual row counts, and retained population/distribution records. Normalize free
 coordinates to [0, 1] and remove fixed coordinates from the sampling distribution. Mirror each
 proposed coordinate repeatedly at the box faces. Start a generation only when the entire population
-fits the remaining evaluation budget. Require both small normalized sampling scale and small
-objective spread for convergence. These checks do not certify stationarity or a global optimum.
-Stationarity requires no first-order objective decrease in a feasible direction.
+fits the remaining evaluation budget. A batch that the problem ``evaluation_budget`` denies also
+stops the run with MAX_EVALUATIONS instead of raising: a denied initial evaluation returns the
+initial design with a NaN objective, and a denied generation keeps the best evaluated design.
+Require both small normalized sampling scale and small objective spread for convergence. These
+checks do not certify stationarity or a global optimum. Stationarity requires no first-order
+objective decrease in a feasible direction.
 
 Sample m + sigma*C**(1/2)*z from a Gaussian distribution and rank its observed objectives. Recombine
 the best half with positive logarithmic weights. Cumulative step-size adaptation (CSA) uses whitened
@@ -56,6 +59,7 @@ from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
 from designopt.point.options import _validate_rng
 from designopt.point.problem import OptimizationProblem, _normalize_real_fields
 from designopt.point.results import (
+    EvaluationBudgetExceededError,
     EvaluationCounts,
     OptimizationStatus,
     PopulationIteration,
@@ -187,7 +191,11 @@ def covariance_matrix_adaptation(
         counts, and read-only distribution/population history. The initial
         population is the single evaluated initial mean; the final population
         is the last evaluated offspring batch, or that same initial mean when
-        no generation was evaluated.
+        no generation was evaluated. When the problem ``evaluation_budget``
+        denies the initial evaluation, the result holds the initial design,
+        NaN objective values, and MAX_EVALUATIONS. A denied generation returns
+        the best evaluated design with MAX_EVALUATIONS; the final population
+        stays the last evaluated batch.
     """
     options = CovarianceMatrixAdaptationOptions() if options is None else options
     problem.require_continuous("covariance_matrix_adaptation")
@@ -205,7 +213,28 @@ def covariance_matrix_adaptation(
     generator = np.random.default_rng(options.rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
-    initial_values = evaluator.values(initial_point)
+    try:
+        initial_values = evaluator.values(initial_point)
+    except EvaluationBudgetExceededError as error:
+        # The problem budget denied the initial mean, so no design has a value.
+        unavailable = np.array([np.nan])
+        return PopulationOptimizationResult(
+            problem=problem,
+            point=initial_point,
+            objective_value=float("nan"),
+            status=OptimizationStatus.MAX_EVALUATIONS,
+            success=False,
+            message=f"Evaluation budget denied the initial {error.channel} batch.",
+            n_iterations=0,
+            counts=EvaluationCounts(objective=evaluator.objective_evaluations),
+            initial_point=initial_point,
+            initial_objective_value=float("nan"),
+            initial_population=initial_point.reshape(1, -1),
+            initial_population_objectives=unavailable,
+            final_population=initial_point.reshape(1, -1),
+            final_population_objectives=unavailable,
+            initial_rng_state=initial_rng_state,
+        )
     initial_value = float(initial_values[0])
     best_point, best_value = initial_point.copy(), initial_value
     initial_population = initial_point.reshape(1, -1)
@@ -263,9 +292,16 @@ def covariance_matrix_adaptation(
                 status, message = OptimizationStatus.NUMERICAL_ERROR, "Sampling scale overflowed."
                 break
             normalized_population = 1 - np.abs(np.remainder(normalized_population, 2.0) - 1)
-            population = np.tile(initial_point, (population_size, 1))
-            population[:, free] = lower[free] + normalized_population * width[free]
-            values = evaluator.values(population)
+            offspring = np.tile(initial_point, (population_size, 1))
+            offspring[:, free] = lower[free] + normalized_population * width[free]
+            try:
+                offspring_values = evaluator.values(offspring)
+            except EvaluationBudgetExceededError as error:
+                # Keep the last evaluated population; the denied generation has no values.
+                status = OptimizationStatus.MAX_EVALUATIONS
+                message = f"Evaluation budget denied a {error.channel} batch."
+                break
+            population, values = offspring, offspring_values
             ordering = np.argsort(values, kind="stable")
             if values[ordering[0]] < best_value:
                 best_point, best_value = population[ordering[0]].copy(), float(values[ordering[0]])

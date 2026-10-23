@@ -25,7 +25,12 @@ from designopt.point.methods.covariance_matrix_adaptation import (
 from designopt.point.methods.nelder_mead import NelderMeadOptions, nelder_mead
 from designopt.point.methods.pattern_search import PatternSearchOptions, pattern_search
 from designopt.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
-from designopt.point.problem import Bounds, NonlinearConstraints, OptimizationProblem
+from designopt.point.problem import (
+    Bounds,
+    EvaluationBudget,
+    NonlinearConstraints,
+    OptimizationProblem,
+)
 from designopt.point.results import OptimizationResult, OptimizationStatus
 from designopt.point.workflow_dispatch import solve
 
@@ -260,6 +265,66 @@ def test_cma_result_populations_describe_evaluated_designs(generations: int) -> 
         np.testing.assert_allclose(result.final_population, result.history[-1].population)
     else:
         np.testing.assert_allclose(result.final_population, [[0.0, 0.0]])
+
+
+@pytest.mark.parametrize("method", [nelder_mead, covariance_matrix_adaptation])
+@pytest.mark.parametrize("budget", [0, 5])
+def test_denied_problem_budget_returns_a_max_evaluations_result(
+    method: Callable[..., OptimizationResult], budget: int
+) -> None:
+    """A denied problem budget batch ends the run with a result instead of an exception.
+
+    A zero budget denies the initial batch, so the initial design returns with a NaN objective.
+    A budget of five rows admits the initial evaluation and denies a later batch, so the result
+    keeps the best evaluated design and its objective value.
+    """
+
+    def objective(points: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Return the squared distance from [0.3, 0.3]."""
+        return np.sum((points - 0.3) ** 2, axis=1)
+
+    problem = OptimizationProblem.from_bounds(
+        objective=objective,
+        initial_design=[0.8, 0.8],
+        lower=[0.0, 0.0],
+        upper=[1.0, 1.0],
+        evaluation_budget=EvaluationBudget(total=budget),
+    )
+    options = (
+        CovarianceMatrixAdaptationOptions(rng=np.random.default_rng(6))
+        if method is covariance_matrix_adaptation
+        else NelderMeadOptions()
+    )
+    result = method(problem, options=options)
+    assert result.status is OptimizationStatus.MAX_EVALUATIONS
+    assert not result.success
+    assert result.counts.objective <= budget
+    if budget == 0:
+        np.testing.assert_allclose(result.point, [0.8, 0.8])
+        assert np.isnan(result.objective_value)
+    else:
+        assert result.objective_value == pytest.approx(float(objective(result.point[None])[0]))
+
+
+def test_nelder_mead_denied_expansion_keeps_the_better_reflection() -> None:
+    """A problem budget that denies the expansion still returns the evaluated reflection.
+
+    The initial vertices x=0.1 and x=0.15 and the reflection x=0.2 use the three budget rows.
+    The reflection value 0.36 beats the best vertex value 0.4225, so the solver requests an
+    expansion, and the budget denies it. The result is the reflection, not the old best vertex.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda points: (points[:, 0] - 0.8) ** 2,
+        initial_design=[0.1],
+        lower=[0.0],
+        upper=[1.0],
+        evaluation_budget=EvaluationBudget(total=3),
+    )
+    result = nelder_mead(problem)
+    assert result.status is OptimizationStatus.MAX_EVALUATIONS
+    assert result.counts.objective == 3
+    np.testing.assert_allclose(result.point, [0.2], atol=1e-12)
+    assert result.objective_value == pytest.approx(0.36)
 
 
 @pytest.mark.parametrize("method", [nelder_mead, covariance_matrix_adaptation])
@@ -540,7 +605,10 @@ def test_sampling_prefers_feasibility_and_stops_at_threshold() -> None:
 
 
 def test_sampling_reports_infeasible_fallback_minimum() -> None:
-    """An infeasible sample set returns its known raw minimum with its budget status."""
+    """An infeasible sample set returns its known raw minimum with its completion status.
+
+    The three supplied points are fewer than ``max_evaluations``, so the sweep completes.
+    """
 
     impossible = OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2,
@@ -554,11 +622,15 @@ def test_sampling_reports_infeasible_fallback_minimum() -> None:
         options=SamplingOptions(points=np.array([[2.0], [0.0], [1.0]])),
     )
     assert_allclose(fallback.point, np.array([0.0]))
-    assert fallback.status == OptimizationStatus.MAX_EVALUATIONS
+    assert fallback.status == OptimizationStatus.EVALUATIONS_COMPLETED
 
 
-def test_explicit_sampling_points_are_evaluated_without_projection() -> None:
-    """Explicit sweep mode evaluates continuous points without projection."""
+def test_explicit_sweep_rows_outside_the_bounds_are_diagnostics_not_candidates() -> None:
+    """Sweep mode evaluates outside points without projection, but they stay infeasible.
+
+    The outside point 2.0 has the lower objective, yet the feasible inside point 0.0 is the
+    incumbent. The outside point also reaches the threshold 0 without stopping the sweep.
+    """
 
     problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 2.0) ** 2,
@@ -568,11 +640,49 @@ def test_explicit_sampling_points_are_evaluated_without_projection() -> None:
     )
     result = sampling_optimization(
         problem,
-        options=SamplingOptions(points=np.array([[2.0], [0.0]]), outside_points="sweep"),
+        options=SamplingOptions(
+            points=np.array([[2.0], [0.0]]),
+            outside_points="sweep",
+            batch_size=1,
+            objective_threshold=0.0,
+        ),
     )
     assert_allclose(result.evaluated_points[:, 0], [2.0, 0.0])
-    assert_allclose(result.point, [2.0])
-    assert result.objective_value == pytest.approx(0.0, abs=1e-12)
+    assert_allclose(result.point, [0.0])
+    assert result.objective_value == pytest.approx(4.0, abs=1e-12)
+    assert result.feasible
+    assert result.status is OptimizationStatus.EVALUATIONS_COMPLETED
+
+
+def test_sampling_caps_supplied_points_and_names_the_completed_sweep() -> None:
+    """``max_evaluations`` caps supplied points; a shorter sweep reports EVALUATIONS_COMPLETED.
+
+    The solver validates every supplied point first, then processes the first
+    ``max_evaluations`` rows. A positive-infinity threshold accepts the first batch that
+    contains a feasible design.
+    """
+    problem = OptimizationProblem(lambda x: x[:, 0], [[0.5]], Bounds([0.0], [1.0]))
+    points = np.array([[0.8], [0.5], [0.1]])
+    capped = sampling_optimization(
+        problem, options=SamplingOptions(points=points, max_evaluations=1)
+    )
+    assert capped.counts.objective == 1
+    assert_allclose(capped.point, [0.8])
+    assert capped.status is OptimizationStatus.MAX_EVALUATIONS
+    with pytest.raises(ValueError, match="points"):
+        sampling_optimization(
+            problem, options=SamplingOptions(points=np.array([[0.5], [2.0]]), max_evaluations=1)
+        )
+    complete = sampling_optimization(problem, options=SamplingOptions(points=points))
+    assert complete.status is OptimizationStatus.EVALUATIONS_COMPLETED
+    assert not complete.success and not complete.budget_exhausted
+    assert_allclose(complete.point, [0.1])
+    first_feasible = sampling_optimization(
+        problem, options=SamplingOptions(points=points, batch_size=1, objective_threshold=np.inf)
+    )
+    assert first_feasible.status is OptimizationStatus.OBJECTIVE_THRESHOLD
+    assert first_feasible.success
+    assert first_feasible.counts.objective == 1
 
 
 def test_sampling_outside_points_require_explicit_sweep_and_batch_size_is_effective() -> None:
@@ -606,8 +716,12 @@ def test_sampling_initial_record_belongs_to_the_first_evaluated_row() -> None:
     assert result.initial_objective_value == pytest.approx(0.0, abs=1e-12)
 
 
-def test_sampling_injection_receives_remaining_count_and_vectorizes_default_batch() -> None:
-    """Custom sampling options are forwarded and unthresholded work uses one call."""
+def test_sampling_injection_receives_remaining_count_and_uses_square_root_batches() -> None:
+    """Custom sampling options are forwarded, and the default batch has ceil(sqrt(n)) rows.
+
+    The default batch size does not depend on the threshold, so four planned rows give two
+    callback batches of two rows each.
+    """
 
     objective_batches = []
     sampling_requests = []
@@ -639,10 +753,10 @@ def test_sampling_injection_receives_remaining_count_and_vectorizes_default_batc
     )
     assert sampling_requests
     assert all(count == 3 and payload == {"offset": 2} for count, payload in sampling_requests)
-    assert [len(batch) for batch in objective_batches] == [4]
+    assert [len(batch) for batch in objective_batches] == [2, 2]
     assert_allclose(np.sort(np.vstack(objective_batches)[:, 0]), [-1.0, 0.0, 0.5, 1.0], atol=1e-12)
     assert_allclose(result.evaluated_objectives, result.evaluated_points[:, 0] ** 2, atol=1e-12)
-    assert result.n_iterations == 1
+    assert result.n_iterations == 2
     assert_allclose(result.point, np.array([0.0]))
 
 

@@ -3,8 +3,12 @@
 Accept one continuous starting design, finite bounds, and no general constraints. Return the best
 retained vertex, actual counts, and simplex/trial history. Normalize free coordinates to [0, 1] and
 exclude fixed coordinates. Mirror trial coordinates repeatedly into the box. If the initial simplex
-cannot fit the evaluation budget, return its best evaluated vertex and MAX_EVALUATIONS. Require both
-small normalized simplex diameter and small objective spread for convergence. This convergence check
+cannot fit the evaluation budget, return its best evaluated vertex and MAX_EVALUATIONS. A batch that
+the problem ``evaluation_budget`` denies also stops the run with MAX_EVALUATIONS instead of raising:
+a denied initial simplex returns the initial design with a NaN objective, and a later denial keeps
+the retained vertices. A reflection that beats the best vertex replaces the worst vertex before
+the expansion trial, so a denied expansion still returns that reflection. Require both small
+normalized simplex diameter and small objective spread for convergence. This convergence check
 does not certify stationarity.
 
 A simplex has d+1 vertices for d free coordinates. Reflect its worst vertex through the centroid of
@@ -45,6 +49,7 @@ from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
 from designopt.point.problem import OptimizationProblem, _normalize_real_fields
 from designopt.point.results import (
+    EvaluationBudgetExceededError,
     EvaluationCounts,
     IterationRecord,
     OptimizationResult,
@@ -172,7 +177,12 @@ def nelder_mead(
     OptimizationResult
         Best evaluated design, exact evaluation counts, and simplex trace.
         An incomplete initialization returns its best evaluated vertex with
-        MAX_EVALUATIONS and zero completed iterations.
+        MAX_EVALUATIONS and zero completed iterations. When the problem
+        ``evaluation_budget`` denies the initial simplex, the result holds the
+        initial design, NaN objective values, and MAX_EVALUATIONS. A later
+        denial returns the best retained vertex with MAX_EVALUATIONS and the
+        completed updates; the denied update is not recorded. A denied
+        expansion keeps its evaluated reflection, which beat the best vertex.
     """
     options = NelderMeadOptions() if options is None else options
     problem.require_continuous("nelder_mead")
@@ -197,7 +207,22 @@ def nelder_mead(
     simplex = simplex[:evaluated_count]
     physical = np.tile(initial_point, (evaluated_count, 1))
     physical[:, free] = lower[free] + simplex * width[free]
-    values = evaluator.values(physical)
+    try:
+        values = evaluator.values(physical)
+    except EvaluationBudgetExceededError as error:
+        # The problem budget denied the initial simplex, so no design has a value.
+        return OptimizationResult(
+            problem=problem,
+            point=initial_point,
+            objective_value=float("nan"),
+            status=OptimizationStatus.MAX_EVALUATIONS,
+            success=False,
+            message=f"Evaluation budget denied the initial {error.channel} batch.",
+            n_iterations=0,
+            counts=EvaluationCounts(objective=evaluator.objective_evaluations),
+            initial_point=initial_point,
+            initial_objective_value=float("nan"),
+        )
     initial_value = float(values[0])
     history: list[NelderMeadIteration] = []
     trial_points: list[FloatArray] = []
@@ -246,114 +271,132 @@ def nelder_mead(
     elif dimension == 0:
         status, message = OptimizationStatus.CONVERGED, "All coordinates are fixed."
     else:
-        for iteration in range(1, options.max_iterations + 1):
-            ordering = np.argsort(values, kind="stable")
-            simplex, values = simplex[ordering], values[ordering]
-            diameter = float(np.max(np.linalg.norm(simplex - simplex[0], axis=1)))
-            if (
-                diameter <= options.point_tolerance
-                and np.ptp(values) <= options.objective_tolerance
-            ):
-                status, message = (
-                    OptimizationStatus.CONVERGED,
-                    "Simplex spread is within tolerance.",
-                )
-                break
-            if evaluator.objective_evaluations >= options.max_evaluations:
-                status, message = OptimizationStatus.MAX_EVALUATIONS, "Objective budget reached."
-                break
-            starting = np.tile(initial_point, (dimension + 1, 1))
-            starting[:, free] = lower[free] + simplex * width[free]
-            trial_points.clear()
-            trial_values.clear()
-
-            if np.linalg.matrix_rank(simplex[1:] - simplex[0]) < dimension:
-                if options.max_evaluations - evaluator.objective_evaluations < dimension:
-                    status, message = OptimizationStatus.MAX_EVALUATIONS, "Rebuild budget reached."
+        # A problem evaluation_budget can deny a trial before max_evaluations is reached.
+        # The denied update is incomplete; the retained vertices stay valid evaluated designs.
+        try:
+            for iteration in range(1, options.max_iterations + 1):
+                ordering = np.argsort(values, kind="stable")
+                simplex, values = simplex[ordering], values[ordering]
+                diameter = float(np.max(np.linalg.norm(simplex - simplex[0], axis=1)))
+                if (
+                    diameter <= options.point_tolerance
+                    and np.ptp(values) <= options.objective_tolerance
+                ):
+                    status, message = (
+                        OptimizationStatus.CONVERGED,
+                        "Simplex spread is within tolerance.",
+                    )
                     break
-                for coordinate in range(dimension):
-                    candidate = simplex[0].copy()
-                    direction = 1.0 if candidate[coordinate] <= 0.5 else -1.0
-                    step = min(max(diameter, options.point_tolerance), 0.5)
-                    candidate[coordinate] += direction * step
-                    simplex[coordinate + 1], values[coordinate + 1] = evaluate_trial(candidate)
-                operation = "rebuild"
-            else:
-                centroid = np.mean(simplex[:-1], axis=0)
-                reflected, reflected_value = evaluate_trial(
-                    centroid + options.reflection * (centroid - simplex[-1])
-                )
-                operation = "reflection"
-                remaining = options.max_evaluations - evaluator.objective_evaluations
-                if reflected_value < values[0] and remaining:
-                    expanded, expanded_value = evaluate_trial(
-                        centroid + options.expansion * (reflected - centroid)
+                if evaluator.objective_evaluations >= options.max_evaluations:
+                    status, message = (
+                        OptimizationStatus.MAX_EVALUATIONS,
+                        "Objective budget reached.",
                     )
-                    if expanded_value < reflected_value:
-                        simplex[-1], values[-1] = expanded, expanded_value
-                        operation = "expansion"
-                    else:
-                        simplex[-1], values[-1] = reflected, reflected_value
-                elif reflected_value < values[-2] or remaining == 0:
-                    if reflected_value < values[-1]:
-                        simplex[-1], values[-1] = reflected, reflected_value
+                    break
+                starting = np.tile(initial_point, (dimension + 1, 1))
+                starting[:, free] = lower[free] + simplex * width[free]
+                trial_points.clear()
+                trial_values.clear()
+
+                if np.linalg.matrix_rank(simplex[1:] - simplex[0]) < dimension:
+                    if options.max_evaluations - evaluator.objective_evaluations < dimension:
+                        status, message = (
+                            OptimizationStatus.MAX_EVALUATIONS,
+                            "Rebuild budget reached.",
+                        )
+                        break
+                    for coordinate in range(dimension):
+                        candidate = simplex[0].copy()
+                        direction = 1.0 if candidate[coordinate] <= 0.5 else -1.0
+                        step = min(max(diameter, options.point_tolerance), 0.5)
+                        candidate[coordinate] += direction * step
+                        simplex[coordinate + 1], values[coordinate + 1] = evaluate_trial(candidate)
+                    operation = "rebuild"
                 else:
-                    outside = reflected_value < values[-1]
-                    anchor = reflected if outside else simplex[-1]
-                    contracted, contracted_value = evaluate_trial(
-                        centroid + options.contraction * (anchor - centroid)
+                    centroid = np.mean(simplex[:-1], axis=0)
+                    reflected, reflected_value = evaluate_trial(
+                        centroid + options.reflection * (centroid - simplex[-1])
                     )
-                    threshold = reflected_value if outside else values[-1]
-                    contraction_accepted = (
-                        contracted_value <= threshold if outside else contracted_value < threshold
-                    )
-                    if contraction_accepted:
-                        simplex[-1], values[-1] = contracted, contracted_value
-                        operation = "outside_contraction" if outside else "inside_contraction"
+                    operation = "reflection"
+                    remaining = options.max_evaluations - evaluator.objective_evaluations
+                    if reflected_value < values[0] and remaining:
+                        # Keep the reflection before the expansion trial. It beats the best
+                        # vertex, so a problem budget that denies the expansion still returns it.
+                        simplex[-1], values[-1] = reflected, reflected_value
+                        expanded, expanded_value = evaluate_trial(
+                            centroid + options.expansion * (reflected - centroid)
+                        )
+                        if expanded_value < reflected_value:
+                            simplex[-1], values[-1] = expanded, expanded_value
+                            operation = "expansion"
+                    elif reflected_value < values[-2] or remaining == 0:
+                        if reflected_value < values[-1]:
+                            simplex[-1], values[-1] = reflected, reflected_value
                     else:
-                        operation = "shrink"
-                        for vertex in range(1, dimension + 1):
-                            if evaluator.objective_evaluations >= options.max_evaluations:
-                                operation = "partial_shrink"
-                                break
-                            simplex[vertex], values[vertex] = evaluate_trial(
-                                simplex[0] + options.shrink * (simplex[vertex] - simplex[0])
-                            )
-            best = int(np.argmin(values))
-            physical = np.tile(initial_point, (dimension + 1, 1))
-            physical[:, free] = lower[free] + simplex * width[free]
-            diameter = float(np.max(np.linalg.norm(simplex - simplex[best], axis=1)))
-            history.append(
-                NelderMeadIteration(
-                    iteration=iteration,
-                    point=physical[best],
-                    objective_value=float(values[best]),
-                    starting_simplex=starting,
-                    simplex=physical,
-                    simplex_objectives=values,
-                    trial_points=np.asarray(trial_points),
-                    trial_objectives=np.asarray(trial_values),
-                    operation=operation,
-                    simplex_diameter=diameter,
+                        outside = reflected_value < values[-1]
+                        anchor = reflected if outside else simplex[-1]
+                        contracted, contracted_value = evaluate_trial(
+                            centroid + options.contraction * (anchor - centroid)
+                        )
+                        threshold = reflected_value if outside else values[-1]
+                        contraction_accepted = (
+                            contracted_value <= threshold
+                            if outside
+                            else contracted_value < threshold
+                        )
+                        if contraction_accepted:
+                            simplex[-1], values[-1] = contracted, contracted_value
+                            operation = "outside_contraction" if outside else "inside_contraction"
+                        else:
+                            operation = "shrink"
+                            for vertex in range(1, dimension + 1):
+                                if evaluator.objective_evaluations >= options.max_evaluations:
+                                    operation = "partial_shrink"
+                                    break
+                                simplex[vertex], values[vertex] = evaluate_trial(
+                                    simplex[0] + options.shrink * (simplex[vertex] - simplex[0])
+                                )
+                best = int(np.argmin(values))
+                physical = np.tile(initial_point, (dimension + 1, 1))
+                physical[:, free] = lower[free] + simplex * width[free]
+                diameter = float(np.max(np.linalg.norm(simplex - simplex[best], axis=1)))
+                history.append(
+                    NelderMeadIteration(
+                        iteration=iteration,
+                        point=physical[best],
+                        objective_value=float(values[best]),
+                        starting_simplex=starting,
+                        simplex=physical,
+                        simplex_objectives=values,
+                        trial_points=np.asarray(trial_points),
+                        trial_objectives=np.asarray(trial_values),
+                        operation=operation,
+                        simplex_diameter=diameter,
+                    )
                 )
-            )
-            _retain_history(history, options.history_stride, options.history_limit)
-            completed = iteration
-            if options.stop_callback is not None and options.stop_callback(history[-1]):
-                status, message = OptimizationStatus.STOPPED, "Stopped by callback."
-                break
-            if (
-                diameter <= options.point_tolerance
-                and np.ptp(values) <= options.objective_tolerance
-            ):
-                status, message = (
-                    OptimizationStatus.CONVERGED,
-                    "Simplex spread is within tolerance.",
-                )
-                break
-            if evaluator.objective_evaluations >= options.max_evaluations:
-                status, message = OptimizationStatus.MAX_EVALUATIONS, "Objective budget reached."
-                break
+                _retain_history(history, options.history_stride, options.history_limit)
+                completed = iteration
+                if options.stop_callback is not None and options.stop_callback(history[-1]):
+                    status, message = OptimizationStatus.STOPPED, "Stopped by callback."
+                    break
+                if (
+                    diameter <= options.point_tolerance
+                    and np.ptp(values) <= options.objective_tolerance
+                ):
+                    status, message = (
+                        OptimizationStatus.CONVERGED,
+                        "Simplex spread is within tolerance.",
+                    )
+                    break
+                if evaluator.objective_evaluations >= options.max_evaluations:
+                    status, message = (
+                        OptimizationStatus.MAX_EVALUATIONS,
+                        "Objective budget reached.",
+                    )
+                    break
+        except EvaluationBudgetExceededError as error:
+            status = OptimizationStatus.MAX_EVALUATIONS
+            message = f"Evaluation budget denied a {error.channel} batch."
     best = int(np.argmin(values))
     point = initial_point.copy()
     point[free] = lower[free] + simplex[best] * width[free]
