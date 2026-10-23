@@ -118,7 +118,8 @@ class ActiveLearningSnapshotPolicy:
     Why the cadence counts updates. A retained pre-update model shows the model before
     one change. When the cadence counts completed updates, each copy belongs to one
     model change, and a round without an update copies no unchanged model. The first
-    update keeps the initial model.
+    update keeps the initial model. With ``retain_final``, the final update is also kept
+    when it is off the cadence; workflows expose that record as final_checkpoint.
 
     How the final update is kept. The workflows copy the pre-update state before an
     update, so they must decide before the update whether to keep it. The iteration
