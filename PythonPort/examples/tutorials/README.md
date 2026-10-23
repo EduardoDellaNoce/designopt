@@ -73,6 +73,10 @@ The example validates predictions at interval midpoints excluded from training.
 
 A surrogate approximates a system function from training data.
 Polynomial and Gaussian-process models differ in smoothness, extrapolation behavior, and fitting cost.
+The default Gaussian process first selects its kernel and trend families by cross-validation, then fits its continuous settings by maximum marginal likelihood.
+The lesson fixes one family pair instead: the squared-exponential kernel and the constant trend (`kernel_candidates=None`, `basis_candidates=None`).
+With only nine samples, the cross-validation folds cannot resolve the oscillation, so the default selects the quadratic trend and treats the oscillation as noise (RMSE about 0.073 instead of about 0.009).
+Remove the two arguments to see the default selection; `selected_kernel` and `selected_basis` report it.
 The lesson computes `RMSE = sqrt(mean((prediction - truth) ** 2))` with the same formula for both models, which supports a direct comparison.
 The constant prediction of the training mean gives the reference RMSE that a useful surrogate must clearly beat.
 `run(figure_path="surrogate.png")` saves both predictions, the training points, and the true response.
@@ -215,8 +219,8 @@ These recipes use dimensionless variables. For a physical model, state the coord
 `run_point()` minimizes the squared distance to `[1, 1]` with the inequality `x + y - 1 <= 0` inside `[0, 2]^2`.
 The analytic optimum is `[0.5, 0.5]` with objective 0.5.
 Sequential least squares programming (SLSQP) receives at most 40 iterations.
-Separate callback-row caps allow at most 200 objective rows and 200 constraint rows.
-A callback-row cap limits how many design rows a supplied function may evaluate.
+One total callback-row cap allows at most 400 objective and constraint rows together.
+A callback-row cap limits how many design rows the supplied functions may evaluate.
 The recipe rejects failed termination or an independently detected final infeasibility.
 The script prints the analytic answer beside the result, and the tutorial tests compare them.
 

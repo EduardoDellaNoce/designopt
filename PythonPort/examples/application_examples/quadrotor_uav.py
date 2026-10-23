@@ -41,6 +41,36 @@ _COMPONENT_FILES: dict[ComponentName, tuple[str, tuple[str, ...]]] = {
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class QuadrotorSpeedDiagnostics(ImmutableArrayRecord):
+    """Store the two rotational-speed limits and the accepted speed of each design.
+
+    Two limits bound the propeller speed. The torque limit is the speed at which the
+    propeller drag torque equals the largest motor torque. The no-load bound
+    ``Kv * battery_voltage / 60`` is the speed at which the motor back electromotive force
+    (back-EMF), the voltage that a turning motor generates, equals the supply voltage. The
+    model uses the smaller speed.
+
+    Attributes
+    ----------
+    torque_limited_speed : ndarray of shape (n_samples,)
+        Speed at which the drag torque equals the largest motor torque, in revolutions per
+        second ``[rev/s]``.
+    no_load_speed_bound : ndarray of shape (n_samples,)
+        No-load speed ``Kv * battery_voltage / 60`` in ``[rev/s]``.
+    voltage_bound_active : ndarray of bool, shape (n_samples,)
+        True where the torque-limited speed exceeds the no-load bound, so the voltage sets the
+        accepted speed.
+    accepted_rotational_speed : ndarray of shape (n_samples,)
+        Smaller of the two limits in ``[rev/s]``. Thrust uses this speed.
+    """
+
+    torque_limited_speed: FloatArray
+    no_load_speed_bound: FloatArray
+    voltage_bound_active: NDArray[np.bool_]
+    accepted_rotational_speed: FloatArray
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class QuadrotorResult(ImmutableArrayRecord):
     """Store quadrotor performance measures and catalogue feasibility scores for each design.
 
@@ -60,6 +90,9 @@ class QuadrotorResult(ImmutableArrayRecord):
         Signed convex-hull feasibility scores for motor, frame, electronic
         speed controller (ESC), battery, and propeller catalogues.
         Nonpositive values are inside their hulls.
+    speed_diagnostics : QuadrotorSpeedDiagnostics
+        Torque-limited speed, no-load speed bound, active-bound flags, and accepted
+        rotational speed of each design, for later inspection.
 
     A convex hull is the smallest convex region containing the catalogue points. Its
     signed score identifies the side of its boundary.
@@ -67,6 +100,7 @@ class QuadrotorResult(ImmutableArrayRecord):
 
     performance: FloatArray
     physical_feasibility: FloatArray
+    speed_diagnostics: QuadrotorSpeedDiagnostics
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -323,6 +357,7 @@ def quadrotor_uav_model(
     payload_mass: float,
     *,
     feasibility_data_folder: Path | None = None,
+    battery_voltage: float = 24.0,
 ) -> QuadrotorResult:
     """Return quadrotor performance measures and component catalogue feasibility scores.
 
@@ -330,6 +365,7 @@ def quadrotor_uav_model(
     carried load mass in grams.
     Motor, electronic speed controller (ESC), and battery
     current limits bound available torque and thrust.
+    The battery voltage bounds the motor speed and sets the stored battery energy.
     A design unable to hover receives zero horizontal force and maximum speed.
     Catalogue hull scores measure component compatibility separately from system performance.
 
@@ -340,7 +376,7 @@ def quadrotor_uav_model(
     This duration assumes that available thrust supports the total weight. Require
     thrust-to-weight of at least one before treating it as achievable hover time.
     Balancing horizontal thrust and quadratic drag estimates maximum speed.
-    Fixed air density, voltage, and empirical propeller
+    Fixed air density, the constant supply voltage, and empirical propeller
     coefficients limit the model's physical accuracy.
 
     Parameters
@@ -371,28 +407,43 @@ def quadrotor_uav_model(
     feasibility_data_folder : pathlib.Path, optional
         Alternate folder that contains the five compatible ``<component>_facets.csv``
         catalogue files. The default snapshots are owned by this Python example.
+    battery_voltage : float, default=24.0
+        Positive finite real scalar supply voltage in volts ``[V]``. It sets the no-load
+        speed bound ``Kv * battery_voltage / 60`` and the battery energy
+        ``capacity * battery_voltage``.
 
     Returns
     -------
     QuadrotorResult
-        Five performance measures and five component feasibility scores for
-        every design row. See :class:`QuadrotorResult` for column definitions.
+        Five performance measures, five component feasibility scores, and the rotational
+        speed diagnostics of every design row. See :class:`QuadrotorResult` for column
+        definitions.
 
     Raises
     ------
     ValueError
         If the design matrix contains nonpositive values, NaN (not a number),
-        or infinity, has the wrong width, or payload mass is invalid.
+        or infinity, has the wrong width, payload mass is invalid, or
+        ``battery_voltage`` is not a positive finite real scalar.
     FileNotFoundError
         If a required component catalogue file cannot be found.
 
     Notes
     -----
     The model limits current by motor, ESC, and one quarter of battery discharge
-    current. It uses fixed sea-level air density, 24 V battery voltage, empirical
-    propeller coefficient fits, momentum-theory hover power, and a quadratic
-    frame drag-area approximation. A design unable to hover receives zero
-    horizontal force and maximum speed.
+    current. Torque and propeller drag then give the torque-limited speed
+    ``sqrt(tau / (CQ * rho * D**5))``. A direct-current motor cannot turn faster than its
+    no-load speed ``Kv * V / 60`` revolutions per second: at that speed its back
+    electromotive force (back-EMF) equals the supply voltage, so no current and no torque
+    remain. The accepted speed is the smaller of the two limits, and thrust
+    ``CT * rho * n**2 * D**4`` uses it. Without this bound, the model would overpredict
+    thrust, maximum speed, and hover ability for designs with a low speed constant.
+
+    The model uses fixed sea-level air density, the supplied battery voltage (default
+    24 V), empirical propeller coefficient fits, momentum-theory hover power, and a
+    quadratic frame drag-area approximation. The voltage is constant: the model has no
+    battery discharge curve, winding resistance, or motor efficiency. A design unable to
+    hover receives zero horizontal force and maximum speed.
     Its hover-time column still reports the conditional ideal-energy estimate.
     The formula divides battery energy by the power required to support its weight;
     it does not test whether the installed propulsion can supply that power and thrust.
@@ -409,6 +460,10 @@ def quadrotor_uav_model(
     if payload_value.ndim != 0 or not np.isfinite(payload_value) or payload_value < 0.0:
         raise ValueError("payload_mass must be a finite nonnegative scalar")
     payload = float(payload_value)
+    voltage_value = as_float_array(battery_voltage, name="battery_voltage")
+    if voltage_value.ndim != 0 or not np.isfinite(voltage_value) or voltage_value <= 0.0:
+        raise ValueError("battery_voltage must be a positive finite real scalar")
+    voltage = float(voltage_value)
 
     feasibility = np.column_stack(
         (
@@ -451,7 +506,16 @@ def quadrotor_uav_model(
     pitch_ratio = (pitch_m - inch_to_meter) / (7.0 * inch_to_meter)
     thrust_coefficient = 0.04 + 0.03 * pitch_ratio
     torque_coefficient = 0.005 + 0.008 * pitch_ratio
-    rotational_speed = np.sqrt(maximum_torque / (torque_coefficient * 1.225 * diameter_m**5))
+    # Two speed limits in rev/s: drag torque equals motor torque, and back-EMF equals voltage.
+    torque_limited_speed = np.sqrt(maximum_torque / (torque_coefficient * 1.225 * diameter_m**5))
+    no_load_speed_bound = motor_kv * voltage / 60.0
+    rotational_speed = np.minimum(torque_limited_speed, no_load_speed_bound)
+    speed_diagnostics = QuadrotorSpeedDiagnostics(
+        torque_limited_speed,
+        no_load_speed_bound,
+        torque_limited_speed > no_load_speed_bound,
+        rotational_speed,
+    )
     thrust_per_motor = thrust_coefficient * 1.225 * rotational_speed**2 * diameter_m**4
     maximum_thrust = 4.0 * thrust_per_motor
     thrust_to_weight = maximum_thrust / weight
@@ -463,7 +527,7 @@ def quadrotor_uav_model(
     frame_area_base = 4.5e-4 * frame_size**2
     drag_area = frame_area_base + frame_area_base * np.cos(inclination)
     maximum_speed = np.sqrt(2.0 * horizontal_force / (1.225 * 1.1 * drag_area))
-    battery_energy = capacity_coulombs * 24.0
+    battery_energy = capacity_coulombs * voltage
     total_disc_area = 4.0 * np.pi * (diameter_m / 2.0) ** 2
     hover_power = weight**1.5 / np.sqrt(2.0 * 1.225 * total_disc_area)
     hover_minutes = battery_energy / hover_power / 60.0
@@ -478,7 +542,7 @@ def quadrotor_uav_model(
             package_size_inches,
         )
     )
-    return QuadrotorResult(performance, feasibility)
+    return QuadrotorResult(performance, feasibility, speed_diagnostics)
 
 
 def drone_individual_design_model(
@@ -488,6 +552,7 @@ def drone_individual_design_model(
     number_units: int,
     economies_of_scale_factor: float,
     feasibility_data_folder: Path | None = None,
+    battery_voltage: float = 24.0,
 ) -> IndividualDesignResult:
     """Return fleet component costs, quadrotor performance, and catalogue feasibility.
 
@@ -511,6 +576,9 @@ def drone_individual_design_model(
     feasibility_data_folder : pathlib.Path, optional
         Alternate component-catalogue directory. By default the adjacent
         Python-local snapshots are used.
+    battery_voltage : float, default=24.0
+        Positive finite real scalar supply voltage in volts, forwarded to
+        :func:`quadrotor_uav_model`. It bounds the motor speed and sets the battery energy.
 
     Returns
     -------
@@ -547,6 +615,7 @@ def drone_individual_design_model(
         samples,
         payload_mass,
         feasibility_data_folder=feasibility_data_folder,
+        battery_voltage=battery_voltage,
     )
     units = float(number_units)
     motor_units = 4.0 * units

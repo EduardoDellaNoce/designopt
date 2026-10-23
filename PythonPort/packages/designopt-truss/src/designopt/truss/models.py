@@ -120,10 +120,11 @@ def evaluate_truss_bar_properties(
     Parameters
     ----------
     designs : array_like of shape (n_samples, 5 * n_elements)
-        Positive finite consecutive ``radius, thickness, modulus, density, yield_strength``
-        values for every element. Radius and thickness use length units. Modulus and yield
-        strength use force-per-area units. Density uses mass per volume. Keep all units
-        consistent with the definition.
+        Finite consecutive ``radius, thickness, modulus, density, yield_strength`` values for
+        every element. Radius and thickness use length units. Modulus and yield strength use
+        force-per-area units. Density uses mass per volume. Keep all units consistent with
+        the definition. A nonpositive value is a physically impossible design: only its row
+        is rejected. NaN or infinity raises ValueError.
     definition : TrussApplicationDefinition
         Fixed geometry, connectivity, loads, and supports. Coordinates must be finite.
     material_feasibility_estimator : callable, optional
@@ -136,22 +137,27 @@ def evaluate_truss_bar_properties(
     MappingResult
         ``performance`` has shape ``(n_samples, 2 + 2 * n_elements)``: scalar load-direction
         displacement, total mass, absolute stress/yield-strength ratios, and
-        compression/buckling ratios. ``physical_feasibility`` starts with one
-        ``thickness - radius`` deficit per element, optionally appends one material score
-        per element, and ends with one structural-rejection column. ``metadata`` is the tuple
-        of performance column names from :func:`truss_performance_names` with
-        ``normalized_stress=True``. A design whose tube has ``thickness > radius`` in any
-        element, or whose equilibrium is rejected
+        compression/buckling ratios. ``physical_feasibility`` starts with one geometry
+        deficit per element, optionally appends one material score per element, and ends
+        with one structural-rejection column. The geometry deficit is ``thickness - radius``,
+        or ``+inf`` when the radius, thickness, modulus, density, or yield strength of that
+        element is not positive. ``metadata`` is the tuple of performance column names from
+        :func:`truss_performance_names` with ``normalized_stress=True``. A design with a
+        positive geometry deficit in any element, or whose equilibrium is rejected
         (:class:`~designopt.truss.analysis.TrussDesignRejectedError`), has ``+inf`` in every
         performance column and in the structural-rejection column. An evaluated design has
-        ``-inf`` (satisfied) in the structural-rejection column. The other designs keep their
-        responses.
+        ``-inf`` (satisfied) in the structural-rejection column. A positive material score
+        does not skip the solve, so its row keeps its structural predictions. The other
+        designs keep their responses.
 
     Raises
     ------
     ValueError
-        If the design layout is invalid, the material estimator returns an invalid result, or
-        a performance value of an evaluated design is not finite.
+        If the design layout is invalid, a design value is NaN or infinite, the material
+        estimator returns an invalid result, the tube section area or second moment of area of
+        an element with a valid section is not positive and finite, the Euler load of an
+        evaluated design is not positive and finite, or a performance value of an evaluated
+        design is not finite.
     TrussDesignRejectedError
         If the fixed geometry has a zero-length element or its supports leave a mechanism.
         This geometry is shared by every design, so the whole call fails.
@@ -173,10 +179,28 @@ def evaluate_truss_bar_properties(
 
     A wall thicker than the outer radius has no physical tube. Its inner radius ``r - t`` is
     negative, so the formulas above would describe a fictitious annulus, and ``t >= 2 r``
-    would even give a nonpositive area. Such a design therefore skips the section formulas
-    and the solve. Its positive ``thickness - radius`` deficit and its ``+inf`` performance
-    report it as infeasible. A wall exactly equal to the radius is a solid bar and is
-    evaluated.
+    would even give a nonpositive area. Such an element therefore gets no section values, and
+    its design skips the solve. Its positive ``thickness - radius`` deficit and its ``+inf``
+    performance report it as infeasible. A wall exactly equal to the radius is a solid bar and
+    is evaluated.
+
+    A nonpositive radius, thickness, modulus, density, or yield strength is also a
+    physically impossible design, not a malformed input. Its element gets the geometry
+    deficit ``+inf``, and its row skips the solve like a wall thicker than its radius. The
+    other rows continue, so a design space with a zero bound cannot abort a batch. NaN or
+    infinity is not a design value but a caller error, so it raises instead of hiding in
+    the rejection signal. A positive material score leaves the structure well defined: the
+    row keeps its true structural predictions, and the material column alone reports the
+    violation. Placeholder values would mix "the model could not evaluate" with "a
+    requirement is violated".
+
+    The section and Euler formulas use their plain form. An element with a valid section
+    (positive radius and thickness, wall no thicker than the radius) whose area or second
+    moment of area leaves the positive double-precision range raises ValueError that names
+    the quantity, even when another value rejects its design. An evaluated design
+    whose Euler load leaves this range raises the same way. An overflowing second moment of
+    area, for example, would otherwise give a compressed bar zero buckling demand, a false
+    "safe" signal.
 
     The structural-rejection column carries every model rejection in physical feasibility.
     The ``+inf`` performance row alone is not a reliable signal: a lower-only performance
@@ -188,7 +212,7 @@ def evaluate_truss_bar_properties(
     check has no margin to report, and the value does not change the worst deficit of the row.
     """
     number_elements = _number_elements(definition)
-    samples = _positive_samples(designs, block_count=5 * number_elements)
+    samples = _finite_design_blocks(designs, block_count=5 * number_elements)
     if samples.shape[1] != 5 * number_elements:
         raise ValueError("designs must contain five consecutive properties per element")
     radius, thickness, modulus, density, yield_strength = np.moveaxis(
@@ -218,8 +242,9 @@ def evaluate_truss_bar_properties_fixed_material(
     Parameters
     ----------
     designs : array_like of shape (n_samples, 3 * n_elements)
-        Positive finite ``radius, thickness, modulus`` triplets, one per element. Radius and
-        thickness use length units. Modulus uses force-per-area units.
+        Finite ``radius, thickness, modulus`` triplets, one per element. Radius and thickness
+        use length units. Modulus uses force-per-area units. A nonpositive value rejects only
+        its row, as in :func:`evaluate_truss_bar_properties`. NaN or infinity raises.
     definition : TrussApplicationDefinition
         Truss geometry and boundary conditions. Coordinates must be finite.
     density, yield_strength : array_like
@@ -238,10 +263,16 @@ def evaluate_truss_bar_properties_fixed_material(
     Raises
     ------
     ValueError
-        If designs, fixed properties, or supplied scores are invalid, or a performance value
+        If designs, fixed properties, or supplied scores are invalid, a section quantity or
+        Euler load of an evaluated design is not positive and finite, or a performance value
         of an evaluated design is not finite.
     TrussDesignRejectedError
         If the fixed geometry has a zero-length element or its supports leave a mechanism.
+
+    Notes
+    -----
+    Fixed density and yield strength are model parameters, not design values. A nonpositive
+    parameter therefore raises for the whole call instead of rejecting rows.
     """
     number_elements = _number_elements(definition)
     radius, thickness, modulus = _tube_triplets(designs, number_elements)
@@ -301,13 +332,16 @@ def evaluate_movable_node_truss(
     Raises
     ------
     ValueError
-        If inputs are malformed or a performance value of an evaluated design is not finite.
+        If inputs are malformed, the Euler load of an evaluated design is not positive and
+        finite, or a performance value of an evaluated design is not finite.
 
     Notes
     -----
     Fill the NaN coordinates from each design row, prepare that geometry, and solve equilibrium.
     The Euler load is ``pi**2 * E * I / L**2``; the buckling ratio is compression force divided
-    by this load.
+    by this load. The load uses its plain formula. A load that overflows or underflows would
+    give a false buckling demand, for example zero demand for a compressed bar, so it raises
+    ValueError that names the Euler load.
 
     A node that collapses onto another node or a geometry that leaves a mechanism has no
     physical response. The ``+inf`` performance row alone is not a reliable signal: a
@@ -374,8 +408,12 @@ def evaluate_movable_node_truss(
             measures.append(np.array([np.sum(element_density * lengths * areas)]))
         measures.append(np.abs(result.stress))
         if moments is not None:
+            # The range check below is the signal for an out-of-range Euler load.
+            with np.errstate(over="ignore", under="ignore"):
+                euler_load = np.pi**2 * moduli * moments / lengths**2
+            _require_positive_finite(euler_load, "Euler load")
             compression = np.maximum(-result.axial_force, 0.0)
-            measures.append(compression * lengths**2 / (np.pi**2 * moduli * moments))
+            measures.append(compression / euler_load)
         performance[index] = np.concatenate(measures)
         _require_finite_performance(performance[index], names)
     return MappingResult(performance, structural_rejection, names)
@@ -461,7 +499,8 @@ def _evaluate_tubes(
     definition : TrussApplicationDefinition
         Fixed geometry, connectivity, loads, and supports. Coordinates must be finite.
     radius, thickness, modulus, density, yield_strength : ndarray of shape (n_samples, n_elements)
-        Validated positive finite tube and material properties, one row per design.
+        Validated finite tube and material properties, one row per design. Nonpositive
+        values are allowed; they reject their row.
     material_feasibility_estimator : callable or None
         Called as ``estimator(modulus_row, density_row)``; it must return one finite score per
         element. ``None`` omits the material columns.
@@ -475,8 +514,10 @@ def _evaluate_tubes(
     Raises
     ------
     ValueError
-        If the estimator returns an invalid result or a performance value of an evaluated
-        design is not finite.
+        If the estimator returns an invalid result, the section area or second moment of area
+        of an element with a valid section is not positive and finite, the Euler load of a
+        kept design is not positive and finite, or a performance value of an evaluated design
+        is not finite.
     TrussDesignRejectedError
         If the fixed geometry has a zero-length element or its supports leave a mechanism.
 
@@ -485,14 +526,21 @@ def _evaluate_tubes(
     The steps are:
 
     1. Prepare the fixed geometry once. Its rigidity does not depend on the materials.
-    2. Store the ``thickness - radius`` deficits of every design.
-    3. Keep the designs whose walls are no thicker than their radii. Evaluate their section
-       formulas in one array operation, because they do not need the equilibrium solve.
+    2. Store the geometry deficits of every design: ``thickness - radius``, or ``+inf`` for
+       an element whose radius, thickness, modulus, density, or yield strength is not
+       positive (an invalid primitive value).
+    3. Evaluate the section formulas in one array operation, because they do not need the
+       equilibrium solve. Raise when the area or second moment of area of an element with a
+       valid section (positive radius and thickness, wall no thicker than the radius) leaves
+       the positive finite range, even in a design that another value rejects. Keep the
+       designs with no invalid primitive value and walls no thicker than their radii, and
+       raise when one of their Euler loads leaves the positive finite range.
     4. Solve equilibrium for each kept design. A rejected solve keeps the ``+inf`` row.
        Mark each accepted solve as satisfied (``-inf``) in the structural-rejection column;
        every other design keeps ``+inf`` there.
     5. Call the material-feasibility estimator for every design, when one is supplied. It
-       depends only on the materials, so it also scores designs with an invalid tube.
+       depends only on the materials, so it also scores designs with an invalid tube. Its
+       scores never gate the solve of step 4.
     """
     names = truss_performance_names(definition, normalized_stress=True)
     number_samples, number_elements = radius.shape
@@ -501,20 +549,38 @@ def _evaluate_tubes(
     unit = np.ones(number_elements)
     geometry = prepare_truss_geometry(_model(definition, unit, unit))
     lengths = geometry.lengths
-    # Step 2: wall-thickness deficits. Positive values have no physical tube. The last
-    # column is the structural rejection; it stays +inf until a design's solve is accepted.
+    # Step 2: geometry deficits. A positive value has no physical tube. A nonpositive radius,
+    # thickness, or material value is an invalid primitive and gets +inf. The last column is
+    # the structural rejection; it stays +inf until a design's solve is accepted.
+    invalid_primitive = (
+        (radius <= 0.0)
+        | (thickness <= 0.0)
+        | (modulus <= 0.0)
+        | (density <= 0.0)
+        | (yield_strength <= 0.0)
+    )
     feasibility = np.empty(
         (number_samples, number_elements + material_columns + 1), dtype=np.float64
     )
-    feasibility[:, :number_elements] = thickness - radius
+    feasibility[:, :number_elements] = np.where(invalid_primitive, np.inf, thickness - radius)
     feasibility[:, -1] = np.inf
-    # Step 3: section formulas for the designs with a physical tube in every element.
+    # Step 3: section formulas. Check the area and second moment of every element with a
+    # valid section (positive radius and thickness, wall no thicker than the radius). Then keep
+    # the designs with valid values and
+    # a physical tube in every element. The range checks are the signal for out-of-range
+    # section values.
     performance = np.full((number_samples, len(names)), np.inf)
-    valid = np.flatnonzero(np.all(thickness <= radius, axis=1))
-    outer, wall = radius[valid], thickness[valid]
-    area = np.pi * wall * (2.0 * outer - wall)
-    inertia = area * (outer**2 + (outer - wall) ** 2) / 4.0
-    euler_load = np.pi**2 * modulus[valid] * inertia / lengths**2
+    valid_section = (radius > 0.0) & (thickness > 0.0) & (thickness <= radius)
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        element_area = np.pi * thickness * (2.0 * radius - thickness)
+        element_inertia = element_area * (radius**2 + (radius - thickness) ** 2) / 4.0
+    _require_positive_finite(element_area[valid_section], "tube section area")
+    _require_positive_finite(element_inertia[valid_section], "second moment of area")
+    valid = np.flatnonzero(np.all(~invalid_primitive & (thickness <= radius), axis=1))
+    area, inertia = element_area[valid], element_inertia[valid]
+    with np.errstate(over="ignore", under="ignore"):
+        euler_load = np.pi**2 * modulus[valid] * inertia / lengths**2
+    _require_positive_finite(euler_load, "Euler load")
     mass = np.sum(density[valid] * area * lengths, axis=1)
     # Step 4: one equilibrium solve per kept design.
     for position, index in enumerate(valid.tolist()):
@@ -592,12 +658,48 @@ def _load_direction_displacement(displacements: FloatArray, forces: FloatArray) 
     Force times displacement is work, so dividing the work by the load magnitude gives one
     distance along the load even when several nodes are loaded. A zero load has no direction,
     so the value is zero instead of a division by zero.
+
+    The steps are: divide the forces by their largest magnitude, divide this direction by its
+    norm, and project the displacements onto the unit direction. Dividing by the largest
+    component keeps the norm inside the double range: the scaled entries lie in ``[-1, 1]``,
+    so their squares cannot overflow, and the largest square is one, so the sum cannot
+    underflow to zero. The result is the same ``dot(force, displacement) / norm(force)``. The
+    scaling changes only rounding, not the exact value.
     """
     force = forces.reshape(-1)
-    magnitude = float(np.linalg.norm(force))
-    if magnitude == 0.0:
+    scale = float(np.max(np.abs(force)))
+    if scale == 0.0:
         return 0.0
-    return float(displacements.reshape(-1) @ force) / magnitude
+    direction = force / scale
+    direction = direction / np.linalg.norm(direction)
+    return float(displacements.reshape(-1) @ direction)
+
+
+def _require_positive_finite(values: FloatArray, name: str) -> None:
+    """Raise ValueError that names a section quantity outside the positive finite range.
+
+    Parameters
+    ----------
+    values : ndarray
+        Computed tube area or second moment of area of the valid sections, or Euler load of
+        the evaluated designs.
+    name : str
+        Quantity name used in the error message.
+
+    Raises
+    ------
+    ValueError
+        If any value is NaN, infinite, zero, or negative.
+
+    Notes
+    -----
+    The inputs are valid, so a nonpositive or nonfinite result means that the plain formula
+    overflowed or underflowed. Such a value is not a prediction: an infinite second moment of
+    area would give a compressed bar zero buckling demand. It is not a model rejection either.
+    Raising keeps this range failure separate from both signals.
+    """
+    if not np.all(np.isfinite(values) & (values > 0.0)):
+        raise ValueError(f"{name} is outside the positive finite double range")
 
 
 def _require_finite_performance(row: FloatArray, names: tuple[str, ...]) -> None:
@@ -632,7 +734,8 @@ def _tube_triplets(designs: object, number_elements: int) -> FloatArray:
     Parameters
     ----------
     designs : array_like of shape (n_samples, 3 * number_elements)
-        Positive finite ``radius, thickness, modulus`` triplets, one triplet per element.
+        Finite ``radius, thickness, modulus`` triplets, one triplet per element. Nonpositive
+        values are allowed; :func:`_evaluate_tubes` rejects their rows.
     number_elements : int
         Number of truss elements.
 
@@ -644,17 +747,17 @@ def _tube_triplets(designs: object, number_elements: int) -> FloatArray:
     Raises
     ------
     ValueError
-        If ``designs`` is not a two-dimensional array of positive finite values with three
-        values per element.
+        If ``designs`` is not a two-dimensional array of finite values with three values per
+        element.
     """
-    samples = _positive_samples(designs, block_count=3 * number_elements)
+    samples = _finite_design_blocks(designs, block_count=3 * number_elements)
     if samples.shape[1] != 3 * number_elements:
         raise ValueError("designs must contain radius, thickness, and modulus per element")
     return np.moveaxis(samples.reshape(-1, number_elements, 3), 2, 0)
 
 
-def _positive_samples(value: object, *, block_count: int) -> FloatArray:
-    """Validate positive finite design rows whose length is a multiple of ``block_count``.
+def _finite_design_blocks(value: object, *, block_count: int) -> FloatArray:
+    """Validate finite design rows whose length is a multiple of ``block_count``.
 
     Parameters
     ----------
@@ -666,17 +769,23 @@ def _positive_samples(value: object, *, block_count: int) -> FloatArray:
     Returns
     -------
     ndarray of shape (n_samples, n_columns)
-        Validated ``float64`` designs.
+        Validated ``float64`` designs. Nonpositive values are kept.
 
     Raises
     ------
     ValueError
-        If ``value`` is not two-dimensional, has no columns, has a column count that is not a
-        multiple of ``block_count``, or holds a value that is not finite or not positive.
+        If ``value`` is not real and two-dimensional, has no columns, has a column count that
+        is not a multiple of ``block_count``, or holds NaN or infinity.
+
+    Notes
+    -----
+    NaN or infinity is not a design, so it raises: mapping it to a rejected row would hide a
+    caller error and bias a search. A finite nonpositive value is a physically impossible
+    design. The tube evaluation rejects only its row.
     """
     samples = as_samples(value, name="designs")
-    if samples.shape[1] == 0 or samples.shape[1] % block_count != 0 or np.any(samples <= 0.0):
-        raise ValueError(f"designs must contain positive finite blocks divisible by {block_count}")
+    if samples.shape[1] == 0 or samples.shape[1] % block_count != 0:
+        raise ValueError(f"designs must contain finite blocks divisible by {block_count}")
     return samples
 
 

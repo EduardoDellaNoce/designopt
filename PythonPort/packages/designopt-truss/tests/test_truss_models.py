@@ -136,6 +136,23 @@ def test_application_load_projection_has_one_stable_column(
     assert movable.metadata == ("displacement_in_load_direction", "stress[0]", "stress[1]")
 
 
+@pytest.mark.parametrize("scale", [1e-200, 1.0, 1e200])
+def test_load_direction_displacement_is_correct_at_extreme_load_scales(scale: float) -> None:
+    """Verify load and modulus scaled together give unit displacement in both mappings.
+
+    A unit solid bar with radius one has area pi. The load scale*pi and the modulus scale give
+    the extension scale*pi / (scale*pi) = 1. The squared load underflows to zero at 1e-200 and
+    overflows at 1e200, so the projection must scale the forces before it normalizes them.
+    """
+    definition = replace(_definition(), node_forces=np.array([[0.0, 0.0], [scale * np.pi, 0.0]]))
+    tube = evaluate_truss_bar_properties([[1.0, 1.0, scale, 1.0, 1.0]], definition)
+    movable = evaluate_movable_node_truss(
+        np.empty((1, 0)), definition, cross_section_areas=np.pi, young_moduli=scale
+    )
+    assert_allclose(tube.performance[0, 0], 1.0, rtol=1e-12)
+    assert_allclose(movable.performance[0, 0], 1.0, rtol=1e-12)
+
+
 @pytest.mark.parametrize("load,expected", [(-10.0, 4.0 / np.pi**3), (10.0, 0.0)])
 def test_buckling_measures_compression_and_has_zero_tension_demand(
     load: float, expected: float
@@ -208,6 +225,46 @@ def test_tubes_without_a_response_are_rejected_row_by_row() -> None:
         ],
         atol=1e-15,
     )
+
+
+def test_nonpositive_primitive_values_reject_only_their_rows(
+    orthogonal_application: TrussApplicationDefinition,
+) -> None:
+    """Verify a zero radius or a negative modulus rejects its row while a sibling row continues.
+
+    These finite values are physically impossible designs, not malformed inputs. The element
+    with the invalid value gets the geometry deficit +inf. Its row has +inf performance and
+    +inf structural rejection. The first row is the solid-bar design of
+    test_solid_bars_give_analytic_mass_stress_and_load_displacement and keeps its response.
+    """
+    valid_bar = [1.0, 1.0, 10.0, 2.0, 10.0]
+    result = evaluate_truss_bar_properties(
+        [
+            valid_bar * 2,
+            [0.0, 1.0, 10.0, 2.0, 10.0, *valid_bar],
+            [*valid_bar, 1.0, 1.0, -10.0, 2.0, 10.0],
+        ],
+        orthogonal_application,
+    )
+    assert_allclose(result.performance[0, :2], [0.4501581580785531, 12.566370614359172], rtol=1e-12)
+    assert np.isposinf(result.performance[1:]).all()
+    np.testing.assert_array_equal(
+        result.physical_feasibility,
+        [[0.0, 0.0, -np.inf], [np.inf, 0.0, np.inf], [0.0, np.inf, np.inf]],
+    )
+
+
+def test_overflowing_second_moment_of_area_raises_instead_of_zero_buckling_demand() -> None:
+    """Verify an out-of-range section quantity raises a named range error.
+
+    Radius 1e155 and thickness 1e-155 give the area 2*pi, but the second moment of area is
+    near 1e310, above the largest double (about 1.8e308). An infinite second moment would give
+    the compressed bar zero buckling demand, a false safe signal.
+    """
+    definition = replace(_definition(), node_forces=np.array([[0.0, 0.0], [-10.0, 0.0]]))
+    with pytest.raises(ValueError, match="second moment of area") as failure:
+        evaluate_truss_bar_properties([[1e155, 1e-155, 10.0, 1.0, 10.0]], definition)
+    assert not isinstance(failure.value, TrussDesignRejectedError)
 
 
 def test_thin_tube_cancellation_does_not_erase_mass() -> None:

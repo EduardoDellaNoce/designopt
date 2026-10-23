@@ -61,7 +61,8 @@ def _point_problem() -> OptimizationProblem:
     -------
     OptimizationProblem
         Sample-major quadratic objective, feasible initial design, bounds, and nonlinear inequality.
-        The work budget permits 200 objective rows and 200 constraint rows separately.
+        The work budget permits 400 callback rows in total, objective and constraint rows
+        together.
     """
     return OptimizationProblem(
         objective=lambda designs: np.sum((designs - 1.0) ** 2, axis=1),
@@ -70,7 +71,7 @@ def _point_problem() -> OptimizationProblem:
         constraints=NonlinearConstraints(
             inequality=lambda designs: np.sum(designs, axis=1, keepdims=True) - 1.0
         ),
-        evaluation_budget=EvaluationBudget(objective=200, constraints=200),
+        evaluation_budget=EvaluationBudget(total=400),
     )
 
 
@@ -80,7 +81,7 @@ def run_point() -> OptimizationResult:
     Squared distance to ``[1, 1]``, residual ``x+y-1 <= 0``, and bounds ``[0, 2]^2``
     give the analytic optimum ``[0.5, 0.5]`` with objective 0.5.
     Sequential least squares programming (SLSQP) receives at most 40 iterations.
-    Separate limits permit at most 200 objective rows and 200 constraint rows.
+    One total limit permits at most 400 objective and constraint rows together.
     Check termination and the final residual independently before accepting the result.
 
     Returns
@@ -116,7 +117,7 @@ def run_budget_limited_point() -> OptimizationResult:
 
     The retained point is [0.25,0.25] with objective 1.125 and status MAX_EVALUATIONS.
     This feasible incumbent is the best evaluated design so far. It does not establish an optimum.
-    Constraint evaluations retain their separate 200-row limit.
+    The problem budget still allows 400 objective and constraint rows in total.
 
     Returns
     -------

@@ -161,7 +161,7 @@ def test_budget_limited_recipe_retains_feasible_incumbent_without_convergence() 
     result = run_budget_limited_point()
     assert result.budget_exhausted and not result.converged and not result.success
     assert result.counts.objective <= 1
-    assert result.counts.constraints <= 200
+    assert result.counts.objective + result.counts.constraints <= 400
     assert np.all((result.point >= 0.0) & (result.point <= 2.0))
     assert np.sum(result.point) <= 1.0 + 1e-6
     assert_allclose(result.point, [0.25, 0.25], atol=1e-12)

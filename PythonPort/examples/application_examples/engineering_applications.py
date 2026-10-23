@@ -3,6 +3,8 @@
 Use the physical models of the bead-slide, two-variable crash, and five-variable crash problems.
 Running the module solves a bead's fastest-descent curve and prints
 its parameters and formula-based and numerical travel times.
+car_crash_feasible_geometry returns the analytic feasible force region of the
+two-variable crash and its largest box, a reference for computed solution spaces.
 The adjacent xray_session.py example also uses the crash functions.
 Importing the module performs no simulation and creates no figures.
 
@@ -101,10 +103,10 @@ class BrachistochroneSolution(ImmutableArrayRecord):
 
         Shape-preserving interpolation constructs a smooth curve without introducing
         extra extrema between monotone data points.
-        Near launch, a small-angle series evaluates ``theta - sin(theta)`` without
-        subtracting nearly equal values. This avoids loss of significant digits,
-        called cancellation. A half-angle identity evaluates the vertical drop.
-        The grid retains the specified endpoint coordinates and heights exactly.
+        Below ``abs(theta) = 1``, a Taylor series evaluates ``theta - sin(theta)`` without
+        subtracting nearly equal values (:func:`_angle_minus_sine`). This avoids loss of
+        significant digits, called cancellation. A half-angle identity evaluates the vertical
+        drop. The grid retains the specified endpoint coordinates and heights exactly.
         """
 
         positions = as_float_array(horizontal_positions, name="horizontal_positions")
@@ -113,13 +115,7 @@ class BrachistochroneSolution(ImmutableArrayRecord):
         if np.any((positions < 0.0) | (positions > self.horizontal_distance)):
             raise ValueError("horizontal_positions must lie between the endpoints")
         angles = np.linspace(0.0, self.terminal_angle, 4097)
-        horizontal_factor = angles - np.sin(angles)
-        small_angles = angles < 1e-3
-        small = angles[small_angles]
-        horizontal_factor[small_angles] = (
-            small**3 / 6.0 * (1.0 - small**2 / 20.0 + small**4 / 840.0)
-        )
-        horizontal = self.radius * horizontal_factor
+        horizontal = self.radius * _angle_minus_sine(angles)
         height = self.vertical_distance - self.radius * (2.0 * np.sin(angles / 2.0) ** 2)
         horizontal[-1] = self.horizontal_distance
         height[0], height[-1] = self.vertical_distance, 0.0
@@ -131,11 +127,95 @@ class BrachistochroneSolution(ImmutableArrayRecord):
         return interpolated
 
 
-def brachistochrone_endpoint_squared_error(
+@dataclass(frozen=True, slots=True, eq=False)
+class CrashFeasibleGeometry(ImmutableArrayRecord):
+    """Store the analytic feasible force region of the two-variable crash and its largest box.
+
+    :func:`car_crash_feasible_geometry` returns this record. It is an analytic reference for a
+    computed box solution space in the force plane ``(F1, F2)``.
+
+    Attributes
+    ----------
+    polygon : ndarray of shape (4, 2) or (5, 2)
+        Closed vertex list of the feasible force region, in newtons. The last row repeats the
+        first vertex. Four rows describe a triangle, and five rows describe a quadrilateral.
+    box : ndarray of shape (2, 2)
+        Bounds ``[lower; upper]`` of the largest axis-aligned box inside the region, in newtons.
+        Column zero is ``F1`` and column one is ``F2``.
+    seed : ndarray of shape (2,)
+        Box center: an interior feasible design, in newtons.
+    """
+
+    polygon: FloatArray
+    box: FloatArray
+    seed: FloatArray
+
+
+_SERIES_ANGLE_LIMIT = 1.0
+"""Angles with ``abs(theta)`` below this limit evaluate ``theta - sin(theta)`` by its series."""
+
+
+def _angle_minus_sine_series_ratio(angle: float | FloatArray) -> FloatArray:
+    """Return ``(theta - sin(theta)) / (theta**3 / 6)`` from its Taylor series.
+
+    Parameters
+    ----------
+    angle : float or ndarray
+        Angles in radians with ``abs(angle) < 1``, where the series is accurate.
+
+    Returns
+    -------
+    ndarray
+        The ratio, with the shape of ``angle``. It lies between 0.95 and 1.
+
+    Notes
+    -----
+    ``theta - sin(theta) = theta**3/3! - theta**5/5! + theta**7/7! - ...``. Each term is the
+    previous one times ``-theta**2 / ((2k)(2k + 1))``. The nested (Horner) loop sums the terms
+    through ``theta**17/17!``, from the last term to the first. For ``abs(theta) < 1``, the
+    first omitted term, ``theta**19/19!``, is below ``0.25 * eps`` relative to the sum.
+    """
+
+    square = np.square(np.asarray(angle, dtype=np.float64))
+    ratio = np.ones_like(square)
+    for k in range(8, 1, -1):
+        ratio = 1.0 - square / ((2 * k) * (2 * k + 1)) * ratio
+    return ratio
+
+
+def _angle_minus_sine(angle: float | FloatArray) -> FloatArray:
+    """Return ``theta - sin(theta)`` to near machine precision at every angle.
+
+    Parameters
+    ----------
+    angle : float or ndarray
+        Finite angles in radians.
+
+    Returns
+    -------
+    ndarray
+        ``theta - sin(theta)``, with the shape of ``angle`` and a relative error of about
+        ``2 * eps`` or less.
+
+    Notes
+    -----
+    Near zero, ``theta`` and ``sin(theta)`` are nearly equal, so their direct difference loses
+    leading digits; this loss is called cancellation. Its relative error is about
+    ``3 * eps / theta**2``: ``7e-10`` at ``theta = 1e-3``, but about ``2 * eps`` at
+    ``theta = 1``. Below ``abs(theta) = 1``, the Taylor series of
+    :func:`_angle_minus_sine_series_ratio` replaces the difference.
+    """
+
+    values = np.asarray(angle, dtype=np.float64)
+    series = values**3 / 6.0 * _angle_minus_sine_series_ratio(values)
+    return np.where(np.abs(values) < _SERIES_ANGLE_LIMIT, series, values - np.sin(values))
+
+
+def brachistochrone_endpoint_error(
     radius_angle: object,
     distance_xy: object,
 ) -> FloatArray:
-    """Compute squared cycloid endpoint residuals for a nonlinear solver.
+    """Compute signed cycloid endpoint residuals for a nonlinear solver.
 
     Parameters
     ----------
@@ -147,8 +227,10 @@ def brachistochrone_endpoint_squared_error(
     Returns
     -------
     ndarray of shape (2,)
-        Squared horizontal and vertical endpoint errors. A zero vector means
-        the candidate cycloid connects the requested points.
+        ``[r*(theta - sin(theta)) - x, y - r*(1 - cos(theta))]``: the signed horizontal
+        and vertical endpoint errors. A zero vector means the candidate cycloid connects
+        the requested points. A negative horizontal error means the cycloid ends short of
+        the endpoint.
 
     Raises
     ------
@@ -157,30 +239,31 @@ def brachistochrone_endpoint_squared_error(
 
     Notes
     -----
-    This function returns each component squared;
-    :func:`solve_brachistochrone` instead solves unsquared residuals for better
-    numerical conditioning.
+    A residual is the difference between a predicted endpoint coordinate and its required
+    value. The residuals are signed and not squared. A squared residual has a double root:
+    its derivative is zero at the solution. Newton-type solvers then converge slowly and
+    resolve the parameters only to about the square root of machine precision. Squaring
+    also removes the sign, which tells on which side of the endpoint the cycloid ends.
 
-    A residual is a predicted endpoint minus its required value.
-    Numerical conditioning describes how errors in inputs or arithmetic can affect the
-    solved parameters.
-    A small-angle series and a half-angle identity retain accuracy near a vertical
-    descent, where direct subtraction loses significant digits.
+    A Taylor series for ``theta - sin(theta)`` below ``abs(theta) = 1``
+    (:func:`_angle_minus_sine`) and the half-angle identity
+    ``1 - cos(theta) = 2*sin(theta/2)**2`` retain accuracy near a vertical descent. Direct
+    subtraction of nearly equal values there loses significant digits; this loss is
+    called cancellation. Both factors keep a relative error of about ``2*eps`` at every
+    angle. :func:`solve_brachistochrone`
+    does not use this function: it eliminates the radius and solves one bracketed angle
+    equation.
     """
 
     candidate = _vector(radius_angle, size=2, name="radius_angle")
     distance = _vector(distance_xy, size=2, name="distance_xy")
     radius, angle = candidate
-    horizontal_factor = (
-        angle**3 / 6.0 * (1.0 - angle**2 / 20.0 + angle**4 / 840.0)
-        if abs(angle) < 1e-3
-        else angle - np.sin(angle)
-    )
+    horizontal_factor = float(_angle_minus_sine(angle))
     vertical_factor = 2.0 * np.sin(angle / 2.0) ** 2
     return np.array(
         [
-            (radius * horizontal_factor - distance[0]) ** 2,
-            (distance[1] - radius * vertical_factor) ** 2,
+            radius * horizontal_factor - distance[0],
+            distance[1] - radius * vertical_factor,
         ],
         dtype=np.float64,
     )
@@ -237,7 +320,8 @@ def solve_brachistochrone(
         """Return the scaled cycloid angle residual without the artificial zero-angle root.
 
         Divide the endpoint factors by angle squared.
-        Near zero, use series expansions to avoid cancellation.
+        Below an angle of 1, use the series of :func:`_angle_minus_sine_series_ratio` to
+        avoid cancellation.
 
         Cancellation loses significant digits when nearly equal terms are subtracted.
         A series expansion evaluates the small-angle relationship using powers of the angle.
@@ -254,8 +338,8 @@ def solve_brachistochrone(
             A sign change brackets the physical root.
             The enclosing function supplies positive endpoint distances normalized by their maximum.
         """
-        if angle < 1e-3:
-            horizontal = angle / 6.0 * (1.0 - angle**2 / 20.0 + angle**4 / 840.0)
+        if angle < _SERIES_ANGLE_LIMIT:
+            horizontal = angle / 6.0 * float(_angle_minus_sine_series_ratio(angle))
             vertical = 0.5 if angle == 0.0 else 2.0 * (np.sin(angle / 2.0) / angle) ** 2
         else:
             horizontal = (angle - np.sin(angle)) / angle**2
@@ -263,11 +347,7 @@ def solve_brachistochrone(
         return float(scaled[0] * vertical - scaled[1] * horizontal)
 
     angle = brentq(residual, 0.0, 2.0 * np.pi, xtol=1e-14, rtol=1e-14)
-    horizontal_factor = (
-        angle**3 / 6.0 * (1.0 - angle**2 / 20.0 + angle**4 / 840.0)
-        if angle < 1e-3
-        else angle - np.sin(angle)
-    )
+    horizontal_factor = float(_angle_minus_sine(angle))
     vertical_factor = 2.0 * np.sin(angle / 2.0) ** 2
     radius = (
         horizontal_distance / horizontal_factor
@@ -499,6 +579,116 @@ def car_crash_5d(designs: object, initial_vehicle_speed: float) -> FloatArray:
         displacement_2,
         speed,
     )
+
+
+def car_crash_feasible_geometry(
+    system_parameters: object,
+    maximum_acceleration: float,
+) -> CrashFeasibleGeometry:
+    """Return the feasible force polygon and the largest feasible box of the two-variable crash.
+
+    The feasible forces ``(F1, F2)`` of :func:`car_crash_2d` absorb the initial kinetic energy,
+    keep the force order ``F1 <= F2``, and stay below the force that the acceleration limit
+    permits. This function computes that region and its largest axis-aligned box in closed
+    form. Use them as analytic references to check a computed box solution space.
+
+    Parameters
+    ----------
+    system_parameters : array_like of shape (4,)
+        Shared ``[mass, d1, d2, initial_speed]`` in kilograms, metres, metres, and metres per
+        second. Mass and both critical displacements must be positive, and speed must be
+        nonnegative, as :func:`car_crash_2d` checks.
+    maximum_acceleration : float
+        Positive finite peak-acceleration limit in metres per second squared.
+
+    Returns
+    -------
+    CrashFeasibleGeometry
+        Closed polygon vertices, the largest box ``[lower; upper]``, and the box center as an
+        interior seed, all in newtons.
+
+    Raises
+    ------
+    ValueError
+        If ``system_parameters`` fails the checks of :func:`car_crash_2d`, if
+        ``maximum_acceleration`` is not a positive finite real scalar, if the kinetic energy
+        or the permitted force is not finite, or if the feasible region is empty because the
+        permitted force cannot absorb the initial energy.
+
+    Notes
+    -----
+    The steps are:
+
+    1. Compute the kinetic energy ``E = m*v0**2/2`` and the permitted force
+       ``M = m*maximum_acceleration``.
+    2. The constraints are ``d1*F1 + d2*F2 >= E`` and ``0 <= F1 <= F2 <= M``. With equal
+       forces, the smallest force that absorbs ``E`` is ``E/(d1 + d2)``. The region is empty
+       when ``M <= E/(d1 + d2)``.
+    3. Build the polygon. Its vertices are ``(E/(d1+d2), E/(d1+d2))``, ``(M, M)``, and the
+       point where the energy line meets ``F2 = M``. When that point has ``F1 < 0``, the
+       energy line meets ``F1 = 0`` first at ``F2 = E/d2``, and the region is a
+       quadrilateral.
+    4. Energy is smallest at the lower-left box corner ``(l, u)``. When ``l > 0``, the energy
+       boundary is tight there. Force order is tight at ``(u, u)``, the lower-right corner
+       when ``F1`` is horizontal and ``F2`` vertical. A maximal box therefore has the bounds
+       ``[l, u; u, M]``, with ``l = max(0, (E - d2*u)/d1)``. Its area is ``(u - l)*(M - u)``.
+    5. Before ``l`` reaches zero, at ``u = E/d2``, this quadratic is maximized at
+       ``u = (M + E/(d1 + d2))/2``. Afterwards, the area is ``u*(M - u)``, maximized at
+       ``u = M/2`` within that second interval. Clamp each stationary point to its interval
+       and keep the larger area.
+
+    The formulas use their plain form, so ordinary engineering magnitudes are the supported
+    domain.
+    """
+
+    car_crash_2d(np.empty((0, 2)), system_parameters)
+    mass, displacement_1, displacement_2, speed = (
+        float(value) for value in _vector(system_parameters, size=4, name="system_parameters")
+    )
+    limit_value = as_float_array(maximum_acceleration, name="maximum_acceleration")
+    if limit_value.ndim != 0 or not np.isfinite(limit_value) or limit_value <= 0.0:
+        raise ValueError("maximum_acceleration must be a positive finite real scalar")
+    # Step 1: kinetic energy E and permitted force M. Python float products overflow to inf.
+    energy = 0.5 * mass * speed * speed
+    maximum_force = mass * float(limit_value)
+    if not (np.isfinite(energy) and np.isfinite(maximum_force)):
+        raise ValueError("crash kinetic energy or permitted force is not finite")
+    # Step 2: the equal-force point absorbs E with the smallest forces on F1 = F2.
+    equal_force = energy / (displacement_1 + displacement_2)
+    if maximum_force <= equal_force:
+        raise ValueError(
+            "crash feasible region is empty: the acceleration limit cannot absorb the energy"
+        )
+    # Step 3: the energy line meets F2 = M at minimum_force_1 and F1 = 0 at transition.
+    minimum_force_1 = (energy - displacement_2 * maximum_force) / displacement_1
+    transition = energy / displacement_2
+    if minimum_force_1 >= 0.0:
+        polygon = [
+            [equal_force, equal_force],
+            [maximum_force, maximum_force],
+            [minimum_force_1, maximum_force],
+            [equal_force, equal_force],
+        ]
+    else:
+        polygon = [
+            [equal_force, equal_force],
+            [maximum_force, maximum_force],
+            [0.0, maximum_force],
+            [0.0, transition],
+            [equal_force, equal_force],
+        ]
+    # Step 5, first quadratic: it applies while the lower F1 bound is positive.
+    split_force = min((maximum_force + equal_force) / 2.0, transition, maximum_force)
+    split_force = max(split_force, equal_force)
+    lower_force_1 = max(0.0, (energy - displacement_2 * split_force) / displacement_1)
+    area = (split_force - lower_force_1) * (maximum_force - split_force)
+    # Step 5, second quadratic: it applies on the boundary F1 = 0.
+    if transition <= maximum_force:
+        alternative = max(maximum_force / 2.0, equal_force, transition)
+        if alternative * (maximum_force - alternative) > area:
+            split_force, lower_force_1 = alternative, 0.0
+    box = np.array([[lower_force_1, split_force], [split_force, maximum_force]])
+    return CrashFeasibleGeometry(np.array(polygon), box, box.mean(axis=0))
 
 
 def _car_crash_outputs(

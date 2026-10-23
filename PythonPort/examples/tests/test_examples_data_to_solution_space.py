@@ -28,7 +28,10 @@ def test_complete_seeded_workflow_returns_a_validated_box() -> None:
     assert np.all(np.isfinite(result.cross_validation.metrics.rmse))
     assert result.optimum.design.shape == (3,)
     assert result.solution_space.candidate_box.dimension == 3
-    assert 0.9 <= result.validation_purity <= 1.0
+    assert result.validation.in_region_count == 500
+    purity = result.validation.empirical_purity
+    assert purity is not None and 0.9 <= purity <= 1.0
+    assert result.validation.purity_interval is not None
     measures = noise_free_system(result.optimum.design.reshape(1, -1))
     assert np.all((measures >= 0.70) & (measures <= 1.30))
 
