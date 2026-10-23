@@ -1,0 +1,23 @@
+[package]
+name = "designopt-regions"
+description = "Native candidate-region geometry and sampling for DesignOpt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+designopt-core.workspace = true
+designopt-point = { path = "../designopt-point", version = "0.1.0" }
+ndarray.workspace = true
+nalgebra.workspace = true
+num-rational = "0.4.2"
+num-traits = "0.2"
+rand.workspace = true
+rand_chacha.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

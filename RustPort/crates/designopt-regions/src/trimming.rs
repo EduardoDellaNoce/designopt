@@ -1,0 +1,659 @@
+//! Explicit sample-derived half-space and corner trimming proposals.
+//!
+//! Preferred keep labels guide cut placement. They do not guarantee that every preferred row survives.
+//! Every proposal reports its actual removal mask. A coordinator must check target removal and retained evidence.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use crate::base::{check_work, unavailable, validate_points};
+use crate::{
+    BoundingBoxRegion, CandidateRegion, ConvexHullRegion, CornerCut, GeometryStatus,
+    GeometryWorkPolicy, PlanarCut, Region, RegionError, RegionResult,
+};
+use ndarray::{Array1, ArrayView1, ArrayView2, Axis};
+use serde::Serialize;
+use std::collections::BTreeSet;
+
+/// Sample-reference search used for planar trimming.
+/// Restricted modes can miss cuts that preserve more evidence or region measure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReferenceDesigns {
+    /// Every row except the target, plus the keep centroid.
+    All,
+    /// Every preferred keep row, plus its centroid. This is the default.
+    Keep,
+    /// Preferred keep coordinate extrema, plus the keep centroid.
+    Boundary,
+    /// Only the preferred keep centroid.
+    Center,
+}
+
+/// Half-space trimming choices. Placement uses the nearest allowed retained-side projection.
+#[derive(Debug, Clone, Serialize)]
+pub struct PlanarTrimmingOptions {
+    /// Reference direction search. Default Keep examines every preferred keep row and the centroid.
+    pub reference_designs: ReferenceDesigns,
+    /// Fraction in `[0,1]`. Zero uses full allowed motion; one retains the target on the plane.
+    pub trimming_slack: f64,
+    /// Restrict limiting displacement evidence to preferred keep rows when true.
+    pub consider_only_keep_in_slack: bool,
+    /// Divide coordinates by keep-row spans when true. Zero spans use physical scale one.
+    pub normalize_variables: bool,
+    /// Optional nonnegative projection offset used when calculating permitted displacement.
+    pub tolerance: Option<f64>,
+    /// Optional pre-enumeration proposal-count cap.
+    pub maximum_candidates: Option<usize>,
+}
+
+impl Default for PlanarTrimmingOptions {
+    /// Examine all keep references with half of the nearest allowed displacement.
+    fn default() -> Self {
+        Self {
+            reference_designs: ReferenceDesigns::Keep,
+            trimming_slack: 0.5,
+            consider_only_keep_in_slack: true,
+            normalize_variables: true,
+            tolerance: None,
+            maximum_candidates: None,
+        }
+    }
+}
+
+impl PlanarTrimmingOptions {
+    /// Require finite slack in `[0,1]` and a finite nonnegative optional projection tolerance.
+    /// A zero candidate cap is valid and requests no enumeration work.
+    pub fn validate(&self) -> RegionResult<()> {
+        if !self.trimming_slack.is_finite()
+            || !(0.0..=1.0).contains(&self.trimming_slack)
+            || self
+                .tolerance
+                .is_some_and(|value| !value.is_finite() || value < 0.0)
+        {
+            return Err(RegionError::InvalidInput(
+                "planar trimming needs slack in [0,1] and nonnegative finite tolerance".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Corner orientation search. Away is cheaper and can miss better orientations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CornerSearch {
+    /// Enumerate every `2^dimension` direction. This is the default.
+    All,
+    /// Use one orthant pointing away from the preferred keep centroid.
+    Away,
+}
+
+/// Strict-corner trimming choices, including explicit orientation work limits.
+#[derive(Debug, Clone, Serialize)]
+pub struct CornerTrimmingOptions {
+    /// Complete or restricted orientation search.
+    pub corners_to_test: CornerSearch,
+    /// Fraction in `[0,1]`. Zero uses full limiting-face motion; one retains the target at the anchor.
+    pub trimming_slack: f64,
+    /// Only preferred keep rows restrict limiting-face displacement when true.
+    pub consider_only_keep_in_slack: bool,
+    /// Divide by full supplied sample spans when true. This can change limiting faces.
+    pub normalize_variables: bool,
+    /// Optional orientation-count cap checked before enumeration.
+    pub maximum_candidates: Option<usize>,
+}
+
+impl Default for CornerTrimmingOptions {
+    /// Exhaust all corner orientations and use half of each allowed limiting-face displacement.
+    fn default() -> Self {
+        Self {
+            corners_to_test: CornerSearch::All,
+            trimming_slack: 0.5,
+            consider_only_keep_in_slack: true,
+            normalize_variables: true,
+            maximum_candidates: None,
+        }
+    }
+}
+
+impl CornerTrimmingOptions {
+    /// Require finite slack in `[0,1]`. A zero candidate cap is valid and requests no enumeration work.
+    pub fn validate(&self) -> RegionResult<()> {
+        if !self.trimming_slack.is_finite() || !(0.0..=1.0).contains(&self.trimming_slack) {
+            return Err(RegionError::InvalidInput(
+                "corner trimming slack must be finite and in [0,1]".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Defining geometry of a removal proposal.
+#[derive(Debug, Clone, Serialize)]
+pub enum RegionCut {
+    /// An inclusive retained half-space. Box/hull updates use its removal labels to refit.
+    Planar(PlanarCut),
+    /// A strict removed orthant.
+    Corner(CornerCut),
+    /// A detached opaque provider description bound to its frozen source snapshot.
+    Dynamic(crate::DynamicRegionCut),
+}
+
+/// A complete removal mask and the defining cut that produced it.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrimmingProposal {
+    /// True means this sample is removed. The target can remain retained.
+    pub removal: Array1<bool>,
+    /// Geometric cut used to form the mask.
+    pub cut: RegionCut,
+}
+
+/// Build planar proposals from finite sample rows and aligned preferred keep labels.
+///
+/// Require a valid target and at least one preferred keep row.
+/// Each normal points from the target toward one reference in normalized coordinates.
+/// The nearest allowed retained-side projection limits anchor motion.
+/// Return actual geometric removal masks, including any preferred-row loss.
+/// Coincident references can produce no directions. This is an ordinary empty proposal result.
+pub fn planar_trimming_candidates(
+    samples: ArrayView2<'_, f64>,
+    target: usize,
+    keep: ArrayView1<'_, bool>,
+    options: &PlanarTrimmingOptions,
+    policy: &GeometryWorkPolicy,
+) -> RegionResult<Vec<TrimmingProposal>> {
+    options.validate()?;
+    validate_proposal_inputs(samples, target, keep, options.trimming_slack)?;
+    if options.tolerance.is_some_and(|v| !v.is_finite() || v < 0.0) {
+        return Err(RegionError::InvalidInput(
+            "planar tolerance must be finite and nonnegative".into(),
+        ));
+    }
+    let kept: Vec<usize> = keep
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &v)| v.then_some(i))
+        .collect();
+    let references: Vec<usize> = match options.reference_designs {
+        ReferenceDesigns::All => (0..samples.nrows()).filter(|&i| i != target).collect(),
+        ReferenceDesigns::Keep => kept.clone(),
+        ReferenceDesigns::Boundary => {
+            let mut indices = BTreeSet::new();
+            for j in 0..samples.ncols() {
+                let mut low = kept[0];
+                let mut high = kept[0];
+                for &i in &kept {
+                    if samples[[i, j]] < samples[[low, j]] {
+                        low = i;
+                    }
+                    if samples[[i, j]] > samples[[high, j]] {
+                        high = i;
+                    }
+                }
+                indices.insert(low);
+                indices.insert(high);
+            }
+            indices.into_iter().collect()
+        }
+        ReferenceDesigns::Center => Vec::new(),
+    };
+    check_work(
+        references.len() + 1,
+        options.maximum_candidates,
+        "planar trimming candidates",
+    )?;
+    check_work(
+        references.len() + 1,
+        policy.maximum_candidates,
+        "planar trimming candidates",
+    )?;
+    let retained = samples.select(Axis(0), &kept);
+    let center = retained
+        .mean_axis(Axis(0))
+        .ok_or_else(|| RegionError::InvalidInput("preferred keep rows are empty".into()))?;
+    let scale = sample_spans(retained.view(), options.normalize_variables)?;
+    let remove = samples.row(target);
+    let mut normals: Vec<Array1<f64>> = Vec::new();
+    for reference in references
+        .iter()
+        .map(|&i| samples.row(i))
+        .chain(std::iter::once(center.view()))
+    {
+        let mut normal = (&reference - &remove) / &scale;
+        let norm = normal.iter().fold(0.0_f64, |norm, &v| norm.hypot(v));
+        if !norm.is_finite() {
+            return Err(unavailable(
+                GeometryStatus::ArithmeticUnavailable,
+                "planar trimming direction overflowed",
+            ));
+        }
+        if norm == 0.0 {
+            continue;
+        }
+        normal /= norm;
+        if !normals.contains(&normal) {
+            normals.push(normal);
+        }
+    }
+    let mut proposals = Vec::new();
+    for normal in normals {
+        let mut projections = Vec::with_capacity(samples.nrows());
+        let mut maximum = 0.0_f64;
+        for row in samples.rows() {
+            let displacement = (&remove - &row) / &scale;
+            maximum = maximum.max(displacement.iter().map(|v| v.abs()).fold(0.0_f64, f64::max));
+            let projection = displacement.dot(&normal);
+            if !projection.is_finite() {
+                return Err(unavailable(
+                    GeometryStatus::ArithmeticUnavailable,
+                    "planar trimming projection overflowed",
+                ));
+            }
+            projections.push(projection);
+        }
+        let offset = options.tolerance.unwrap_or(10.0 * f64::EPSILON * maximum);
+        let mut available = f64::INFINITY;
+        for (i, &projection) in projections.iter().enumerate() {
+            let shifted = projection - offset;
+            if shifted <= 0.0 && (!options.consider_only_keep_in_slack || keep[i]) {
+                available = available.min(-shifted);
+            }
+        }
+        if !available.is_finite() {
+            available = 0.0;
+        }
+        let displacement = (1.0 - options.trimming_slack) * available;
+        let anchor = &remove + &(&normal * &scale * displacement);
+        let cut = PlanarCut::new(anchor, normal, scale.clone())?;
+        let removal = Array1::from_iter(
+            samples
+                .rows()
+                .into_iter()
+                .map(|row| cut.deficit(row, None).map(|v| v > 0.0))
+                .collect::<RegionResult<Vec<_>>>()?,
+        );
+        proposals.push(TrimmingProposal {
+            removal,
+            cut: RegionCut::Planar(cut),
+        });
+    }
+    Ok(proposals)
+}
+
+/// Build strict-corner proposals using all orientations unless Away is explicitly selected.
+///
+/// Each sample's largest signed normalized difference identifies its limiting face.
+/// The nearest allowed evidence on that face limits anchor motion, capped by sample extrema.
+/// Return actual removal masks. Slack one and blocked limiting faces can leave the target retained.
+/// The complete orientation count is checked before any orientation arrays are allocated.
+pub fn corner_removal_candidates(
+    samples: ArrayView2<'_, f64>,
+    target: usize,
+    keep: ArrayView1<'_, bool>,
+    options: &CornerTrimmingOptions,
+    policy: &GeometryWorkPolicy,
+) -> RegionResult<Vec<TrimmingProposal>> {
+    options.validate()?;
+    validate_proposal_inputs(samples, target, keep, options.trimming_slack)?;
+    let dimension = samples.ncols();
+    let count = if options.corners_to_test == CornerSearch::All {
+        1usize
+            .checked_shl(dimension.try_into().unwrap_or(u32::MAX))
+            .ok_or_else(|| {
+                unavailable(
+                    GeometryStatus::WorkLimit,
+                    "corner direction count exceeds addressable memory",
+                )
+            })?
+    } else {
+        1
+    };
+    check_work(
+        count,
+        options.maximum_candidates,
+        "corner trimming orientations",
+    )?;
+    check_work(
+        count,
+        policy.maximum_candidates,
+        "corner trimming orientations",
+    )?;
+    let kept: Vec<usize> = keep
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &v)| v.then_some(i))
+        .collect();
+    let center = samples
+        .select(Axis(0), &kept)
+        .mean_axis(Axis(0))
+        .ok_or_else(|| RegionError::InvalidInput("preferred keep rows are empty".into()))?;
+    let scale = sample_spans(samples, options.normalize_variables)?;
+    let target_row = samples.row(target);
+    let mut lower = target_row.to_owned();
+    let mut upper = target_row.to_owned();
+    for row in samples.rows() {
+        for j in 0..dimension {
+            lower[j] = lower[j].min(row[j]);
+            upper[j] = upper[j].max(row[j]);
+        }
+    }
+    let mut proposals = Vec::new();
+    for candidate in 0..count {
+        let direction = Array1::from_shape_fn(dimension, |j| {
+            if options.corners_to_test == CornerSearch::All {
+                (candidate >> j) & 1 != 0
+            } else {
+                target_row[j] >= center[j]
+            }
+        });
+        let sign = direction.mapv(|v| if v { -1.0 } else { 1.0 });
+        let mut allowed = Array1::from_shape_fn(dimension, |j| {
+            if sign[j] > 0.0 {
+                upper[j] - target_row[j]
+            } else {
+                target_row[j] - lower[j]
+            }
+        });
+        for (i, row) in samples.rows().into_iter().enumerate() {
+            let distance = (&row - &target_row) * &sign / &scale;
+            if distance.iter().any(|v| !v.is_finite()) {
+                return Err(unavailable(
+                    GeometryStatus::ArithmeticUnavailable,
+                    "corner trimming distance overflowed",
+                ));
+            }
+            let mut limiting = 0;
+            for j in 1..dimension {
+                if distance[j] > distance[limiting] {
+                    limiting = j;
+                }
+            }
+            if distance[limiting] >= 0.0 && (!options.consider_only_keep_in_slack || keep[i]) {
+                allowed[limiting] = allowed[limiting].min(distance[limiting] * scale[limiting]);
+            }
+        }
+        let anchor = &target_row + &(&allowed * &sign * (1.0 - options.trimming_slack));
+        if anchor.iter().any(|v| !v.is_finite()) {
+            return Err(unavailable(
+                GeometryStatus::ArithmeticUnavailable,
+                "corner trimming anchor overflowed",
+            ));
+        }
+        let cut = CornerCut::new(anchor, direction)?;
+        let removal = Array1::from_iter(
+            samples
+                .rows()
+                .into_iter()
+                .map(|row| cut.deficit(row).map(|v| v > 0.0))
+                .collect::<RegionResult<Vec<_>>>()?,
+        );
+        proposals.push(TrimmingProposal {
+            removal,
+            cut: RegionCut::Corner(cut),
+        });
+    }
+    Ok(proposals)
+}
+
+impl Region {
+    /// Attach finite geometry-labeled evidence without changing the concrete candidate set.
+    /// Hulls append their boundary vertices. Other variants retain the supplied coordinate extrema as shape evidence.
+    pub fn with_evidence(&self, samples: ArrayView2<'_, f64>) -> RegionResult<Self> {
+        Ok(match self {
+            Self::BoundingBox(region) => Self::BoundingBox(region.clone().with_evidence(samples)?),
+            Self::ConvexHull(region) => Self::ConvexHull(region.clone().with_evidence(samples)?),
+            Self::Planar(region) => Self::Planar(region.clone().with_evidence(samples)?),
+            Self::CornerRemoval(region) => {
+                Self::CornerRemoval(region.clone().with_evidence(samples)?)
+            }
+            Self::Dynamic(region) => Self::Dynamic(region.with_evidence(samples)?),
+        })
+    }
+
+    /// Apply multiple defining cuts with one concrete refit or cut insertion sequence.
+    /// Boxes and hulls refit once from retained labels. Cut regions store every supplied matching cut.
+    /// The caller must verify actual membership; combined sample-backed cuts can differ from their mask union.
+    pub fn apply_trimmings(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        retained: ArrayView1<'_, bool>,
+        cuts: &[RegionCut],
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<Self> {
+        self.apply_trimmings_trial(samples, retained, cuts, false, policy)
+    }
+
+    /// Apply all selected descriptions on detached geometry, with explicit trial-ranking mode.
+    /// A dynamic result must certify containment in its source geometry. Sample agreement is insufficient.
+    pub fn apply_trimmings_trial(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        retained: ArrayView1<'_, bool>,
+        cuts: &[RegionCut],
+        trial: bool,
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<Self> {
+        if let Self::Dynamic(region) = self {
+            let payloads = cuts
+                .iter()
+                .map(|cut| match cut {
+                    RegionCut::Dynamic(payload) => Ok(payload.clone()),
+                    _ => Err(RegionError::InvalidInput(
+                        "dynamic geometry requires provider-owned cut descriptions".into(),
+                    )),
+                })
+                .collect::<RegionResult<Vec<_>>>()?;
+            let updated = region.apply_trimmings(samples, retained, &payloads, trial, policy)?;
+            if !updated.geometry_is_subset(self, policy)? {
+                return Err(RegionError::InvalidInput(
+                    "dynamic trimming expanded its source geometry".into(),
+                ));
+            }
+            return Ok(Self::Dynamic(updated));
+        }
+        validate_points(samples, self.bounds().dimension())?;
+        if retained.len() != samples.nrows() {
+            return Err(RegionError::InvalidInput(
+                "retained labels must match sample rows".into(),
+            ));
+        }
+        if cuts.is_empty() {
+            return self.with_evidence(samples);
+        }
+        if cuts.iter().any(|cut| match cut {
+            RegionCut::Planar(value) => value.anchor().len() != self.bounds().dimension(),
+            RegionCut::Corner(value) => value.anchor().len() != self.bounds().dimension(),
+            RegionCut::Dynamic(_) => true,
+        }) {
+            return Err(RegionError::InvalidInput(
+                "all trimming cut dimensions must match the region".into(),
+            ));
+        }
+        match self {
+            Self::BoundingBox(_) | Self::ConvexHull(_) => {
+                if cuts.iter().any(|cut| !matches!(cut, RegionCut::Planar(_))) {
+                    return Err(RegionError::InvalidInput(
+                        "box/hull trimming requires planar cuts".into(),
+                    ));
+                }
+                self.apply_trimming(samples, retained, &cuts[0], policy)
+            }
+            Self::Planar(region) => {
+                let mut updated = region.clone();
+                for cut in cuts {
+                    if let RegionCut::Planar(value) = cut {
+                        updated = updated.with_cut(value.clone())?;
+                    } else {
+                        return Err(RegionError::InvalidInput(
+                            "planar region requires planar cuts".into(),
+                        ));
+                    }
+                }
+                Ok(Self::Planar(updated.with_evidence(samples)?))
+            }
+            Self::CornerRemoval(region) => {
+                let mut updated = region.clone();
+                for cut in cuts {
+                    if let RegionCut::Corner(value) = cut {
+                        updated = updated.with_cut(value.clone())?;
+                    } else {
+                        return Err(RegionError::InvalidInput(
+                            "corner region requires corner cuts".into(),
+                        ));
+                    }
+                }
+                Ok(Self::CornerRemoval(updated.with_evidence(samples)?))
+            }
+            Self::Dynamic(_) => Err(unavailable(
+                GeometryStatus::CapabilityUnavailable,
+                "dynamic trimming dispatch failed",
+            )),
+        }
+    }
+    /// Construct complete sample-based removal proposals using the region's concrete geometry type.
+    /// Boxes and hulls use planar masks and refit after selection. Corner regions use strict corner masks.
+    pub fn propose_trimming(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        target: usize,
+        keep: ArrayView1<'_, bool>,
+        planar: &PlanarTrimmingOptions,
+        corner: &CornerTrimmingOptions,
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<Vec<TrimmingProposal>> {
+        validate_points(samples, self.bounds().dimension())?;
+        match self {
+            Self::Dynamic(region) => region.propose_trimming(samples, target, keep, policy),
+            Self::CornerRemoval(_) => {
+                corner_removal_candidates(samples, target, keep, corner, policy)
+            }
+            _ => planar_trimming_candidates(samples, target, keep, planar, policy),
+        }
+    }
+
+    /// Apply one selected proposal and attach refreshed finite evidence.
+    ///
+    /// `retained` labels select rows for a box/hull refit. At least one inside row is required.
+    /// Planar and corner variants store the actual cut and recompute labels from geometry.
+    /// A box/hull refit can retain rows removed by the proposal mask. Callers must inspect actual membership.
+    pub fn apply_trimming(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        retained: ArrayView1<'_, bool>,
+        cut: &RegionCut,
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<Self> {
+        self.apply_trimming_trial(samples, retained, cut, false, policy)
+    }
+
+    /// Apply one provider or native cut with explicit trial mode. Validate actual retained geometry after application.
+    pub fn apply_trimming_trial(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        retained: ArrayView1<'_, bool>,
+        cut: &RegionCut,
+        trial: bool,
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<Self> {
+        if matches!(self, Self::Dynamic(_)) {
+            return self.apply_trimmings_trial(
+                samples,
+                retained,
+                std::slice::from_ref(cut),
+                trial,
+                policy,
+            );
+        }
+        validate_points(samples, self.bounds().dimension())?;
+        if retained.len() != samples.nrows() {
+            return Err(RegionError::InvalidInput(
+                "retained labels must match sample rows".into(),
+            ));
+        }
+        let cut_dimension = match cut {
+            RegionCut::Planar(value) => value.anchor().len(),
+            RegionCut::Corner(value) => value.anchor().len(),
+            RegionCut::Dynamic(_) => 0,
+        };
+        if cut_dimension != self.bounds().dimension() {
+            return Err(RegionError::InvalidInput(
+                "cut dimension differs from the region".into(),
+            ));
+        }
+        match (self, cut) {
+            (Self::BoundingBox(region), RegionCut::Planar(_)) => Ok(Self::BoundingBox(
+                BoundingBoxRegion::fit(region.bounds().clone(), samples, retained)?,
+            )),
+            (Self::ConvexHull(region), RegionCut::Planar(_)) => Ok(Self::ConvexHull(
+                ConvexHullRegion::fit(region.bounds().clone(), samples, retained, policy)?,
+            )),
+            (Self::Planar(region), RegionCut::Planar(cut)) => Ok(Self::Planar(
+                region
+                    .clone()
+                    .with_cut(cut.clone())?
+                    .with_evidence(samples)?,
+            )),
+            (Self::CornerRemoval(region), RegionCut::Corner(cut)) => Ok(Self::CornerRemoval(
+                region
+                    .clone()
+                    .with_cut(cut.clone())?
+                    .with_evidence(samples)?,
+            )),
+            _ => Err(RegionError::InvalidInput(
+                "cut type does not match region geometry".into(),
+            )),
+        }
+    }
+}
+
+/// Validate finite nonempty proposal evidence, aligned keep labels, a target index, and slack in `[0,1]`.
+fn validate_proposal_inputs(
+    samples: ArrayView2<'_, f64>,
+    target: usize,
+    keep: ArrayView1<'_, bool>,
+    slack: f64,
+) -> RegionResult<()> {
+    validate_points(samples, samples.ncols())?;
+    if samples.nrows() == 0
+        || target >= samples.nrows()
+        || keep.len() != samples.nrows()
+        || !keep.iter().any(|v| *v)
+        || !slack.is_finite()
+        || !(0.0..=1.0).contains(&slack)
+    {
+        return Err(RegionError::InvalidInput(
+            "trimming needs a valid target, aligned nonempty keep evidence, and slack in [0,1]"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Return per-coordinate sample spans, or ones when normalization is disabled. Replace zero spans by one.
+fn sample_spans(samples: ArrayView2<'_, f64>, normalize: bool) -> RegionResult<Array1<f64>> {
+    let mut scale = Array1::ones(samples.ncols());
+    if normalize {
+        for j in 0..samples.ncols() {
+            let low = samples
+                .column(j)
+                .iter()
+                .copied()
+                .fold(f64::INFINITY, f64::min);
+            let high = samples
+                .column(j)
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
+            let span = high - low;
+            if !span.is_finite() {
+                return Err(unavailable(
+                    GeometryStatus::ArithmeticUnavailable,
+                    "trimming coordinate span overflowed",
+                ));
+            }
+            scale[j] = if span == 0.0 { 1.0 } else { span };
+        }
+    }
+    Ok(scale)
+}
