@@ -10,12 +10,17 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from designopt.point.adapters import scipy_differential_evolution, scipy_minimize
-from designopt.point.coefficients import CoefficientProbeOptions
+from designopt.point.coefficients import (
+    CoefficientProbeOptions,
+    extract_program_coefficients_symbolic,
+)
 from designopt.point.differentiation import (
+    BfgsUpdateRecord,
     DerivativePolicy,
-    bfgs_hessian_update,
     bfgs_inverse_update,
+    damped_bfgs_hessian_update,
     finite_difference_gradient,
+    finite_difference_gradient_and_hessian,
     finite_difference_hessian,
     finite_difference_jacobian,
     is_negligible_step,
@@ -59,6 +64,7 @@ from designopt.point.methods.bayesian_optimization import (
     BayesianOptions,
     GaussianProcess,
     GaussianProcessPrediction,
+    SurrogateModel,
     bayesian_optimization,
     expected_improvement,
     probability_of_improvement,
@@ -106,12 +112,13 @@ from designopt.point.methods.limited_memory_bfgs import (
 )
 from designopt.point.methods.linear_program import LPBackendOptions, solve_linear_program
 from designopt.point.methods.method_of_moving_asymptotes import (
+    MmaIteration,
     MmaOptions,
     MmaSubproblemResult,
     method_of_moving_asymptotes,
     mma_subproblem,
 )
-from designopt.point.methods.modified_newton import ModifiedNewtonOptions, modified_newton
+from designopt.point.methods.modified_newton import modified_newton
 from designopt.point.methods.nelder_mead import NelderMeadIteration, NelderMeadOptions, nelder_mead
 from designopt.point.methods.pareto_search import (
     ParetoSearchOptions,
@@ -142,13 +149,16 @@ from designopt.point.methods.sampling_optimization import (
     sampling_optimization,
 )
 from designopt.point.methods.sequential_linear_programming import (
+    SlpIteration,
     SlpOptions,
     absolute_move_limits,
     relative_move_limits,
     sequential_linear_programming,
 )
 from designopt.point.methods.sequential_quadratic_programming import (
+    SqpIteration,
     SqpOptions,
+    SqpResult,
     sequential_quadratic_programming,
 )
 from designopt.point.methods.simplex import SimplexOptions, simplex
@@ -191,8 +201,10 @@ from designopt.point.workflow_dispatch import SolverSpec, describe_solver, list_
 from designopt.point.workflow_logging import ConstraintLogger, ObjectiveLogger
 from designopt.point.workflow_mapping import (
     MappedOptimizationResult,
+    MappedParetoResult,
     optimize_performance_score,
     optimize_quantities_of_interest,
+    optimize_quantities_of_interest_pareto,
 )
 from designopt.point.workflow_wrappers import nonlinear_constraint_violation
 
@@ -203,6 +215,7 @@ __all__ = [
     "BacktrackingOptions",
     "BayesianOptimizationResult",
     "BayesianOptions",
+    "BfgsUpdateRecord",
     "Bounds",
     "CoefficientProbeOptions",
     "ConstrainedOptimizationResult",
@@ -237,9 +250,10 @@ __all__ = [
     "LinearProgrammingResult",
     "LocalOptions",
     "MappedOptimizationResult",
+    "MappedParetoResult",
+    "MmaIteration",
     "MmaOptions",
     "MmaSubproblemResult",
-    "ModifiedNewtonOptions",
     "MultiobjectiveOptimizationResult",
     "NelderMeadIteration",
     "NelderMeadOptions",
@@ -266,10 +280,14 @@ __all__ = [
     "ScalarizationOptions",
     "SequentialOptimizationResult",
     "SimplexOptions",
+    "SlpIteration",
     "SlpOptions",
     "SolverSpec",
+    "SqpIteration",
     "SqpOptions",
+    "SqpResult",
     "StationarityOptions",
+    "SurrogateModel",
     "TrustRegionIteration",
     "TrustRegionOptions",
     "absolute_move_limits",
@@ -278,16 +296,18 @@ __all__ = [
     "backtracking_search",
     "bayesian_optimization",
     "best_objective_change",
-    "bfgs_hessian_update",
     "bfgs_inverse_update",
     "boundary_mutation",
     "conjugate_gradient",
     "covariance_matrix_adaptation",
+    "damped_bfgs_hessian_update",
     "describe_solver",
     "differential_evolution",
     "evaluate_optimization_constraint",
     "expected_improvement",
+    "extract_program_coefficients_symbolic",
     "finite_difference_gradient",
+    "finite_difference_gradient_and_hessian",
     "finite_difference_hessian",
     "finite_difference_jacobian",
     "fletcher_reeves_coefficient",
@@ -315,6 +335,7 @@ __all__ = [
     "optimization_quadratic_programming",
     "optimize_performance_score",
     "optimize_quantities_of_interest",
+    "optimize_quantities_of_interest_pareto",
     "pareto_search",
     "particle_swarm",
     "pattern_search",

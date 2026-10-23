@@ -168,7 +168,7 @@ _SOLVERS = (
     SolverSpec(
         "modified-newton",
         "designopt.point.methods.modified_newton.modified_newton",
-        "designopt.point.methods.modified_newton.ModifiedNewtonOptions",
+        "designopt.point.options.LocalOptions",
     ),
     SolverSpec(
         "genetic-algorithm",
@@ -355,7 +355,7 @@ def solve(
     runs unchanged:
 
     - ``log_evaluations`` records every objective and constraint callback call.
-    - ``feasible_start`` minimizes the constraint violation before the solver starts.
+    - ``feasible_start`` minimizes the nonlinear constraint violation before the solver starts.
     - ``return_best_feasible`` selects the best feasible design among the start, the retained
       history, and the final design. It applies to scalar solvers only.
     - ``refinement`` starts a second scalar solver from the design that the first solver returns.
@@ -389,14 +389,18 @@ def solve(
     feasible_start : FeasibleStartOptions | None
         Recovery settings. Default None skips recovery. When supplied, a scalar solver starts
         from the first feasible initial row. A Pareto solver keeps its initial rows only when
-        all of them are feasible. Otherwise recovery minimizes positive inequalities plus squared
-        equalities from the least violated initial row, and the solver starts from the
-        recovered design.
+        all of them are feasible. Otherwise recovery starts from the initial row with the
+        smallest summed overall violation of every constraint source. It minimizes positive
+        nonlinear inequalities plus squared nonlinear equalities, and it keeps the bounds, the
+        linear constraints, and the integer variables as hard requirements (phase one). The
+        solver then starts from the recovered design.
     return_best_feasible : bool
         Return the best feasible design among the start, the retained history, and the final
         design when it improves the result or replaces an infeasible final design. Default False.
         A returned earlier design has status ``BEST_FEASIBLE_SELECTED`` and success False;
-        ``solver_status`` keeps the termination of the solver run.
+        ``solver_status`` keeps the termination of the solver run. A solver's stopping test
+        certifies the point where it stopped, not an earlier iterate, so a replacement never
+        reports convergence.
     refinement : str | SolverSpec | None
         Bundled scalar solver that starts from the returned design of ``solver``. The result is
         a :class:`~designopt.point.results.SequentialOptimizationResult`. Default None.

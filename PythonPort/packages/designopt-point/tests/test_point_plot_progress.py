@@ -221,7 +221,7 @@ def test_constrained_population_and_multiobjective_surfaces() -> None:
     )
     constrained = sequential_linear_programming(
         constrained_problem,
-        options=SlpOptions(max_iterations=2, line_search=False),
+        options=SlpOptions(max_iterations=2),
     )
     constraint_plot = plot_constraint_optimization_progress(constrained)
     objectives = constrained.objective_history[1:]
@@ -1057,7 +1057,8 @@ def test_constraint_progress_plots_boundaries_path_and_animation_state() -> None
     assert not isinstance(static, AnimationController)
     assert_xy_data(static.axes, "trajectory", [[0.8, 0.8], [0.5, 0.4], [0.2, 0.2]])
     assert_xy_data(static.axes, "objective", [[0.0, 1.28], [1.0, 0.41], [2.0, 0.08]])
-    assert_xy_data(static.axes, "violation", [[1.0, 0.25], [2.0, 0.0]])
+    # The largest violation of the residuals 0.15 (inequality) and 0.1 (equality) is 0.15.
+    assert_xy_data(static.axes, "violation", [[1.0, 0.15], [2.0, 0.0]])
     inequality_vertices = contour_vertices(static.axes, "inequality")
     equality_vertices = contour_vertices(static.axes, "equality")
     assert_allclose(np.sum(inequality_vertices, axis=1), 0.75, atol=1e-12)
@@ -1091,7 +1092,7 @@ def test_constraint_progress_plots_boundaries_path_and_animation_state() -> None
     assert_xy_data(animated.figure.axes, "trajectory", [[0.8, 0.8]])
     animated.set_frame(2)
     assert_xy_data(animated.figure.axes, "trajectory", [[0.8, 0.8], [0.5, 0.4], [0.2, 0.2]])
-    assert_xy_data(animated.figure.axes, "violation", [[1.0, 0.25], [2.0, 0.0]])
+    assert_xy_data(animated.figure.axes, "violation", [[1.0, 0.15], [2.0, 0.0]])
     assert animated.current_frame == 2
     assert "<script" in animated.animation.to_jshtml()
 

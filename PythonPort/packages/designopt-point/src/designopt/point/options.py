@@ -14,12 +14,48 @@ from dataclasses import dataclass, field
 import numpy as np
 from numpy.random import Generator
 
-from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.core.validation import validate_integer
+from designopt.point.differentiation import DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP
 from designopt.point.evaluation import EvaluationOptions
 from designopt.point.line_search import GoldenSectionOptions
 from designopt.point.problem import EvaluationBudget, _normalize_real_fields
 from designopt.point.results import StopCallback
+
+
+def _positive_coordinate_control(value: object, name: str) -> float | FloatArray:
+    """Validate a positive finite scalar or a vector with one value per design variable.
+
+    Finite-difference steps and typical magnitudes apply per coordinate. A scalar applies to
+    every coordinate; a vector holds one entry per design variable. The options record does not
+    know the problem dimension, so the derivative functions check the vector length later.
+
+    Parameters
+    ----------
+    value : object
+        Candidate real scalar or one-dimensional array.
+    name : str
+        Field name used in the error messages.
+
+    Returns
+    -------
+    float | FloatArray
+        The scalar as ``float``, or the vector as a float64 array.
+
+    Raises
+    ------
+    ValueError
+        The value is complex, has more than one axis, is empty, or holds an entry that is not
+        finite and positive.
+    """
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(f"{name} must be a positive finite real scalar or vector.")
+    array = as_float_array(value, name=name)
+    if array.ndim > 1 or array.size == 0:
+        raise ValueError(f"{name} must be a positive finite real scalar or vector.")
+    if not np.all(np.isfinite(array)) or np.any(array <= 0.0):
+        raise ValueError(f"{name} must be finite and positive.")
+    return float(array) if array.ndim == 0 else array
 
 
 def _validate_rng(value: object, name: str = "rng") -> None:
@@ -58,10 +94,15 @@ def _validate_rng(value: object, name: str = "rng") -> None:
 class FeasibleStartOptions(ImmutableArrayRecord):
     """Scoped recovery controls used before a wrapper's main solver.
 
-    Set separate recovery work limits, randomness, and optional callback row limits. The recovery
-    phase minimizes positive inequality residuals plus squared equality residuals. The main solver
-    continues from the returned candidate even if the recovery attempt remains infeasible. Recovery
-    termination and original residual feasibility are separate evidence.
+    Set separate recovery work limits, randomness, and optional callback row limits. Recovery is
+    opt-in: ``solve`` runs it only when it receives this record (``feasible_start=None`` is the
+    default). The recovery phase minimizes positive
+    nonlinear inequality residuals plus squared nonlinear equality residuals. It keeps the bounds,
+    the linear constraints, and the integer variables as hard requirements. This is the standard
+    phase-one formulation: the linear rows are exact for SLSQP and SciPy differential evolution,
+    so the objective measures only the nonlinear part. The main solver continues from the
+    returned candidate even if the recovery attempt remains infeasible. Recovery termination and
+    original residual feasibility are separate evidence.
 
     Polishing runs a local solver after population search.
     A random number generator (RNG) stores and advances the state used to produce reproducible
@@ -86,8 +127,8 @@ class FeasibleStartOptions(ImmutableArrayRecord):
         the recovery and the main solver, and one integer seed reproduces both phases. Only
         integer recovery (SciPy differential evolution) draws random values.
     evaluation_budget : EvaluationBudget | None
-        Independent recovery callback row caps. The enclosing problem's caps
-        also apply to the entire workflow, including recovery and final checks.
+        Independent total recovery callback row cap. The enclosing problem's cap
+        also applies to the entire workflow, including recovery and final checks.
     """
 
     continuous_max_iterations: int = 200
@@ -126,13 +167,17 @@ class LocalOptions(ImmutableArrayRecord):
     Separate retention controls preserve work counts when callers discard detailed trace data.
 
     Steepest descent, conjugate gradient, quasi-Newton, and modified Newton use two stop
-    tolerances. ``objective_tolerance`` decides when progress has become small.
-    ``gradient_tolerance`` then decides whether that stop is a convergence certificate.
-    The solver computes one more gradient g at the accepted design x and measures the infinity
-    norm of the projected gradient mapping ``x - clip(x - g, lower, upper)``.
-    This norm is zero exactly when no bound-feasible first-order descent remains, which is
-    first-order stationarity for a box. A value at most ``gradient_tolerance`` gives CONVERGED.
-    A larger value gives STALLED, which is not a success.
+    tolerances. ``gradient_tolerance`` is the first-order stationarity test. After each gradient
+    evaluation, before the line search, the solver measures the infinity norm of the projected
+    gradient: the gradient g with each blocked component set to zero. A component is blocked
+    when the design lies at its lower bound and ``g_i > 0``, or at its upper bound and
+    ``g_i < 0``; the negative gradient then points out of the box. The norm is zero exactly when
+    no bound-feasible first-order descent remains, which is first-order stationarity for a box.
+    A norm at most ``gradient_tolerance * max(1, ||pg_0||_inf)`` gives CONVERGED, where ``pg_0``
+    is the projected gradient at the initial design. ``objective_tolerance`` decides when
+    progress has become small. When that stop rule fires, the next pass computes the gradient at
+    the accepted design: the stationarity test then gives CONVERGED, otherwise STALLED, which is
+    not a success. This pass runs also after the last permitted iteration.
 
     The Hessian contains second derivatives. float64 eps is the gap between 1 and the next larger
     double-precision value. A stride keeps records at a chosen iteration spacing.
@@ -159,19 +204,32 @@ class LocalOptions(ImmutableArrayRecord):
         accepted designs; default ``1e-6``. A change at most this value stops the search.
         The stop is a success only if the projected-gradient check also passes.
     gradient_tolerance : float
-        Finite nonnegative tolerance on the infinity norm of the projected gradient mapping
-        ``x - clip(x - g, lower, upper)``; default ``1e-6``. It is absolute. The subtraction
-        ``x - g`` is a gradient step with step size one. A component equals ``g_i`` when that step
-        stays inside the bounds; otherwise its magnitude equals the distance to the crossed bound.
-        The measure therefore depends on the scaling of the objective and the design
-        coordinates. Finite-difference gradients carry rounding noise of about
-        ``eps * |f| / h``, where ``h = gradient_step * max(1, |x_i|)`` is the probe step.
-        A large objective magnitude can therefore need a larger tolerance or an analytic
-        ``gradient_function``.
-    gradient_step : float
-        Finite-difference step size used when estimating gradients numerically.
-    hessian_step : float
-        Positive Hessian finite-difference step; default cube root of float64 eps.
+        Finite nonnegative relative tolerance of the stationarity test; default ``1e-6``.
+        The test passes when the infinity norm of the projected
+        gradient, with blocked components zero, is at most
+        ``gradient_tolerance * max(1, ||pg_0||_inf)``. The projected gradient keeps gradient
+        units, so the tolerance means the same in every box, also in a box narrower than the
+        tolerance. The relative scale keeps the test reachable for large objective magnitudes,
+        where finite-difference rounding noise of about ``eps * |f| / h`` exceeds an absolute
+        ``1e-6``. Below an initial norm of one the threshold is absolute. This first-order
+        optimality rule is less strict for badly scaled large objectives;
+        lower the tolerance or supply ``gradient_function`` there. Zero accepts only an exactly
+        stationary design.
+    gradient_step : float | FloatArray
+        Positive finite relative finite-difference step of the gradient, one scalar or one
+        value per design variable; default ``cbrt(eps)``, about ``6.1e-6``. Coordinate i uses
+        ``gradient_step[i] * max(|x_i|, typical_x[i])``. A three-point difference has truncation
+        error ``O(h**2)`` and rounding error ``O(eps / h)``; ``cbrt(eps)`` balances them.
+    hessian_step : float | FloatArray
+        Positive finite relative finite-difference step of the modified-Newton Hessian, one
+        scalar or one value per design variable; default ``1e-4``. A second difference has
+        rounding error ``O(eps / h**2)``, which ``h`` near ``eps**(1/4)`` balances against its
+        truncation error. When ``gradient_step`` and ``hessian_step`` are equal, modified Newton
+        takes the gradient from the Hessian probes and saves the gradient probes.
+    typical_x : float | FloatArray
+        Positive finite typical magnitude of the design coordinates, one scalar or one value per
+        design variable; default ``1.0``. It sets the finite-difference
+        step scale where ``|x_i|`` is smaller, for example near zero.
     curvature_tolerance : float
         Finite nonnegative curvature threshold used by quasi-Newton updates;
         default ``1e-12``.
@@ -179,8 +237,10 @@ class LocalOptions(ImmutableArrayRecord):
         Whether the search direction is rescaled to unit norm before the line search.
         Only the line-search copy is rescaled. The conjugate-gradient recurrence keeps the
         unnormalized projected direction. A line search that selects the same point for any
-        positive direction scale, such as the default golden-section search or an exact
-        search, then gives the same iterates in exact arithmetic.
+        positive direction scale, such as an exact search, then gives the same iterates in
+        exact arithmetic. The default golden-section search is not such a search: its first
+        trial is the absolute multiplier ``line_search.initial_step``, so a rescaled direction
+        moves that trial to another design and can change the selected step.
     line_search : GoldenSectionOptions
         Controls for the golden-section line search along the descent direction.
     evaluation : EvaluationOptions
@@ -194,8 +254,9 @@ class LocalOptions(ImmutableArrayRecord):
     max_iterations: int = 100
     objective_tolerance: float = 1e-6
     gradient_tolerance: float = 1e-6
-    gradient_step: float = np.sqrt(np.finfo(np.float64).eps)
-    hessian_step: float = np.cbrt(np.finfo(np.float64).eps)
+    gradient_step: float | FloatArray = DEFAULT_GRADIENT_STEP
+    hessian_step: float | FloatArray = DEFAULT_HESSIAN_STEP
+    typical_x: float | FloatArray = 1.0
     curvature_tolerance: float = 1e-12
     retain_evaluations: bool = True
     retain_line_search: bool = True
@@ -210,6 +271,8 @@ class LocalOptions(ImmutableArrayRecord):
 
         Require finite tolerances, positive derivative steps, and matching option records.
         Discrete retention controls change stored evidence rather than completed solver work.
+        The per-coordinate controls must hold one scalar or one value per variable; the solver
+        checks their length against the problem dimension.
         """
         _normalize_real_fields(self)
         if self.history_limit is not None:
@@ -220,10 +283,8 @@ class LocalOptions(ImmutableArrayRecord):
             raise ValueError("objective_tolerance must be finite and nonnegative.")
         if self.gradient_tolerance < 0.0 or not np.isfinite(self.gradient_tolerance):
             raise ValueError("gradient_tolerance must be finite and nonnegative.")
-        if self.gradient_step <= 0.0 or not np.isfinite(self.gradient_step):
-            raise ValueError("gradient_step must be finite and positive.")
-        if self.hessian_step <= 0.0 or not np.isfinite(self.hessian_step):
-            raise ValueError("hessian_step must be finite and positive.")
+        for name in ("gradient_step", "hessian_step", "typical_x"):
+            object.__setattr__(self, name, _positive_coordinate_control(getattr(self, name), name))
         if self.curvature_tolerance < 0.0 or not np.isfinite(self.curvature_tolerance):
             raise ValueError("curvature_tolerance must be finite and nonnegative.")
         if not isinstance(self.line_search, GoldenSectionOptions):
@@ -268,6 +329,11 @@ class PopulationOptions(ImmutableArrayRecord):
     population_tolerance : float
         Convergence tolerance on the spread of objective values across the population.
         Only the default criterion uses it; a supplied convergence_function does not.
+        ``convergence_options={"tolerance": value}`` of the method replaces it.
+        A one-member population has a spread of zero in every generation, so its default
+        criterion is the best-objective change instead: convergence when two successive best
+        objectives differ by at most 1e-6. ``convergence_options={"tolerance": value}`` also
+        changes that tolerance.
     evaluation : EvaluationOptions
         Scalarization, constraint penalties, barriers, and merit weights.
     rng : Generator | int | None

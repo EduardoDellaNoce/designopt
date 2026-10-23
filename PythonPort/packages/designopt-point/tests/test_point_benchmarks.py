@@ -130,6 +130,26 @@ def test_normalized_hartmann_four_converges_to_its_shift_far_from_all_wells() ->
     assert near[0] < 0.0
 
 
+def test_ackley_and_branin_coefficients_change_the_landscape() -> None:
+    """Nondefault coefficients give the expected analytic values; defaults do not change.
+
+    At (1, 1) the Ackley radius term is one and every cosine is one, so a = 10 gives
+    10 - 10*exp(-0.2). At the origin the Branin residual is -r = -6, so a = 2 gives
+    2*36 + 10*(1 - 1/(8*pi)) + 10.
+    """
+    np.testing.assert_allclose(
+        functions.ackley([[1.0, 1.0]], a=10.0), [1.8126924692201816], rtol=1e-14
+    )
+    np.testing.assert_allclose(
+        functions.branin([[0.0, 0.0]], a=2.0), [91.602112642270257], rtol=1e-14
+    )
+    np.testing.assert_allclose(
+        functions.branin([[np.pi, 2.275]]), [5.0 / (4.0 * np.pi)], rtol=1e-12
+    )
+    with pytest.raises(ValueError, match="c must be a finite real scalar"):
+        functions.ackley([[1.0, 1.0]], c=np.inf)
+
+
 def test_configurable_benchmarks_require_parameters_and_valid_dimensions() -> None:
     """If dimensions or peak count need custom parameters, require explicit data."""
 

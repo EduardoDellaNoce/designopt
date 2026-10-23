@@ -263,7 +263,10 @@ def test_marked_barrier_rejection_survives_each_evaluator_route(route: str) -> N
 
 @pytest.mark.parametrize("name", ["inequality_penalty", "equality_penalty", "inequality_barrier"])
 def test_custom_merit_rejects_nan_and_bad_shapes(name: str) -> None:
-    """Invalid custom policies fail before poisoning scalar merits or histories."""
+    """Invalid custom policies fail before poisoning scalar merits or histories.
+
+    A positive penalty constant makes the policies active in a scalar evaluation.
+    """
     problem = OptimizationProblem(
         lambda x: x[:, 0] ** 2,
         [[0.0]],
@@ -276,9 +279,49 @@ def test_custom_merit_rejects_nan_and_bad_shapes(name: str) -> None:
         lambda residuals: np.full_like(residuals, np.nan),
         lambda residuals: np.zeros((1, 2)),
     ):
-        evaluator = ObjectiveEvaluator(problem, EvaluationOptions(**{name: policy}))
+        evaluator = ObjectiveEvaluator(
+            problem, EvaluationOptions(penalty_constant=1.0, **{name: policy})
+        )
         with pytest.raises(ValueError, match=name):
             evaluator.scalar([0.0])
+
+
+def test_overflowing_squared_penalty_gives_positive_infinite_merit() -> None:
+    """The square of the inequality residual 1e200 overflows, so the penalty saturates to +inf."""
+    problem = OptimizationProblem(
+        lambda x: x[:, 0] ** 2,
+        [[1.0]],
+        Bounds([0.0], [2.0]),
+        NonlinearConstraints(inequality=lambda x: np.full(len(x), 1e200)),
+    )
+    evaluator = ObjectiveEvaluator(problem, EvaluationOptions(penalty_constant=1.0))
+    assert np.isposinf(evaluator.scalar([1.0]))
+
+
+def test_zero_penalty_constant_skips_penalty_policies_in_scalar_evaluation() -> None:
+    """With penalty_constant zero, the merit of x = 1 is the objective 1; no policy runs."""
+    calls: list[str] = []
+
+    def penalty(residuals: FloatArray) -> FloatArray:
+        calls.append("penalty")
+        return np.zeros_like(residuals)
+
+    problem = OptimizationProblem(
+        lambda x: x[:, 0] ** 2,
+        [[1.0]],
+        Bounds([0.0], [2.0]),
+        NonlinearConstraints(inequality=lambda x: np.full(len(x), 1e200)),
+    )
+    options = EvaluationOptions(inequality_penalty=penalty, equality_penalty=penalty)
+    assert ObjectiveEvaluator(problem, options).scalar([1.0]) == pytest.approx(1.0, abs=1e-12)
+    assert calls == []
+
+
+@pytest.mark.parametrize("name", ["inequality_merit_weight", "equality_merit_weight"])
+def test_negative_merit_weight_is_rejected(name: str) -> None:
+    """A negative merit weight would reward violation, so the options reject it."""
+    with pytest.raises(ValueError, match="nonnegative"):
+        EvaluationOptions(**{name: -3.0})
 
 
 def test_default_equality_violation_weight_and_explicit_weight_follow_normalized_residuals() -> (

@@ -430,15 +430,17 @@ def plot_constraint_optimization_progress(
 
     Notes
     -----
-    Use retained constraint records to calculate raw aggregate violation. Sum positive inequality
-    residuals and absolute equality residuals with zero tolerance allowance. A positive raw
-    aggregate can coexist with feasibility accepted under nonzero source tolerances. Residual units
-    and scaling affect this sum; it need not equal the solver merit or recovery objective. Recovery
-    instead squares equality residuals. The displayed measure preserves the recorded residual
-    values. Two-variable results show spatial progress beside objective and violation histories.
-    Other dimensions support static history panels only. Animation requires exactly two variables.
-    Optional boundaries are zero contours of each constraint residual. Backgrounds prefer the saved
-    ``result.merit_function`` and otherwise evaluate the problem objective. A merit value combines
+    Use retained constraint records to calculate the raw largest constraint violation: the
+    largest positive inequality residual or absolute equality residual, with zero tolerance
+    allowance (``ConstraintValues.violation``). A positive raw violation can coexist with
+    feasibility accepted under nonzero source tolerances. Residual units and scaling affect this
+    value; it need not equal the solver merit or recovery objective. Recovery instead sums
+    positive inequalities and squared equality residuals. The displayed measure preserves the
+    recorded residual values. Two-variable results show spatial progress beside objective and
+    violation histories. Other dimensions support static history panels only. Animation requires
+    exactly two variables. Optional boundaries are zero contours of each constraint residual.
+    Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
+    objective. A merit value combines
     objectives into one scalar and applies the saved constraint penalty policy. See
     :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options`` contract.
     Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
@@ -566,7 +568,7 @@ def plot_constraint_optimization_progress(
     violation_line = history_axis.plot(
         violation_iterations,
         violation_values,
-        label="Constraint violation",
+        label="Largest constraint violation",
         **_artist_options({"marker": "s", "color": "tab:red"}, styles.violation_history),
     )[0]
     history_axis.set_xlabel("Iteration")
@@ -626,11 +628,12 @@ def _constraint_history_plot(
     optimization_method: str | None,
     plot_options: PlotOptions | None,
 ) -> PlotResult:
-    """Plot recorded objective values and aggregate constraint violations.
+    """Plot recorded objective values and largest constraint violations.
 
-    Draw objective values associated with retained constraint records beside their aggregate
-    violations. Use each record's stored iteration identifier for both channels. Complete records
-    keep objective and violation evidence attached to the same design.
+    Draw objective values associated with retained constraint records beside their largest
+    constraint violations (``ConstraintValues.violation``). Use each record's stored iteration
+    identifier for both channels. Complete records keep objective and violation evidence
+    attached to the same design.
 
     Parameters
     ----------
@@ -653,7 +656,7 @@ def _constraint_history_plot(
     axes[0].set_ylabel("Objective")
     violation = [float(item.constraints.violation()[0]) for item in records]
     axes[1].plot(iterations, violation, marker="o")
-    axes[1].set_ylabel("Aggregate constraint violation")
+    axes[1].set_ylabel("Largest constraint violation")
     for axis in axes:
         axis.set_xlabel("Iteration")
         axis.grid(True)

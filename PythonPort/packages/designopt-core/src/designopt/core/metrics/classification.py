@@ -7,7 +7,9 @@ is the class labeled one or true. Metrics combine their counts into ratios.
 Supported numeric domain: ordinary nonnegative counts in double precision, such as sample counts.
 The ratios use their plain form. For example, precision is the true-positive count divided by the
 sum of true-positive and false-positive counts. A count sum that is not finite raises ValueError
-that names the metric.
+that names the metric. The Matthews correlation coefficient of
+``classification_evaluation_metrics`` uses the counts divided by their total, so weighted
+weighted counts cannot overflow its product of four sums.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -308,22 +310,35 @@ def classification_evaluation_metrics(
     FloatArray | float,
     FloatArray | float,
     FloatArray | float,
+    FloatArray | float,
+    FloatArray | float,
+    FloatArray | float,
+    FloatArray | float,
 ]:
     """Calculate nine metrics from four counts or four classification membership arrays.
 
-    Membership arrays reduce along the sample axis. Each metric divides two count sums.
+    Membership arrays reduce along the sample axis. Each ratio metric divides two count sums.
+    The function returns the nine metrics in a fixed order.
 
     Parameters
     ----------
     false_positive, false_negative, true_positive, true_negative : object
         Either four finite nonnegative scalar counts or four identically shaped binary
-        membership arrays.
+        membership arrays. Scalar counts can be fractional, for example weighted counts.
 
     Returns
     -------
     accuracy, precision, recall, specificity, f1_score : float or numpy.ndarray
         Scalars for scalar-count input. Array inputs are summed over axis zero, preserving
         their remaining test dimensions.
+    balanced_accuracy : float or numpy.ndarray
+        ``(recall + specificity)/2``; NaN when recall or specificity is undefined.
+    false_positive_rate, false_negative_rate : float or numpy.ndarray
+        ``fp/(fp + tn)`` and ``fn/(fn + tp)``, equal to ``1 - specificity`` and
+        ``1 - recall``.
+    matthews_correlation : float or numpy.ndarray
+        Matthews correlation coefficient (MCC) in ``[-1, 1]``; NaN when one of its four
+        marginal sums is zero.
 
     Raises
     ------
@@ -340,6 +355,16 @@ def classification_evaluation_metrics(
     specificity is tn/(tn + fp), and the F1 score is 2*tp/(2*tp + fp + fn).
     Scaling all counts by the same positive factor leaves these ratios unchanged. A zero
     denominator returns NaN, because the metric then has no participating samples.
+
+    The MCC is ``(tp*tn - fp*fn)/sqrt((tp + fp)*(tp + fn)*(tn + fp)*(tn + fn))``, the
+    correlation coefficient of the actual and the predicted labels: +1 for a perfect
+    prediction, 0 for a prediction no better than chance, and -1 for a reversed one. The
+    function evaluates it with the confusion proportions, the counts divided by the total
+    ``tp + tn + fp + fn``. The total cancels in the ratio. Each proportion lies
+    in ``[0, 1]``, so the product of the four marginal sums cannot overflow for large weighted
+    counts, and the square root of each marginal sum is taken before the product. Balanced
+    accuracy and the MCC summarize imbalanced labels: a classifier that predicts only the
+    majority class can have a high accuracy, but its balanced accuracy is 0.5.
     """
 
     raw = tuple(
@@ -376,6 +401,21 @@ def classification_evaluation_metrics(
         recall = _count_ratio("recall", tp, tp + fn)
         specificity = _count_ratio("specificity", tn, tn + fp)
         f1_score = _count_ratio("f1_score", 2 * tp, 2 * tp + fp + fn)
+        false_positive_rate = _count_ratio("false_positive_rate", fp, fp + tn)
+        false_negative_rate = _count_ratio("false_negative_rate", fn, fn + tp)
+    # NaN recall or specificity propagates, so an undefined class gives NaN.
+    balanced_accuracy = (recall + specificity) / 2
+    # MCC from the confusion proportions; the accuracy check above keeps the total finite.
+    total = tp + tn + fp + fn
+    with np.errstate(divide="ignore", invalid="ignore"):
+        p_tp, p_tn, p_fp, p_fn = (count / total for count in (tp, tn, fp, fn))
+        marginal_root = (
+            np.sqrt(p_tp + p_fp)
+            * np.sqrt(p_tp + p_fn)
+            * np.sqrt(p_tn + p_fp)
+            * np.sqrt(p_tn + p_fn)
+        )
+        matthews_correlation = np.asarray((p_tp * p_tn - p_fp * p_fn) / marginal_root)
     if all(scalar):
         return (
             float(accuracy),
@@ -383,6 +423,10 @@ def classification_evaluation_metrics(
             float(recall),
             float(specificity),
             float(f1_score),
+            float(balanced_accuracy),
+            float(false_positive_rate),
+            float(false_negative_rate),
+            float(matthews_correlation),
         )
     return (
         np.asarray(accuracy, dtype=np.float64),
@@ -390,4 +434,8 @@ def classification_evaluation_metrics(
         np.asarray(recall, dtype=np.float64),
         np.asarray(specificity, dtype=np.float64),
         np.asarray(f1_score, dtype=np.float64),
+        np.asarray(balanced_accuracy, dtype=np.float64),
+        np.asarray(false_positive_rate, dtype=np.float64),
+        np.asarray(false_negative_rate, dtype=np.float64),
+        np.asarray(matthews_correlation, dtype=np.float64),
     )

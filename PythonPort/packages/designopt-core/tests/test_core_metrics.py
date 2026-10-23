@@ -83,9 +83,13 @@ def test_independent_confusion_results_compare_classification_values() -> None:
     ("counts", "expected"),
     [
         # FP, FN, TP, TN = 2, 1, 3, 4: accuracy 7/10, precision 3/5, recall 3/4,
-        # specificity 4/6, and F1 2 * 3 / (2 * 3 + 2 + 1).
-        ((2, 1, 3, 4), [0.7, 0.6, 0.75, 2 / 3, 2 / 3]),
-        ((False, False, True, True), [1.0, 1.0, 1.0, 1.0, 1.0]),
+        # specificity 4/6, F1 2 * 3 / (2 * 3 + 2 + 1), balanced accuracy 17/24, rates 1/3
+        # and 1/4, and MCC (3 * 4 - 2 * 1) / sqrt(5 * 4 * 6 * 5) = 10 / sqrt(600).
+        (
+            (2, 1, 3, 4),
+            [0.7, 0.6, 0.75, 2 / 3, 2 / 3, 17 / 24, 1 / 3, 1 / 4, 10 / np.sqrt(600)],
+        ),
+        ((False, False, True, True), [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0]),
     ],
     ids=["numeric", "logical"],
 )
@@ -99,7 +103,20 @@ def test_evaluation_metrics_reduce_binary_membership_by_test_column() -> None:
     array_metrics = classification_evaluation_metrics(
         [[0, 1], [0, 0]], [[1, 0], [0, 0]], [[0, 0], [1, 1]], [[0, 0], [0, 0]]
     )
-    expected = ([0.5, 0.5], [1.0, 0.5], [0.5, 1.0], [np.nan, 0.0], [2 / 3, 2 / 3])
+    # Column one has FP, FN, TP, TN = 0, 1, 1, 0 and column two 1, 0, 1, 0. Column one has no
+    # actual negative, so its specificity, balanced accuracy, and false-positive rate are 0/0.
+    # Each column has a zero MCC marginal sum (TN + FP in column one, TN + FN in column two).
+    expected = (
+        [0.5, 0.5],
+        [1.0, 0.5],
+        [0.5, 1.0],
+        [np.nan, 0.0],
+        [2 / 3, 2 / 3],
+        [np.nan, 0.5],
+        [np.nan, 1.0],
+        [0.5, 0.0],
+        [np.nan, np.nan],
+    )
     for actual, wanted in zip(array_metrics, expected, strict=True):
         assert_allclose(actual, wanted, equal_nan=True)
 
@@ -107,7 +124,8 @@ def test_evaluation_metrics_reduce_binary_membership_by_test_column() -> None:
 @pytest.mark.parametrize("count", [1.0, 1e6])
 def test_equal_counts_give_half_at_any_count_scale(count: float) -> None:
     actual = classification_evaluation_metrics(count, count, count, count)
-    assert_allclose(actual, [0.5] * 5, rtol=1e-15)
+    # Equal counts give the ratio 1/2 and an MCC of exactly zero (chance-level prediction).
+    assert_allclose(actual, [0.5] * 8 + [0.0], rtol=1e-15, atol=0.0)
 
 
 def test_evaluation_metrics_zero_denominators_are_nan() -> None:

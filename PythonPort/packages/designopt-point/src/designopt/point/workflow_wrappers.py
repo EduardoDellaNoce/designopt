@@ -5,7 +5,8 @@ best-feasible selection, or a refinement phase. Each workflow runs the selected 
 and adds one policy before or after it:
 
 - Evaluation logging wraps the objective and constraint callbacks with call recorders.
-- Feasible-start recovery minimizes the constraint violation before the main solver starts.
+- Feasible-start recovery minimizes the nonlinear constraint violation before the main solver
+  starts. It keeps the linear constraints as hard requirements.
 - Best-feasible selection compares the start, the retained history, and the final design.
   When it returns an earlier design, the status describes that design and ``solver_status`` keeps
   the termination of the solver run.
@@ -95,9 +96,10 @@ def _violation_measure(values: ConstraintValues, equality_penalty_factor: float)
     """Return positive inequality residuals plus weighted squared equality residuals per row.
 
     This is the one violation measure of the workflows. :func:`nonlinear_constraint_violation`
-    applies it to nonlinear residuals; feasible-start recovery applies it to every constraint
-    source of a problem. A satisfied inequality adds zero, and an equality adds its squared
-    deviation of either sign. With a positive equality weight, the measure is zero exactly at
+    and feasible-start recovery apply it to the nonlinear residuals; recovery keeps the linear
+    constraints as hard solver constraints. A satisfied inequality adds zero, and an equality
+    adds its squared deviation of either sign. With a positive equality weight, the measure is
+    zero exactly at
     residuals that satisfy every constraint with zero tolerance. A zero weight ignores the
     equalities, so a zero measure then certifies only the inequalities.
 
@@ -120,12 +122,18 @@ def _violation_measure(values: ConstraintValues, equality_penalty_factor: float)
 
 @dataclass(frozen=True, slots=True, eq=False)
 class _RecoveryViolation:
-    """Objective of feasible-start recovery: the aggregate constraint violation of a problem.
+    """Objective of feasible-start recovery: the nonlinear constraint violation of a problem.
 
-    Return, for each design row, the sum of positive inequality residuals plus the sum of squared
-    equality residuals over every constraint source of ``problem`` (:func:`_violation_measure`
-    with equality weight 1). A satisfied design gives zero. Recovery minimizes this value to
-    move an infeasible start toward the feasible set.
+    Return, for each design row, the sum of positive nonlinear inequality residuals plus the sum
+    of squared nonlinear equality residuals of ``problem`` (:func:`_violation_measure` with
+    equality weight 1). A design that satisfies every nonlinear constraint gives zero; a problem
+    without nonlinear constraints gives zero everywhere. Recovery minimizes this value to move an
+    infeasible start toward the feasible set.
+
+    The linear constraints are not part of this objective. The recovery problem keeps them as
+    hard solver constraints instead, which is the standard phase-one formulation: SLSQP and SciPy
+    differential evolution satisfy linear rows exactly, so the objective measures only the
+    nonlinear part.
 
     A module-level callable record replaces a local function, so a recovery result whose problem
     has module-level callbacks can be saved with ``pickle``.
@@ -133,14 +141,14 @@ class _RecoveryViolation:
     Attributes
     ----------
     problem : OptimizationProblem
-        Problem whose linear and nonlinear constraints define the violation. During a workflow
-        run its callbacks are the counted (and possibly logged) callbacks of the run.
+        Problem whose nonlinear constraints define the violation. During a workflow run its
+        callbacks are the counted (and possibly logged) callbacks of the run.
     """
 
     problem: OptimizationProblem
 
     def __call__(self, points: FloatArray) -> FloatArray:
-        """Evaluate the aggregate constraint violation at design rows.
+        """Evaluate the nonlinear constraint violation at design rows.
 
         Parameters
         ----------
@@ -150,9 +158,11 @@ class _RecoveryViolation:
         Returns
         -------
         ndarray of shape (n_samples,)
-            Finite nonnegative violation of each design row.
+            Finite nonnegative violation of each design row; zero without nonlinear constraints.
         """
-        return _violation_measure(self.problem.evaluate_constraints(points), 1.0)
+        if self.problem.constraints is None:
+            return np.zeros(as_points(points).shape[0], dtype=np.float64)
+        return _violation_measure(self.problem.constraints.evaluate(points), 1.0)
 
 
 def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationResult)](
@@ -611,18 +621,22 @@ def _find_feasible_initial(
     options: FeasibleStartOptions,
     generator: np.random.Generator | None = None,
 ) -> tuple[OptimizationProblem, OptimizationResult | None]:
-    """Minimize aggregate violation when a start exceeds the configured tolerance.
+    """Minimize the nonlinear violation when a start exceeds the configured tolerance.
 
     Use an accepted initial row when available under the requested initial-population policy.
-    Otherwise choose the initial row with the smallest sum of positive inequalities and absolute
-    equalities. Minimize positive inequalities plus squared equalities from that row during
-    recovery. The initial ranking and the recovery objective therefore use distinct equality
-    measures. Use Sequential Least Squares Programming (SLSQP) for continuous recovery. Use SciPy
-    differential evolution for integer recovery. Return the original constrained problem with the
-    selected recovery point as its new start. Also return the auxiliary violation problem result and
-    its termination evidence. That result tests its bound domain; it does not certify the original
-    residual constraints. The caller continues from the returned point even when recovery stops
-    without finding feasibility.
+    Otherwise choose the initial row with the smallest summed overall violation: positive
+    inequalities and absolute equalities of every constraint source, linear rows included
+    (:meth:`ConstraintValues.total_violation`). From that row, minimize the nonlinear positive
+    inequalities plus squared nonlinear equalities, and keep the linear constraints and integer
+    variables as hard requirements of the recovery problem. This is the phase-one formulation.
+    The initial ranking and the recovery objective therefore use distinct measures. Use
+    Sequential Least Squares Programming (SLSQP) for continuous recovery. Use SciPy differential
+    evolution for integer recovery. Both adapters pass the linear rows to SciPy as constraints.
+    Return the original constrained problem with the selected recovery point as its new start.
+    Also return the auxiliary violation problem result and its termination evidence. That result
+    tests its bound domain and the linear constraints; it does not certify the original
+    nonlinear residual constraints. The caller continues from the returned point even when
+    recovery stops without finding feasibility.
 
     Parameters
     ----------
@@ -643,9 +657,10 @@ def _find_feasible_initial(
         design.
     feasibility_result : OptimizationResult | None
         Result of the recovery solve, or None when no recovery ran. Its objective value is the
-        nonnegative violation measure (positive inequality residuals plus squared equality
-        residuals) at the recovered design. The measure applies no tolerance, so only the
-        original residuals with their source tolerances decide feasibility.
+        nonnegative nonlinear violation measure (positive nonlinear inequality residuals plus
+        squared nonlinear equality residuals) at the recovered design. The measure applies no
+        tolerance, so only the original residuals with their source tolerances decide
+        feasibility.
     """
 
     effective_rng = options.rng if options.rng is not None else generator
@@ -670,12 +685,15 @@ def _find_feasible_initial(
     if not all_initial_points_must_be_feasible and feasible_indices.size:
         return _problem_with_initial(problem, problem.initial_design[feasible_indices[0]]), None
 
-    initial_violation = initial_values.violation()
+    # Rank the initial rows by the summed overall violation of every source, linear rows included.
+    initial_violation = initial_values.total_violation()
     best_initial = int(np.argmin(initial_violation))
+    # Phase one: minimize the nonlinear violation subject to the hard linear and integer rules.
     feasibility_problem = OptimizationProblem(
         objective=_RecoveryViolation(problem),
         initial_design=problem.initial_design[best_initial],
         bounds=problem.bounds,
+        linear_constraints=problem.linear_constraints,
         integer_variables=problem.integer_variables,
         name="initial_feasibility",
         evaluation_budget=controls.evaluation_budget,
@@ -725,8 +743,8 @@ def _return_best_feasible(
     stop at that design, so its termination is not a convergence certificate for it.
     ``solver_status`` keeps the termination of the solver run, for example INFEASIBLE when the
     solver converged to a design that violates the constraints. This separation keeps the
-    backend output apart from the returned-design status.
-    A result without selection keeps its status, success, and solver status.
+    backend output apart from the returned-design status. A result without selection keeps its
+    status, success, and solver status.
 
     Evaluation logs are observations: they add no candidate and no callback call.
     Thus a logged run returns the same design, objective, and counts as an unlogged run.

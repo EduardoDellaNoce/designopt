@@ -4,6 +4,7 @@ Controlled solvers use literal candidate sequences with known best designs.
 Raw requirement signals stay in the retained evidence. Solvers receive finite placeholder values.
 Inactive negative infinity is satisfied evidence. Positive infinity rejects a row.
 Objective and constraint consumers share the latest response without retaining response history.
+Only an identical request reuses that response; noisy mode never reuses it.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,9 +21,13 @@ from numpy.testing import assert_allclose
 from designopt.core import CallableMapping, DesignEvaluation, MappingResult
 from designopt.point import (
     BayesianOptions,
+    EvaluationBudget,
+    GeneticAlgorithmOptions,
+    ParetoSearchOptions,
     SamplingOptions,
     optimize_performance_score,
     optimize_quantities_of_interest,
+    optimize_quantities_of_interest_pareto,
 )
 from designopt.point.adapters import ScipyMinimizeOptions
 from designopt.point.problem import OptimizationProblem
@@ -49,7 +54,11 @@ def _sequence_solver(problem: OptimizationProblem, **options: object) -> Optimiz
 
 
 def test_performance_only_core_mapping_optimizes_through_point_public_api() -> None:
-    """A mapping with no physical-feasibility outputs supports a performance-only objective."""
+    """A mapping with no physical-feasibility outputs supports a performance-only objective.
+
+    The sweep evaluates three rows in one batch. The final check of the selected row 0.25 is a
+    new request, so the model evaluates four rows.
+    """
     mapping = CallableMapping(lambda samples: (samples[:, [0]] - 0.25) ** 2)
     result = optimize_quantities_of_interest(
         mapping,
@@ -63,7 +72,7 @@ def test_performance_only_core_mapping_optimizes_through_point_public_api() -> N
     np.testing.assert_allclose(result.design, [0.25], atol=1e-12)
     assert result.objective == pytest.approx(0, abs=1e-12)
     assert all(record.physical_feasibility.shape[1] == 0 for record in result.evaluations)
-    assert result.number_of_evaluations == 3
+    assert result.number_of_evaluations == 4
 
 
 def test_response_method_may_return_a_bare_performance_array() -> None:
@@ -124,7 +133,10 @@ def test_quantity_workflow_rejects_a_deficit_response() -> None:
 
 
 def test_quantities_of_interest_restores_fixed_variables_in_batch_mapping() -> None:
-    """Reduced sample rows reconstruct fixed coordinates before model evaluation."""
+    """Reduced sample rows reconstruct fixed coordinates before model evaluation.
+
+    The final check of the selected row [5, 1] is a new request after the two-row sweep.
+    """
 
     class Mapping:
         def __init__(self) -> None:
@@ -146,8 +158,8 @@ def test_quantities_of_interest_restores_fixed_variables_in_batch_mapping() -> N
         options=SamplingOptions(points=np.array([[-1.0], [1.0]])),
     )
     assert_allclose(result.design, np.array([5.0, 1.0]))
-    assert_allclose(np.vstack(mapping.samples), [[5.0, -1.0], [5.0, 1.0]], atol=1e-12)
-    assert result.number_of_evaluations == 2
+    assert_allclose(np.vstack(mapping.samples), [[5.0, -1.0], [5.0, 1.0], [5.0, 1.0]], atol=1e-12)
+    assert result.number_of_evaluations == 3
 
 
 def test_quantity_mapper_retains_multiple_columns_for_solver_scalarization() -> None:
@@ -283,10 +295,12 @@ def _stopped_result(
     )
 
 
-def test_unique_cached_batch_row_retains_its_original_observation() -> None:
-    """A later request for the unique row 0.75 reuses its stored measurement.
+def test_row_subset_of_the_latest_batch_requires_a_new_observation() -> None:
+    """Only an identical request reuses the latest response.
 
-    The model returns the row positions 1 and 2 for the batch (0.25, 0.75).
+    The model returns the row positions 1 and 2 for the batch (0.25, 0.75). The later request
+    for the row 0.75 alone is a new request, so the model returns its position 1 again. Its
+    record never carries the metadata of the earlier batch.
     """
     requested: dict[str, np.ndarray] = {}
 
@@ -295,11 +309,11 @@ def test_unique_cached_batch_row_retains_its_original_observation() -> None:
         return np.arange(1, len(points) + 1, dtype=float).reshape(-1, 1), np.empty((len(points), 0))
 
     def solver(problem: OptimizationProblem, **options: object) -> OptimizationResult:
-        """Request a batch and then one of its unique rows."""
+        """Request a batch and then one of its rows."""
         del options
         problem.objective(np.array([[0.25], [0.75]]))
         requested["selected"] = np.asarray(problem.objective(np.array([[0.75]])))
-        return _stopped_result(problem, np.array([0.75]), 2.0)
+        return _stopped_result(problem, np.array([0.75]), 1.0)
 
     result = optimize_quantities_of_interest(
         CallableMapping(model),
@@ -309,73 +323,8 @@ def test_unique_cached_batch_row_retains_its_original_observation() -> None:
         lambda performance, physical: performance[:, 0],
         solver=solver,
     )
-    np.testing.assert_allclose(requested["selected"], [2.0], atol=1e-12)
-    assert result.number_of_evaluations == 2
-
-
-def test_ambiguous_cached_duplicate_rows_require_a_new_observation() -> None:
-    """A coordinate cannot identify one of two noisy duplicate observations.
-
-    The batch (0.5, 0.5) returns 1 and 2. The later single request returns the new value 3.
-    """
-    requested: dict[str, np.ndarray] = {}
-
-    def model(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Return different literal measurements for a two-row batch and a later singleton."""
-        performance = np.array([[1.0], [2.0]]) if len(points) == 2 else np.array([[3.0]])
-        return performance, np.empty((len(points), 0))
-
-    def solver(problem: OptimizationProblem, **options: object) -> OptimizationResult:
-        """Request duplicate rows and then their shared coordinate."""
-        del options
-        problem.objective(np.array([[0.5], [0.5]]))
-        requested["selected"] = np.asarray(problem.objective(np.array([[0.5]])))
-        return _stopped_result(problem, np.array([0.5]), 3.0)
-
-    result = optimize_quantities_of_interest(
-        CallableMapping(model),
-        [0.5],
-        [0.0],
-        [1.0],
-        lambda performance, physical: performance[:, 0],
-        solver=solver,
-    )
-    np.testing.assert_allclose(requested["selected"], [3.0], atol=1e-12)
+    np.testing.assert_allclose(requested["selected"], [1.0], atol=1e-12)
     assert result.number_of_evaluations == 3
-
-
-def test_reordered_cached_rows_keep_their_measurements_with_signed_zero() -> None:
-    """Reordered unique rows reuse the measurements 13, 11, 12, and 13.
-
-    Negative zero matches positive zero, so only the first batch of three rows reaches the model.
-    """
-    requested: dict[str, np.ndarray] = {}
-
-    def model(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Return literal measurements in request order."""
-        return np.array([[11.0], [12.0], [13.0]])[: len(points)], np.empty((len(points), 0))
-
-    def solver(problem: OptimizationProblem, **options: object) -> OptimizationResult:
-        """Request three unique rows and then a reordered selection with a repeated row."""
-        del options
-        problem.objective(np.array([[0.0, 2.0], [1.0, 3.0], [2.0, 4.0]]))
-        requested["reordered"] = np.asarray(
-            problem.objective(np.array([[2.0, 4.0], [-0.0, 2.0], [1.0, 3.0], [2.0, 4.0]]))
-        )
-        return _stopped_result(problem, np.array([0.0, 2.0]), 11.0)
-
-    result = optimize_quantities_of_interest(
-        CallableMapping(model),
-        [0.0, 2.0],
-        [-5.0, -5.0],
-        [5.0, 5.0],
-        lambda performance, physical: performance[:, 0],
-        solver=solver,
-        response_retention="none",
-    )
-    np.testing.assert_allclose(requested["reordered"], [13.0, 11.0, 12.0, 13.0], atol=1e-12)
-    assert result.number_of_evaluations == 3
-    assert result.evaluations == ()
 
 
 @pytest.mark.parametrize("limit", [0, -1, True, 1.5])
@@ -518,7 +467,8 @@ def test_bayesian_global_tolerance_cannot_certify_raw_rejection() -> None:
     """A global tolerance of two cannot certify a selected raw positive-infinity observation.
 
     The finite rejection placeholder is one. Raw final evidence has stronger meaning than
-    a solver tolerance, and final qualification must retain that meaning.
+    a solver tolerance, and final qualification must retain that meaning. The reported objective
+    is positive infinity; the Bayesian record keeps the placeholder of its selected observation.
     """
     result = optimize_quantities_of_interest(
         CallableMapping(lambda points: np.full((len(points), 1), np.inf)),
@@ -539,7 +489,8 @@ def test_bayesian_global_tolerance_cannot_certify_raw_rejection() -> None:
     assert not result.optimization.useful_completion
     assert result.optimization.status is OptimizationStatus.INFEASIBLE
     selected = result.optimization.selected_observation_index
-    assert result.objective == pytest.approx(
+    assert np.isposinf(result.objective)
+    assert result.optimization.objective_value == pytest.approx(
         result.optimization.evaluated_objectives[selected], abs=1e-12
     )
     assert result.number_of_evaluations == result.optimization.counts.objective
@@ -674,6 +625,7 @@ def test_initial_all_rejected_score_batch_needs_no_score_reduction(
     """The performance score is never computed from a row that the raw model rejects.
 
     Its width is one by contract, so an all-rejected first batch needs no empty reduction.
+    The rejected selected design has no score, so the reported objective is positive infinity.
     """
 
     def model(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -708,7 +660,8 @@ def test_initial_all_rejected_score_batch_needs_no_score_reduction(
         solver="sampling",
         options=SamplingOptions(points=np.array([[0.5]])),
     )
-    assert np.isfinite(result.objective)
+    assert np.isposinf(result.objective)
+    assert np.isposinf(result.optimization.objective_value)
     assert not result.optimization.feasible
     assert not result.optimization.success
     assert result.optimization.status is OptimizationStatus.INFEASIBLE
@@ -785,7 +738,11 @@ def test_inactive_physical_deficit_keeps_raw_evidence_and_weighted_finite_residu
 
 @pytest.mark.parametrize("inactive_only", [False, True])
 def test_performance_workflow_keeps_inactive_physical_evidence(inactive_only: bool) -> None:
-    """Inactive deficits are neutral while an active physical limit remains effective."""
+    """Inactive deficits are neutral while an active physical limit remains effective.
+
+    With the active limit, the optimum x = 0.5 lies on the limit. Final qualification uses the
+    requirement label deficit <= 0, so a roundoff step beyond the limit reports infeasible.
+    """
 
     class Evaluator:
         def evaluate(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -803,8 +760,197 @@ def test_performance_workflow_keeps_inactive_physical_evidence(inactive_only: bo
         response_retention="all",
         options=ScipyMinimizeOptions(scipy_options={"maxiter": 50, "ftol": 1e-10}),
     )
-    assert result.optimization.success
+    if inactive_only:
+        assert result.optimization.success
+    else:
+        selected = result.evaluations[-1]
+        assert_allclose(selected.designs, [result.design], rtol=0.0, atol=0.0)
+        assert result.optimization.feasible is bool(np.all(selected.physical_feasibility <= 0.0))
     np.testing.assert_allclose(result.design, [1.0 if inactive_only else 0.5], atol=1e-6)
     assert all(
         np.all(np.isneginf(record.physical_feasibility[:, 0])) for record in result.evaluations
     )
+
+
+def test_small_positive_physical_deficit_fails_final_qualification() -> None:
+    """A raw physical deficit of 5e-7 passes the solver tolerance 1e-6 but violates its label.
+
+    Requirement satisfaction is deficit <= 0, so the selected design is reported infeasible.
+    """
+
+    class Evaluator:
+        def evaluate(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray, None]:
+            return np.full((len(points), 1), -1.0), np.full((len(points), 1), 5e-7), None
+
+    result = optimize_performance_score(
+        Evaluator(),
+        [0.5],
+        [0.0],
+        [1.0],
+        solver="sampling",
+        options=SamplingOptions(points=np.array([[0.5]])),
+    )
+    assert result.optimization.evaluated_constraints.feasible()[0]
+    assert result.optimization.feasible is False
+    assert not result.optimization.success
+    assert result.optimization.status is OptimizationStatus.INFEASIBLE
+    assert result.objective == pytest.approx(-1.0, abs=1e-12)
+
+
+def test_mapped_inequality_negative_infinity_needs_a_raw_negative_infinity() -> None:
+    """A mapper -inf from the finite measure 0 is invalid arithmetic, not an inactive limit."""
+    with pytest.raises(ValueError, match="raw -inf"):
+        optimize_quantities_of_interest(
+            CallableMapping(lambda points: np.zeros((len(points), 1))),
+            [0.5],
+            [0.0],
+            [1.0],
+            lambda performance, physical: performance[:, 0],
+            inequality=lambda performance, physical: np.full((len(performance), 1), -np.inf),
+            solver="sampling",
+            options=SamplingOptions(points=np.array([[0.5]])),
+        )
+
+
+@pytest.mark.parametrize("limit", [10.0, 0.0])
+def test_noisy_mode_qualifies_the_returned_design_with_one_fresh_observation(limit: float) -> None:
+    """Each model call returns its own call number, so no two observations agree.
+
+    Noisy mode reuses no response: the two identical solver requests observe 1 and 2. The
+    returned objective and the final check both come from the last call. The inequality
+    ``performance - limit`` passes for the limit 10 and fails for the limit 0.
+    """
+    calls = [0]
+
+    def model(points: np.ndarray) -> np.ndarray:
+        """Return the call number as the measure of every requested row."""
+        calls[0] += 1
+        return np.full((len(points), 1), float(calls[0]))
+
+    observed: list[float] = []
+
+    def solver(problem: OptimizationProblem, **options: object) -> OptimizationResult:
+        """Request the same design twice and claim a converged feasible endpoint."""
+        del options
+        point = np.array([[0.5]])
+        for _ in range(2):
+            observed.append(float(np.asarray(problem.objective(point)).reshape(-1)[0]))
+        return OptimizationResult(
+            problem=problem,
+            point=point[0],
+            objective_value=observed[-1],
+            status=OptimizationStatus.CONVERGED,
+            success=True,
+            message="controlled endpoint",
+            n_iterations=1,
+            counts=EvaluationCounts(),
+            feasible=True,
+            initial_point=point[0],
+            initial_objective_value=observed[0],
+        )
+
+    result = optimize_quantities_of_interest(
+        CallableMapping(model),
+        [0.5],
+        [0.0],
+        [1.0],
+        lambda performance, physical: performance[:, 0],
+        inequality=lambda performance, physical: performance - limit,
+        solver=solver,
+        noisy_repeat_evaluations=True,
+    )
+    assert observed == [1.0, 2.0]
+    final = result.final_evaluation
+    assert final is not None
+    assert final.performance[0, 0] == result.number_of_evaluations
+    assert result.objective == final.performance[0, 0]
+    passes = limit == 10.0
+    assert result.optimization.feasible is passes
+    assert result.optimization.success is passes
+
+
+@pytest.mark.parametrize("noisy", [False, True])
+def test_denied_initial_batch_leaves_qualification_unavailable(noisy: bool) -> None:
+    """A budget that denies the initial population adds no qualification model row.
+
+    The genetic algorithm evaluates no design under the zero budget. The workflow then observes
+    no design for qualification, in either mode: the objective stays NaN, ``feasible`` stays
+    None, and the model receives no row.
+    """
+    rows: list[int] = []
+
+    def model(points: np.ndarray) -> np.ndarray:
+        """Record the requested row count and return a quadratic measure."""
+        rows.append(len(points))
+        return points[:, [0]] ** 2
+
+    result = optimize_quantities_of_interest(
+        CallableMapping(model),
+        [0.5],
+        [0.0],
+        [1.0],
+        lambda performance, physical: performance[:, 0],
+        solver="genetic-algorithm",
+        options=GeneticAlgorithmOptions(population_size=4, rng=1),
+        evaluation_budget=EvaluationBudget(total=0),
+        noisy_repeat_evaluations=noisy,
+    )
+    assert sum(rows) == 0
+    assert result.number_of_evaluations == 0
+    assert np.isnan(result.objective)
+    assert result.optimization.status is OptimizationStatus.MAX_EVALUATIONS
+    assert result.optimization.feasible is None
+    assert result.final_evaluation is None
+
+
+def test_empty_start_searches_only_the_solver_generated_designs() -> None:
+    """An empty start adds no design, so the sweep (0, 0.25, 1) selects 0.25.
+
+    The sweep runs as one batch of three rows, so the first retained response holds exactly
+    these three designs and no start row. The default batch size, ceil(sqrt(3)) = 2 rows, would
+    split the sweep over two responses.
+
+    An empty start supplies no fixed value, so a fixed variable raises.
+    """
+    mapping = CallableMapping(lambda samples: (samples[:, [0]] - 0.25) ** 2)
+    result = optimize_quantities_of_interest(
+        mapping,
+        np.empty((0, 1)),
+        [0.0],
+        [1.0],
+        lambda performance, physical: performance[:, 0],
+        solver="sampling",
+        options=SamplingOptions(points=np.array([[0.0], [0.25], [1.0]]), batch_size=3),
+    )
+    assert_allclose(result.design, [0.25], atol=1e-12)
+    assert_allclose(result.evaluations[0].designs, [[0.0], [0.25], [1.0]], atol=1e-12)
+    with pytest.raises(ValueError, match="fixed variables"):
+        optimize_quantities_of_interest(
+            mapping,
+            np.empty((0, 2)),
+            [0.0, 0.0],
+            [1.0, 1.0],
+            lambda performance, physical: performance[:, 0],
+            fixed_variables=np.array([True, False]),
+        )
+
+
+def test_mapped_pareto_search_returns_reconstructed_archive_designs() -> None:
+    """The fixed coordinate 7 is restored in every archive design of x**2 and (1 - x)**2."""
+    result = optimize_quantities_of_interest_pareto(
+        CallableMapping(
+            lambda points: np.column_stack((points[:, 0] ** 2, (1.0 - points[:, 0]) ** 2))
+        ),
+        [0.5, 7.0],
+        [0.0],
+        [1.0],
+        lambda performance, physical: performance,
+        fixed_variables=np.array([False, True]),
+        options=ParetoSearchOptions(population_size=4, max_iterations=1, rng=7),
+    )
+    assert result.designs.shape[0] > 0
+    assert_allclose(result.designs[:, 1], 7.0, atol=0.0)
+    assert_allclose(result.designs[:, :1], result.optimization.pareto_designs, atol=0.0)
+    assert not np.any(result.rejected)
+    assert_allclose(result.objectives, result.optimization.pareto_objectives, atol=0.0)
+    assert result.final_evaluation is not None

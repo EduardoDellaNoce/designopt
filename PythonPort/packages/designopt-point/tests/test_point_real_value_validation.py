@@ -21,7 +21,7 @@ from designopt.point.coefficients import (
     extract_affine_coefficients,
 )
 from designopt.point.differentiation import (
-    bfgs_hessian_update,
+    damped_bfgs_hessian_update,
     finite_difference_gradient,
     finite_difference_hessian,
     finite_difference_jacobian,
@@ -43,7 +43,7 @@ from designopt.point.line_search import (
 from designopt.point.methods.bayesian_optimization import BayesianOptions
 from designopt.point.methods.gauss_newton import gauss_newton
 from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
-from designopt.point.methods.modified_newton import ModifiedNewtonOptions, modified_newton
+from designopt.point.methods.modified_newton import modified_newton
 from designopt.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
 from designopt.point.methods.sequential_linear_programming import absolute_move_limits
 from designopt.point.methods.sequential_quadratic_programming import (
@@ -256,12 +256,6 @@ def test_scalar_controls_reject_complex_even_when_imaginary_part_is_zero(
         factory(**{field: complex_value})
 
 
-def test_bayesian_hyperparameter_bounds_reject_complex(complex_value: np.ndarray) -> None:
-    """Tuple-valued hyperparameter bounds reject complex endpoints before normalization."""
-    with pytest.raises(ValueError, match="length_scale_bounds"):
-        BayesianOptions(length_scale_bounds=np.repeat(complex_value, 2))
-
-
 @pytest.mark.parametrize(
     "derivative",
     [finite_difference_gradient, finite_difference_jacobian, finite_difference_hessian],
@@ -282,7 +276,7 @@ def test_native_local_derivatives_reject_complex(complex_value: np.ndarray, boun
     with pytest.raises(ValueError, match=boundary):
         modified_newton(
             _problem(),
-            options=ModifiedNewtonOptions(max_iterations=1),
+            options=LocalOptions(max_iterations=1),
             **{boundary: lambda *args: value},
         )
 
@@ -317,13 +311,15 @@ def test_scipy_derivatives_reject_complex(complex_value: np.ndarray, boundary: s
 def test_line_search_objective_rejects_complex(complex_value: np.ndarray) -> None:
     """Trial objective values reject complex representations before accumulation."""
     with pytest.raises(ValueError, match="objective"):
-        backtracking_search(lambda point: complex_value, [0.0], [1.0], 1.0, gradient=[-1.0])
+        backtracking_search(
+            lambda point: complex_value, [0.0], [1.0], 1.0, directional_derivative=-1.0
+        )
 
 
-def test_quasi_newton_hessian_rejects_complex(complex_value: np.ndarray) -> None:
-    """Validate supplied Hessians before real Broyden-Fletcher-Goldfarb-Shanno (BFGS) updates."""
+def test_damped_bfgs_update_rejects_complex_hessian(complex_value: np.ndarray) -> None:
+    """Validate supplied Hessians before real damped Broyden-Fletcher-Goldfarb-Shanno updates."""
     with pytest.raises(ValueError, match="hessian"):
-        bfgs_hessian_update(complex_value.reshape(1, 1), [1.0], [1.0])
+        damped_bfgs_hessian_update(complex_value.reshape(1, 1), [1.0], [1.0])
 
 
 def test_absolute_move_limits_reject_complex(complex_value: np.ndarray) -> None:
