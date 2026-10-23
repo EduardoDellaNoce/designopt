@@ -415,7 +415,7 @@ class XRayController:
         Raises
         ------
         ValueError
-            If the current canvas exceeds rendering or domain memory limits.
+            If the current canvas exceeds the panel or raster limits of ``render_policy``.
         RuntimeError
             If ``evaluate`` is true while a background job runs.
 
@@ -763,12 +763,7 @@ class XRayController:
         self.runtime.selected_values = selected.copy()
         metadata = projection.evaluator_output
         quantities: dict[str, object] = {}
-        for name in (
-            "performance_measure",
-            "physical_feasibility_measure",
-            "raw_performance_deficit",
-            "raw_physical_feasibility_deficit",
-        ):
+        for name in ("performance_measure", "physical_feasibility_measure"):
             values = (
                 metadata.get(name)
                 if isinstance(metadata, Mapping)
@@ -841,7 +836,7 @@ class XRayController:
             If the directory, image, table, or archive cannot be written.
         ValueError
             If retained evidence is stale, the figure does not show the retained projection
-            result, or rendering or output limits reject export.
+            result, or the raster limit of ``render_policy`` rejects an export image.
 
         Notes
         -----
@@ -849,10 +844,10 @@ class XRayController:
         records which projection result the figure shows; a missing or different stamp,
         for example after a rendering failure, rejects the save before anything is written.
 
-        Admission estimates rendering buffers and scientific output before writing. Image
-        compression and metadata make the final file size uncertain. A staged folder therefore
-        checks actual combined bytes before renaming complete output into the destination.
-        Failed writers remove their staging folder and do not publish an incomplete export.
+        Admission checks the export raster buffers before writing. No byte limit applies to
+        the written files. The writers fill a staged folder, which is renamed
+        into the destination only when every writer finished. Failed writers remove their
+        staging folder and do not publish an incomplete export.
         """
 
         self.runtime.validate_export()
@@ -865,14 +860,8 @@ class XRayController:
         folder = root / f"XRay-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"
         if folder.exists():
             raise FileExistsError(f"X-Ray save destination already exists: {folder}")
-        estimated_bytes = self._estimate_save_bytes()
-        maximum_bytes = self.domain.resource_limits.maximum_output_bytes
-        if estimated_bytes > maximum_bytes:
-            raise ValueError(
-                f"Box X-Ray save requires an estimated {estimated_bytes:,} bytes; the "
-                f"configured maximum_output_bytes is {maximum_bytes:,}"
-            )
-        with _staged_export(folder, maximum_bytes=maximum_bytes) as staging:
+        self._admit_save_canvases()
+        with _staged_export(folder) as staging:
             self.figure.savefig(staging / "projections.png", dpi=self.render_policy.export_dpi)
             self._save_axis_images(staging)
             if self.runtime.projections:
@@ -920,43 +909,31 @@ class XRayController:
         self.refresh(evaluate=False)
         self._set_status("Previous optimization discarded; current projections preserved")
 
-    def _estimate_save_bytes(self) -> int:
-        """Estimate combined image, numeric, and text output before allocating export buffers.
-
-        Returns
-        -------
-        int
-            Estimated bytes of the complete export: the uncompressed pixel bytes of the full
-            figure and of each cropped projection, 65,536 bytes of file-format allowance per
-            image, and the engine export estimate of the retained projection result.
+    def _admit_save_canvases(self) -> None:
+        """Check the export raster buffers of a save before allocating them.
 
         Raises
         ------
         ValueError
             If the current canvas, the full export canvas, or a cropped projection exceeds the
-            rendering or domain memory limits.
+            panel or raster limits of ``render_policy``.
 
         Notes
         -----
-        Each canvas is checked against the raster limits before its bytes are added. The pixel
-        calculation bounds controlled rendering work; it cannot predict compression or
-        arbitrary writer metadata exactly. The staged export therefore also checks the actual
-        file bytes.
+        Each export image needs one pixel buffer at the export resolution while the current
+        canvas exists. Checking every buffer first means a save that cannot render fails
+        before any file is written.
         """
         current_plan = self._admit_canvas()
         dpi = self.render_policy.export_dpi
         figure_size = self.figure.get_size_inches()
-        width = float(figure_size[0])
-        height = float(figure_size[1])
-        export_plan = self.render_policy.plan(
+        self.render_policy.plan(
             len(self.axes),
-            width,
-            height,
+            float(figure_size[0]),
+            float(figure_size[1]),
             dpi=dpi,
-            memory_limit=self.domain.resource_limits.maximum_memory_estimate_bytes,
             current_raster_bytes=current_plan.raster_bytes,
         )
-        image_bytes = export_plan.raster_bytes + 65_536
         if self.axes:
             self.figure.canvas.draw()
             renderer = cast(Any, self.figure.canvas).get_renderer()
@@ -965,18 +942,13 @@ class XRayController:
                 if bbox is None:
                     continue
                 extent = bbox.transformed(self.figure.dpi_scale_trans.inverted())
-                axis_plan = self.render_policy.plan(
+                self.render_policy.plan(
                     1,
                     extent.width,
                     extent.height,
                     dpi=dpi,
-                    memory_limit=self.domain.resource_limits.maximum_memory_estimate_bytes,
                     current_raster_bytes=current_plan.raster_bytes,
                 )
-                image_bytes += axis_plan.raster_bytes + 65_536
-        result = self.runtime.projection_result
-        export_bytes = 0 if result is None else result.work_plan.export_byte_estimate
-        return image_bytes + export_bytes
 
     def _save_axis_images(self, folder: Path) -> None:
         """Save one cropped Portable Network Graphics (PNG) image for each projection.
@@ -993,7 +965,7 @@ class XRayController:
         Raises
         ------
         ValueError
-            If a cropped image exceeds the rendering or domain memory limits.
+            If a cropped image exceeds the raster limit of ``render_policy``.
         OSError
             If an image cannot be written.
         """
@@ -1026,7 +998,6 @@ class XRayController:
                 extent.width,
                 extent.height,
                 dpi=self.render_policy.export_dpi,
-                memory_limit=self.domain.resource_limits.maximum_memory_estimate_bytes,
                 current_raster_bytes=self._admit_canvas().raster_bytes,
             )
             self.figure.savefig(
@@ -1323,7 +1294,6 @@ class XRayController:
             width,
             height,
             dpi=self.render_policy.render_dpi,
-            memory_limit=self.domain.resource_limits.maximum_memory_estimate_bytes,
         )
         self._figure, grid = plt.subplots(
             rows,
@@ -1361,8 +1331,8 @@ class XRayController:
     def _admit_canvas(self) -> XRayRenderPlan:
         """Check the current canvas size and resolution before drawing.
 
-        Build a render plan from inches and dots per inch (DPI), then apply both raster and
-        domain memory limits. Store the accepted plan in :attr:`last_render_plan`.
+        Build a render plan from inches and dots per inch (DPI), then apply the panel and
+        raster limits of ``render_policy``. Store the accepted plan in :attr:`last_render_plan`.
 
         Returns
         -------
@@ -1380,7 +1350,6 @@ class XRayController:
             float(width),
             float(height),
             dpi=self.figure.dpi,
-            memory_limit=self.domain.resource_limits.maximum_memory_estimate_bytes,
         )
         return self.last_render_plan
 
@@ -2015,7 +1984,6 @@ class XRayController:
                 11,
                 5.5,
                 dpi=self.render_policy.render_dpi,
-                memory_limit=self.domain.resource_limits.maximum_memory_estimate_bytes,
                 current_raster_bytes=self._admit_canvas().raster_bytes,
             )
             self.editor_figure = plt.figure(figsize=(11, 5.5), dpi=self.render_policy.render_dpi)
@@ -2266,8 +2234,7 @@ def create_xray_gui(
     render_policy : XRayRenderPolicy or None, default=None
         Application panel, physical-size, dots-per-inch (DPI), and raster-memory limits.
         Raster memory holds image pixels. ``None`` uses the bounded default policy. The raster
-        allocation check also obeys the domain memory limit before creating or exporting a
-        canvas.
+        allocation check runs before a canvas is created or exported.
 
     Returns
     -------

@@ -181,17 +181,16 @@ The controller keeps its figures, widgets, and editor navigation as its own attr
 `figure` raises `RuntimeError` after `close()`; the other handles are then empty or `None`.
 Complete design and requirement editor rows are constructed and validated without widgets.
 The controller installs accepted records and chooses whether to submit new model work.
-An export-folder context owns staged files, checks their combined byte size, and removes failures.
+An export-folder context owns staged files, renames them into the destination when every writer finished, and removes failures.
 The controller retains figure rendering and selection of scientific output files.
 It creates and closes these windows. This responsibility is resource ownership.
 Pass `XRayRenderPolicy` to `create_xray_gui` to validate rendering work before drawing or saving.
 The policy limits panel count, physical size, dpi, and raster-buffer memory.
 A raster buffer stores image pixels before display or export.
-These limits apply alongside the domain's numerical resource limits.
 The pixel estimate covers controlled rendering buffers and temporary copies.
 It excludes internal renderer, desktop-window, and model-function allocations.
-Save estimates file bytes before writing, then checks actual combined bytes in its staging folder.
-Compression and metadata can change the final file size.
+Save checks every export raster buffer before it writes the first file.
+No byte limit applies to the written files.
 
 ## Window design and exports
 

@@ -7,8 +7,8 @@ session record. Converting values to such a file representation is serialization
 
 Notes
 -----
-Every export first rejects stale results and output above the row limit. The archive
-checks its byte bound before it writes; the table counts its bytes while it writes. An
+Every export first rejects stale results. No row or byte limit rejects an export; a request
+larger than the available memory or disk raises ``MemoryError`` or ``OSError``. An
 export never replaces an existing file: an existing destination raises ``FileExistsError``
 before anything is written. The export then writes a temporary file beside the destination
 and renames it, so a failure leaves the destination absent. The existence check and the
@@ -47,8 +47,6 @@ _ARCHIVED_CHANNELS = (
     "physical_feasibility_measure",
     "performance_normalization_factor",
     "physical_feasibility_normalization_factor",
-    "raw_performance_deficit",
-    "raw_physical_feasibility_deficit",
     "performance_prediction_range_valid",
     "physical_prediction_range_valid",
 )
@@ -125,7 +123,7 @@ def _session_record(session: XRaySession) -> dict[str, object]:
         "requirement_limits_owner": "caller" if hasattr(domain.evaluator, "evaluate") else "domain",
         "model_reference": _callback_record(domain.evaluator),
         "mapping_auxiliary_output": _portable_value(
-            [_metadata_channel(item, "bottom_up_mapping_output") for item in session.projections]
+            [_mapping_auxiliary_output(item) for item in session.projections]
         ),
         "selected_pairs": _portable_value(domain.desired_pairs),
         "completed_pairs": _portable_value([item.dimensions for item in session.projections]),
@@ -162,6 +160,33 @@ def _session_record(session: XRaySession) -> dict[str, object]:
         "resource_limits": _portable_value(asdict(domain.resource_limits)),
         "marker_colors_criterion": domain.marker_colors_criterion,
     }
+
+
+def _mapping_auxiliary_output(projection: ProjectionEvaluation) -> object | None:
+    """Return the bottom-up mapping output of one projection, per batch when it has several.
+
+    Parameters
+    ----------
+    projection : ProjectionEvaluation
+        Projection whose evaluator metadata is read.
+
+    Returns
+    -------
+    object | None
+        The ``bottom_up_mapping_output`` entry of a one-batch projection, or ``None`` when it
+        is absent. A projection evaluated in several batches stores the metadata of each
+        batch in ``batch_metadata``; it returns a tuple with the entry of each batch, in
+        batch order.
+    """
+    batches = _metadata_channel(projection, "batch_metadata")
+    if isinstance(batches, tuple):
+        return tuple(
+            item.get("bottom_up_mapping_output")
+            if isinstance(item, Mapping)
+            else getattr(item, "bottom_up_mapping_output", None)
+            for item in batches
+        )
+    return _metadata_channel(projection, "bottom_up_mapping_output")
 
 
 def _portable_value(
@@ -279,18 +304,21 @@ def _export_npz(session: XRaySession, filename: str | Path) -> Path:
     ------
     FileExistsError
         If the destination exists.
+    TypeError
+        If an archive member has an object data type.
     ValueError
-        If a retained result is stale or the output exceeds a resource limit.
+        If a retained result is stale.
 
     Notes
     -----
-    Check the destination, freshness, and rows; collect the arrays; check the conservative
-    archive size; then write a temporary sibling file and rename it. The temporary file is
-    always removed. An existing destination raises ``FileExistsError`` before writing.
+    Check the destination and freshness; collect the arrays; reject object-dtype members,
+    which NumPy would store with pickle; then write a temporary sibling file and rename it.
+    The temporary file is always removed. An existing destination raises ``FileExistsError``
+    before writing. A reader can therefore load the archive with ``allow_pickle=False``.
     """
     path = Path(filename)
     _require_new_destination(path)
-    _validate_export_rows(session, "NPZ export")
+    _validate_export_freshness(session)
     domain = session.domain
     quantities = domain.quantities_of_interest
     data: dict[str, object] = {
@@ -322,7 +350,9 @@ def _export_npz(session: XRaySession, filename: str | Path) -> Path:
                 data[f"projection_{index}_{channel}"] = np.asarray(value)
     if session.optimization is not None:
         data.update(_optimization_arrays(session))
-    _require_output_bytes(session, _npz_export_size(data), "NPZ export")
+    for name, value in data.items():
+        if np.asarray(value).dtype.hasobject:
+            raise TypeError(f"NPZ export field {name!r} has unsupported object dtype")
     save_archive = cast("Any", np.savez_compressed)
     staged = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp.npz")
     try:
@@ -464,49 +494,36 @@ def _export_results_table(session: XRaySession, filename: str | Path) -> Path:
     FileExistsError
         If the destination exists.
     ValueError
-        If the projections are stale, the rows exceed ``maximum_output_rows``, or the
-        encoded table exceeds ``maximum_output_bytes``.
+        If the projections are stale.
 
     Notes
     -----
-    Check freshness, rows, and the destination. Then format one row at a time, encode it
-    as UTF-8 (Unicode Transformation Format, 8-bit), add its length to a running byte count,
-    and append it to a temporary sibling file. When the count passes
-    ``maximum_output_bytes``, stop and remove the temporary file, so no partial table is
-    published. Otherwise rename the complete file to the destination.
+    Check freshness and the destination. Then format one row at a time, encode it as UTF-8
+    (Unicode Transformation Format, 8-bit), and append it to a temporary sibling file. A
+    failure removes the temporary file, so no partial table is published. Otherwise rename
+    the complete file to the destination.
 
-    Each row is formatted once, so the byte check costs no second pass over the samples,
-    and its count is exact. Rows stream from the retained arrays, so no output-sized copy
-    exists in memory.
+    Rows stream from the retained arrays, so no output-sized copy exists in memory.
     """
     if not session.projections:
         raise RuntimeError(
             "export_results_table requires evaluated projections; call evaluate_projections first"
         )
-    _validate_export_rows(session, "CSV export", include_optimization=False)
+    _validate_export_freshness(session, include_optimization=False)
     header: list[object] = [_spreadsheet_safe_text(item) for item in _csv_header(session)]
     path = Path(filename)
     _require_new_destination(path)
-    maximum = session.domain.resource_limits.maximum_output_bytes
     staged = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         # One small text buffer formats each row; the file receives its encoded bytes.
         row_buffer = StringIO(newline="")
         writer = csv.writer(row_buffer)
-        written = 0
         with staged.open("wb") as stream:
             for row in chain((header,), _iter_csv_rows(session)):
                 row_buffer.seek(0)
                 row_buffer.truncate(0)
                 writer.writerow(row)
-                encoded = row_buffer.getvalue().encode("utf-8")
-                written += len(encoded)
-                if written > maximum:
-                    raise ValueError(
-                        f"Box X-Ray CSV export exceeds the configured maximum_output_bytes of "
-                        f"{maximum:,} after {written:,} bytes; no table was written"
-                    )
-                stream.write(encoded)
+                stream.write(row_buffer.getvalue().encode("utf-8"))
         staged.replace(path)
     finally:
         staged.unlink(missing_ok=True)
@@ -540,10 +557,8 @@ def _projection_row_count(session: XRaySession) -> int:
     return sum(int(projection.samples.shape[0]) for projection in session.projections)
 
 
-def _validate_export_rows(
-    session: XRaySession, operation: str, *, include_optimization: bool = True
-) -> int:
-    """Reject stale results or more rows than ``maximum_output_rows``; return the row count.
+def _validate_export_freshness(session: XRaySession, *, include_optimization: bool = True) -> None:
+    """Reject an export whose retained results no longer describe the current inputs.
 
     A projection table ignores the optimization; a combined archive also needs a current
     optimization when one is retained.
@@ -552,20 +567,13 @@ def _validate_export_rows(
     ----------
     session : XRaySession
         Session to export.
-    operation : str
-        Export name used in the error message.
     include_optimization : bool, default=True
         True for a combined archive.
-
-    Returns
-    -------
-    int
-        Number of projection rows, at most ``maximum_output_rows``.
 
     Raises
     ------
     ValueError
-        If a retained result is stale or the row count exceeds the limit.
+        If a retained result that the export includes is stale.
     """
     if session.projections and not session.is_current("projection"):
         raise ValueError("stale projection results: refresh before export")
@@ -575,39 +583,6 @@ def _validate_export_rows(
         and not session.is_current("optimization")
     ):
         raise ValueError("stale optimization results: optimize again before export")
-    rows = _projection_row_count(session)
-    maximum = session.domain.resource_limits.maximum_output_rows
-    if rows > maximum:
-        raise ValueError(
-            f"Box X-Ray {operation} requires {rows:,} rows; the configured "
-            f"maximum_output_rows is {maximum:,}"
-        )
-    return rows
-
-
-def _require_output_bytes(session: XRaySession, estimate: int, operation: str) -> None:
-    """Reject an estimated output size above ``maximum_output_bytes`` before writing.
-
-    Parameters
-    ----------
-    session : XRaySession
-        Session whose domain holds the limit.
-    estimate : int
-        Upper bound of the output size in bytes.
-    operation : str
-        Export name used in the error message.
-
-    Raises
-    ------
-    ValueError
-        If ``estimate`` exceeds the limit.
-    """
-    maximum = session.domain.resource_limits.maximum_output_bytes
-    if estimate > maximum:
-        raise ValueError(
-            f"Box X-Ray {operation} requires an estimated {estimate:,} bytes; the "
-            f"configured maximum_output_bytes is {maximum:,}"
-        )
 
 
 def _csv_header(session: XRaySession) -> list[str]:
@@ -801,39 +776,3 @@ def _spreadsheet_safe_text(value: str) -> str:
     """
     candidate = value.lstrip(" ")
     return f"'{value}" if candidate.startswith(_SPREADSHEET_FORMULA_PREFIXES) else value
-
-
-def _npz_export_size(data: dict[str, object]) -> int:
-    """Return an upper bound of the compressed NumPy archive size.
-
-    Parameters
-    ----------
-    data : dict[str, object]
-        Archive member names and array values.
-
-    Returns
-    -------
-    int
-        Upper bound of the archive size in bytes.
-
-    Raises
-    ------
-    TypeError
-        If a member has an object data type.
-
-    Notes
-    -----
-    Each member counts its array bytes, a 512-byte array header, the worst-case zlib
-    expansion, and its archive records. Compression can enlarge an input slightly, so the
-    bound never assumes a size reduction. Object-dtype arrays are rejected.
-    """
-    total = 22  # The end record of an empty archive.
-    for name, value in data.items():
-        array = np.asarray(value)
-        if array.dtype.hasobject:
-            raise TypeError(f"NPZ export field {name!r} has unsupported object dtype")
-        raw = int(array.nbytes) + 512
-        compressed_bound = raw + (raw >> 12) + (raw >> 14) + (raw >> 25) + 13
-        filename_bytes = len(f"{name}.npy".encode())
-        total += compressed_bound + 76 + 2 * filename_bytes
-    return total

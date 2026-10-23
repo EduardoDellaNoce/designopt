@@ -25,10 +25,18 @@ from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
 from matplotlib.colors import is_color_like, to_rgba
 from matplotlib.figure import Figure
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 from designopt.core import BottomUpMapping, DeficitScoringPolicy, DesignEvaluator, RequirementSpace
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designopt.core.arrays import (
+    BoolArray,
+    FloatArray,
+    ImmutableArrayRecord,
+    IntArray,
+    as_float_array,
+)
 from designopt.core.geometry import Box
+from designopt.core.plotting.level_sets import marching_tetrahedra
 from designopt.sso.box_plotting import plot_box as plot_box
 from designopt.sso.box_plotting import plot_intervals as plot_intervals
 
@@ -119,7 +127,7 @@ def _classify_slice(
     coordinates: Sequence[FloatArray],
     free: tuple[int, ...],
     fixed: FloatArray,
-) -> np.ndarray:
+) -> tuple[BoolArray, FloatArray]:
     """Classify grid coordinates in full-dimensional batches.
 
     Each batch embeds at most ``_SLICE_CLASSIFICATION_BATCH_ROWS`` grid positions
@@ -129,7 +137,8 @@ def _classify_slice(
     Parameters
     ----------
     region : CandidateRegion
-        Geometry supplied function or object supplying row-aligned membership.
+        Region whose ``classify`` returns row-aligned labels ``is_inside`` and scores
+        ``score``.
     coordinates : sequence of numpy.ndarray
         Equal-length flattened displayed coordinates.
     free : tuple of int
@@ -139,27 +148,34 @@ def _classify_slice(
 
     Returns
     -------
-    numpy.ndarray
-        Boolean membership aligned with the flattened grid.
+    tuple[BoolArray, FloatArray]
+        Membership labels and signed scores aligned with the flattened grid. A score
+        matrix contributes its first column. The labels are authoritative;
+        a score only locates the boundary between nodes of different labels.
     """
-    inside = np.empty(coordinates[0].size, dtype=bool)
-    for start in range(0, inside.size, _SLICE_CLASSIFICATION_BATCH_ROWS):
-        stop = min(inside.size, start + _SLICE_CLASSIFICATION_BATCH_ROWS)
+    count = coordinates[0].size
+    inside = np.empty(count, dtype=bool)
+    score = np.empty(count, dtype=float)
+    for start in range(0, count, _SLICE_CLASSIFICATION_BATCH_ROWS):
+        stop = min(count, start + _SLICE_CLASSIFICATION_BATCH_ROWS)
         points = _complete_slice(tuple(values[start:stop] for values in coordinates), free, fixed)
-        inside[start:stop] = region.classify(points).is_inside
-    return inside
+        classification = region.classify(points)
+        inside[start:stop] = classification.is_inside
+        score[start:stop] = np.asarray(classification.score, dtype=float).reshape(stop - start, -1)[
+            :, 0
+        ]
+    return inside, score
 
 
-def _grid_axis(lower: float, upper: float, step_size: float) -> FloatArray:
-    """Return an inclusive regular grid over an interval.
+def _grid_fractions(step_size: float) -> FloatArray:
+    """Return the unit grid fractions of one plotted interval.
 
     ``step_size`` is a fraction of the interval length, so the grid has
-    ``ceil(1 / step_size)`` equal segments and always includes both endpoints.
+    ``ceil(1 / step_size)`` equal segments and always includes both endpoints. Every
+    spacing is therefore at most ``step_size``.
 
     Parameters
     ----------
-    lower, upper : float
-        Finite interval endpoints.
     step_size : float
         Finite positive fraction of the interval length per segment. A value of one or more
         gives one segment.
@@ -167,7 +183,7 @@ def _grid_axis(lower: float, upper: float, step_size: float) -> FloatArray:
     Returns
     -------
     FloatArray, shape (n_segments + 1,)
-        Equally spaced points from ``lower`` to ``upper``.
+        Equally spaced fractions from 0 to 1.
 
     Raises
     ------
@@ -177,7 +193,193 @@ def _grid_axis(lower: float, upper: float, step_size: float) -> FloatArray:
     if not np.isfinite(step_size) or step_size <= 0:
         raise ValueError("step_size must be finite and positive")
     segments = max(1, int(np.ceil(1.0 / step_size)))
-    return np.linspace(lower, upper, segments + 1)
+    return np.linspace(0.0, 1.0, segments + 1)
+
+
+def _slice_envelope(region: CandidateRegion, free: tuple[int, ...]) -> Box:
+    """Return the region's plot envelope at the displayed coordinates, in axis order.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Region whose ``plot_envelope`` gives the plotted box.
+    free : tuple[int, ...]
+        Zero-based displayed coordinates in axis order.
+
+    Returns
+    -------
+    Box
+        Lower and upper limits of the displayed coordinates. An interval can have zero width.
+
+    Raises
+    ------
+    TypeError
+        If ``plot_envelope`` is not a :class:`~designopt.core.geometry.Box`.
+    ValueError
+        If its dimension differs from the region bounds.
+    """
+    envelope = region.plot_envelope
+    if not isinstance(envelope, Box):
+        raise TypeError("region plot_envelope must be a Box")
+    if envelope.dimension != region.bounds.dimension:
+        raise ValueError("region plot_envelope must have the region dimension")
+    indices = np.asarray(free)
+    return Box(envelope.lower[indices], envelope.upper[indices])
+
+
+def _label_consistent_scores(
+    inside: BoolArray, score: FloatArray, tiny: float
+) -> tuple[FloatArray, BoolArray]:
+    """Make plot scores agree in sign with the membership labels.
+
+    An inside node keeps a score that is at most zero. An outside node keeps a positive
+    score. Every other node gets a tiny score of the label's sign: ``-tiny`` inside and
+    ``+tiny`` outside. A NaN score never agrees with a label, so it always gets the
+    replacement.
+
+    Parameters
+    ----------
+    inside : BoolArray
+        Authoritative membership label of each grid node.
+    score : FloatArray
+        Signed score of each node, with the shape of ``inside``. NaN and signed infinity
+        are allowed.
+    tiny : float
+        Positive finite replacement magnitude.
+
+    Returns
+    -------
+    tuple[FloatArray, BoolArray]
+        A new array of label-consistent scores, and the mask of the nodes whose input score
+        already agreed with its label.
+
+    Notes
+    -----
+    The label from ``classify`` is the membership. The score only locates the boundary
+    between nodes of different labels. A score of the wrong sign, or NaN, has no usable
+    magnitude. A tiny score of the label's sign keeps the zero level on the correct side of
+    that node, so the drawn region equals the membership at every grid node. Linear
+    interpolation between a tiny-score node and a node with score ``s`` of the other label
+    puts the crossing at the fraction ``tiny / (tiny + |s|)`` of the grid edge, practically
+    at the tiny-score node. Between two tiny-score nodes, the crossing is the edge midpoint.
+    When no score carries a magnitude, the plot therefore uses this midpoint rule.
+    """
+    consistent = (inside & (score <= 0.0)) | (~inside & (score > 0.0))
+    result = np.array(score, dtype=float, copy=True)
+    result[inside & ~consistent] = -tiny
+    result[~inside & ~consistent] = tiny
+    return result, consistent
+
+
+def _contour_scores(inside: BoolArray, score: FloatArray) -> tuple[FloatArray, float]:
+    """Prepare finite label-consistent scores whose zero level is the plotted boundary.
+
+    Parameters
+    ----------
+    inside : BoolArray
+        Authoritative membership label of each grid node.
+    score : FloatArray
+        Signed score of each node, with the shape of ``inside``.
+
+    Returns
+    -------
+    tuple[FloatArray, float]
+        The prepared scores and the border value ``max(1, max |finite score|)``. Inside nodes
+        hold values in ``[-border, 0)``; outside nodes hold values in ``(0, border]``.
+
+    Notes
+    -----
+    1. Apply :func:`_label_consistent_scores` with ``tiny = numpy.spacing(border)``, the gap
+       from ``border`` to the next float64 number.
+    2. Replace ``+inf`` by ``border`` and ``-inf`` by ``-border``. Signed infinity is a
+       membership signal; it has no distance magnitude for interpolation.
+    3. Replace an exact zero by ``-tiny``. A zero-score node belongs to the inclusive
+       region. The tiny negative value gives the zero level an interior side there and
+       moves the boundary only by rounding.
+
+    The plotters also pad the grid with the value ``border`` on the outside, so that a
+    region that reaches the envelope gets a closed boundary there.
+    """
+    finite = np.abs(score[np.isfinite(score)])
+    border = float(max(1.0, float(np.max(finite, initial=0.0))))
+    tiny = float(np.spacing(border))
+    prepared, _ = _label_consistent_scores(inside, score, tiny)
+    prepared[prepared == np.inf] = border
+    prepared[prepared == -np.inf] = -border
+    prepared[prepared == 0.0] = -tiny
+    return prepared, border
+
+
+def _closed_surface(
+    envelope: Box, fractions: FloatArray, inside: BoolArray, score: FloatArray
+) -> tuple[FloatArray, IntArray]:
+    """Return the closed zero-score surface of a labeled three-dimensional grid.
+
+    Parameters
+    ----------
+    envelope : Box
+        Plotted envelope at the three displayed coordinates. An interval can have zero width.
+    fractions : FloatArray, shape (n,)
+        Increasing unit grid fractions from 0 to 1, shared by the three axes, ``n >= 2``.
+    inside, score : ndarray, shape (n, n, n)
+        Labels and signed scores at the grid nodes, in ``indexing="ij"`` order.
+
+    Returns
+    -------
+    tuple[FloatArray, IntArray]
+        Distinct physical vertices, shape ``(n_vertices, 3)``, and triangle vertex indices,
+        shape ``(n_faces, 3)``. Both are empty when no node is inside or when fewer than two
+        envelope intervals have positive width.
+
+    Notes
+    -----
+    1. Prepare the scores with :func:`_contour_scores`.
+    2. Add an outside layer of value ``border`` one grid step beyond each envelope face.
+    3. Extract the zero level with :func:`designopt.core.plotting.marching_tetrahedra` on the
+       unit fraction grid. The fraction grid stays strictly increasing when a physical
+       interval has zero width.
+    4. Clip the vertices to ``[0, 1]``. The outside layer then closes a region that reaches
+       the envelope with caps on the envelope faces.
+    5. A zero-width interval makes the two opposite caps coincide, so keep only the lower
+       cap: the result is one sheet at the fixed coordinate. A line or point envelope has
+       no drawable triangle, and the envelope is never widened to make one.
+    6. Map the vertices to physical coordinates with :meth:`Box.interpolate`, merge repeated
+       vertices, and remove collapsed and duplicate triangles.
+
+    The steps interpolate linearly along grid edges, so the surface is exact for an
+    affine score.
+    """
+    empty = (np.empty((0, 3), dtype=float), np.empty((0, 3), dtype=np.int64))
+    fixed_axes = envelope.lower == envelope.upper
+    if np.count_nonzero(~fixed_axes) < 2 or not np.any(inside):
+        return empty
+    prepared, border = _contour_scores(inside, score)
+    padded = np.full(tuple(size + 2 for size in prepared.shape), border)
+    padded[1:-1, 1:-1, 1:-1] = prepared
+    padded_fractions = np.r_[
+        fractions[0] - (fractions[1] - fractions[0]),
+        fractions,
+        fractions[-1] + (fractions[-1] - fractions[-2]),
+    ]
+    grids = np.meshgrid(padded_fractions, padded_fractions, padded_fractions, indexing="ij")
+    triangles = marching_tetrahedra(grids[0], grids[1], grids[2], padded, 0.0)
+    if not triangles:
+        return empty
+    unit = np.clip(np.asarray(triangles, dtype=float), 0.0, 1.0)
+    if np.any(fixed_axes):
+        fixed_axis = int(np.flatnonzero(fixed_axes)[0])
+        unit = unit[np.all(unit[:, :, fixed_axis] == 0.0, axis=1)]
+        if unit.shape[0] == 0:
+            return empty
+    physical = envelope.interpolate(unit.reshape(-1, 3))
+    vertices, inverse = np.unique(physical, axis=0, return_inverse=True)
+    faces = np.asarray(inverse, dtype=np.int64).reshape(-1, 3)
+    faces = faces[
+        (faces[:, 0] != faces[:, 1]) & (faces[:, 0] != faces[:, 2]) & (faces[:, 1] != faces[:, 2])
+    ]
+    # Clipping can produce the same triangle twice at an envelope edge.
+    _, first = np.unique(np.sort(faces, axis=1), axis=0, return_index=True)
+    return vertices, faces[np.sort(first)]
 
 
 def _complete_slice(
@@ -218,17 +420,24 @@ def plot_candidate_space_1d(
     y_value: float = 0.0,
     **kwargs: object,
 ) -> tuple[object, ...]:
-    """Plot sampled inside intervals in a one-dimensional candidate-space slice.
+    """Plot the inside intervals of a one-dimensional candidate-space slice.
+
+    Classify membership labels and signed scores on a regular grid over the region's
+    ``plot_envelope`` at the displayed coordinate. Draw one line per connected run of inside
+    grid nodes. Move each run endpoint to the zero crossing of the score line between the
+    inside node and its outside neighbor, when both scores can locate that crossing.
 
     Parameters
     ----------
     axes : Axes
         Matplotlib axes supplied by the caller. The function draws into these axes.
     region : CandidateRegion
-        Candidate region whose membership is classified on the slice grid.
+        Candidate region that supplies labels and signed scores (``classify``) and the
+        plotted interval (``plot_envelope``).
     step_size : float
-        Positive fractional spacing limit within each coordinate span. The grid uses
-        ``ceil(1 / step_size)`` equal segments, with at least one segment.
+        Positive fraction of the plotted interval. The grid uses ``ceil(1 / step_size)``
+        equal segments, with at least one segment, so every spacing is at most
+        ``step_size`` times the interval length.
     fixed_variables : object | None
         One value per region coordinate. Use NaN for the one displayed
         coordinate and finite in-bounds values for all fixed coordinates.
@@ -239,39 +448,61 @@ def plot_candidate_space_1d(
     y_value : float
         Vertical coordinate used to display the one-dimensional region.
     **kwargs : object
-        Matplotlib line properties for every sampled inside interval; supplied
+        Matplotlib line properties for every inside interval; supplied
         values override the default black color and two-point line width.
 
     Returns
     -------
     tuple[object, ...]
-        Line artists for sampled inside intervals. The tuple is empty when
-        no grid position is classified inside.
+        Line artists for the inside intervals. The tuple is empty when
+        no grid node is classified inside.
 
     Notes
     -----
-    Classify an inclusive regular grid using the region's membership and tolerance rules.
-    Draw each consecutive inside run from its first to its last sampled coordinate.
-    These endpoints do not interpolate the true boundary. A single inside position gives
-    coincident line endpoints. Features and gaps narrower than the spacing can be missed.
-    Finer spacing can resolve smaller features and requires more classification work.
+    The labels decide the runs. Joining two neighboring node scores with a straight line is
+    linear interpolation. Its zero crossing lies at the fraction ``s_out / (s_out - s_in)``
+    of the grid edge, measured from the outside node. The plotter interpolates an endpoint
+    only when both scores are finite and agree in sign with their labels (inside at most
+    zero, outside positive). Otherwise it keeps the inside node, because the scores give no
+    usable crossing. A run that reaches an end of the envelope keeps that end.
+
+    The crossing is exact for an affine score, a weighted sum of the coordinates plus a
+    constant. A single inside node without usable neighbor scores gives coincident line
+    endpoints. Features and gaps narrower than the spacing can be missed. Finer spacing can
+    resolve smaller features and requires more classification work.
+    ``plot_candidate_space_1d`` applies the same rule.
     """
 
     free, fixed = _slice_coordinates(region, 1, fixed_variables, dimensions)
-    index = free[0]
-    values = _grid_axis(region.bounds.lower[index], region.bounds.upper[index], step_size)
-    inside = _classify_slice(region, (values,), free, fixed)
+    envelope = _slice_envelope(region, free)
+    values = envelope.interpolate(_grid_fractions(step_size)[:, None])[:, 0]
+    inside, score = _classify_slice(region, (values,), free, fixed)
     transitions = np.diff(np.pad(inside.astype(int), (1, 1)))
     starts = np.flatnonzero(transitions == 1)
     stops = np.flatnonzero(transitions == -1) - 1
+    # Only the consistency mask is used here, so the replacement magnitude has no effect.
+    _, consistent = _label_consistent_scores(inside, score, 1.0)
+    usable = consistent & np.isfinite(score)
+
+    def crossing(outside: int, inside_node: int) -> float:
+        """Return the zero of the score line from an outside node to an inside node."""
+        scale = max(abs(score[outside]), abs(score[inside_node]))
+        outside_score, inside_score = score[outside] / scale, score[inside_node] / scale
+        fraction = outside_score / (outside_score - inside_score)
+        return float((1.0 - fraction) * values[outside] + fraction * values[inside_node])
+
+    intervals: list[tuple[float, float]] = []
+    # tolist gives Python int indices, which match the int parameters of crossing.
+    for start, stop in zip(starts.tolist(), stops.tolist(), strict=True):
+        lower, upper = float(values[start]), float(values[stop])
+        if start > 0 and usable[start - 1] and usable[start]:
+            lower = crossing(start - 1, start)
+        if stop < values.size - 1 and usable[stop] and usable[stop + 1]:
+            upper = crossing(stop + 1, stop)
+        intervals.append((lower, upper))
     style = {"color": "black", "linewidth": 2.0, **cast(dict[str, Any], kwargs)}
     return tuple(
-        axes.plot(
-            [values[start], values[stop]],
-            [y_value, y_value],
-            **style,
-        )[0]
-        for start, stop in zip(starts, stops, strict=True)
+        axes.plot([lower, upper], [y_value, y_value], **style)[0] for lower, upper in intervals
     )
 
 
@@ -284,17 +515,23 @@ def plot_candidate_space_2d(
     dimensions: tuple[int, ...] | None = None,
     **kwargs: object,
 ) -> object:
-    """Plot a grid approximation of a two-dimensional candidate-space boundary.
+    """Plot the filled region of a two-dimensional candidate-space slice.
+
+    Classify membership labels and signed scores on a regular grid over the region's
+    ``plot_envelope`` at the displayed coordinates. Fill the area where the interpolated
+    label-consistent score is at most zero.
 
     Parameters
     ----------
     axes : Axes
         Matplotlib axes supplied by the caller. The function draws into these axes.
     region : CandidateRegion
-        Candidate region whose membership is classified on the slice grid.
+        Candidate region that supplies labels and signed scores (``classify``) and the
+        plotted box (``plot_envelope``).
     step_size : float
-        Positive fractional spacing limit within each coordinate span. The grid uses
-        ``ceil(1 / step_size)`` equal segments, with at least one segment.
+        Positive fraction of each plotted interval. The grid uses ``ceil(1 / step_size)``
+        equal segments per axis, with at least one segment, so every spacing is at most
+        ``step_size`` times the interval length.
     fixed_variables : object | None
         One value per region coordinate. Use NaN for the two displayed
         coordinates and finite in-bounds values for all fixed coordinates.
@@ -303,41 +540,53 @@ def plot_candidate_space_2d(
         The displayed coordinates in axis order: horizontal, then vertical. They must be
         the NaN coordinates of ``fixed_variables``. ``None`` uses increasing index order.
     **kwargs : object
-        Matplotlib contour properties, or box-artist properties when every
-        grid position is classified inside the candidate region.
+        Matplotlib ``contourf`` properties. Without ``colors``, ``color``, or ``cmap``, the
+        fill uses the color ``"C0"``. Without ``alpha``, the fill opacity is 0.25.
 
     Returns
     -------
     object
-        A contour set, or box artists when every grid position is inside.
+        The filled contour set (:class:`matplotlib.contour.QuadContourSet`), or an empty
+        tuple when no grid node is inside.
 
     Notes
     -----
-    Classify an inclusive regular grid using the region's membership and tolerance rules.
-    Interpolate the binary membership values at level 0.5 to draw the sampled boundary.
-    This contour approximates the region boundary; it is not an exact zero level of a
-    continuous region function. Features and gaps narrower than the spacing can be missed.
-    Finer spacing increases resolution, classification work, and rendering allocations.
+    1. The labels decide the side of each grid node. The scores locate the boundary between
+       nodes of different labels (:func:`_contour_scores`). A NaN score, or a score whose
+       sign disagrees with its label, gets a tiny score of the label's sign, so the filled
+       region equals the membership at every grid node.
+    2. Pad the score grid with one outside layer of value ``border``. Its zero level closes
+       a region that reaches the envelope. The layer sits on the envelope boundary, so the
+       closing edges lie exactly on it.
+    3. Fill between the levels ``-border`` and ``0``. Linear interpolation along the grid
+       edges (marching squares) locates the zero crossings. It is exact for an affine score.
+       When the scores carry no magnitude, the boundary falls at the midpoints between nodes
+       of different labels.
+
+    A zero-width envelope interval gives a zero-area fill. Features and gaps narrower than
+    the spacing can be missed. Finer spacing increases resolution, classification work, and
+    rendering allocations.
     """
 
     free, fixed = _slice_coordinates(region, 2, fixed_variables, dimensions)
-    x = _grid_axis(region.bounds.lower[free[0]], region.bounds.upper[free[0]], step_size)
-    y = _grid_axis(region.bounds.lower[free[1]], region.bounds.upper[free[1]], step_size)
+    envelope = _slice_envelope(region, free)
+    fractions = _grid_fractions(step_size)
+    x, y = envelope.interpolate(np.column_stack((fractions, fractions))).T
     x_grid, y_grid = np.meshgrid(x, y)
-    inside = _classify_slice(region, (x_grid.ravel(), y_grid.ravel()), free, fixed).reshape(
-        x_grid.shape
-    )
-    style = cast(dict[str, Any], kwargs)
-    if np.all(inside):
-        return plot_box(
-            axes,
-            Box(
-                region.bounds.lower[np.asarray(free)],
-                region.bounds.upper[np.asarray(free)],
-            ),
-            **style,
-        )
-    return axes.contour(x_grid, y_grid, inside.astype(float), levels=[0.5], **style)
+    inside, score = _classify_slice(region, (x_grid.ravel(), y_grid.ravel()), free, fixed)
+    if not np.any(inside):
+        return ()
+    prepared, border = _contour_scores(inside, score)
+    padded = np.full((y.size + 2, x.size + 2), border)
+    padded[1:-1, 1:-1] = prepared.reshape(x_grid.shape)
+    # The outside layer repeats the envelope limits, so its cells have zero width.
+    x_padded = np.r_[x[0], x, x[-1]]
+    y_padded = np.r_[y[0], y, y[-1]]
+    style = dict(cast(dict[str, Any], kwargs))
+    if not any(name in style for name in ("colors", "color", "cmap")):
+        style["colors"] = "C0"
+    style.setdefault("alpha", 0.25)
+    return axes.contourf(x_padded, y_padded, padded, levels=[-border, 0.0], **style)
 
 
 def plot_candidate_space_3d(
@@ -348,20 +597,25 @@ def plot_candidate_space_3d(
     fixed_variables: object | None = None,
     dimensions: tuple[int, ...] | None = None,
     **kwargs: object,
-) -> tuple[object, ...]:
-    """Plot a voxelized boundary of a three-dimensional candidate-space slice.
+) -> Poly3DCollection:
+    """Plot the closed boundary surface of a three-dimensional candidate-space slice.
 
-    A voxel is a small three-dimensional grid cell used to approximate the displayed boundary.
+    Classify membership labels and signed scores on a regular grid over the region's
+    ``plot_envelope`` at the displayed coordinates. Draw the zero-level surface of the
+    label-consistent scores as one triangle collection.
 
     Parameters
     ----------
     axes : Axes
-        Matplotlib axes supplied by the caller. The function draws into these axes.
+        Matplotlib three-dimensional axes supplied by the caller. The function draws into
+        these axes.
     region : CandidateRegion
-        Candidate region whose membership is classified on the slice grid.
+        Candidate region that supplies labels and signed scores (``classify``) and the
+        plotted box (``plot_envelope``).
     step_size : float
-        Positive fractional spacing limit within each coordinate span. The grid uses
-        ``ceil(1 / step_size)`` equal segments, with at least one segment.
+        Positive fraction of each plotted interval. The grid uses ``ceil(1 / step_size)``
+        equal segments per axis, with at least one segment, so every spacing is at most
+        ``step_size`` times the interval length.
     fixed_variables : object | None
         One value per region coordinate. Use NaN for the three displayed
         coordinates and finite in-bounds values for all fixed coordinates.
@@ -370,44 +624,52 @@ def plot_candidate_space_3d(
         The displayed coordinates in axis order: x, y, then z. They must be the NaN
         coordinates of ``fixed_variables``. ``None`` uses increasing index order.
     **kwargs : object
-        Matplotlib voxel properties. Supplied face color, edge color, or alpha
-        overrides the translucent candidate-region defaults.
+        Matplotlib ``Poly3DCollection`` properties. Supplied face color, edge color, or
+        alpha overrides the translucent defaults: face color ``"C0"``, no edges, and
+        opacity 0.25.
 
     Returns
     -------
-    tuple[object, ...]
-        Voxel face artists for occupied grid cells.
+    mpl_toolkits.mplot3d.art3d.Poly3DCollection
+        One triangle collection added to ``axes``. It holds no triangle when no grid node is
+        inside, or when fewer than two displayed envelope intervals have positive width.
+        A planar envelope, with one zero-width interval, gives one sheet at its fixed
+        coordinate.
 
     Notes
     -----
-    Fill each cell when its center is classified inside under the region's membership rules.
-    The displayed cell faces approximate the region boundary. Features and gaps thinner
-    than the spacing can be missed. Finer spacing can resolve smaller features and uses
-    more classification work and rendering memory.
+    The labels decide the side of each grid node. The scores locate the boundary between
+    nodes of different labels (:func:`_contour_scores`), so the drawn region equals the
+    membership at every grid node. An outside layer around the grid closes a region that
+    reaches the envelope with caps on the envelope faces (:func:`_closed_surface`). Marching
+    tetrahedra interpolates linearly along grid edges, so the surface is exact for an affine
+    score. When the scores carry no magnitude, the surface passes through the midpoints
+    between nodes of different labels.
+
+    Features and gaps thinner than the spacing can be missed. The work is the classification
+    of ``(ceil(1 / step_size) + 1) ** 3`` grid nodes plus a loop over the grid cells that the
+    surface crosses.
+    cubes.
     """
 
     free, fixed = _slice_coordinates(region, 3, fixed_variables, dimensions)
-    axes_values = tuple(
-        _grid_axis(region.bounds.lower[index], region.bounds.upper[index], step_size)
-        for index in free
+    envelope = _slice_envelope(region, free)
+    fractions = _grid_fractions(step_size)
+    axis_values = envelope.interpolate(np.column_stack((fractions, fractions, fractions))).T
+    grids = np.meshgrid(*axis_values, indexing="ij")
+    inside, score = _classify_slice(region, tuple(grid.ravel() for grid in grids), free, fixed)
+    vertices, faces = _closed_surface(
+        envelope, fractions, inside.reshape(grids[0].shape), score.reshape(grids[0].shape)
     )
-    centers = tuple((values[:-1] + values[1:]) / 2 for values in axes_values)
-    grids = np.meshgrid(*centers, indexing="ij")
-    inside = _classify_slice(region, tuple(grid.ravel() for grid in grids), free, fixed).reshape(
-        grids[0].shape
-    )
-
-    edge_grids = np.meshgrid(*axes_values, indexing="ij")
-    style = cast(dict[str, Any], kwargs)
-    style.setdefault("facecolors", "C0")
-    style.setdefault("edgecolor", "none")
+    style = dict(cast(dict[str, Any], kwargs))
+    if "facecolor" not in style and "facecolors" not in style:
+        style["facecolors"] = "C0"
+    if "edgecolor" not in style and "edgecolors" not in style:
+        style["edgecolors"] = "none"
     style.setdefault("alpha", 0.25)
-    artists = cast(Any, axes).voxels(
-        *edge_grids,
-        inside,
-        **style,
-    )
-    return tuple(artists.values())
+    collection = Poly3DCollection(list(vertices[faces]), **style)
+    cast(Any, axes).add_collection3d(collection, autolim=bool(faces.shape[0]))
+    return collection
 
 
 def plot_region(
@@ -426,7 +688,8 @@ def plot_region(
     axes : Axes
         Matplotlib axes supplied by the caller. The function draws into these axes.
     region : CandidateRegion
-        Candidate region whose membership is classified on the slice grid.
+        Candidate region that supplies labels and signed scores (``classify``) and the
+        plotted box (``plot_envelope``).
     dimensions : tuple[int, ...] | None
         Ordered unique zero-based coordinates shown on the axes. When supplied,
         omitted coordinates default to their bounding-box midpoints.
@@ -437,8 +700,8 @@ def plot_region(
         coordinate values, in increasing index order. ``None`` uses midpoint defaults
         when coordinates are omitted, or displays the full one-to-three-dimensional region.
     step_size : float | None
-        Positive fractional spacing limit within each coordinate span. The grid uses
-        ``ceil(1 / step_size)`` equal segments, with at least one segment.
+        Positive fraction of each plotted interval of ``region.plot_envelope``. The grid
+        uses ``ceil(1 / step_size)`` equal segments, with at least one segment.
     **kwargs : object
         Artist properties forwarded unchanged to the selected one-, two-, or
         three-dimensional candidate-space renderer.
@@ -446,14 +709,16 @@ def plot_region(
     Returns
     -------
     object
-        The selected renderer's artists: a tuple of line artists in one dimension,
-        a contour set or box-artist tuple in two dimensions, or a voxel-artist tuple
+        The selected renderer's artists: a tuple of line artists in one dimension, a
+        filled contour set or an empty tuple in two dimensions, or one triangle collection
         in three dimensions. The function draws into the supplied axes.
 
     Notes
     -----
     Fixing omitted coordinates gives a cross-section of the region, called a slice.
-    All renderers classify finite grids, so the displayed geometry is approximate.
+    All renderers classify finite grids. The labels decide the side of each grid node, and
+    the scores locate the boundary between nodes by linear interpolation, so the displayed
+    geometry is approximate except for affine scores.
     Smaller ``step_size`` can reveal smaller features and increases work and memory.
     For small spacing and k displayed coordinates, grid work grows roughly as
     ``step_size ** (-k)``. ``None`` selects 0.001 in one or two dimensions and 0.01
@@ -573,6 +838,7 @@ def _projection_pair_count(
     number_samples: int,
     maximum_evaluation_batch_size: int,
     retain_full_evidence: bool,
+    maximum_total_samples: int | None,
 ) -> int:
     """Validate a projection request before constructing pairs, samples or figures.
 
@@ -588,6 +854,8 @@ def _projection_pair_count(
         Positive number of rows passed to one evaluator call.
     retain_full_evidence : bool
         Whether each output retains full designs rather than projected coordinates.
+    maximum_total_samples : int or None
+        Positive cap on the pair count times ``number_samples``, or ``None`` for no cap.
 
     Returns
     -------
@@ -599,7 +867,15 @@ def _projection_pair_count(
     TypeError
         If ``retain_full_evidence`` is not a bool.
     ValueError
-        If bounds, indices, or counts are invalid.
+        If bounds, indices, or counts are invalid, or the total sample count exceeds
+        ``maximum_total_samples``.
+
+    Notes
+    -----
+    The total sample count, pairs times samples per pair, is the one admission rule of
+    projection work. It bounds the rows that the evaluator receives and the arrays that the
+    results retain. The check runs before any pair is formed or any sample is drawn, so a
+    rejected request costs no model work.
     """
     if (
         isinstance(maximum_evaluation_batch_size, bool)
@@ -634,6 +910,19 @@ def _projection_pair_count(
                 or max(pair) >= design_space.dimension
             ):
                 raise ValueError("desired_pairs must contain distinct valid zero-based indices")
+    if maximum_total_samples is not None:
+        if (
+            isinstance(maximum_total_samples, bool)
+            or not isinstance(maximum_total_samples, int)
+            or maximum_total_samples < 1
+        ):
+            raise ValueError("maximum_total_samples must be a positive integer or None")
+        if pair_count * number_samples > maximum_total_samples:
+            raise ValueError(
+                f"{pair_count:,} projection pairs with {number_samples:,} samples each exceed "
+                f"maximum_total_samples ({maximum_total_samples:,}); select fewer pairs or "
+                "fewer samples, or pass a larger cap or None"
+            )
     return pair_count
 
 
@@ -644,6 +933,7 @@ def evaluate_selective_projection(
     *,
     desired_pairs: tuple[tuple[int, int], ...] | None = None,
     number_samples: int = 3_000,
+    maximum_total_samples: int | None = 2_000_000,
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
     maximum_evaluation_batch_size: int = 10_000,
     retain_full_evidence: bool = True,
@@ -652,7 +942,6 @@ def evaluate_selective_projection(
     sampling_options: Mapping[str, object] | None = None,
     marker_colors_criterion: Literal["worst", "random"] = "worst",
     performance_active: object | None = None,
-    physical_feasibility_active: object | None = None,
     performance_scoring: DeficitScoringPolicy | None = None,
     physical_scoring: DeficitScoringPolicy | None = None,
     performance_measure_lower_limit: float | FloatArray | None = None,
@@ -660,15 +949,16 @@ def evaluate_selective_projection(
     physical_feasibility_lower_limit: float | FloatArray = -np.inf,
     physical_feasibility_upper_limit: float | FloatArray = 0.0,
 ) -> tuple[ProjectionEvaluation, ...]:
-    """Evaluate selected projections with configurable sampling and requirement masks.
+    """Evaluate selected projections with configurable sampling and a performance mask.
 
     For each pair, sample its coordinates over the design space and all other coordinates
     within the solution box. Keep performance, physical feasibility, and rejection diagnostics
     separate in the returned records.
 
     A channel is a named numeric output array, such as raw measures or deficits.
-    Each channel must keep one result row per design sample. Inactive deficit columns receive
-    neutral values.
+    Each channel must keep one result row per design sample. The returned deficits are the
+    raw evaluator deficits; the performance mask applies only to labels, scores, and
+    violation indices.
 
     Parameters
     ----------
@@ -684,6 +974,9 @@ def evaluate_selective_projection(
     number_samples : int
         Positive number of full-dimensional designs generated independently
         for each selected variable pair.
+    maximum_total_samples : int | None, default=2_000_000
+        Positive cap on the pair count times ``number_samples``. A larger request raises
+        ``ValueError`` before any pair is formed or sampled. ``None`` removes the cap.
     requirement_space : RequirementSpace
         Rule used for intermediate acceptance and usefulness labels. Projection
         records retain separate performance/feasibility masks and performance scores.
@@ -705,13 +998,11 @@ def evaluate_selective_projection(
         no ordinary violation index. This marker does not encode Omega acceptance.
     performance_active : object | None
         Boolean vector selecting performance-deficit columns for good-performance
-        labels and violation indices; ``None`` selects every column.
+        labels, scores, and violation indices; ``None`` selects every column.
         Explicit positive-infinity rejection remains active regardless of this mask.
+        Every physical-feasibility column always takes part in the feasibility label.
     performance_scoring, physical_scoring : DeficitScoringPolicy or None
         Independent ranking policies; disabled requirements are neutral negative infinity.
-    physical_feasibility_active : object | None
-        Boolean vector selecting physical-deficit columns for feasibility
-        labels; ``None`` selects every column. Explicit positive-infinity rejection remains active.
     performance_measure_lower_limit : float | FloatArray | None
         One lower limit or an array that broadcasts to the data shape.
     performance_measure_upper_limit : float | FloatArray | None
@@ -742,6 +1033,7 @@ def evaluate_selective_projection(
         ``DeficitScoringPolicy`` nor ``None``.
     ValueError
         If ``solution_box`` is not inside ``design_space``, a pair or count is invalid,
+        the total sample count exceeds ``maximum_total_samples``,
         ``marker_colors_criterion`` is not ``"worst"`` or ``"random"``, or a bottom-up
         mapping lacks performance measure limits.
 
@@ -751,6 +1043,10 @@ def evaluate_selective_projection(
     It does not establish that every completion satisfies the requirements or certify an
     exact projected boundary. Increasing ``number_samples`` supplies more sample evidence
     and uses more model work. Explicit rejection remains distinct from an ordinary violation.
+
+    Physical feasibility is a mandatory condition, so no mask disables a physical column. A
+    caller who wants to ignore a physical quantity removes that column in the evaluator, where
+    the choice is explicit.
 
     A row is model rejected when any of its deficits is positive infinity, the evaluator
     rejection signal. For example, ``FastForwardEvaluator`` rejects a surrogate prediction
@@ -767,6 +1063,7 @@ def evaluate_selective_projection(
         number_samples,
         maximum_evaluation_batch_size,
         retain_full_evidence,
+        maximum_total_samples,
     )
     for name, policy in (
         ("performance_scoring", performance_scoring),
@@ -809,7 +1106,6 @@ def evaluate_selective_projection(
             sampling_options=sampling_options,
             requirement_space=requirement_space,
             performance_active=performance_active,
-            physical_feasibility_active=physical_feasibility_active,
             performance_scoring=performance_scoring,
             physical_scoring=physical_scoring,
             marker_colors_criterion=marker_colors_criterion,
@@ -836,7 +1132,6 @@ def evaluate_selective_projection(
                 evaluation.physical_feasibility_deficit if retain_full_evidence else None,
                 metadata if retain_full_evidence else None,
                 projection.performance_active,
-                projection.physical_feasibility_active,
                 not retain_full_evidence,
                 projection.model_rejected,
             )
@@ -1078,6 +1373,7 @@ def plot_selective_projection(
     *,
     desired_pairs: tuple[tuple[int, int], ...] | None = None,
     number_samples: int = 3_000,
+    maximum_total_samples: int | None = 2_000_000,
     maximum_evaluation_batch_size: int = 10_000,
     retain_full_evidence: bool = True,
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
@@ -1086,7 +1382,6 @@ def plot_selective_projection(
     sampling_options: Mapping[str, object] | None = None,
     marker_colors_criterion: Literal["worst", "random"] = "worst",
     performance_active: object | None = None,
-    physical_feasibility_active: object | None = None,
     performance_scoring: DeficitScoringPolicy | None = None,
     physical_scoring: DeficitScoringPolicy | None = None,
     performance_measure_lower_limit: float | FloatArray | None = None,
@@ -1130,6 +1425,9 @@ def plot_selective_projection(
     number_samples : int
         Positive number of full-dimensional designs generated independently
         for each selected variable pair.
+    maximum_total_samples : int | None, default=2_000_000
+        Positive cap on the pair count times ``number_samples``, checked before any figure,
+        pair, or sample is made. ``None`` removes the cap.
     maximum_evaluation_batch_size : int
         Maximum sample rows passed to an evaluator that processes one design per row per call.
     retain_full_evidence : bool
@@ -1156,12 +1454,10 @@ def plot_selective_projection(
         no ordinary violation index. This marker does not encode Omega acceptance.
     performance_active : object | None
         Boolean vector selecting performance-deficit columns for good-performance
-        labels and violation indices; ``None`` selects every column.
+        labels, scores, and violation indices; ``None`` selects every column. Every
+        physical-feasibility column always takes part in the feasibility label.
     performance_scoring, physical_scoring : DeficitScoringPolicy or None
         Independent ranking policies; disabled requirements are neutral negative infinity.
-    physical_feasibility_active : object | None
-        Boolean vector selecting physical-deficit columns for feasibility
-        labels; ``None`` selects every column.
     performance_measure_lower_limit : float | FloatArray | None
         One lower limit or an array that broadcasts to the data shape.
     performance_measure_upper_limit : float | FloatArray | None
@@ -1240,6 +1536,7 @@ def plot_selective_projection(
         number_samples,
         maximum_evaluation_batch_size,
         retain_full_evidence,
+        maximum_total_samples,
     )
     if not pair_count:
         raise ValueError("at least one projection pair is required")
@@ -1305,6 +1602,7 @@ def plot_selective_projection(
             design_space,
             desired_pairs=desired_pairs,
             number_samples=number_samples,
+            maximum_total_samples=maximum_total_samples,
             maximum_evaluation_batch_size=maximum_evaluation_batch_size,
             retain_full_evidence=retain_full_evidence,
             requirement_space=requirement_space,
@@ -1313,7 +1611,6 @@ def plot_selective_projection(
             sampling_options=sampling_options,
             marker_colors_criterion=marker_colors_criterion,
             performance_active=performance_active,
-            physical_feasibility_active=physical_feasibility_active,
             performance_scoring=performance_scoring,
             physical_scoring=physical_scoring,
             performance_measure_lower_limit=performance_measure_lower_limit,
@@ -1355,6 +1652,7 @@ def plot_selective_projection(
         evaluation_options: dict[str, object] = {
             "desired_pairs": desired_pairs,
             "number_samples": number_samples,
+            "maximum_total_samples": maximum_total_samples,
             "maximum_evaluation_batch_size": maximum_evaluation_batch_size,
             "retain_full_evidence": retain_full_evidence,
             "requirement_space": requirement_space,
@@ -1362,7 +1660,6 @@ def plot_selective_projection(
             "sampling_options": {} if sampling_options is None else dict(sampling_options),
             "marker_colors_criterion": marker_colors_criterion,
             "performance_active": performance_active,
-            "physical_feasibility_active": physical_feasibility_active,
             "performance_scoring": performance_scoring,
             "physical_scoring": physical_scoring,
             "performance_measure_lower_limit": performance_measure_lower_limit,

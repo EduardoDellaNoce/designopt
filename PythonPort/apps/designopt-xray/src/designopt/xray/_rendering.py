@@ -28,8 +28,7 @@ class XRayRenderPolicy:
         Positive maximum projection-panel count in one window. Select fewer domain pairs when
         the grid exceeds this bound.
     maximum_raster_bytes : int, default=268_435_456
-        Positive limit of the peak raster-buffer estimate (256 MiB). The domain memory limit
-        also applies.
+        Positive limit of the peak raster-buffer estimate (256 MiB).
     render_dpi : float, default=100.0
         Positive finite resolution of new canvases, in pixels per inch.
     export_dpi : float, default=300.0
@@ -87,7 +86,6 @@ class XRayRenderPolicy:
         height: float,
         *,
         dpi: float,
-        memory_limit: int,
         current_raster_bytes: int = 0,
     ) -> XRayRenderPlan:
         """Check canvas dimensions and estimated peak memory before drawing or export.
@@ -102,8 +100,6 @@ class XRayRenderPolicy:
             Positive finite physical dimensions in inches.
         dpi : float
             Positive finite current or export resolution, in dots per inch (DPI).
-        memory_limit : int
-            Positive domain memory limit in bytes, applied together with the policy limit.
         current_raster_bytes : int, default=0
             Nonnegative bytes of an existing canvas that coexists with an export buffer.
 
@@ -116,7 +112,7 @@ class XRayRenderPolicy:
         ------
         ValueError
             If an argument is outside its domain, the panel count exceeds ``maximum_panels``,
-            or the peak estimate exceeds ``min(maximum_raster_bytes, memory_limit)``.
+            or the peak estimate exceeds ``maximum_raster_bytes``.
         OverflowError
             If ``width * dpi`` or ``height * dpi`` exceeds the floating-point range, so the
             pixel count has no integer value.
@@ -130,8 +126,6 @@ class XRayRenderPolicy:
         """
         if isinstance(panels, bool) or not isinstance(panels, int) or panels < 0:
             raise ValueError("panels must be a nonnegative integer")
-        if isinstance(memory_limit, bool) or not isinstance(memory_limit, int) or memory_limit < 1:
-            raise ValueError("memory_limit must be a positive integer")
         if (
             isinstance(current_raster_bytes, bool)
             or not isinstance(current_raster_bytes, int)
@@ -144,8 +138,8 @@ class XRayRenderPolicy:
             raise ValueError("X-Ray renderer dimensions and dpi must be positive finite scalars")
         raster = ceil(width * dpi) * ceil(height * dpi) * 4
         peak = current_raster_bytes + 3 * raster
-        if peak > min(self.maximum_raster_bytes, memory_limit):
-            raise ValueError("X-Ray renderer raster allocation exceeds the configured memory limit")
+        if peak > self.maximum_raster_bytes:
+            raise ValueError("X-Ray renderer raster allocation exceeds maximum_raster_bytes")
         return XRayRenderPlan(panels, width, height, dpi, raster, peak)
 
 

@@ -9,8 +9,8 @@ Notes
 Results stay bound to the inputs that produced them. The domain declares those inputs in
 ``configuration_snapshot``: its identity, its revision counter, the records, the
 collaborators, and the computation options. A session compares two such declarations to
-decide whether a result is current. ``plan_workload`` checks the resource limits before
-any array is allocated.
+decide whether a result is current. ``plan_workload`` checks the total projection sample
+count, the one admission rule of projection work, before any array is allocated.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -183,8 +183,8 @@ class XRayDomain:
     patch_options : PlotOptions
         Additional Matplotlib options of the selection patches.
     resource_limits : XRayResourceLimits
-        Domain-size, computation, export, and workbook-structure limits. Raise a limit
-        only for a workload whose size you know.
+        Background-job deadline and workbook-structure limits. Projection work has one
+        fixed admission rule instead: at most 2,000,000 total samples.
     performance_deficit_options, physical_deficit_options : MeasureDeficitOptions
         Conversion of raw measures into normalized deficits. An ``evaluate`` method owns
         its own conversion and ignores these options.
@@ -246,7 +246,7 @@ class XRayDomain:
         -----
         Each assignment below passes through ``__setattr__``, so construction counts as
         revisions of the new domain. Assigning each option its own value runs the option
-        check of ``__setattr__``. The final work plan checks the resource limits.
+        check of ``__setattr__``. The final work plan checks the total sample count.
         """
         if not isinstance(self.resource_limits, XRayResourceLimits):
             raise TypeError("resource_limits must be XRayResourceLimits")
@@ -289,9 +289,9 @@ class XRayDomain:
         After construction, every option in ``_VALIDATED_OPTIONS`` passes through
         ``_validated_option``, the check that ``configure`` uses. A direct assignment therefore
         cannot store a value that ``configure`` rejects. During the generated ``__init__``,
-        the check waits: it reads ``resource_limits``, which is not assigned yet, and
-        ``__post_init__`` then checks every option. ``_identity`` is the last field that
-        ``__init__`` assigns, so its presence marks a constructed domain.
+        the check waits until every field exists, and ``__post_init__`` then checks every
+        option. ``_identity`` is the last field that ``__init__`` assigns, so its presence
+        marks a constructed domain.
 
         A quantity replacement that changes only display metadata (labels, colors, texts)
         keeps the revision, because it does not change any deficit.
@@ -400,22 +400,16 @@ class XRayDomain:
             np.asarray([item.box_upper for item in self.variables]),
         )
 
-    @property
-    def active_qoi_limits(self) -> FloatArray:
-        """Return the quantity limits as a 2-by-Q array with inactive columns unbounded.
+    def _active_mask(self) -> np.ndarray:
+        """Return the activation of each quantity of interest as a Boolean vector.
 
-        Row 0 holds the lower limits and row 1 the upper limits. An inactive quantity gets
-        ``(-inf, inf)``, which disables its check but keeps its evaluator column.
+        Returns
+        -------
+        numpy.ndarray of bool, shape (n_quantities,)
+            True for a quantity that takes part in the requirement classification, in
+            evaluator column order.
         """
-        quantities = self.quantities_of_interest
-        limits = np.asarray(
-            [[item.lower for item in quantities], [item.upper for item in quantities]],
-            dtype=float,
-        ).reshape(2, -1)
-        inactive = np.asarray([not item.active for item in quantities], dtype=bool)
-        limits[0, inactive] = -np.inf
-        limits[1, inactive] = np.inf
-        return limits
+        return np.asarray([item.active for item in self.quantities_of_interest], dtype=bool)
 
     def configure(
         self,
@@ -616,33 +610,63 @@ class XRayDomain:
         )
 
     def effective_evaluator(self) -> Evaluator:
-        """Return the evaluator that applies the current limits and active quantities.
+        """Return the optimizer evaluator: declared limits with inactive quantities disabled.
 
         Returns
         -------
         Evaluator
-            An evaluator that returns normalized deficits.
+            A ``QoiMaskEvaluator`` around :meth:`limit_evaluator`. Its normalized performance
+            deficits are negative infinity in the columns of inactive quantities.
+
+        Notes
+        -----
+        The box optimizer sees only deficits, so it needs the disabled columns inside the
+        evaluator. Negative infinity is the neutral deficit: an inactive quantity can never
+        reject a sample. Positive infinity stays, so an inactive quantity never hides a model
+        rejection, and the physical deficits are unchanged, so it never hides a physical
+        violation. Projections use :meth:`limit_evaluator` instead and apply the activation
+        only to their labels, so their records keep the raw margins.
+        """
+        from ._projection import QoiMaskEvaluator
+
+        return QoiMaskEvaluator(cast(Any, self.limit_evaluator()), self._active_mask())
+
+    def limit_evaluator(self) -> Evaluator:
+        """Return the evaluator that applies the declared limits of every quantity.
+
+        Returns
+        -------
+        Evaluator
+            The configured evaluator unchanged when it has an ``evaluate`` method. Otherwise a
+            ``MappingEvaluator`` that converts raw measures with the declared limits of every
+            quantity, active or not, and with the physical limits.
+
+        Raises
+        ------
+        RuntimeError
+            If no evaluator is configured.
 
         Notes
         -----
         A raw measure is an original model output; a deficit expresses its violation of a
         limit. An ``evaluate`` method already returns deficits, so its owner keeps the
-        conversion; a mask only disables the inactive columns. A ``response`` method or a
-        plain function returns raw measures, which ``MappingEvaluator`` converts with the
-        active limits and the physical limits. A function receives the parameter vector as a
-        second argument when parameters exist. Inactive quantities never hide a model
-        rejection or a physical violation.
+        conversion. A ``response`` method or a plain function returns raw measures, which
+        ``MappingEvaluator`` converts. A function receives the parameter vector as a second
+        argument when parameters exist. Activation is a labeling decision, not a model
+        result, so this evaluator ignores it: the deficit of an inactive quantity keeps its
+        finite margin.
         """
         if self.evaluator is None:
             raise RuntimeError("Box X-Ray requires a configured system evaluator")
         if hasattr(self.evaluator, "evaluate"):
-            from ._projection import QoiMaskEvaluator
-
-            active = np.asarray([item.active for item in self.quantities_of_interest], dtype=bool)
-            return QoiMaskEvaluator(cast(Any, self.evaluator), active)
-        limits = self.active_qoi_limits
-        lower: float | FloatArray = -np.inf if limits.shape[1] == 0 else limits[0]
-        upper: float | FloatArray = np.inf if limits.shape[1] == 0 else limits[1]
+            return self.evaluator
+        quantities = self.quantities_of_interest
+        lower: float | FloatArray = (
+            -np.inf if not quantities else np.asarray([item.lower for item in quantities])
+        )
+        upper: float | FloatArray = (
+            np.inf if not quantities else np.asarray([item.upper for item in quantities])
+        )
         mapping: object
         if hasattr(self.evaluator, "response"):
             mapping = self.evaluator
@@ -671,7 +695,7 @@ class XRayDomain:
         quantities: Sequence[QuantityOfInterest] | None = None,
         pairs: Sequence[tuple[int, int]] | None = None,
     ) -> XRayWorkPlan:
-        """Estimate and validate the work of one projection request before allocation.
+        """Estimate the work of one projection request and check its total sample count.
 
         Parameters
         ----------
@@ -692,45 +716,26 @@ class XRayDomain:
         TypeError
             If ``number_samples`` is neither an integer nor a real scalar.
         ValueError
-            If ``number_samples`` is not a positive whole number, or a count or an estimate
-            exceeds the resource limits.
+            If ``number_samples`` is not a positive whole number, or the pairs times the
+            samples per pair exceed 2,000,000 (see :meth:`XRayWorkPlan.validate`).
 
         Notes
         -----
-        The rows are the pair count times the samples per pair. The memory estimate
-        counts 16 bytes per variable and quantity value of each retained sample row plus 80
-        bytes of labels and working space. A table row uses about 32 UTF-8 bytes per numeric
-        field; an archive row stores 8-byte values. Python integers avoid overflow. Arrays
-        that the evaluator allocates itself are outside the estimate.
+        The rows are the pair count times the samples per pair. This total is the one
+        admission rule; the counts of variables, quantities, and pairs have no
+        separate limit. The memory estimate counts 16 bytes per variable and quantity value
+        of each retained sample row plus 80 bytes of labels and working space. A table row
+        uses about 32 UTF-8 bytes per numeric field; an archive row stores 8-byte values.
+        These estimates are diagnostic; no limit checks them. Python integers avoid
+        overflow. Arrays that the evaluator allocates itself are outside the estimate.
         """
         selected_variables = self.variables if variables is None else variables
         selected_quantities = self.quantities_of_interest if quantities is None else quantities
         selected_pairs = tuple(self.desired_pairs if pairs is None else pairs)
-        limits = self.resource_limits
-        if len(selected_variables) > limits.maximum_variables:
-            raise ValueError(
-                f"Box X-Ray defines {len(selected_variables):,} variables; the configured "
-                f"limit is {limits.maximum_variables:,}"
-            )
-        if len(selected_quantities) > limits.maximum_quantities:
-            raise ValueError(
-                f"Box X-Ray defines {len(selected_quantities):,} quantities; the configured "
-                f"limit is {limits.maximum_quantities:,}"
-            )
-        if len(selected_pairs) > limits.maximum_pairs:
-            raise ValueError(
-                f"Box X-Ray defines {len(selected_pairs):,} projection pairs; the configured "
-                f"limit is {limits.maximum_pairs:,}"
-            )
         count = self.number_samples_per_plot if number_samples is None else number_samples
         if count is None:
             count = _DEFAULT_SAMPLES_PER_PLOT
         count = _positive_integer(count, "number_samples")
-        if count > limits.maximum_samples_per_plot:
-            raise ValueError(
-                f"Box X-Ray requests {count:,} samples per projection; the configured "
-                f"limit is {limits.maximum_samples_per_plot:,}"
-            )
         total = count * len(selected_pairs)
         columns = len(selected_variables) + len(selected_quantities)
 
@@ -753,7 +758,7 @@ class XRayDomain:
             memory_estimate_bytes=memory_bytes,
             export_row_count=total,
             export_byte_estimate=export_bytes,
-        ).validate(limits)
+        ).validate()
 
     def _validated_option(self, name: str, value: object) -> object:
         """Return one option value after its type, range, and sample-count checks.
@@ -799,13 +804,7 @@ class XRayDomain:
         if name == "number_samples_per_plot":
             if value is None or (isinstance(value, str) and not value):
                 return None
-            number_samples = _positive_integer(value, name)
-            if number_samples > self.resource_limits.maximum_samples_per_plot:
-                raise ValueError(
-                    f"{name} requests {number_samples:,} samples; the configured "
-                    f"limit is {self.resource_limits.maximum_samples_per_plot:,}"
-                )
-            return number_samples
+            return _positive_integer(value, name)
         if name == "sampling_method":
             if value is not None and not callable(value):
                 raise TypeError("sampling_method must be callable or None")

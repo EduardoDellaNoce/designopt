@@ -41,6 +41,7 @@ from designopt.core.plotting.geometry import (
     plot_line_with_shaded_region,
     plot_sphere_3d,
 )
+from designopt.core.plotting.level_sets import crosses_level, marching_tetrahedra
 
 __all__: list[str] = [
     "SSO_COLORS",
@@ -54,9 +55,11 @@ __all__: list[str] = [
     "convert_base10hexcode_to_rgb",
     "convert_color_name_or_hexcode_to_rgb",
     "convert_hexcode_to_rgb",
+    "crosses_level",
     "format_figure_text",
     "is_hex_color",
     "legend_valid",
+    "marching_tetrahedra",
     "plot_circle_2d",
     "plot_convex_hull_1d",
     "plot_convex_hull_2d",

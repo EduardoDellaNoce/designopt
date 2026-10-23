@@ -280,29 +280,27 @@ def test_staged_export_commits_complete_files_and_rejects_existing_destination(
 ) -> None:
     """Successful writers commit their bytes and cannot overwrite a prior complete folder."""
     destination = tmp_path / "result"
-    with _staged_export(destination, maximum_bytes=10) as staging:
+    with _staged_export(destination) as staging:
         (staging / "data.bin").write_bytes(b"sample")
         assert not destination.exists()
     assert (destination / "data.bin").read_bytes() == b"sample"
     assert not staging.exists()
-    with pytest.raises(FileExistsError), _staged_export(destination, maximum_bytes=10):
+    with pytest.raises(FileExistsError), _staged_export(destination):
         raise AssertionError("existing export was writable")
     assert (destination / "data.bin").read_bytes() == b"sample"
 
 
-@pytest.mark.parametrize("failure", ["writer", "byte_limit"])
-def test_staged_export_removes_incomplete_files_on_failure(tmp_path: Path, failure: str) -> None:
-    """Writer failure and excessive output remove staging without disturbing neighboring files."""
+def test_staged_export_removes_incomplete_files_on_failure(tmp_path: Path) -> None:
+    """A writer failure removes staging without disturbing neighboring files."""
     sentinel = tmp_path / "keep.bin"
     sentinel.write_bytes(b"keep")
     destination = tmp_path / "result"
     with (
-        pytest.raises((RuntimeError, ValueError)),
-        _staged_export(destination, maximum_bytes=2) as staging,
+        pytest.raises(RuntimeError),
+        _staged_export(destination) as staging,
     ):
         (staging / "data.bin").write_bytes(b"sample")
-        if failure == "writer":
-            raise RuntimeError("controlled_writer_failure")
+        raise RuntimeError("controlled_writer_failure")
     assert not staging.exists()
     assert not destination.exists()
     assert sentinel.read_bytes() == b"keep"

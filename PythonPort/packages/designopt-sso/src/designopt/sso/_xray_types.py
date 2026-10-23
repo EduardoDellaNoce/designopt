@@ -2,13 +2,16 @@
 
 A design variable, a quantity of interest, and a constant parameter are each one frozen
 record. A work plan estimates the rows, memory, and output of one request before any
-array is allocated. ``XRayResourceLimits`` bounds that work, the exports, and the workbook
-structure.
+array is allocated. The one admission rule of projection work is the total sample count,
+pairs times samples per pair, at most 2,000,000. ``XRayResourceLimits`` bounds the
+background-job time and the workbook structure.
 
 Notes
 -----
 Each record validates its own values at construction, so every stored record is valid.
-Each resource limit is a positive finite number that the caller sets directly.
+Each resource limit is a positive finite number that the caller sets directly. The memory
+and output estimates of a work plan are diagnostic records: no limit rejects work on them,
+and a request larger than the available memory raises ``MemoryError``.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -28,6 +31,11 @@ from designopt.core import DesignEvaluator
 type Evaluator = DesignEvaluator | Callable[..., object]
 type PlotOptions = Mapping[str, object]
 type Sampler = Callable[..., object]
+
+# The fixed cap on the pairs times the samples per pair of one X-Ray projection request.
+# It equals the default ``maximum_total_samples`` of
+# :func:`designopt.sso.plotting.evaluate_selective_projection`.
+_MAXIMUM_TOTAL_PROJECTION_SAMPLES = 2_000_000
 
 
 class XRayEvaluationCancelledError(RuntimeError):
@@ -66,6 +74,8 @@ class XRayWorkPlan:
         Projection panels that a display renders, one per pair.
     memory_estimate_bytes : int
         Conservative estimate of the arrays that X-Ray retains and temporarily allocates.
+        Arrays that the evaluator owns in its metadata, apart from the known numeric
+        channels, are excluded.
     export_row_count : int
         Data rows of a projection-table export, excluding its header.
     export_byte_estimate : int
@@ -81,7 +91,9 @@ class XRayWorkPlan:
     Notes
     -----
     Every count derives from the pairs and the samples per pair. Construction rejects a
-    plan whose counts disagree. ``validate`` compares the plan with the resource limits.
+    plan whose counts disagree. ``validate`` applies the one admission rule, the total
+    sample count. The memory and export estimates are diagnostic records of the planned
+    work; no limit checks them.
     """
 
     pairs: tuple[tuple[int, int], ...]
@@ -139,13 +151,8 @@ class XRayWorkPlan:
         if self.export_row_count != self.sample_count:
             raise ValueError("export_row_count must match sample_count")
 
-    def validate(self, limits: XRayResourceLimits) -> XRayWorkPlan:
-        """Return this plan when every estimate is within the resource limits.
-
-        Parameters
-        ----------
-        limits : XRayResourceLimits
-            Limits that apply before allocation, rendering, or export.
+    def validate(self) -> XRayWorkPlan:
+        """Return this plan when its total sample count is at most 2,000,000.
 
         Returns
         -------
@@ -155,33 +162,23 @@ class XRayWorkPlan:
         Raises
         ------
         ValueError
-            If any count or estimate is above its limit.
+            If the pairs times the samples per pair exceed 2,000,000.
+
+        Notes
+        -----
+        The total sample count bounds the evaluator rows and the retained arrays directly,
+        and the check runs before any sample is drawn. This is the one admission rule of
+        projection work, the default ``maximum_total_samples`` of
+        :func:`designopt.sso.plotting.evaluate_selective_projection`. Select fewer pairs or fewer
+        samples per pair for a larger study.
         """
-        if not isinstance(limits, XRayResourceLimits):
-            raise TypeError("limits must be XRayResourceLimits")
-        checks = (
-            (len(self.pairs), limits.maximum_pairs, "projection pairs"),
-            (self.samples_per_pair, limits.maximum_samples_per_plot, "samples per projection"),
-            (
-                self.sample_count,
-                limits.maximum_total_projection_samples,
-                "total projection samples",
-            ),
-            (self.evaluation_count, limits.maximum_total_evaluations, "total evaluator rows"),
-            (self.figure_count, limits.maximum_figures, "projection figures"),
-            (
-                self.memory_estimate_bytes,
-                limits.maximum_memory_estimate_bytes,
-                "estimated allocation bytes",
-            ),
-            (self.export_row_count, limits.maximum_output_rows, "export rows"),
-            (self.export_byte_estimate, limits.maximum_output_bytes, "estimated export bytes"),
-        )
-        for actual, maximum, label in checks:
-            if actual > maximum:
-                raise ValueError(
-                    f"Box X-Ray requests {actual:,} {label}; the configured limit is {maximum:,}"
-                )
+        if self.sample_count > _MAXIMUM_TOTAL_PROJECTION_SAMPLES:
+            raise ValueError(
+                f"Box X-Ray requests {len(self.pairs):,} projection pairs with "
+                f"{self.samples_per_pair:,} samples each, {self.sample_count:,} total "
+                f"projection samples; the limit is {_MAXIMUM_TOTAL_PROJECTION_SAMPLES:,}. "
+                "Select fewer pairs or fewer samples per pair."
+            )
         return self
 
 
@@ -206,8 +203,10 @@ class XRayOptimizationWorkPlan:
 
     Notes
     -----
-    ``validate`` checks the evaluator rows and the memory before optimization starts.
-    Memory that the evaluator allocates itself is outside the estimate.
+    The plan is a diagnostic record of the scheduled work; no limit rejects an optimization
+    on it. The optimizer's own evaluation caps, such as ``maximum_function_evaluations``,
+    stop the work and report the evaluation-limit status. Memory that the evaluator
+    allocates itself is outside the estimate.
     """
 
     exploration_iterations: int
@@ -233,39 +232,6 @@ class XRayOptimizationWorkPlan:
     def iterations(self) -> int:
         """Return the maximum total iteration count of both phases."""
         return self.exploration_iterations + self.consolidation_iterations
-
-    def validate(self, limits: XRayResourceLimits) -> XRayOptimizationWorkPlan:
-        """Return this plan when its evaluator rows and memory are within the limits.
-
-        Parameters
-        ----------
-        limits : XRayResourceLimits
-            Limits that apply before the optimizer starts.
-
-        Returns
-        -------
-        XRayOptimizationWorkPlan
-            This plan.
-
-        Raises
-        ------
-        ValueError
-            If the evaluator rows or the memory estimate is above its limit.
-        """
-        if not isinstance(limits, XRayResourceLimits):
-            raise TypeError("limits must be XRayResourceLimits")
-        if self.evaluation_count > limits.maximum_total_evaluations:
-            raise ValueError(
-                f"Box X-Ray optimization requests {self.evaluation_count:,} evaluator "
-                f"rows; the configured limit is {limits.maximum_total_evaluations:,}"
-            )
-        if self.memory_estimate_bytes > limits.maximum_memory_estimate_bytes:
-            raise ValueError(
-                f"Box X-Ray optimization estimates {self.memory_estimate_bytes:,} "
-                "allocation bytes; the configured limit is "
-                f"{limits.maximum_memory_estimate_bytes:,}"
-            )
-        return self
 
 
 def _validated_evaluator(value: object | None) -> Evaluator | None:
@@ -476,34 +442,13 @@ class DesignParameter:
 
 @dataclass(frozen=True, slots=True)
 class XRayResourceLimits:
-    """Bound Box X-Ray domain size, computation, export, and workbook structure.
+    """Bound the Box X-Ray background-job time and the workbook structure.
 
-    Every limit is a positive finite number. The checks run before an array is allocated,
-    before the evaluator is called, and before an export file is published.
+    Every limit is a positive finite number. The workbook limits apply before the parser
+    reads a worksheet.
 
     Parameters
     ----------
-    maximum_variables : int, default=128
-        Design variables of one domain.
-    maximum_quantities : int, default=256
-        Quantities of interest of one domain.
-    maximum_pairs : int, default=512
-        Two-variable projections of one domain.
-    maximum_samples_per_plot : int, default=250_000
-        Samples of one projection.
-    maximum_total_projection_samples : int, default=2_000_000
-        Samples of all projections of one request.
-    maximum_total_evaluations : int, default=2_000_000
-        Evaluator rows of one projection request, or of both optimization phases together.
-    maximum_figures : int, default=512
-        Projection panels of one controller.
-    maximum_output_rows : int, default=2_000_000
-        Projection rows of one table export.
-    maximum_output_bytes : int, default=209_715_200
-        Bytes of one export (200 MiB). A work plan checks a conservative estimate first;
-        the table export also counts the bytes that it writes.
-    maximum_memory_estimate_bytes : int, default=536_870_912
-        Estimated bytes of the arrays that X-Ray allocates (512 MiB).
     maximum_wall_time_seconds : float, default=3600.0
         Deadline of one application background job. The job stops at its next
         cooperative check after the deadline.
@@ -522,26 +467,19 @@ class XRayResourceLimits:
 
     Notes
     -----
-    Workbooks and model files are untrusted input, and a request can ask for more work
-    than the computer can hold. These limits bound that work before it starts. ``None``
-    and environment variables cannot disable a limit. A caller that expects a larger
-    workload passes larger values; the limits do not sandbox evaluator code.
+    Workbooks are untrusted input, so the workbook limits bound the structure that the
+    parser reads. ``None`` and environment variables cannot disable a limit. The limits do
+    not sandbox evaluator code.
+
+    Projection work has one admission rule, the fixed total of 2,000,000 samples (see
+    :meth:`XRayWorkPlan.validate`). No domain-size, memory, row, or output
+    limit rejects work: a request larger than the available memory raises ``MemoryError``.
 
     The file, archive, worksheet, text, and literal limits of a workbook are not here.
     :func:`~designopt.sso.xray.parse_xray_workbook` takes them as a shared
     :class:`designopt.core.InputLimits` object, as the other DesignOpt readers do.
     """
 
-    maximum_variables: int = 128
-    maximum_quantities: int = 256
-    maximum_pairs: int = 512
-    maximum_samples_per_plot: int = 250_000
-    maximum_total_projection_samples: int = 2_000_000
-    maximum_total_evaluations: int = 2_000_000
-    maximum_figures: int = 512
-    maximum_output_rows: int = 2_000_000
-    maximum_output_bytes: int = 200 * 1024 * 1024
-    maximum_memory_estimate_bytes: int = 512 * 1024 * 1024
     maximum_wall_time_seconds: float = 3_600.0
     maximum_sheets: int = 16
     maximum_theme_bytes: int = 1024 * 1024

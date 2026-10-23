@@ -21,7 +21,7 @@ from xray_domains import (
 )
 
 from designopt.core import DesignEvaluation
-from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRayResourceLimits
+from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain
 from designopt.xray import XRayRenderPolicy, create_xray_gui
 from designopt.xray.gui import wrap_text_to_limit
 
@@ -113,14 +113,11 @@ def test_default_violation_color_uses_worst_configured_requirement() -> None:
         controller.close()
 
 
-def test_frontend_admission_rejects_canvas_larger_than_domain_memory_limit() -> None:
-    """A small engine plan does not authorize a much larger red, green, blue, and alpha (RGBA)
-    canvas.
-    """
-    domain = constant_measure_domain()
-    domain.resource_limits = XRayResourceLimits(maximum_memory_estimate_bytes=16_384)
+def test_frontend_admission_rejects_canvas_larger_than_raster_limit() -> None:
+    """A red, green, blue, and alpha (RGBA) window canvas above the raster limit is not created."""
+    policy = XRayRenderPolicy(maximum_raster_bytes=16_384)
     with pytest.raises(ValueError, match="renderer raster"):
-        create_xray_gui(domain, show=False)
+        create_xray_gui(constant_measure_domain(), show=False, render_policy=policy)
 
 
 def test_frontend_policy_admits_controlled_canvas_and_rejects_export_before_creation(
