@@ -21,8 +21,9 @@ sum. Outside the domain, a local check raises ValueError that names the quantity
 - Stencil nodes that are not finite and distinct, or whose rounding changes a relative offset
   by more than 1e-6 of its size, raise before the function is called. That error names
   step_size.
-- Stencil weights that miss their polynomial moment equations raise before the call. That
-  error names relative_points.
+- The weights of a fitted stencil that miss their polynomial moment equations raise before
+  the call. That error names relative_points. A fixed coordinate fits no stencil, so no
+  weights are checked for it.
 - A derivative that is not finite raises and names its sample, output, and dimensions.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -348,16 +349,17 @@ def gradient(
     ValueError
         If an input is invalid, for example ``typical_x``, the bounds, or a sample outside the
         bounds, or if the run leaves the supported numeric domain: stencil nodes that are not
-        finite and distinct or that round materially (the message names ``step_size``),
-        stencil weights that miss their moment equations (the message names
-        ``relative_points``), or a derivative that is not finite. The module docstring states
-        the domain.
+        finite and distinct or that round materially (the message names ``step_size``), the
+        weights of a fitted stencil that miss their moment equations (the message names
+        ``relative_points``), or a derivative that is not finite. A fixed coordinate fits no
+        stencil, so a call whose coordinates are all fixed checks no weights. The module
+        docstring states the domain.
 
     Warns
     -----
     RuntimeWarning
-        When the stencil weights are ill-conditioned; see
-        :func:`finite_difference_coefficients`.
+        When the weights of a fitted stencil are ill-conditioned, once per distinct stencil
+        and call; see :func:`finite_difference_coefficients`.
 
     Notes
     -----
@@ -370,7 +372,9 @@ def gradient(
     ``epsilon**(1/m)``. The three-point centered stencil ``(-1, 0, 1)`` has ``m=3`` and a cube-root
     scale. The two-point forward stencil ``(0, 1)`` has ``m=2`` and a square-root scale.
     This heuristic omits unknown derivative magnitudes, response scale, and function noise;
-    it does not guarantee an accurate derivative or an optimal step.
+    it does not guarantee an accurate derivative or an optimal step. The inference uses the
+    weights of the requested stencil and checks no moment equations. Step 2 below checks the
+    weights that the call applies.
 
     The default relative step ``h * max(abs(x), typical_x)`` keeps the perturbation
     proportional to the coordinate, so it stays representable at large coordinates. This is
@@ -389,36 +393,37 @@ def gradient(
        is the open side near one bound of a wide interval. The step then
        shrinks until every node fits inside the bounds. A shifted stencil gets new weights
        from :func:`finite_difference_coefficients`. Equal bounds fix the coordinate: it gets no
-       probes and a zero derivative, because the box allows no motion along it.
-    2. Validate the nodes ``x + h * offsets`` before any evaluation. They must be finite and
-       distinct, each nonzero offset must change ``x``, and rounding may change each relative
-       offset ``(node - x) / h`` by at most ``max(1e-6 * abs(offset), 32 * spacing(max abs
-       offset))``. Nominal weights are exact only for nominal spacing, so a larger distortion
-       gives a derivative error of the same order without a signal. The weights must satisfy
-       their moment equations within ``1e-6`` of the summed term magnitudes; a failed solve
-       raises instead of giving wrong weights.
+       stencil, no probes, and a zero derivative, because the box allows no motion along it.
+    2. Validate the nodes ``x + h * offsets`` of each fitted stencil before any evaluation.
+       They must be finite and distinct, each nonzero offset must change ``x``, and rounding
+       may change each relative offset ``(node - x) / h`` by at most ``max(1e-6 * abs(offset),
+       32 * spacing(max abs offset))``. Nominal weights are exact only for nominal spacing, so
+       a larger distortion gives a derivative error of the same order without a signal. The
+       weights of each fitted stencil must satisfy their moment equations within ``1e-6`` of
+       the summed term magnitudes; a failed solve raises instead of giving wrong weights. A
+       fixed coordinate applies no weights, so it needs no check: its zero derivative is exact.
     3. Evaluate every node with a nonzero weight, for all samples in one batched call. Only
        exactly zero weights are skipped, because dropping a small weight at a far offset
        breaks polynomial exactness.
 
     The evaluation order is sample-first: an optional base point, then perturbations grouped by
-    dimension. Without bounds, every sample block has the same size. Each derivative subtracts
-    the first response of its stencil, the base response when the stencil uses offset zero,
-    because the weights sum to zero. It then divides the weighted sum by ``h``. Finite callback
-    values alone cannot guarantee a finite derivative; a derivative that is not finite raises
-    ``ValueError``.
+    dimension. The base point is evaluated only when a stencil has a nonzero weight at offset
+    zero. A central gradient therefore evaluates ``2 * n_dimensions`` rows per sample. Without
+    bounds, every
+    sample block has the same size. Each derivative subtracts the first response of its
+    stencil, the base response when the stencil uses offset zero, because the weights sum to
+    zero. It then divides the weighted sum by ``h``. Finite callback values alone cannot
+    guarantee a finite derivative; a derivative that is not finite raises ``ValueError``.
     """
 
     samples = as_samples(design_sample)
     _validate_controls(use_relative_step_size, retain_evaluation_trace)
     stencil = as_vector(relative_points, name="relative_points")
     weight_cache: dict[tuple[float, ...], tuple[FloatArray, FloatArray | None]] = {}
-    requested_first, _ = _stencil_weights(stencil, 1, weight_cache)
-    steps = _step_sizes(
-        samples, step_size, use_relative_step_size, typical_x, stencil, requested_first
-    )
+    steps = _step_sizes(samples, step_size, use_relative_step_size, typical_x, stencil)
     lower, upper = _resolve_bounds(samples, lower_bound, upper_bound)
-    # Step 1 and step 2: fit and validate one stencil per sample and coordinate.
+    # Step 1 and step 2: fit and validate one stencil per sample and coordinate. Only these
+    # fitted stencils are checked, because only their weights enter a derivative.
     fitted = [
         [
             _fit_stencil(
@@ -548,16 +553,18 @@ def hessian(
     ValueError
         If an input is invalid, for example ``typical_x``, the bounds, or a sample outside the
         bounds, or if the run leaves the supported numeric domain: stencil nodes that are not
-        finite and distinct or that round materially (the message names ``step_size``),
-        stencil weights that miss their moment equations (the message names
-        ``relative_points``), or a derivative that is not finite. The module docstring states
-        the domain.
+        finite and distinct or that round materially (the message names ``step_size``), the
+        weights of a fitted stencil that miss their moment equations or a fitted stencil too
+        short for a second derivative (the messages name ``relative_points`` and
+        ``derivative_order``), or a derivative that is not finite. A fixed coordinate fits no
+        stencil, so a call whose coordinates are all fixed checks no weights. The module
+        docstring states the domain.
 
     Warns
     -----
     RuntimeWarning
-        When the stencil weights are ill-conditioned; see
-        :func:`finite_difference_coefficients`.
+        When the weights of a fitted stencil are ill-conditioned, once per distinct stencil
+        and call; see :func:`finite_difference_coefficients`.
 
     Notes
     -----
@@ -565,7 +572,8 @@ def hessian(
     proportional to the coordinate, as in :func:`gradient`; the same truncation-error tradeoff
     applies at large ``abs(x)``. Each coordinate gets one fitted and validated stencil, with
     the same bound, node, and moment rules as :func:`gradient`. A fixed coordinate gets no
-    probes and a zero Hessian row and column.
+    stencil, no probes, and a zero Hessian row and column. Its weights are never applied, so
+    they are not checked.
 
     The weights of derivative order ``m`` solve moment equations: for every degree ``k``
     below the stencil size, the weighted sum of ``offset**k`` equals the m-th derivative of
@@ -588,13 +596,11 @@ def hessian(
     _validate_controls(use_relative_step_size, retain_evaluation_trace)
     stencil = as_vector(relative_points, name="relative_points")
     weight_cache: dict[tuple[float, ...], tuple[FloatArray, FloatArray | None]] = {}
-    requested_first, _ = _stencil_weights(stencil, 2, weight_cache)
-    steps = _step_sizes(
-        samples, step_size, use_relative_step_size, typical_x, stencil, requested_first
-    )
+    steps = _step_sizes(samples, step_size, use_relative_step_size, typical_x, stencil)
     lower, upper = _resolve_bounds(samples, lower_bound, upper_bound)
     dimension = samples.shape[1]
-    # Step 1 and step 2: fit and validate one stencil per sample and coordinate.
+    # Step 1 and step 2: fit and validate one stencil per sample and coordinate. Only these
+    # fitted stencils are checked, because only their weights enter a derivative.
     fitted = [
         [
             _fit_stencil(
@@ -1382,7 +1388,6 @@ def _step_sizes(
     use_relative: bool,
     typical_x: ArrayLike,
     relative: FloatArray,
-    coefficients: FloatArray,
 ) -> FloatArray:
     """Calculate positive absolute steps for every sample and design dimension.
 
@@ -1402,8 +1407,9 @@ def _step_sizes(
         True gives the physical step ``h * max(abs(x), typical_x)``; False gives ``h``.
     typical_x : float or array_like
         Positive finite scalar or dimension-sized typical coordinate magnitudes.
-    relative, coefficients : numpy.ndarray
-        Stencil offsets and first-derivative coefficients used for inference.
+    relative : numpy.ndarray
+        Requested stencil offsets. Only an omitted ``step_size`` uses them, through their
+        first-derivative coefficients.
 
     Returns
     -------
@@ -1414,7 +1420,8 @@ def _step_sizes(
     ------
     ValueError
         If explicit step or ``typical_x`` shapes or values are invalid, or if relative scaling
-        overflows.
+        overflows. With an omitted ``step_size``, also if the offsets are not distinct
+        integers or have fewer than two entries; see :func:`finite_difference_coefficients`.
 
     Notes
     -----
@@ -1432,8 +1439,15 @@ def _step_sizes(
     ``epsilon**(1/m)``. The centered stencil ``(-1, 0, 1)`` gives a cube-root scale; the forward
     stencil ``(0, 1)`` gives a square-root scale. This heuristic omits unknown derivative
     magnitudes, response scale, and function noise. It does not replace representability checks.
+
+    The inference checks no moment equations. The weights that a derivative applies come from
+    weights that a derivative applies come from the fitted stencils, which :func:`_fit_stencil`
+    checks. A fixed coordinate fits no stencil, so its requested weights are never applied.
     """
     if step_size is None:
+        # The fitted stencils report ill-conditioning; a zero threshold avoids a second
+        # warning for the same requested stencil.
+        coefficients = finite_difference_coefficients(relative, 1, conditioning_threshold=0.0)
         leading_degree = relative.size
         terms = coefficients * relative**leading_degree
         tolerance = 100.0 * np.finfo(np.float64).eps * max(1.0, float(np.sum(np.abs(terms))))

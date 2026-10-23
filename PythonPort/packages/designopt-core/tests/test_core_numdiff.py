@@ -112,6 +112,24 @@ def test_fixed_coordinate_has_zero_derivatives_without_probes(differentiate: Cal
         assert_allclose(result.gradient_values, [[[0.0, 5.0]]], atol=1e-6)
 
 
+def test_fixed_coordinates_apply_no_stencil() -> None:
+    """Equal bounds fix both coordinates, so no stencil is fitted and no weight is checked.
+
+    The stencil (0, 1) is too short for a second derivative. A fixed coordinate applies no
+    weights, so the call returns the exact zero Hessian and evaluates no rows.
+    """
+    result = hessian(
+        lambda rows: rows[:, 0] ** 2,
+        [[1.0, 2.0]],
+        relative_points=(0, 1),
+        lower_bound=[1.0, 2.0],
+        upper_bound=[1.0, 2.0],
+    )
+    assert not isinstance(result, tuple)
+    assert_array_equal(result.values, np.zeros((1, 1, 2, 2)))
+    assert result.evaluation_points.shape[0] == 0
+
+
 def test_gradient_vector_outputs() -> None:
     """For f1 = x**2 + y the gradient is [2x, 1]; for f2 = x*y it is [y, x].
 
@@ -314,16 +332,14 @@ def test_coincident_stencil_nodes_fail_before_callback() -> None:
     """At 1e16 the float64 spacing is 2, so the offsets 1e6 and 1e6 + 1 give one node.
 
     The rounding changes the second offset by 1, within its tolerance 1e-6 * (1e6 + 1). Only
-    the distinct-node check detects that the two probe rows are identical.
+    the distinct-node check detects that the two probe rows are identical. The node check runs
+    before the weights of the fitted stencil are solved.
     """
 
     def unavailable(_: np.ndarray) -> object:
         pytest.fail("callback called with coincident stencil nodes")
 
-    with (
-        pytest.warns(RuntimeWarning, match="ill-conditioned"),
-        pytest.raises(ValueError, match=r"step_size.*distinct"),
-    ):
+    with pytest.raises(ValueError, match=r"step_size.*distinct"):
         gradient(
             unavailable,
             [[1e16]],
