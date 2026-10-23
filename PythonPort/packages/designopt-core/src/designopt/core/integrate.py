@@ -159,6 +159,12 @@ def integrate_runge_kutta(
     With stages ``k_s = f(y_i + h * sum_r A[s, r] * k_r, t_i + c[s] * h)`` and step
     ``h = t_(i+1) - t_i``, the update is ``y_(i+1) = y_i + h * sum_s b[s] * k_s``. A method of
     order ``p`` has a local error proportional to ``h**(p+1)`` for a smooth solution.
+
+    The stage states and the update evaluate the same formula as ``y_i + sum_r (h * A[s, r]) *
+    k_r`` and ``y_i + sum_s (h * b[s]) * k_s``: each tableau coefficient is scaled by ``h``
+    before it weights a stage derivative. Every partial sum then stays near the size of the
+    state change. A sum of unscaled terms such as ``-k_1 + 2 * k_2`` can overflow for large
+    derivatives over a short interval, although the state change is finite.
     """
 
     times = as_vector(time_values, name="time_values")
@@ -194,14 +200,15 @@ def integrate_runge_kutta(
         stages = np.empty((b.size, initial.size), dtype=np.float64)
         held_input = None if inputs is None else inputs[previous_index]
         for stage_index in range(b.size):
-            temporary = previous + step * (a[stage_index, :stage_index] @ stages[:stage_index])
+            # Scale each coefficient by h before it weights a stage derivative.
+            temporary = previous + (step * a[stage_index, :stage_index]) @ stages[:stage_index]
             if not np.all(np.isfinite(temporary)):
                 raise ValueError("ODE state overflow or divergence during integration")
             temporary_time = times[previous_index] + step * c[stage_index]
             stages[stage_index] = _derivative(
                 ode_function, temporary, held_input, temporary_time, initial.size
             )
-        states[time_index] = previous + step * (b @ stages)
+        states[time_index] = previous + (step * b) @ stages
         if not np.all(np.isfinite(states[time_index])):
             raise ValueError("ODE state overflow or divergence during integration")
     outputs = (

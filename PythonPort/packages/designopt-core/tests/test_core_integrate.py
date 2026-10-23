@@ -131,6 +131,18 @@ def test_derivative_width_must_match_the_state() -> None:
         integrate_runge_kutta(lambda _state, _time: np.ones(2), [0.0, 1.0], [1.0])
 
 
+def test_large_derivative_over_short_interval_gives_the_finite_state_change() -> None:
+    """The equation y' = 1e308 over [0, 1e-308] changes y by exactly 1.
+
+    The third stage of the third-order tableau combines -k_1 + 2 * k_2. Unscaled, the term
+    2 * k_2 = 2e308 overflows; with each coefficient scaled by h first, every term is near 1.
+    """
+    result = integrate_runge_kutta(
+        lambda _state, _time: [1e308], [0.0, 1e-308], [0.0], method=RungeKuttaMethod.THIRD_ORDER
+    )
+    assert_allclose(result.states, [[0.0], [1.0]], rtol=1e-12)
+
+
 def test_auxiliary_output_that_becomes_invalid_later_is_rejected() -> None:
     def inconsistent_output(state: np.ndarray, time: float) -> tuple[np.ndarray, object]:
         output: object = state if time == 0.0 else np.nan
