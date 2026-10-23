@@ -25,6 +25,7 @@ from designopt.surrogate import (
     BayesianUncertaintyResult,
     CandidateRequest,
     CandidateSelection,
+    ClassificationPredicate,
     ClassificationPrediction,
     GaussianProcessSurrogate,
     LearningStopReason,
@@ -166,13 +167,6 @@ def forbidden(*args: object, **kwargs: object) -> object:
     raise AssertionError("unexpected physical evaluation")
 
 
-def endpoints_and_midpoint(
-    box: Box, count: int, rng: np.random.Generator, **options: object
-) -> FloatArray:
-    """Propose both known endpoints and one novel midpoint."""
-    return np.array([[0.0], [0.5], [1.0]])
-
-
 def paired_sampler(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
     """Return a two-point pool whose first row is the observed design 0.25."""
     return np.resize(np.array([[0.25], [0.75]]), (count, 1))
@@ -188,130 +182,41 @@ def keep_starts(
     return starts.copy()
 
 
-def run_workflow(
-    workflow: str,
-    mapping: ObservedMapping,
-    initial_designs: FloatArray,
-    **options: object,
-) -> Result:
-    """Run one regression workflow from three proposed initial designs on [0, 1].
-
-    The limits are [0, 4]. The basic trainer evaluates ``initial_designs`` directly.
-    The other trainers propose the endpoints and the midpoint.
-    """
-    if workflow == "topdown":
-        return train_top_down_mapping(
-            mapping,
-            np.array([0.0]),
-            np.array([1.0]),
-            0,
-            4,
-            model_type="point-prediction",
-            model_factory=lambda **kwargs: FormulaSurrogate(),
-            number_initial_evaluations=3,
-            initial_sampling_function=endpoints_and_midpoint,
-            logging_level="off",
-            **options,
-        )
-    if workflow == "bayesian":
-        return train_bayesian_uncertainty(
-            mapping,
-            Box([0], [1]),
-            model_factory=lambda **kwargs: FormulaSurrogate(),
-            number_initial_evaluations=3,
-            initial_sampling_function=endpoints_and_midpoint,
-            logging_level="off",
-            **options,
-        )
-    return train_active(
-        FormulaSurrogate,
-        mapping.measure,
-        initial_designs,
-        lower_bounds=np.array([0]),
-        upper_bounds=np.array([1]),
-        lower_limits=np.array([0]),
-        upper_limits=np.array([4]),
-        **options,
-    )
-
-
-@pytest.mark.parametrize("workflow", ["topdown", "bayesian", "active"])
-def test_initial_known_endpoints_do_not_receive_physical_evaluations(workflow: str) -> None:
-    """Only the midpoint is evaluated; its analytic response is 1 + 2 * 0.5 = 2."""
-    mapping = ObservedMapping()
-    result = run_workflow(
-        workflow,
-        mapping,
-        np.array([[0.0], [0.5], [1.0]]),
-        initial_evaluation_ledger=np.array([[0.0], [1.0]]),
-        iterations=0,
-    )
-    assert_allclose(np.vstack(mapping.observed), [[0.5]], atol=1e-12)
-    assert_allclose(result.measures, [[2.0]], atol=1e-12)
-    assert_allclose(result.evaluation_ledger, [[0.0], [1.0], [0.5]], atol=1e-12)
-    assert result.evaluated_rows == 1
-    assert result.elapsed_seconds is not None and result.elapsed_seconds >= 0.0
-
-
-@pytest.mark.parametrize("workflow", ["topdown", "bayesian", "active"])
-def test_exhausted_initial_ledger_returns_unavailable_model(workflow: str) -> None:
-    """Known coordinates provide no response values and cannot fit a new model."""
-    mapping = ObservedMapping()
-    known = np.array([[0.0], [0.5], [1.0]])
-    result = run_workflow(workflow, mapping, known, initial_evaluation_ledger=known, iterations=4)
-    assert result.model is None
-    assert result.stop_reason == "no_novel_designs"
-    assert not mapping.observed
-    assert result.design_samples.shape[0] == 0
-    assert result.measures.shape[0] == 0
-    assert result.evaluated_rows == 0
-    assert result.model_fits == 0
-
-
-@pytest.mark.parametrize("workflow", ["topdown", "bayesian", "active"])
-def test_regression_workflows_reject_an_invalid_initial_evaluation_ledger(workflow: str) -> None:
-    """A nonfinite ledger coordinate fails before any physical evaluation."""
-    mapping = ObservedMapping()
-    with pytest.raises(ValueError, match="initial_evaluation_ledger"):
-        run_workflow(
-            workflow,
-            mapping,
-            np.array([[0.5]]),
-            initial_evaluation_ledger=np.array([[np.inf]]),
-            iterations=0,
-        )
-    assert not mapping.observed
-
-
 @pytest.mark.parametrize("workflow", ["topdown", "bayesian"])
-def test_regression_workflows_reject_infinite_physical_truth(workflow: str) -> None:
-    """Signed infinities can label classifier truth, but they cannot train a regression model."""
+def test_regression_workflows_require_only_the_selected_channel_to_be_finite(
+    workflow: str,
+) -> None:
+    """Signed infinities cannot train a regression model, but the unused channel may hold them.
+
+    The selected performance channel with signed infinities fails. With finite performance,
+    signed infinities in the unused physical-feasibility channel stay in the records.
+    """
 
     def signed_signals(designs: FloatArray) -> FloatArray:
         return np.where(designs[:, :1] < 0.5, -np.inf, np.inf)
 
-    two_designs = {
-        "number_initial_evaluations": 2,
-        "iterations": 0,
-        "initial_sampling_function": lambda box, count, rng: np.array([[0.25], [0.75]]),
-        "logging_level": "off",
-    }
-    with pytest.raises(ValueError, match="performance"):
+    def finite_performance(designs: FloatArray) -> MappingResult:
+        return MappingResult(designs[:, :1], signed_signals(designs))
+
+    def run(mapping: Callable[[FloatArray], object]) -> Result:
+        """Fit the two initial designs 0.25 and 0.75 of the selected regression route."""
+        options: dict[str, object] = {
+            "model_factory": lambda **kwargs: FormulaSurrogate(),
+            "number_initial_evaluations": 2,
+            "iterations": 0,
+            "initial_sampling_function": lambda box, count, rng: np.array([[0.25], [0.75]]),
+            "logging_level": "off",
+        }
         if workflow == "topdown":
-            train_top_down_mapping(
-                signed_signals,
-                [0.0],
-                [1.0],
-                model_factory=lambda **kwargs: FormulaSurrogate(),
-                **two_designs,  # type: ignore[arg-type]
-            )
-        else:
-            train_bayesian_uncertainty(
-                signed_signals,
-                UNIT_BOX,
-                model_factory=lambda **kwargs: FormulaSurrogate(),
-                **two_designs,  # type: ignore[arg-type]
-            )
+            return train_top_down_mapping(mapping, [0.0], [1.0], **options)  # type: ignore[arg-type]
+        return train_bayesian_uncertainty(mapping, UNIT_BOX, **options)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="performance"):
+        run(signed_signals)
+    result = run(finite_performance)
+    assert_allclose(result.measures, [[0.25], [0.75]], atol=1e-12)
+    assert result.initial_physical_feasibility is not None
+    assert_allclose(result.initial_physical_feasibility, [[-np.inf], [np.inf]])
 
 
 def test_top_down_preserves_repeated_observations_selected_in_one_batch() -> None:
@@ -384,7 +289,7 @@ def test_narrowed_proposal_box_retains_broader_observations(workflow: str, itera
     """Resume broader fitted data and evaluate only a novel in-box design.
 
     Old coordinates retain valid response evidence after proposal bounds narrow.
-    The evaluation ledger suppresses a known in-box design absent from the fit.
+    The ledger starts from the retained training rows 0 and 1, outside the new box.
     Zero iterations check passive resume. One iteration checks bounded new evaluation.
     """
     mapping = ObservedMapping()
@@ -392,13 +297,12 @@ def test_narrowed_proposal_box_retains_broader_observations(workflow: str, itera
     box = Box([0.25], [0.75])
     common: dict[str, object] = {
         "initial_model": model,
-        "initial_evaluation_ledger": np.array([[-1.0], [0.5], [2.0]]),
         "iterations": iterations,
     }
 
     def select(request: CandidateRequest) -> CandidateSelection:
-        """Return known and novel bounded designs for eligibility filtering."""
-        return CandidateSelection(np.array([[0.5], [0.6]]), np.array([2.0, 1.0]))
+        """Return one novel bounded design."""
+        return CandidateSelection(np.array([[0.6]]), np.array([1.0]))
 
     if workflow == "topdown":
         result = train_top_down(
@@ -426,16 +330,16 @@ def test_narrowed_proposal_box_retains_broader_observations(workflow: str, itera
         result = train_bayesian_uncertainty(
             mapping,
             box,
-            batch_size=2,
-            sampling_function=lambda box, count, rng: np.array([[0.5], [0.6]]),
+            batch_size=1,
+            sampling_function=lambda box, count, rng: np.array([[0.6]]),
             optimizer=keep_starts,
             logging_level="off",
             **common,  # type: ignore[arg-type]
         )
     expected_designs = [[0.0], [1.0]] if iterations == 0 else [[0.0], [1.0], [0.6]]
-    expected_ledger = [-1.0, 0.0, 0.5, 1.0, 2.0]
+    expected_ledger = [0.0, 1.0]
     if iterations:
-        expected_ledger.insert(3, 0.6)
+        expected_ledger.insert(1, 0.6)
         assert_allclose(np.vstack(mapping.observed), [[0.6]], atol=1e-12)
     else:
         assert not mapping.observed
@@ -578,6 +482,8 @@ def test_noisy_initialization_explicitly_preserves_repeated_observations(
         result = train_svm_active(
             measure,
             UNIT_BOX,
+            None,
+            0.5,
             classifier_trainer=fit_boundary_classifier,
             **common,  # type: ignore[arg-type]
         )
@@ -586,49 +492,8 @@ def test_noisy_initialization_explicitly_preserves_repeated_observations(
     assert sum(rows.shape[0] for rows in evaluated) == expected
 
 
-def test_basic_learning_fit_budget_stops_before_a_new_expensive_round() -> None:
-    """One allowed initial fit leaves the configured rounds unstarted."""
-    evaluated: list[FloatArray] = []
-    result = train_active(
-        LinearSurrogate,
-        recording_response(evaluated),
-        np.array([[0.0], [1.0]]),
-        lower_bounds=np.array([0.0]),
-        upper_bounds=np.array([1.0]),
-        lower_limits=np.array([-np.inf]),
-        upper_limits=np.array([0.5]),
-        iterations=3,
-        maximum_model_fits=1,
-    )
-    assert result.model_fits == 1
-    assert result.stop_reason == "fit_budget"
-    assert sum(rows.shape[0] for rows in evaluated) == 2
-
-
-def test_basic_learning_retries_known_pools_within_the_allowance() -> None:
-    """The second proposal can supply a novel row without fitting an empty first round."""
-    pools = iter([np.array([[0.0]]), np.array([[0.25]])])
-    result = train_active(
-        ResponseModel,
-        response,
-        np.array([[0.0]]),
-        lower_bounds=np.array([0]),
-        upper_bounds=np.array([1]),
-        lower_limits=np.array([-np.inf]),
-        upper_limits=np.array([1]),
-        iterations=2,
-        candidate_count=1,
-        sampling_function=lambda *_: next(pools),
-        maximum_no_progress_rounds=2,
-    )
-    assert_allclose(result.design_samples, [[0.0], [0.25]], atol=1e-12)
-    assert result.proposal_rounds == 2
-    assert result.model_fits == 2
-    assert result.completed_rounds == 1
-
-
-def test_basic_no_progress_allowance_stops_an_all_known_sampler() -> None:
-    """Rejected pools consume proposals but no new evaluations or accepted-design trace."""
+def test_basic_learning_stops_at_the_first_all_known_pool() -> None:
+    """A rejected pool consumes a proposal but no new evaluation or accepted-design trace."""
     result = train_active(
         ResponseModel,
         response,
@@ -640,43 +505,29 @@ def test_basic_no_progress_allowance_stops_an_all_known_sampler() -> None:
         iterations=5,
         candidate_count=1,
         sampling_function=lambda *_: np.array([[0.0]]),
-        maximum_no_progress_rounds=2,
     )
     assert result.stop_reason == "no_novel_designs"
-    assert result.proposal_rounds == 2
+    assert result.proposal_rounds == 1
     assert result.evaluated_rows == 1
     assert result.completed_rounds == 0
 
 
-@pytest.mark.parametrize("route", ["top_down", "bayesian", "svm"])
-def test_empty_last_round_reports_no_novel_designs_and_completes_no_round(route: str) -> None:
-    """A last round that finds only the known design 0.5 stops with no_novel_designs.
+@pytest.mark.parametrize("route", ["bayesian", "svm"])
+def test_empty_round_stops_bayesian_and_svm_learning(route: str) -> None:
+    """A round that finds only the known design 0.5 stops with no_novel_designs.
 
-    Every trainer applies the no-progress allowance of one in its last round too. The
-    round keeps its record, but it evaluated nothing and did not update the model, so it
-    is not a completed round.
+    The Bayesian and SVM trainers stop at their first round without a novel design.
+    The round keeps its record, but it evaluated nothing and did not update
+    the model, so it is not a completed round. The SVM round first tries its retry pool.
     """
     known = np.array([[0.5]])
     result: Result
-    if route == "top_down":
-        result = train_top_down(
-            ResponseModel,
-            forbidden,
-            np.empty((0, 1)),
-            UNIT_BOX,
-            initial_model=ResponseModel().fit(known, known),
-            upper_limits=1.0,
-            iterations=1,
-            individual_limit_cadence=np.inf,
-            limit_strategy=lambda request: CandidateSelection(known),
-            logging_level=None,
-        )
-    elif route == "bayesian":
+    if route == "bayesian":
         result = train_bayesian_uncertainty(
             forbidden,
             UNIT_BOX,
             initial_model=ResponseModel().fit(known, known),
-            iterations=1,
+            iterations=2,
             batch_size=1,
             sampling_function=lambda box, count, rng: known.copy(),
             optimizer=keep_starts,
@@ -686,66 +537,49 @@ def test_empty_last_round_reports_no_novel_designs_and_completes_no_round(route:
         result = train_svm_active(
             forbidden,
             UNIT_BOX,
+            None,
+            None,
             initial_model=BoundaryClassifier(known, np.array([True])),
+            resume_predicate=ClassificationPredicate("performance", np.nan, np.nan),
             classifier_trainer=fit_boundary_classifier,
-            iterations=1,
+            iterations=2,
             candidate_count=1,
-            duplicate_retry_multiplier=1,
             sampling_function=lambda box, count, rng: np.full((count, 1), 0.5),
             logging_level=None,
         )
     assert result.stop_reason is LearningStopReason.NO_NOVEL_DESIGNS
-    assert result.stop_reason == "no_novel_designs"
     assert result.completed_rounds == 0
     assert result.evaluated_rows == 0
     assert len(result.iterations) == 1
     assert result.elapsed_seconds is not None and result.elapsed_seconds >= 0.0
 
 
-@pytest.mark.parametrize(
-    ("route", "value"), [("top_down", None), ("bayesian", 0), ("svm", True), ("basic", 1.5)]
-)
-def test_no_progress_control_requires_a_positive_integer(route: str, value: object) -> None:
-    """Every trainer rejects an allowance that is not a positive non-Boolean integer.
+def test_top_down_continues_after_a_round_without_novel_designs() -> None:
+    """Round 1 finds only the known design 0.5; round 2 still evaluates the novel 0.25.
 
-    None, the optional-budget convention, is also invalid: the allowance is required.
-    Each trainer checks one invalid value; all trainers share the same check.
+    The top-down cadences can change the sampler and every round draws new candidates,
+    so an empty round keeps its record and the run continues. Only the
+    iteration count ends this run.
     """
-    with pytest.raises(ValueError, match="maximum_no_progress_rounds"):
-        if route == "top_down":
-            train_top_down(
-                ResponseModel,
-                response,
-                np.array([[0.0]]),
-                Box([0], [1]),
-                maximum_no_progress_rounds=value,  # type: ignore[arg-type]
-            )
-        elif route == "bayesian":
-            train_bayesian_uncertainty(
-                response,
-                Box([0], [1]),
-                maximum_no_progress_rounds=value,  # type: ignore[arg-type]
-                logging_level=None,
-            )
-        elif route == "svm":
-            train_svm_active(
-                response,
-                Box([0], [1]),
-                maximum_no_progress_rounds=value,  # type: ignore[arg-type]
-                logging_level=None,
-            )
-        else:
-            train_active(
-                ResponseModel,
-                forbidden,
-                np.array([[0.0]]),
-                lower_bounds=np.array([0]),
-                upper_bounds=np.array([1]),
-                lower_limits=np.array([-np.inf]),
-                upper_limits=np.array([1]),
-                iterations=1,
-                maximum_no_progress_rounds=value,  # type: ignore[arg-type]
-            )
+    known = np.array([[0.5]])
+    proposals = iter((known, np.array([[0.25]])))
+    result = train_top_down(
+        ResponseModel,
+        response,
+        np.empty((0, 1)),
+        UNIT_BOX,
+        initial_model=ResponseModel().fit(known, known),
+        upper_limits=1.0,
+        iterations=2,
+        individual_limit_cadence=np.inf,
+        limit_strategy=lambda request: CandidateSelection(next(proposals)),
+        logging_level=None,
+    )
+    assert result.stop_reason == "iterations_completed"
+    assert [record.selected_designs.shape[0] for record in result.iterations] == [0, 1]
+    assert result.completed_rounds == 1
+    assert result.evaluated_rows == 1
+    assert_allclose(result.design_samples, [[0.5], [0.25]], atol=1e-12)
 
 
 def test_retain_trace_control_requires_a_bool() -> None:
@@ -787,7 +621,9 @@ def test_mapping_streaming_emits_complete_channels_without_retaining_records() -
     )
     assert result.iterations == ()
     assert result.completed_rounds == 1
-    assert result.final_checkpoint is None
+    # The default full-model policy keeps the final round as a checkpoint without a trace.
+    assert result.final_checkpoint is not None
+    assert result.final_checkpoint.iteration == 1
     assert_allclose(records[0].performance, [[0.75]], atol=1e-12)
     assert_allclose(records[0].physical_feasibility, np.full((1, 1_000), 1.5), atol=1e-12)
     assert records[0].mapping_metadata["sensor"] == "controlled"

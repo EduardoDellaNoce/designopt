@@ -25,6 +25,7 @@ from designopt.surrogate import (
     GaussianProcessSurrogate,
     LinearSurrogate,
     Prediction,
+    default_candidate_count,
     sample_exploration_line_search,
     sample_exploration_optimal_acquisition,
     sample_exploration_random,
@@ -351,6 +352,69 @@ def test_optimal_routes_forward_callbacks_and_filter_exploration_region() -> Non
 
 
 @pytest.mark.parametrize(
+    ("lower", "upper", "boundary", "interior"),
+    [(0.25, None, 0.25, 0.1), (None, 0.75, 0.75, 0.9)],
+)
+def test_optimal_exploration_puts_a_one_sided_limit_outside_the_region(
+    lower: float | None, upper: float | None, boundary: float, interior: float
+) -> None:
+    """A prediction equal to a one-sided limit satisfies that limit, so it is not in the region.
+
+    A request with only a lower limit asks for predictions strictly below it; a request with
+    only an upper limit asks for predictions strictly above it. The coordinate model predicts
+    y = x. The optimizer keeps each start and gives the boundary design the better objective
+    -1 and the interior design -0.5. The strict post-check removes the boundary design from
+    the ranking, so the interior design is selected. A boundary design alone is a fallback
+    outside the region.
+    """
+    model = coordinate_model(0.0, 0.5, 1.0)
+
+    def optimizer(
+        objective: Callable[[FloatArray], FloatArray],
+        box: Box,
+        start: FloatArray,
+        constraint: Callable[[FloatArray], FloatArray] | None,
+        rng: np.random.Generator,
+    ) -> tuple[FloatArray, float]:
+        del objective, box, constraint, rng
+        return start.copy(), -1.0 if float(start[0]) == boundary else -0.5
+
+    def explore(starts: FloatArray) -> CandidateSelection:
+        return sample_exploration_optimal_acquisition(
+            model,
+            UNIT_BOX,
+            0,
+            lower,
+            upper,
+            sampling_function=lambda box, count, rng: starts.copy(),
+            batch_trial_size=starts.shape[0],
+            acquisition_function=lambda prediction, lower, upper, factor: prediction.mean[:, 0],
+            optimizer=optimizer,
+        )
+
+    member = explore(np.array([[boundary], [interior]]))
+    assert_allclose(member.designs, [[interior]], rtol=0.0, atol=1e-12)
+    assert member.used_region_fallback is False
+    assert np.all(member.is_in_requested_region)
+    alone = explore(np.array([[boundary]]))
+    assert_allclose(alone.designs, [[boundary]], rtol=0.0, atol=1e-12)
+    assert alone.used_region_fallback is True
+    assert not np.any(alone.is_in_requested_region)
+
+
+def test_optimal_exploration_without_limits_raises_before_sampling() -> None:
+    """A request without any limit has no region, so it raises before any sampling work."""
+
+    def sampler(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
+        raise AssertionError("sampling ran before the missing-region check")
+
+    with pytest.raises(ValueError, match="at least one limit"):
+        sample_exploration_optimal_acquisition(
+            coordinate_model(0.0, 1.0), UNIT_BOX, 0, None, None, sampling_function=sampler
+        )
+
+
+@pytest.mark.parametrize(
     ("count", "error"),
     [
         (0, ValueError),
@@ -370,6 +434,23 @@ def test_sampling_rejects_invalid_candidate_counts(count: object, error: type[Ex
         sample_exploration_line_search(
             coordinate_model(0.0, 0.5, 1.0), UNIT_BOX, 0, 0.25, 0.75, count
         )
+
+
+@pytest.mark.parametrize(
+    ("dimension", "count"), [(1, 1_000_000), (15, 1_000_000), (16, 958_698), (20, 789_516)]
+)
+def test_default_candidate_count_follows_the_dimension_rule(dimension: int, count: int) -> None:
+    """The default pool is min(1_000_000, floor(53_687_091 / (3 * d + 8))) rows.
+
+    For d = 16 and d = 20 the divisors are 56 and 68, which give 958_698 and 789_516.
+    """
+    assert default_candidate_count(dimension) == count
+
+
+def test_default_candidate_count_rejects_a_dimension_below_one() -> None:
+    """A design space needs at least one variable."""
+    with pytest.raises(ValueError, match="n_dimensions"):
+        default_candidate_count(0)
 
 
 @pytest.mark.parametrize(
@@ -516,14 +597,18 @@ def test_optimal_sampler_rejects_invalid_optimizer_output(
 def test_selected_output_acquisition_retains_named_latent_uncertainty() -> None:
     """Selecting one GP output passes its latent deviation to the acquisition.
 
-    At the single observation, the latent variance is 1 - 1 / 1.25 = 0.2. With factor 2
-    and response limits [0, 1] at mean 0, the margin is 2 * sqrt(0.2) - 0 = 0.894.
+    With unit signal variance and noise variance 0.25, the latent variance at the single
+    observation is 1 - 1 / 1.25 = 0.2. With factor 2 and response limits [0, 1] at mean
+    0, the margin is 2 * sqrt(0.2) - 0 = 0.894.
     """
     model = GaussianProcessSurrogate(
         basis="zero",
+        kernel_candidates=None,
+        basis_candidates=None,
         standardize=False,
         length_scale=1.0,
-        noise=0.25,
+        signal_standard_deviation=1.0,
+        noise_standard_deviation=0.5,
         uncertainty_kind="latent",
         optimize_hyperparameters=False,
     ).fit(np.array([[0.0]]), np.array([[0.0, 0.0]]))
@@ -564,7 +649,11 @@ def test_standalone_gp_acquisition_uses_named_latent_uncertainty(route: str) -> 
     The response variance exceeds the latent variance by the noise variance 0.25.
     """
     model = GaussianProcessSurrogate(
-        noise=0.25, optimize_hyperparameters=False, standardize=False
+        kernel_candidates=None,
+        basis_candidates=None,
+        noise_standard_deviation=0.5,
+        optimize_hyperparameters=False,
+        standardize=False,
     ).fit([[0.0], [1.0]], [0.0, 2.0])
     starts = np.array([[0.3], [0.7]])
     captured: list[Prediction] = []

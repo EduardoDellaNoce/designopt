@@ -2,9 +2,10 @@
 
 Preserve absent channels as None and pair available response rows with design rows.
 Shared checks apply the same dimensions and box-membership rules across learning workflows.
-Regression responses must be finite. Classification and calibration truth can retain signed
+The selected regression response must be finite; the unused channel can hold signed
+infinite requirement signals. Classification and calibration truth can retain signed
 infinite signals through an explicit scope option. NaN always raises an error.
-Every learning trainer uses the same evaluation-budget and fit-budget stop rule.
+Every learning trainer uses the same evaluation-budget stop rule.
 The same rule decides which completed round is the final round.
 ``LearningStopReason`` names the rule that stopped a run.
 
@@ -45,22 +46,25 @@ class LearningStopReason(StrEnum):
         Every requested round ran.
     EVALUATION_BUDGET
         ``max_evaluations`` left no new expensive evaluation for another round.
-    FIT_BUDGET
-        ``maximum_model_fits`` left no model fit for another round.
     NO_NOVEL_DESIGNS
-        Initialization found no novel design, or ``maximum_no_progress_rounds``
-        consecutive rounds evaluated no new design.
+        :func:`~designopt.surrogate.top_down.train_top_down` received an empty initial
+        design matrix. In the Bayesian, support-vector machine (SVM), and basic
+        ``train_active`` trainers, also a round that found no novel design to evaluate.
 
     Notes
     -----
-    The no-progress rule applies in every round, also in the last one. A run whose last
-    round reaches the allowance therefore reports ``NO_NOVEL_DESIGNS``, not
-    ``ITERATIONS_COMPLETED``: its last request found nothing new to evaluate.
+    The Bayesian, SVM, and basic trainers stop at their first round without a novel
+    design, also when it is the last round. Their next round would draw the same kind of
+    proposal from the same model, so it is unlikely to find a novel design. The top-down
+    trainers do not stop there. Their cadences alternate the samplers, and each round
+    draws new starts or pools, so a later round can still find a novel design. A top-down
+    run therefore ends by the iteration count or the evaluation budget; it reports
+    ``NO_NOVEL_DESIGNS`` only for an empty initial design matrix.
+    SVM, and top-down trainers use the same rules.
     """
 
     ITERATIONS_COMPLETED = "iterations_completed"
     EVALUATION_BUDGET = "evaluation_budget"
-    FIT_BUDGET = "fit_budget"
     NO_NOVEL_DESIGNS = "no_novel_designs"
 
 
@@ -142,13 +146,10 @@ class LearningRunOptions(ImmutableArrayRecord):
     ----------
     iterations, candidate_count : int
         Requested rounds and pool size (zero when route-specific).
-    maximum_evaluations, maximum_model_fits : int or None
-        Effective budgets for new expensive rows and for initial and update fits.
-        None means no budget.
+    maximum_evaluations : int or None
+        Effective budget for new expensive rows. None means no budget.
     allow_repeated_evaluations : bool
         Whether deliberate repeats are permitted.
-    maximum_no_progress_rounds : int
-        Consecutive rounds without a new evaluated design that stop the run.
     retain_trace : bool
         Whether the result stores the completed-round records.
     initial_rng_state : mapping
@@ -158,16 +159,14 @@ class LearningRunOptions(ImmutableArrayRecord):
 
     Notes
     -----
-    The trainers read their budgets from this record and apply one shared stop rule:
-    a round starts only while one evaluation and one fit remain.
+    The trainers read their budget from this record and apply one shared stop rule:
+    a round starts only while one evaluation remains.
     """
 
     iterations: int
     candidate_count: int
     maximum_evaluations: int | None
-    maximum_model_fits: int | None
     allow_repeated_evaluations: bool
-    maximum_no_progress_rounds: int
     retain_trace: bool
     initial_rng_state: Mapping[str, Any]
     route_options: Mapping[str, object] | None = None
@@ -224,8 +223,10 @@ def _evaluate_bottom_up(
     designs : ndarray of shape (n_samples, n_dimensions)
         Finite designs already validated by the workflow.
     allow_infinite : bool, default=False
-        Retain signed infinite responses for classification labels or calibration truth.
-        Regression-training callers keep the finite default.
+        Retain signed infinite responses in every channel. Classification labels and
+        calibration truth use it. Regression learning also uses it and then requires
+        only the selected channel to be finite, through ``_chosen_measure`` with
+        ``require_finite=True``.
 
     Returns
     -------
@@ -246,8 +247,11 @@ def _evaluate_bottom_up(
     -----
     A callable is a function or object that supports a function call.
     Each response channel is a response group, such as performance or physical
-    feasibility. Regression targets must be finite, so ``finite=True`` is the default
-    conversion. Label truth keeps signed infinity because it is an explicit requirement signal.
+    feasibility. Signed infinity is an explicit requirement signal, so channels can keep
+    it. A fitted regression model uses only the selected channel, so only that channel
+    must be finite. The unused channel stays unchanged in the records. For the selected
+    channel, ``_chosen_measure`` with ``require_finite=True`` raises for a response that
+    is not finite.
     """
 
     raw = mapping.response(designs) if hasattr(mapping, "response") else mapping(designs)
@@ -255,7 +259,12 @@ def _evaluate_bottom_up(
     return BottomUpEvaluation(result.performance, result.physical_feasibility, result.metadata)
 
 
-def _chosen_measure(evaluation: BottomUpEvaluation, use_performance: bool) -> FloatArray:
+def _chosen_measure(
+    evaluation: BottomUpEvaluation,
+    use_performance: bool,
+    *,
+    require_finite: bool = False,
+) -> FloatArray:
     """Select the requested response group from a bottom-up evaluation.
 
     Parameters
@@ -264,6 +273,9 @@ def _chosen_measure(evaluation: BottomUpEvaluation, use_performance: bool) -> Fl
         Validated mapping outputs.
     use_performance : bool
         True selects ``performance``; False selects ``physical_feasibility``.
+    require_finite : bool, default=False
+        Require every selected value to be finite. Regression learning sets it, because
+        a regression model cannot fit an infinite response.
 
     Returns
     -------
@@ -273,13 +285,16 @@ def _chosen_measure(evaluation: BottomUpEvaluation, use_performance: bool) -> Fl
     Raises
     ------
     ValueError
-        If the mapping did not return the selected group. An unavailable group is an
-        error, not an empty or zero response.
+        If the mapping did not return the selected group, or ``require_finite`` is true
+        and the selected group holds an infinite value. An unavailable group is an
+        error, not an empty or zero response. The message names the group.
     """
     chosen = evaluation.performance if use_performance else evaluation.physical_feasibility
+    name = "performance" if use_performance else "physical-feasibility"
     if chosen is None:
-        name = "performance" if use_performance else "physical-feasibility"
         raise ValueError(f"bottom-up mapping did not return the selected {name} measures")
+    if require_finite and np.any(~np.isfinite(chosen)):
+        raise ValueError(f"the selected {name} measures must be finite for regression learning")
     return chosen
 
 
@@ -462,12 +477,13 @@ def _stable_unique_rows(values: FloatArray) -> FloatArray:
 
 
 def _validated_evaluation_ledger(value: object, design_space: Box) -> FloatArray:
-    """Read prior evaluation coordinates without inventing response data.
+    """Read the evaluation coordinates of a sampling request without inventing responses.
 
     Parameters
     ----------
     value : array_like of shape (n_known, design_space.dimension) or None
-        Finite coordinates of earlier evaluations. None starts an empty ledger.
+        Finite coordinates of earlier evaluations, as a trainer passes them to a
+        candidate strategy or a sampler. None gives an empty ledger.
     design_space : Box
         Current proposal box. Only its dimension is used.
 
@@ -490,11 +506,9 @@ def _validated_evaluation_ledger(value: object, design_space: Box) -> FloatArray
     """
     if value is None:
         return np.empty((0, design_space.dimension), dtype=np.float64)
-    rows = _real_numeric_array(value, "initial_evaluation_ledger")
+    rows = _real_numeric_array(value, "evaluation_ledger")
     if rows.ndim != 2 or rows.shape[1] != design_space.dimension or np.any(~np.isfinite(rows)):
-        raise ValueError(
-            "initial_evaluation_ledger must contain finite design rows of matching width"
-        )
+        raise ValueError("evaluation_ledger must contain finite design rows of matching width")
     return _stable_unique_rows(rows)
 
 
@@ -578,16 +592,15 @@ def _rows_to_evaluate(
     return rows[:remaining_evaluations], int(np.count_nonzero(existing[:remaining_evaluations]))
 
 
-def _initial_novel_sample(
+def _initial_sample(
     sampler: BoxSamplingFunction,
     region: Box,
     count: int,
     generator: np.random.Generator,
     options: Mapping[str, object] | None,
-    known: FloatArray,
     allow_repeats: bool,
 ) -> FloatArray:
-    """Return the first eligible initial batch after at most three proposals.
+    """Draw the initial batch and keep its distinct rows unless repeats are allowed.
 
     Parameters
     ----------
@@ -596,36 +609,30 @@ def _initial_novel_sample(
     region : Box
         Inclusive initial sampling region.
     count : int
-        Positive number of rows in each proposal.
+        Positive number of rows to draw.
     generator : numpy.random.Generator
         Random source passed to the sampler.
     options : mapping or None
         Keyword arguments for the sampler.
-    known : ndarray of shape (n_known, region.dimension)
-        Evaluation ledger.
     allow_repeats : bool
-        Keep known and repeated proposals when true.
+        Keep repeated rows when true.
 
     Returns
     -------
     ndarray of shape (n_selected, region.dimension)
-        Eligible rows of the first proposal that has any, with
-        ``1 <= n_selected <= count``. After three proposals without an eligible row,
-        an empty matrix.
+        The validated rows, with ``1 <= n_selected <= count``. Without repeats, the
+        first copy of each distinct row in draw order.
 
     Notes
     -----
-    Validate sampler rows before filtering. A partial novel batch is sufficient.
-    Sampling performs no physical evaluation; skipped coordinates consume no
-    expensive-evaluation budget. An empty result tells the trainer to stop with
-    ``no_novel_designs``.
+    Validate sampler rows before filtering. A new run starts without known designs, so
+    at least one row remains. Dropped duplicate rows consume no
+    expensive-evaluation budget.
     """
-    for _ in range(3):
-        proposals = _draw_box_sample(sampler, region, count, generator, options)
-        selected = _eligible_evaluation_rows(proposals, known, allow_repeats)
-        if selected.shape[0]:
-            return selected
-    return np.empty((0, region.dimension), dtype=np.float64)
+    proposals = _draw_box_sample(sampler, region, count, generator, options)
+    return _eligible_evaluation_rows(
+        proposals, np.empty((0, region.dimension), dtype=np.float64), allow_repeats
+    )
 
 
 def _optional_budget(value: int | None, name: str) -> int | None:
@@ -658,9 +665,7 @@ def _learning_run_options(
     candidate_count: int,
     *,
     max_evaluations: int | None,
-    maximum_model_fits: int | None,
     allow_repeated_evaluations: bool,
-    maximum_no_progress_rounds: int,
     retain_trace: bool,
     initial_rng_state: Mapping[str, Any],
     route_options: Mapping[str, object] | None = None,
@@ -671,12 +676,10 @@ def _learning_run_options(
     ----------
     iterations, candidate_count : int
         Already validated round count and pool size of the calling route.
-    max_evaluations, maximum_model_fits : int or None
-        Budgets for new expensive evaluations and for initial and update fits.
+    max_evaluations : int or None
+        Budget for new expensive evaluations. None means no budget.
     allow_repeated_evaluations : bool
         Repetition policy of the run.
-    maximum_no_progress_rounds : int
-        Positive count of consecutive rounds without a new design that stops the run.
     retain_trace : bool
         Whether the result stores the completed-round records.
     initial_rng_state : mapping
@@ -687,31 +690,22 @@ def _learning_run_options(
     Returns
     -------
     LearningRunOptions
-        The effective controls. The trainer reads its budgets from this record.
+        The effective controls. The trainer reads its budget from this record.
 
     Raises
     ------
     ValueError
-        If a budget is not a nonnegative integer or None, or if
-        ``maximum_no_progress_rounds`` is not a positive non-Boolean integer.
+        If the budget is not a nonnegative integer or None.
     TypeError
         If ``retain_trace`` is not bool.
     """
-    if (
-        isinstance(maximum_no_progress_rounds, bool)
-        or not isinstance(maximum_no_progress_rounds, int)
-        or maximum_no_progress_rounds < 1
-    ):
-        raise ValueError("maximum_no_progress_rounds must be a positive integer")
     if not isinstance(retain_trace, bool):
         raise TypeError("retain_trace must be bool")
     return LearningRunOptions(
         iterations,
         candidate_count,
         _optional_budget(max_evaluations, "max_evaluations"),
-        _optional_budget(maximum_model_fits, "maximum_model_fits"),
         allow_repeated_evaluations,
-        maximum_no_progress_rounds,
         retain_trace,
         initial_rng_state,
         route_options,
@@ -724,7 +718,7 @@ def _initial_evaluation_count(options: LearningRunOptions, requested: int) -> in
     Parameters
     ----------
     options : LearningRunOptions
-        Effective budgets of the run.
+        Effective budget of the run.
     requested : int
         Positive number of requested initial rows.
 
@@ -737,11 +731,11 @@ def _initial_evaluation_count(options: LearningRunOptions, requested: int) -> in
     Raises
     ------
     ValueError
-        If the evaluation budget or the fit budget is zero. Initialization evaluates at
-        least one design and fits the first model.
+        If the evaluation budget is zero. Initialization evaluates at least one design
+        and fits the first model.
     """
-    if options.maximum_evaluations == 0 or options.maximum_model_fits == 0:
-        raise ValueError("initialization requires an evaluation and model fit")
+    if options.maximum_evaluations == 0:
+        raise ValueError("initialization requires an evaluation")
     if options.maximum_evaluations is None:
         return requested
     return min(requested, options.maximum_evaluations)
@@ -753,7 +747,7 @@ def _remaining_evaluations(options: LearningRunOptions, evaluated_rows: int) -> 
     Parameters
     ----------
     options : LearningRunOptions
-        Effective budgets of the run.
+        Effective budget of the run.
     evaluated_rows : int
         New expensive evaluations already made in the current run.
 
@@ -769,58 +763,58 @@ def _remaining_evaluations(options: LearningRunOptions, evaluated_rows: int) -> 
 
 
 def _budget_stop_reason(
-    options: LearningRunOptions, evaluated_rows: int, fits: int
+    options: LearningRunOptions, evaluated_rows: int
 ) -> LearningStopReason | None:
-    """Return the scientific budget that forbids another learning round, or None.
+    """Return the evaluation-budget stop reason when no evaluation remains, or None.
 
     Parameters
     ----------
     options : LearningRunOptions
-        Effective budgets of the run.
-    evaluated_rows, fits : int
-        New expensive evaluations and model fits completed in the current run.
+        Effective budget of the run.
+    evaluated_rows : int
+        New expensive evaluations completed in the current run.
 
     Returns
     -------
     LearningStopReason or None
-        ``EVALUATION_BUDGET`` when no evaluation remains. Otherwise ``FIT_BUDGET``
-        when no fit remains. Otherwise None.
+        ``EVALUATION_BUDGET`` when no evaluation remains, otherwise None.
 
     Notes
     -----
-    A productive round evaluates at least one new design and then fits the model.
-    It can start only while both budgets have at least one unit left.
-    The evaluation budget takes precedence.
+    A productive round evaluates at least one new design and then fits the model. It
+    can start only while the evaluation budget has at least one row left. The trainers
+    count every model fit in ``model_fits`` but do not limit them.
+    fit budget too.
     """
     if options.maximum_evaluations is not None and evaluated_rows >= options.maximum_evaluations:
         return LearningStopReason.EVALUATION_BUDGET
-    if options.maximum_model_fits is not None and fits >= options.maximum_model_fits:
-        return LearningStopReason.FIT_BUDGET
     return None
 
 
 def _is_final_round(
     options: LearningRunOptions,
     iteration: int,
-    no_progress: int,
     evaluated_rows: int,
-    fits: int,
     new_rows: int,
+    *,
+    stop_without_progress: bool,
 ) -> bool:
     """Return whether no further learning round can start after the current round.
 
     Parameters
     ----------
     options : LearningRunOptions
-        Effective iteration count, budgets, and no-progress allowance.
+        Effective iteration count and evaluation budget.
     iteration : int
         One-based current round.
-    no_progress : int
-        Consecutive rounds without a new evaluated design, including the current round.
-    evaluated_rows, fits : int
-        Counts before the evaluation and model update of the current round.
+    evaluated_rows : int
+        New evaluations before the current round.
     new_rows : int
-        Rows that the current round evaluates. A round with new rows makes one fit.
+        Rows that the current round evaluates.
+    stop_without_progress : bool
+        True for a trainer that stops at its first round without a novel design (the
+        Bayesian, SVM, and basic trainers). False for the top-down trainer, which
+        continues after such a round.
 
     Returns
     -------
@@ -840,9 +834,8 @@ def _is_final_round(
     """
     return (
         iteration == options.iterations
-        or no_progress >= options.maximum_no_progress_rounds
-        or _budget_stop_reason(options, evaluated_rows + new_rows, fits + int(new_rows > 0))
-        is not None
+        or (stop_without_progress and new_rows == 0)
+        or _budget_stop_reason(options, evaluated_rows + new_rows) is not None
     )
 
 
@@ -856,9 +849,10 @@ def _response_limits(
     Parameters
     ----------
     lower_limits, upper_limits : scalar, array_like, or None
-        Inclusive limits, one value or one value per output. An omitted lower limit leaves
-        that side unrestricted. An omitted upper limit is zero. NaN marks an absent limit on
-        its side.
+        Inclusive limits, one value or one value per output. An omitted limit leaves its
+        side unrestricted: negative infinity for the lower and positive infinity for the
+        upper limit. NaN also marks an absent
+        limit on its side.
     columns : int, optional
         Output width. Omission uses the larger number of supplied limit values.
 
@@ -872,9 +866,15 @@ def _response_limits(
     ValueError
         If a limit is not real numeric, cannot broadcast to ``columns`` outputs, or a lower
         limit exceeds its upper limit.
+
+    Notes
+    -----
+    An omitted limit means "no limit" everywhere: in the samplers, the
+    acquisitions, and ``classify_designs``. A hidden default threshold, such as zero,
+    would silently change the learning target.
     """
     lower_value = -np.inf if lower_limits is None else lower_limits
-    upper_value = 0.0 if upper_limits is None else upper_limits
+    upper_value = np.inf if upper_limits is None else upper_limits
     if columns is None:
         columns = max(np.asarray(lower_value).size, np.asarray(upper_value).size, 1)
     lower = np.broadcast_to(_real_numeric_array(lower_value, "lower_limits"), (columns,)).copy()

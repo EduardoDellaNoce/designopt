@@ -1,7 +1,7 @@
-"""Test acquisition scores, misclassification probabilities, and acquisition optimizers.
+"""Test acquisition scores and acquisition optimizers.
 
 An acquisition is a score used to choose the next expensive evaluation.
-Normal-distribution tail areas and boundary distances give the expected scores.
+Boundary distances and predictive deviations give the expected scores.
 Smooth one-dimensional objectives give known bounded optima.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -10,12 +10,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
-from scipy.special import ndtr
 
 from designopt.core.geometry import Box
 from designopt.surrogate import (
@@ -23,36 +20,24 @@ from designopt.surrogate import (
     DirectionalLineOptimizer,
     Prediction,
     gaussian_misclassification_acquisition,
-    gaussian_misclassification_probability,
     scipy_internal_acquisition_optimizer,
     scipy_uncertainty_optimizer,
 )
 from designopt.surrogate.acquisition import accepted_optimizer_designs
 
 
-def test_margin_and_probability_acquisitions_rank_boundary_uncertainty() -> None:
-    """The margin score and the misclassification probability both peak at the limit.
+def test_margin_acquisition_ranks_boundary_uncertainty() -> None:
+    """The margin score peaks at the limit.
 
     With equal deviations and factor zero, the margin is the negative boundary distance.
     Positive infinity as the factor selects only the deviation 0.2.
-    For the interval [-1, 1] and unit deviation, the inside mean 0 has risk 2 * Phi(-1).
-    The outside mean 2 has the inside probability Phi(-1) - Phi(-3) as its risk.
-    Phi is the standard normal cumulative distribution function.
     """
     prediction = Prediction(np.array([[-1.0], [0.0], [1.0]]), np.full((3, 1), 0.2))
     lower = np.array([0.0])
     upper = np.array([np.inf])
     margin = gaussian_misclassification_acquisition(prediction, lower, upper)
-    probability = gaussian_misclassification_probability(prediction, lower, upper)
     assert_allclose(margin, [-1.0, 0.0, -1.0])
-    assert int(np.argmax(probability)) == 1
     assert_allclose(gaussian_misclassification_acquisition(prediction, lower, upper, np.inf), 0.2)
-    two_sided = gaussian_misclassification_probability(
-        Prediction(np.array([[0.0], [2.0]]), np.ones((2, 1))),
-        np.array([-1.0]),
-        np.array([1.0]),
-    )
-    assert_allclose(two_sided, [0.31731050786291415, 0.15730535589982697])
 
 
 def test_margin_acquisition_matches_manual_scores_for_bounded_and_unbounded_limits() -> None:
@@ -83,15 +68,12 @@ def test_gaussian_acquisition_rejects_reversed_limits_and_negative_exploration()
         gaussian_misclassification_acquisition(prediction, np.array([0.0]), np.array([1.0]), -1.0)
 
 
-@pytest.mark.parametrize(
-    "acquisition", [gaussian_misclassification_acquisition, gaussian_misclassification_probability]
-)
-def test_gaussian_acquisition_rejects_unavailable_uncertainty(
-    acquisition: Callable[..., np.ndarray],
-) -> None:
+def test_gaussian_acquisition_rejects_unavailable_uncertainty() -> None:
     """A missing uncertainty capability cannot masquerade as zero acquisition."""
     with pytest.raises(ValueError, match="uncertainty"):
-        acquisition(Prediction(np.array([[0.1]])), np.array([-np.inf]), np.array([0.4]))
+        gaussian_misclassification_acquisition(
+            Prediction(np.array([[0.1]])), np.array([-np.inf]), np.array([0.4])
+        )
 
 
 def test_acquisition_rejects_nontext_named_uncertainty_option() -> None:
@@ -104,70 +86,6 @@ def test_acquisition_rejects_nontext_named_uncertainty_option() -> None:
             np.array([1.0]),
             uncertainty_kind=np.array(["latent", "response"]),
         )
-
-
-@pytest.mark.parametrize(
-    "mean,lower,upper", [(0.0, -np.inf, 0.0), (0.0, 0.0, 0.0), (0.5, 0.0, 1.0), (2.0, 0.0, 1.0)]
-)
-def test_deterministic_gaussian_classification_has_zero_risk(
-    mean: float, lower: float, upper: float
-) -> None:
-    """A zero-deviation value is classified correctly, even on an inclusive boundary."""
-    probability = gaussian_misclassification_probability(
-        Prediction(np.array([[mean]]), np.zeros((1, 1))), np.array([lower]), np.array([upper])
-    )
-    assert_allclose(probability, [0], atol=1e-12)
-
-
-def test_mixed_gaussian_uncertainty_ignores_deterministic_boundary_channel() -> None:
-    """One stochastic centered output gives risk 0.5 beside an exact boundary output."""
-    prediction = Prediction(np.array([[0.0, 0.0]]), np.array([[0.0, 1.0]]))
-    assert_allclose(
-        gaussian_misclassification_probability(
-            prediction, np.array([-np.inf, -np.inf]), np.array([0.0, 0.0])
-        ),
-        [0.5],
-        atol=1e-12,
-    )
-
-
-def test_tail_interval_probability_preserves_representable_mass() -> None:
-    """Positive and negative Gaussian tail intervals retain the same tiny weight."""
-    prediction = Prediction([[0.0]], [[1.0]])
-    positive = gaussian_misclassification_probability(prediction, np.array([9.0]), np.array([10.0]))
-    negative = gaussian_misclassification_probability(
-        prediction, np.array([-10.0]), np.array([-9.0])
-    )
-    assert positive[0] > 1e-20
-    assert_allclose(positive, negative, rtol=1e-12, atol=0.0)
-
-
-@pytest.mark.parametrize("scale", [1.0, 2.0**-1024])
-def test_misclassification_probability_is_invariant_to_a_binary_scale(scale: float) -> None:
-    """Scaling the mean, limits, and deviation by a power of two keeps the probability.
-
-    The mean 0 lies inside [-s, 2s] with deviation s, so the risk is the probability of
-    falling outside: Phi(-1) + Phi(-2). The scale 2**-1024 makes s subnormal, below the
-    smallest normal float64 2**-1022. Powers of two scale exactly, so both scales give
-    the standardized distances -1 and 2.
-    """
-    probability = gaussian_misclassification_probability(
-        Prediction(np.array([[0.0]]), np.array([[scale]])),
-        np.array([-scale]),
-        np.array([2.0 * scale]),
-    )
-    assert_allclose(probability, [ndtr(-1.0) + ndtr(-2.0)], rtol=1e-12, atol=0.0)
-
-
-def test_gaussian_inside_complement_retains_multioutput_far_tail_mass() -> None:
-    """Each output falls below -9 with the standard normal probability Phi(-9).
-
-    The risk 1 - (1 - Phi(-9)) ** 2 equals 2 * Phi(-9) in double precision.
-    """
-    result = gaussian_misclassification_probability(
-        Prediction([[0.0, 0.0]], [[1.0, 1.0]]), np.array([-9.0, -9.0]), np.array([np.inf, np.inf])
-    )
-    assert_allclose(result, [2.257176811907665e-19], rtol=1e-12, atol=0.0)
 
 
 def test_nonconvergence_policy_separates_useful_candidates_and_status() -> None:

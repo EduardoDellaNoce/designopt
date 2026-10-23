@@ -164,10 +164,32 @@ def test_negative_output_warns_and_makes_only_its_logarithmic_metric_unavailable
     assert np.isfinite(negative.msle[1])
 
 
-def test_squared_error_outside_the_numeric_domain_raises() -> None:
-    """Residuals 1e200 and 2e200 have squares beyond the double-precision range."""
-    with pytest.raises(ValueError, match="mse"):
-        regression_metrics([1e200, 2e200], [0.0, 0.0])
+def test_extreme_data_and_weight_scales_keep_the_unscaled_metrics() -> None:
+    """Data near 1e200 with weights 1e308 give the metrics of the unscaled reference.
+
+    Scaled root mean squares keep the squares of residuals near 1e200 finite. Division of
+    the weights by their largest value keeps their sum finite. Only MSE = RMSE**2 overflows.
+    """
+    scale = 1e200
+    truth = np.array([1.0, 3.0])
+    prediction = np.array([1.5, 2.5])
+    reference = regression_metrics(truth, prediction)
+    scaled = regression_metrics(
+        scale * truth, scale * prediction, sample_weight=np.array([1e308, 1e308])
+    )
+    for name in ("rmse", "mae", "standard_deviation_residuals", "median_absolute_error"):
+        np.testing.assert_allclose(
+            getattr(scaled, name) / scale, getattr(reference, name), rtol=1e-14
+        )
+    for name in ("r_squared", "explained_variance", "mape", "smape"):
+        np.testing.assert_allclose(getattr(scaled, name), getattr(reference, name), rtol=1e-14)
+    assert np.isposinf(scaled.mse[0])
+
+
+def test_unrepresentable_residual_raises_a_named_error() -> None:
+    """Observations 1e308 and -1e308 against their negatives give residuals beyond 1.8e308."""
+    with pytest.raises(ValueError, match="residual y - p"):
+        regression_metrics([1e308, -1e308], [-1e308, 1e308])
 
 
 @pytest.mark.parametrize(

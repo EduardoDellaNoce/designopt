@@ -54,7 +54,6 @@ from designopt.surrogate.plotting import (
     plot_surrogate_sections,
     plot_top_down_iteration_progress,
 )
-from designopt.surrogate.plotting_geometry import _marching_tetrahedra
 from designopt.surrogate.top_down import TopDownIteration
 
 
@@ -260,23 +259,6 @@ def multi_output_result(dimension: int, rounds: int = 3) -> TopDownActiveLearnin
         iterations=iterations,
         design_space=Box(np.zeros(dimension), np.ones(dimension)),
     )
-
-
-def test_marching_tetrahedra_preserves_analytic_plane_position_and_area() -> None:
-    """A complete extracted plane has unit area and x = 0.25 for every vertex.
-
-    The level-set extraction has its own geometric contract: its triangles tile the
-    cut of the cube. The public plots expose only projected paths, so this direct
-    test checks the tiling through its exact area.
-    """
-    grids = np.meshgrid([0.0, 0.5, 1.0], [0.0, 0.5, 1.0], [0.0, 0.5, 1.0], indexing="ij")
-    faces = _marching_tetrahedra(*grids, grids[0], 0.25)
-    assert faces
-    vertices = np.asarray(faces)
-    assert_allclose(vertices[..., 0], 0.25, atol=1e-12)
-    assert np.all(vertices >= -1e-12) and np.all(vertices <= 1 + 1e-12)
-    edges = np.cross(vertices[:, 1] - vertices[:, 0], vertices[:, 2] - vertices[:, 0])
-    assert_allclose(np.sum(np.linalg.norm(edges, axis=1) / 2), 1, atol=1e-12)
 
 
 def test_surrogate_boundary_locates_both_quadratic_roots() -> None:
@@ -830,8 +812,11 @@ def test_top_down_progress_plot_renders_model_boundaries_and_sample_sets() -> No
             assert_allclose([vertices[:, 1].min(), vertices[:, 1].max()], [0.0, 1.0], atol=1e-12)
 
 
-def test_top_down_progress_plot_requires_explicit_model_snapshots() -> None:
-    """Progress plotting explains how to opt into its memory-heavy history."""
+def test_top_down_progress_plot_requires_model_snapshots() -> None:
+    """A metrics-only run explains how to keep the history that progress plots need.
+
+    The default policy keeps full models; this run selects metrics only explicitly.
+    """
     result = train_top_down(
         FirstCoordinateModel,
         lambda designs: np.sum(designs, axis=1, keepdims=True),
@@ -842,6 +827,7 @@ def test_top_down_progress_plot_requires_explicit_model_snapshots() -> None:
         iterations=1,
         limit_strategy=lambda request: CandidateSelection(np.array([[0.5, 0.5]]), np.array([1.0])),
         individual_limit_cadence=2,
+        snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.METRICS_ONLY),
     )
     assert result.iterations[0].model_before_update is None
     assert result.iterations[0].model_parameters_before_update is None

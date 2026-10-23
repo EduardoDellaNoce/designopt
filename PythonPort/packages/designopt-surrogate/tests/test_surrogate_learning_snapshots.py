@@ -26,6 +26,7 @@ from designopt.surrogate import (
     BayesianUncertaintyResult,
     CandidateRequest,
     CandidateSelection,
+    ClassificationPredicate,
     ClassificationPrediction,
     Prediction,
     SnapshotMode,
@@ -40,6 +41,8 @@ from designopt.surrogate.classification import SvmActiveLearningIteration
 from designopt.surrogate.top_down import TopDownIteration
 
 UNIT_BOX = Box([0.0], [1.0])
+# Labels of the controlled resumed classifiers: feasible when the response is <= 0.5.
+AT_MOST_HALF = ClassificationPredicate("performance", -np.inf, 0.5)
 Record = TopDownIteration | BayesianUncertaintyIteration | SvmActiveLearningIteration
 Result = TopDownActiveLearningResult | BayesianUncertaintyResult | SvmActiveLearningResult
 
@@ -230,8 +233,10 @@ def uneven_budget_run(
     return train_svm_active(
         response,
         Box([0], [1]),
-        upper_limits=0.5,
+        None,
+        0.5,
         initial_model=classifier_type(initial.copy(), np.array([True])),
+        resume_predicate=AT_MOST_HALF,
         classifier_trainer=lambda designs, labels, *_: classifier_type(
             designs.copy(), labels.copy()
         ),
@@ -306,17 +311,19 @@ def test_snapshot_policy_retention_follows_cadence_and_the_final_round() -> None
     assert full.snapshot_policy.mode is SnapshotMode.FULL_MODELS
 
 
-def test_bayesian_uncertainty_can_opt_into_model_snapshots() -> None:
-    """Model snapshots are retained only when the caller explicitly opts in."""
+def test_default_snapshot_policy_keeps_every_preupdate_model() -> None:
+    """The default policy (cadence 1) keeps an independent pre-update model.
+
+    The live model changes in place, so the saved designs 0 and 1 prove a copy.
+    """
     result = train_bayesian_uncertainty(
         response,
         UNIT_BOX,
         iterations=1,
         initial_model=ResponseModel().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]])),
         batch_size=2,
-        sampling_function=lambda box, count, rng: np.linspace(0.0, 1.0, count)[:, None],
+        sampling_function=lambda box, count, rng: np.linspace(0.25, 0.75, count)[:, None],
         optimizer=keep_starts,
-        snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.FULL_MODELS),
         logging_level="off",
     )
     snapshot = result.iterations[0].model_before_update
@@ -379,12 +386,14 @@ def test_off_cadence_budget_stop_retains_actual_preupdate_state(
 
 
 @pytest.mark.parametrize("route", ["bayesian", "top_down"])
-@pytest.mark.parametrize("stop", ["fit_budget", "no_novel_designs"])
 @pytest.mark.parametrize("mode", [SnapshotMode.PARAMETERS, SnapshotMode.CHECKPOINTS])
-def test_actual_final_snapshot_covers_fit_and_no_novel_counterparts(
-    route: str, stop: str, mode: SnapshotMode
-) -> None:
-    """Both regression trainers preserve the actual final pre-update data."""
+def test_actual_final_snapshot_covers_empty_final_rounds(route: str, mode: SnapshotMode) -> None:
+    """Both regression trainers preserve the actual final pre-update data.
+
+    Every proposal is the known design 0.25. The Bayesian trainer stops at its first
+    empty round. The top-down trainer continues through its four rounds, and the last
+    one is final.
+    """
     model = ResponseModel().fit(np.array([[0.25]]), np.array([[0.25]]))
     if route == "bayesian":
         result = train_bayesian_uncertainty(
@@ -393,16 +402,13 @@ def test_actual_final_snapshot_covers_fit_and_no_novel_counterparts(
             initial_model=model,
             iterations=4,
             batch_size=2,
-            sampling_function=paired_sampler
-            if stop == "fit_budget"
-            else (lambda box, count, rng: np.full((count, 1), 0.25)),
+            sampling_function=lambda box, count, rng: np.full((count, 1), 0.25),
             optimizer=keep_starts,
-            maximum_model_fits=1 if stop == "fit_budget" else None,
             snapshot_policy=snapshot_policy(mode),
             logging_level="off",
         )
+        expected_stop, expected_rounds = "no_novel_designs", 1
     else:
-        candidate = 0.75 if stop == "fit_budget" else 0.25
         result = train_top_down(
             ResponseModel,
             lambda x: x,
@@ -412,15 +418,17 @@ def test_actual_final_snapshot_covers_fit_and_no_novel_counterparts(
             upper_limits=0.5,
             iterations=4,
             individual_limit_cadence=np.inf,
-            limit_strategy=lambda request: CandidateSelection([[candidate]], [1.0]),
-            maximum_model_fits=1 if stop == "fit_budget" else None,
+            limit_strategy=lambda request: CandidateSelection([[0.25]], [1.0]),
             snapshot_policy=snapshot_policy(mode),
+            logging_level=None,
         )
-    assert result.stop_reason == stop
+        expected_stop, expected_rounds = "iterations_completed", 4
+    assert result.stop_reason == expected_stop
+    assert len(result.iterations) == expected_rounds
     assert_allclose(snapshot_designs(result.iterations[-1], mode), [[0.25]], atol=1e-12)
 
 
-@pytest.mark.parametrize("stop", ["evaluation_budget", "fit_budget", "no_novel_designs"])
+@pytest.mark.parametrize("stop", ["evaluation_budget", "no_novel_designs"])
 @pytest.mark.parametrize("mode", [SnapshotMode.PARAMETERS, SnapshotMode.CHECKPOINTS])
 def test_classifier_sparse_final_snapshot_follows_actual_stop(
     stop: str, mode: SnapshotMode
@@ -429,7 +437,10 @@ def test_classifier_sparse_final_snapshot_follows_actual_stop(
     result = train_svm_active(
         lambda x: x,
         UNIT_BOX,
+        None,
+        0.5,
         initial_model=BoundaryClassifier(np.array([[0.25]]), np.array([True])),
+        resume_predicate=AT_MOST_HALF,
         classifier_trainer=fit_boundary_classifier,
         iterations=4,
         candidate_count=2,
@@ -437,7 +448,6 @@ def test_classifier_sparse_final_snapshot_follows_actual_stop(
         if stop == "no_novel_designs"
         else paired_sampler,
         max_evaluations=1 if stop == "evaluation_budget" else None,
-        maximum_model_fits=1 if stop == "fit_budget" else None,
         snapshot_policy=snapshot_policy(mode),
         logging_level="off",
     )
@@ -445,8 +455,8 @@ def test_classifier_sparse_final_snapshot_follows_actual_stop(
     assert_allclose(snapshot_designs(result.iterations[-1], mode), [[0.25]], atol=1e-12)
 
 
-def test_top_down_empty_final_round_keeps_its_checkpoint_without_claiming_no_progress() -> None:
-    """An empty last iteration retains final state while the no-progress allowance remains.
+def test_top_down_empty_final_round_keeps_its_checkpoint() -> None:
+    """An empty last iteration retains final state, and the run completes its iterations.
 
     The limit strategy is asked for a design and returns none, so the round is empty.
     """
@@ -460,7 +470,6 @@ def test_top_down_empty_final_round_keeps_its_checkpoint_without_claiming_no_pro
         iterations=1,
         individual_limit_cadence=np.inf,
         limit_strategy=lambda request: CandidateSelection(np.empty((0, 1))),
-        maximum_no_progress_rounds=3,
         snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.CHECKPOINTS, cadence=3),
     )
     assert result.stop_reason == "iterations_completed"

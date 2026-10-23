@@ -29,11 +29,15 @@ import numpy as np
 from designopt.core import BottomUpMapping
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box
-from designopt.core.validation import is_binary_label_array
+from designopt.core.validation import is_binary_label_array, validate_integer
 from designopt.surrogate.active_learning import (
     uniform_design_box_sampler,
 )
-from designopt.surrogate.fitting import FitMetadataPolicy, observation_weights
+from designopt.surrogate.fitting import (
+    FitMetadataPolicy,
+    _weighted_standardization,
+    observation_weights,
+)
 from designopt.surrogate.learning_boundaries import (
     BottomUpEvaluation,
     BoxSamplingFunction,
@@ -45,18 +49,18 @@ from designopt.surrogate.learning_boundaries import (
     _eligible_evaluation_rows,
     _evaluate_bottom_up,
     _initial_evaluation_count,
-    _initial_novel_sample,
+    _initial_sample,
     _is_final_round,
     _learning_run_options,
     _remaining_evaluations,
     _response_limits,
     _stable_unique_rows,
     _use_performance,
-    _validated_evaluation_ledger,
 )
 from designopt.surrogate.learning_snapshots import (
     ActiveLearningSnapshotPolicy,
     _capture_model_snapshot,
+    _resolve_snapshot_policy,
     _RoundHistory,
 )
 from designopt.surrogate.logging_options import ProgressLog
@@ -254,37 +258,58 @@ class SklearnSvmClassifier:
     ----------
     estimator : sklearn-compatible estimator
         Fitted estimator providing ``decision_function`` and, for two classes,
-        ``predict``.
+        ``predict``. It works in the standardized coordinates when ``center`` is set.
     design_samples : ndarray, shape (n_sample, n_design)
-        Finite real training designs with at least one row. The adapter stores a
-        float64 copy.
+        Finite real training designs with at least one row, in original coordinates.
+        The adapter stores a float64 copy.
     labels : array_like of bool or 0/1, shape (n_sample,)
         Training labels, one per design row. The adapter stores a Boolean copy.
     one_class_label : bool, optional
         Class represented by a one-class estimator; ``None`` selects normal
         two-class prediction semantics.
+    center, scale : ndarray of shape (n_design,), optional
+        Standardization of the estimator input: ``(x - center) / scale``. ``scale`` is
+        positive and finite. None (both) passes original coordinates to the estimator.
+    box_constraint : float, optional
+        Selected box constraint ``C`` of a two-class fit. None when unknown or for a
+        one-class fit.
+    kernel_scale : float, optional
+        Selected Gaussian kernel scale ``s`` in standardized units; the estimator uses
+        ``gamma = 1 / s**2``. None when the estimator has no numeric gamma.
+    search_score : float, optional
+        Best mean cross-validated balanced accuracy of the hyperparameter search. None
+        when no search ran.
 
     Raises
     ------
     ValueError
         If ``design_samples`` is not a finite real matrix with at least one row, if a
         label is not Boolean or finite 0/1, if the label count differs from the row
-        count, or if ``one_class_label`` differs from a stored training label.
+        count, if ``one_class_label`` differs from a stored training label, or if
+        ``center`` and ``scale`` are not both None or both finite vectors of the design
+        width with positive ``scale``.
 
     Notes
     -----
     An adapter presents a common interface around another estimator. SVC means
     support-vector classification. OneClassSVM fits the region occupied by one observed
     class. Support vectors are training points that define its fitted boundary.
+    The adapter applies the stored standardization before every prediction, so callers
+    always pass original design coordinates.
     """
 
     estimator: object
     design_samples: FloatArray
     labels: BoolArray
     one_class_label: bool | None = None
+    center: FloatArray | None = None
+    scale: FloatArray | None = None
+    box_constraint: float | None = None
+    kernel_scale: float | None = None
+    search_score: float | None = None
 
     def __post_init__(self) -> None:
-        """Validate/copy aligned training data and one-class label consistency."""
+        """Validate/copy aligned training data, standardization, and one-class labels."""
         samples = _real_numeric_array(self.design_samples, "design_samples")
         labels = _binary_labels(self.labels)
         if (
@@ -296,6 +321,21 @@ class SklearnSvmClassifier:
             raise ValueError("classifier training data must be finite and sample-major")
         if self.one_class_label is not None and not np.all(labels == self.one_class_label):
             raise ValueError("one_class_label must match every stored training label")
+        if (self.center is None) != (self.scale is None):
+            raise ValueError("center and scale must be supplied together")
+        if self.center is not None and self.scale is not None:
+            center = _real_numeric_array(self.center, "center").reshape(-1)
+            scale = _real_numeric_array(self.scale, "scale").reshape(-1)
+            if (
+                center.shape != (samples.shape[1],)
+                or scale.shape != center.shape
+                or np.any(~np.isfinite(center))
+                or np.any(~np.isfinite(scale))
+                or np.any(scale <= 0)
+            ):
+                raise ValueError("center and scale must be finite design-width vectors")
+            self.center = center.copy()
+            self.scale = scale.copy()
         self.design_samples = samples.copy()
         self.labels = labels.copy()
 
@@ -395,8 +435,10 @@ class SklearnSvmClassifier:
 
         Notes
         -----
-        For one-class fits, a nonnegative score maps to ``one_class_label``;
-        otherwise sklearn's two-class prediction is converted to Boolean.
+        Standardize the designs with the stored ``center`` and ``scale`` first, as the
+        estimator was fitted on standardized coordinates. For one-class fits, a
+        nonnegative score maps to ``one_class_label``; otherwise sklearn's two-class
+        prediction is converted to Boolean.
         """
         samples = _real_numeric_array(designs, "designs")
         if samples.ndim != 2 or samples.shape[1] != self.design_samples.shape[1]:
@@ -405,6 +447,8 @@ class SklearnSvmClassifier:
             raise ValueError("designs must be finite")
         if samples.shape[0] == 0:
             return ClassificationPrediction(np.empty(0, dtype=bool), np.empty(0))
+        if self.center is not None and self.scale is not None:
+            samples = (samples - self.center) / self.scale
         decision_function = cast(Any, self.estimator).decision_function
         distance = _real_numeric_array(decision_function(samples), "boundary_distance").reshape(-1)
         if self.one_class_label is not None:
@@ -416,6 +460,213 @@ class SklearnSvmClassifier:
         )
 
 
+SVM_HYPERPARAMETER_SEED = 0
+"""Seed of the fallback generator of the support-vector hyperparameter search.
+
+:func:`train_svm_classifier` uses it when ``rng`` is omitted, so repeated default fits of
+the same data select the same hyperparameters, as :func:`cross_validate` does for its
+partition.
+"""
+
+_SVM_SEARCH_RANGE = (1e-3, 1e3)
+"""Log-uniform search range of the box constraint and of the kernel scale."""
+
+
+def _class_prior_weights(target: BoolArray, weights: FloatArray | None) -> FloatArray:
+    """Return observation weights normalized to a uniform class prior.
+
+    Parameters
+    ----------
+    target : ndarray of bool, shape (n_samples,)
+        Training labels with one or two classes.
+    weights : ndarray of shape (n_samples,) or None
+        Nonnegative observation weights. None means unit weights.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        ``w_j / (K * W_k)`` for an observation j of class k. ``W_k`` is the weight sum of
+        class k and K is the number of classes present. The weights of each class sum to
+        ``1 / K``, so all weights sum to one.
+
+    Raises
+    ------
+    ValueError
+        If a class present in ``target`` has zero total weight.
+
+    Notes
+    -----
+    This is a uniform class prior, applied through the observation weights:
+    every class receives the same total weight, whatever its row count. With unit
+    weights, ``n`` times these weights equals scikit-learn ``class_weight='balanced'``,
+    ``n / (K * n_k)``. A rare feasible class then keeps the same influence on the
+    boundary as the common class.
+    """
+    base = np.ones(target.shape[0]) if weights is None else weights
+    classes = np.unique(target)
+    result = np.empty(target.shape[0], dtype=np.float64)
+    for label in classes:
+        members = target == label
+        total = float(np.sum(base[members]))
+        if not total > 0:
+            raise ValueError("each label class needs a positive total sample weight")
+        result[members] = base[members] / (classes.size * total)
+    return result
+
+
+def _fit_standardized_svc(
+    samples: FloatArray,
+    target: BoolArray,
+    weights: FloatArray | None,
+    metadata: FitMetadataPolicy,
+    options: Mapping[str, object],
+    box_constraint: float,
+    gamma: object,
+) -> tuple[Any, FloatArray, FloatArray]:
+    """Fit one two-class ``SVC`` on class-prior-standardized designs.
+
+    Parameters
+    ----------
+    samples : ndarray of shape (n_samples, n_dimensions)
+        Finite training designs with both labels present.
+    target : ndarray of bool, shape (n_samples,)
+        Training labels.
+    weights : ndarray of shape (n_samples,) or None
+        Caller observation weights; None means unit weights.
+    metadata : FitMetadataPolicy
+        Fit metadata aligned with ``samples``.
+    options : mapping
+        Other ``SVC`` constructor options, without ``C`` and ``gamma``.
+    box_constraint : float
+        Box constraint ``C``.
+    gamma : float or str
+        Kernel coefficient; ``1 / s**2`` for kernel scale ``s``.
+
+    Returns
+    -------
+    estimator : sklearn.svm.SVC
+        Fitted estimator in standardized coordinates.
+    center, scale : ndarray of shape (n_dimensions,)
+        Standardization of the estimator input.
+
+    Notes
+    -----
+    Normalize the weights to a uniform class prior, standardize with them, and pass
+    ``n`` times them as ``sample_weight``. scikit-learn then uses the per-observation box
+    constraint ``C * n * w_j``.
+    """
+    from sklearn.svm import SVC
+
+    prior = _class_prior_weights(target, weights)
+    center, scale = _weighted_standardization(samples, prior)
+    estimator = SVC(**{**options, "C": box_constraint, "gamma": gamma})
+    estimator.fit(
+        (samples - center) / scale,
+        target,
+        **metadata.keywords(estimator, samples.shape[0] * prior),
+    )
+    return estimator, center, scale
+
+
+def _search_svc_hyperparameters(
+    samples: FloatArray,
+    target: BoolArray,
+    weights: FloatArray | None,
+    metadata: FitMetadataPolicy,
+    options: Mapping[str, object],
+    trials: int,
+    generator: np.random.Generator,
+) -> tuple[float, float, float]:
+    """Select the box constraint and kernel scale by cross-validated random search.
+
+    Parameters
+    ----------
+    samples, target, weights, metadata, options
+        Training data and fixed fit settings, as for ``_fit_standardized_svc``. Both
+        labels occur at least twice.
+    trials : int
+        Positive number of random (C, s) pairs.
+    generator : numpy.random.Generator
+        Source of the trial pairs and the fold shuffle.
+
+    Returns
+    -------
+    box_constraint, kernel_scale, score : float
+        The pair with the largest mean balanced accuracy over the validation folds, and
+        that mean. Ties keep the first trial.
+
+    Notes
+    -----
+    Draw ``C`` and ``s`` independently and log-uniformly from ``[1e-3, 1e3]``.
+    Use stratified folds,
+    ``min(5, minority count)`` of them, so every training and validation fold holds both
+    labels. Fit every trial on the training part of each fold. Each fold fit repeats the
+    class-prior weighting and the standardization on its own rows, so no validation row
+    influences its preprocessing. Score the validation part by balanced accuracy, the
+    mean of the two class recalls. Caller observation weights weight each recall, so a
+    validation row counts with its weight. Balanced accuracy equals one minus the
+    class-balanced error rate, in which each class holds half of the total weight.
+    """
+    from scipy.stats import loguniform
+    from sklearn.metrics import balanced_accuracy_score
+    from sklearn.model_selection import StratifiedKFold
+
+    low, high = _SVM_SEARCH_RANGE
+    box_constraints = loguniform(low, high).rvs(size=trials, random_state=generator)
+    kernel_scales = loguniform(low, high).rvs(size=trials, random_state=generator)
+    minority = int(min(np.count_nonzero(target), np.count_nonzero(~target)))
+    splitter = StratifiedKFold(
+        n_splits=min(5, minority), shuffle=True, random_state=int(generator.integers(2**32))
+    )
+    folds = list(splitter.split(samples, target))
+    rows = samples.shape[0]
+    scores = np.empty(trials)
+    for trial in range(trials):
+        fold_scores: list[float] = []
+        for train, valid in folds:
+            estimator, center, scale = _fit_standardized_svc(
+                samples[train],
+                target[train],
+                None if weights is None else weights[train],
+                metadata.subset(train, rows),
+                options,
+                float(box_constraints[trial]),
+                float(kernel_scales[trial]) ** -2.0,
+            )
+            predicted = estimator.predict((samples[valid] - center) / scale)
+            # Weighted class recalls: each held-out row counts with its weight.
+            fold_scores.append(
+                float(
+                    balanced_accuracy_score(
+                        target[valid],
+                        predicted,
+                        sample_weight=None if weights is None else weights[valid],
+                    )
+                )
+            )
+        scores[trial] = np.mean(fold_scores)
+    best = int(np.argmax(scores))
+    return float(box_constraints[best]), float(kernel_scales[best]), float(scores[best])
+
+
+def _kernel_scale_of(gamma: object) -> float | None:
+    """Return the kernel scale ``s = gamma**-0.5`` of a positive numeric gamma, or None.
+
+    Parameters
+    ----------
+    gamma : object
+        Estimator kernel coefficient, numeric or a scikit-learn keyword such as "scale".
+
+    Returns
+    -------
+    float or None
+        The kernel scale, or None when ``gamma`` is not a positive real number.
+    """
+    if isinstance(gamma, bool) or not isinstance(gamma, (int, float, np.integer, np.floating)):
+        return None
+    return float(gamma) ** -0.5 if gamma > 0 else None
+
+
 def train_svm_classifier(
     design_samples: FloatArray,
     labels: BoolArray,
@@ -424,8 +675,14 @@ def train_svm_classifier(
     one_class_options: Mapping[str, object] | None = None,
     sample_weight: FloatArray | None = None,
     fit_metadata: FitMetadataPolicy | None = None,
+    hyperparameter_trials: int | None = 50,
+    rng: np.random.Generator | int | None = None,
 ) -> SklearnSvmClassifier:
     """Train a scikit-learn support-vector machine (SVM), including a one-class bootstrap case.
+
+    Standardize the designs, weight the classes equally, and fit a Gaussian-kernel
+    support-vector classifier. With both labels, tune the box constraint and the kernel
+    scale by cross-validated random search. With one label, fit a one-class model.
 
     Parameters
     ----------
@@ -434,45 +691,88 @@ def train_svm_classifier(
     labels : array-like of bool, shape (n_sample,)
         Desired inclusive-limit classification labels.
     two_class_options, one_class_options : mapping, optional
-        Estimator keyword overrides for ``SVC`` and ``OneClassSVM``.
-        Both default to ``kernel="rbf"`` and ``gamma="scale"``. Two-class fitting
-        supplies ``class_weight="balanced"``; one-class fitting supplies ``nu=0.05``.
+        Estimator keyword overrides for ``SVC`` and ``OneClassSVM``. Both default to
+        ``kernel="rbf"`` and ``gamma = 1 / d`` (kernel scale ``sqrt(d)`` for ``d`` design
+        variables); one-class fitting also supplies ``nu=0.05``. Both estimators see the
+        standardized designs, so a ``gamma`` override acts in units of the weighted
+        standard deviation of each column, not in design units. ``two_class_options``
+        can set ``C`` and ``gamma`` only with ``hyperparameter_trials=None``. A
+        ``class_weight`` option multiplies the class-prior weights.
     sample_weight : ndarray of shape (n_sample,), optional
-        Nonnegative aligned observation weights.
+        Nonnegative aligned observation weights. Each class needs positive total weight.
     fit_metadata : FitMetadataPolicy, optional
         Scoped estimator fit keywords, separate from constructor controls.
+    hyperparameter_trials : int or None, default=50
+        Number of random (C, kernel scale) trials of the two-class search. None fits the
+        fixed ``C=1`` and kernel scale ``sqrt(d)``, or the values in ``two_class_options``.
+        A two-class fit whose smaller class has fewer than two rows also uses the fixed
+        values, because stratified folds cannot then keep both labels in every fold.
+    rng : numpy.random.Generator, int, or None, default=None
+        Source of the search trials and the fold shuffle. None uses a generator seeded
+        with :data:`SVM_HYPERPARAMETER_SEED`, so repeated default fits select the same
+        hyperparameters. An integer seed creates a new generator.
 
     Returns
     -------
     SklearnSvmClassifier
-        Fitted adapter retaining copies of input data. A uniform label vector
-        uses ``OneClassSVM`` and remembers which Boolean class it represents.
+        Fitted adapter retaining copies of input data, the standardization, the selected
+        ``box_constraint`` and ``kernel_scale``, and the ``search_score``. A uniform label
+        vector uses ``OneClassSVM`` and remembers which Boolean class it represents.
 
     Raises
     ------
     ValueError
         If designs and labels are not finite, aligned sample-major data (one row per
-        sample), or the labels are not binary.
+        sample), the labels are not binary, ``hyperparameter_trials`` is not a positive
+        integer or None, ``two_class_options`` sets ``C`` or ``gamma`` while the search
+        is enabled, or a class has zero total weight.
+    TypeError
+        If ``hyperparameter_trials`` is not an integer or None.
 
     Notes
     -----
     If both labels occur, fit a support-vector classification estimator. If only one
     label occurs, fit a one-class estimator and retain the represented Boolean label.
 
-    A support-vector machine fits a separating boundary using selected observations
-    called support vectors.
-    The one-class initialization fits the region occupied by available observations
-    before both Boolean labels have been seen. Balanced class weights scale class penalties
-    inversely with training-label frequency, giving rarer labels greater per-row influence.
-    With default unit observation weights and ideal optimization, nu sets two fraction bounds.
-    It bounds the training-error fraction above and the support-vector fraction below.
+    Preprocessing. Normalize the observation weights so each class has the same total
+    weight. Standardize each design column with the weighted
+    mean and the weighted standard deviation of these weights.
+    A column without spread is only centered. An exactly constant column gets its
+    constant as the center and the scale 1, so the rounding of the weighted mean cannot
+    produce a tiny scale. Each cross-validation fold and the final fit apply these rules
+    to their own training rows. The same weights set the per-observation
+    box constraints, so a rare feasible class is not absorbed by the common class. With
+    unit weights these box constraints equal scikit-learn ``class_weight='balanced'``.
+
+    Kernel. The radial basis function (RBF) kernel is ``exp(-gamma * ||u - v||**2)`` with
+    ``gamma = 1 / s**2`` for kernel scale ``s``. On standardized data the default
+    ``s = sqrt(d)`` keeps typical kernel values of order one as the dimension grows.
+
+    Search. Draw ``hyperparameter_trials`` pairs of ``C`` and ``s`` log-uniformly from
+    ``[1e-3, 1e3]``. Score each pair by the mean balanced accuracy over
+    ``min(5, minority count)`` stratified folds, refit the best pair on all rows, and
+    record it. With ``sample_weight``, the balanced accuracy weights each validation
+    row. The search uses fewer than five folds only while the smaller class has fewer
+    than five rows, so every stratified fold holds both labels. scikit-learn has no
+    Bayesian optimization, so the search draws random trials. Without a search, the fit
+    uses ``C = 1`` and ``s = sqrt(d)``, also for a smaller class of one row. Cost:
+    each two-class fit makes about ``5 * hyperparameter_trials + 1`` SVC fits, about 251
+    with the defaults. Set ``hyperparameter_trials=None`` for one fixed fit when that cost
+    matters; the fixed fit can classify worse.
+
+    One class. The one-class bootstrap fits before both Boolean labels have been seen.
+    With default unit observation weights and ideal optimization, ``nu=0.05`` bounds the
+    training-error fraction above and the support-vector fraction below. The boundary
+    then encloses about 95 percent of the observed class, so candidates with the
+    smallest absolute score lie on its envelope, where the other class can appear.
     These fitting bounds do not certify unseen-design accuracy.
-    The radial basis function (RBF) kernel decreases similarity with squared coordinate distance.
-    The scale setting chooses its coefficient from training-coordinate variance and input width.
-    Option mappings store parameter names as keys and their settings as values.
+
+    A support-vector machine fits a separating boundary using selected observations
+    called support vectors. Option mappings store parameter names as keys and their
+    settings as values.
     """
 
-    from sklearn.svm import SVC, OneClassSVM
+    from sklearn.svm import OneClassSVM
 
     samples = _real_numeric_array(design_samples, "design_samples")
     target = _binary_labels(labels)
@@ -483,24 +783,68 @@ def train_svm_classifier(
         or np.any(~np.isfinite(samples))
     ):
         raise ValueError("classification training data must be finite and sample-major")
+    if hyperparameter_trials is not None:
+        hyperparameter_trials = validate_integer(
+            hyperparameter_trials, "hyperparameter_trials", minimum=1
+        )
     weights = observation_weights(sample_weight, samples.shape[0])
     metadata = (fit_metadata or FitMetadataPolicy()).subset(
         np.arange(samples.shape[0]), samples.shape[0]
     )
+    default_gamma = 1.0 / samples.shape[1]
     unique = np.unique(target)
     if unique.size == 1:
-        options: dict[str, Any] = {"kernel": "rbf", "gamma": "scale", "nu": 0.05}
+        # One-class bootstrap: standardize, then enclose about 95 percent of the class.
+        center, scale = _weighted_standardization(samples, _class_prior_weights(target, weights))
+        options: dict[str, Any] = {"kernel": "rbf", "gamma": default_gamma, "nu": 0.05}
         if one_class_options is not None:
             options.update(cast(dict[str, Any], dict(one_class_options)))
         estimator = OneClassSVM(**options)
-        estimator.fit(samples, **metadata.keywords(estimator, weights))
-        return SklearnSvmClassifier(estimator, samples, target, bool(unique[0]))
-    options = {"kernel": "rbf", "gamma": "scale", "class_weight": "balanced"}
+        estimator.fit((samples - center) / scale, **metadata.keywords(estimator, weights))
+        return SklearnSvmClassifier(
+            estimator,
+            samples,
+            target,
+            bool(unique[0]),
+            center,
+            scale,
+            kernel_scale=_kernel_scale_of(options["gamma"]),
+        )
+
+    options = {"kernel": "rbf"}
     if two_class_options is not None:
         options.update(cast(dict[str, Any], dict(two_class_options)))
-    estimator = SVC(**options)
-    estimator.fit(samples, target, **metadata.keywords(estimator, weights))
-    return SklearnSvmClassifier(estimator, samples, target)
+    if hyperparameter_trials is not None and {"C", "gamma"} & set(options):
+        raise ValueError(
+            "two_class_options can set C or gamma only with hyperparameter_trials=None"
+        )
+    minority = int(min(np.count_nonzero(target), np.count_nonzero(~target)))
+    search_score: float | None = None
+    if hyperparameter_trials is not None and minority >= 2:
+        # Tune C and the kernel scale by cross-validated random search, then refit.
+        generator = np.random.default_rng(SVM_HYPERPARAMETER_SEED if rng is None else rng)
+        box_constraint, kernel_scale, search_score = _search_svc_hyperparameters(
+            samples, target, weights, metadata, options, hyperparameter_trials, generator
+        )
+        gamma: object = kernel_scale**-2.0
+    else:
+        # Fixed fit: the caller's values, or C = 1 and kernel scale sqrt(d).
+        box_constraint = float(options.pop("C", 1.0))
+        gamma = options.pop("gamma", default_gamma)
+    estimator, center, scale = _fit_standardized_svc(
+        samples, target, weights, metadata, options, box_constraint, gamma
+    )
+    return SklearnSvmClassifier(
+        estimator,
+        samples,
+        target,
+        None,
+        center,
+        scale,
+        box_constraint,
+        _kernel_scale_of(gamma),
+        search_score,
+    )
 
 
 def _default_classifier_trainer(
@@ -528,8 +872,11 @@ def _default_classifier_trainer(
     Notes
     -----
     The function forwards the same arguments to :func:`train_svm_classifier`, with
-    unit observation weights and no fit metadata. The protocol is the required calling
-    interface, independent of a particular trainer class.
+    unit observation weights, no fit metadata, and the default search: 50 trials with a
+    fixed seed, so every model update of a run is reproducible. Each two-class update
+    therefore makes about 251 SVC fits. For another search, pass a ``classifier_trainer``
+    that calls :func:`train_svm_classifier` with ``hyperparameter_trials``. The protocol
+    is the required calling interface, independent of a particular trainer class.
     """
     return train_svm_classifier(
         design_samples,
@@ -543,7 +890,7 @@ def _default_classifier_trainer(
 class SvmActiveLearningOptions:
     """Validated immutable support-vector machine (SVM) active-learning configuration.
 
-    Integer controls set initial/batch sampling and duplicate retry budgets;
+    Integer controls set the initial and per-round sampling sizes;
     ``measure_choice`` selects performance or physical output columns, while
     ``initial_region_growth`` expands a supplied initial sampling box.
 
@@ -562,9 +909,6 @@ class SvmActiveLearningOptions:
         Positive candidate-pool size of each round.
     number_new_samples_per_iteration : int, default=1
         Positive maximum number of designs evaluated in each round.
-    duplicate_retry_multiplier : int, default=10
-        Positive factor that sets the retry-pool size
-        ``candidate_count * duplicate_retry_multiplier``.
 
     Raises
     ------
@@ -574,8 +918,9 @@ class SvmActiveLearningOptions:
 
     Notes
     -----
-    Immutable means the saved settings cannot be reassigned. A retry budget limits
-    additional candidate sampling after duplicate proposals.
+    Immutable means the saved settings cannot be reassigned. A round whose pool holds no
+    novel design retries once with a larger pool of fixed size; see
+    :func:`train_svm_active`.
     """
 
     iterations: int = 30
@@ -584,7 +929,6 @@ class SvmActiveLearningOptions:
     initial_region_growth: float = 0.1
     candidate_count: int = 1_000
     number_new_samples_per_iteration: int = 1
-    duplicate_retry_multiplier: int = 10
 
     def __post_init__(self) -> None:
         """Validate integer budgets, finite region growth, and measure selection."""
@@ -597,7 +941,6 @@ class SvmActiveLearningOptions:
                 self.number_new_samples_per_iteration,
                 False,
             ),
-            ("duplicate_retry_multiplier", self.duplicate_retry_multiplier, False),
         ):
             if isinstance(value, bool) or not isinstance(value, int) or value < int(not allow_zero):
                 qualifier = "nonnegative" if allow_zero else "positive"
@@ -634,8 +977,8 @@ class SvmActiveLearningIteration(ImmutableArrayRecord):
     mapping_metadata : object or None
         Bottom-up mapping metadata of the evaluation.
     used_duplicate_retry : bool
-        True when the first pool held no eligible design and the round drew a pool of
-        ``candidate_count * duplicate_retry_multiplier`` rows.
+        True when the first pool held no eligible design and the round drew the larger
+        retry pool (see :func:`train_svm_active`).
     model_parameters_before_update : object or None
         Pre-update parameter snapshot when the snapshot policy keeps it.
 
@@ -663,13 +1006,103 @@ class SvmActiveLearningIteration(ImmutableArrayRecord):
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class ClassificationPredicate(ImmutableArrayRecord):
+    """Record the feasibility rule that produced a set of classifier labels.
+
+    A label is True when every selected response satisfies its inclusive limits. The
+    predicate names the response channel and the limits of that rule, so a resumed run
+    can prove that its new labels answer the same question as the earlier labels.
+
+    Parameters
+    ----------
+    measure_choice : str or int
+        Response channel: ``"performance"`` (or ``1``) or ``"physical-feasibility"`` (or
+        ``2``), as for :func:`train_svm_active`.
+    lower_limits, upper_limits : scalar or array_like
+        Inclusive limits, one value or one value per output. NaN marks an absent limit
+        and becomes negative or positive infinity. The record stores one-dimensional
+        float64 copies.
+
+    Raises
+    ------
+    ValueError
+        If ``measure_choice`` names no channel, a limit is not real, the limits cannot
+        broadcast to a common width, or a lower limit exceeds its upper limit.
+
+    Notes
+    -----
+    Two predicates agree when they select the same channel and their limits are equal
+    after the NaN-to-infinity normalization and broadcasting to a common width. A scalar
+    limit therefore agrees with a vector of equal values.
+    """
+
+    measure_choice: str | int
+    lower_limits: FloatArray
+    upper_limits: FloatArray
+
+    def __post_init__(self) -> None:
+        """Validate the channel and store normalized one-dimensional limit vectors."""
+        _use_performance(self.measure_choice)
+        lower = _real_numeric_array(self.lower_limits, "lower_limits").reshape(-1).copy()
+        upper = _real_numeric_array(self.upper_limits, "upper_limits").reshape(-1).copy()
+        lower[np.isnan(lower)] = -np.inf
+        upper[np.isnan(upper)] = np.inf
+        try:
+            ordered = np.all(np.broadcast_to(lower, max(lower.size, upper.size)) <= upper)
+        except ValueError as error:
+            raise ValueError("predicate limits must broadcast to a common width") from error
+        if lower.size == 0 or upper.size == 0 or not ordered:
+            raise ValueError("predicate lower limits must not exceed upper limits")
+        object.__setattr__(self, "lower_limits", lower)
+        object.__setattr__(self, "upper_limits", upper)
+        ImmutableArrayRecord.__post_init__(self)
+
+    def matches(self, other: ClassificationPredicate) -> bool:
+        """Return whether another predicate defines the same labels.
+
+        Parameters
+        ----------
+        other : ClassificationPredicate
+            Predicate to compare.
+
+        Returns
+        -------
+        bool
+            True when both select the same channel and their normalized limits are equal
+            after broadcasting to a common width. Limits that cannot broadcast differ.
+        """
+        if _use_performance(self.measure_choice) != _use_performance(other.measure_choice):
+            return False
+        width = max(
+            self.lower_limits.size,
+            self.upper_limits.size,
+            other.lower_limits.size,
+            other.upper_limits.size,
+        )
+        try:
+            limits = [
+                np.broadcast_to(values, width)
+                for values in (
+                    self.lower_limits,
+                    other.lower_limits,
+                    self.upper_limits,
+                    other.upper_limits,
+                )
+            ]
+        except ValueError:
+            return False
+        return bool(np.array_equal(limits[0], limits[1]) and np.array_equal(limits[2], limits[3]))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class SvmActiveLearningResult(ImmutableArrayRecord):
     """Final support-vector machine (SVM) classifier, training data, and round trace.
 
     Parameters
     ----------
     model : ClassificationModel or None
-        Final classifier. None when initialization found no eligible design.
+        Final classifier. :func:`train_svm_active` always returns one; None only in a
+        record that a caller built directly.
     design_samples : ndarray of shape (n_samples, n_dimensions)
         All training designs: the initial or resumed designs, then the designs of each
         round in evaluation order.
@@ -703,28 +1136,31 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
     completed_rounds : int
         Rounds that evaluated at least one design and refitted the classifier.
     evaluation_ledger : ndarray of shape (n_known, n_dimensions)
-        Distinct known coordinates: the supplied ledger, the training designs, and
-        every evaluated design.
+        Distinct known coordinates: the training designs and every design evaluated in
+        this run.
     final_checkpoint : SvmActiveLearningIteration or None
         Record of the final round with its pre-update state.
     elapsed_seconds : float or None
         Wall-clock time of the whole call.
+    predicate : ClassificationPredicate or None
+        Channel and normalized limits that labeled the evaluated designs. Pass it as
+        ``resume_predicate`` to resume from ``model``. None only in a record that a
+        caller built directly.
 
     Notes
     -----
     The trace is the sequence of saved training-round records. Generator state records
-    the random source before training, so a run can be reproduced. The model is None
-    when initialization finds no eligible design. The evaluation ledger retains
-    previously evaluated coordinates independently of classifier training data; it
+    the random source before training, so a run can be reproduced. The evaluation
+    ledger retains evaluated coordinates independently of classifier training data; it
     contains no response measurements. ``final_checkpoint`` holds the record of the
-    final round, with its pre-update state, when final state retention is enabled,
-    including streamed runs. Metrics-only mode, ``retain_final=False``, or a run without
-    learning rounds leaves it None.
+    final round, with its pre-update state, when final state retention is enabled, as in
+    the default full-model policy, including streamed runs. Metrics-only mode,
+    ``retain_final=False``, or a run without learning rounds leaves it None.
     ``completed_rounds`` counts rounds that evaluated at least one design and refitted the
     classifier, also when the trace is not retained. A round that found no novel design
-    keeps its record but does not count. ``stop_reason`` names the rule that stopped the
-    run. ``elapsed_seconds`` is the wall-clock time of the whole call, including
-    initialization; it is None only in a record that a caller built directly.
+    keeps its record, does not count, and stops the run. ``stop_reason`` names the rule
+    that stopped the run. ``elapsed_seconds`` is the wall-clock time of the whole call,
+    including initialization; it is None only in a record that a caller built directly.
     """
 
     model: ClassificationModel | None
@@ -747,6 +1183,7 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
     evaluation_ledger: FloatArray = field(default_factory=lambda: np.empty((0, 0)))
     final_checkpoint: SvmActiveLearningIteration | None = None
     elapsed_seconds: float | None = None
+    predicate: ClassificationPredicate | None = None
 
 
 def classify_designs(
@@ -912,13 +1349,14 @@ def _nearest_boundary_rows(
 def train_svm_active(
     bottom_up_mapping: BottomUpMapping | Callable[[FloatArray], object],
     design_space: Box,
-    lower_limits: object = -np.inf,
-    upper_limits: object = 0.0,
+    lower_limits: object,
+    upper_limits: object,
     *,
     iterations: int = 30,
     number_initial_evaluations: int = 10,
     measure_choice: str | int = "performance",
     initial_model: ClassificationModel | None = None,
+    resume_predicate: ClassificationPredicate | None = None,
     classifier_trainer: ClassificationTrainer = _default_classifier_trainer,
     two_class_options: Mapping[str, object] | None = None,
     one_class_options: Mapping[str, object] | None = None,
@@ -930,7 +1368,6 @@ def train_svm_active(
     initial_sampling_options: Mapping[str, object] | None = None,
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
     sampling_options: Mapping[str, object] | None = None,
-    duplicate_retry_multiplier: int = 10,
     logging_level: int | str | None = "info",
     logger: logging.Logger | None = None,
     rng: np.random.Generator | int | None = None,
@@ -938,10 +1375,7 @@ def train_svm_active(
     retain_candidates: bool = True,
     trace_sink: Callable[[SvmActiveLearningIteration], None] | None = None,
     allow_repeated_evaluations: bool = False,
-    initial_evaluation_ledger: FloatArray | None = None,
     max_evaluations: int | None = None,
-    maximum_model_fits: int | None = None,
-    maximum_no_progress_rounds: int = 1,
     retain_trace: bool = True,
 ) -> SvmActiveLearningResult:
     """Train a classifier by repeatedly sampling nearest its decision boundary.
@@ -955,8 +1389,10 @@ def train_svm_active(
         Evaluates selected designs to performance/physical measure matrices.
     design_space : Box
         Inclusive candidate domain.
-    lower_limits, upper_limits : scalar or array-like
-        Inclusive selected-measure limits; defaults classify ``<= 0`` designs.
+    lower_limits, upper_limits : scalar, array-like, or None
+        Required inclusive selected-measure limits. None or NaN leaves that side
+        limits. None or NaN leaves that side unrestricted. For example,
+        ``(None, 0.0)`` labels designs with responses ``<= 0`` as feasible.
     iterations : int, default=30
         Nonnegative number of active-learning rounds.
     number_initial_evaluations : int, default=10
@@ -969,9 +1405,18 @@ def train_svm_active(
         measures (``2``) for classification. Preserve both available response
         groups and metadata. Only the selected group determines fitted labels.
     initial_model : ClassificationModel, optional
-        Existing classifier/data; skips initial mapping evaluation.
+        Existing classifier/data; skips initial mapping evaluation. Requires
+        ``resume_predicate``.
+    resume_predicate : ClassificationPredicate, optional
+        Rule that labeled the training data of ``initial_model``, usually the
+        ``predicate`` of the earlier result. Required with ``initial_model`` and rejected
+        without it. It must select the same channel as ``measure_choice`` and hold the
+        same limits after NaN-to-infinity normalization and broadcasting; otherwise
+        the run raises before any sampling or evaluation.
     classifier_trainer : ClassificationTrainer
-        Injectable two-/one-class training route.
+        Injectable two-/one-class training route. The default calls
+        :func:`train_svm_classifier`: standardized designs, equal class weights, and a
+        50-trial cross-validated search of ``C`` and the kernel scale per two-class fit.
     two_class_options, one_class_options : mapping, optional
         Option data passed unchanged to ``classifier_trainer`` for every
         two-class or one-class fit.
@@ -987,10 +1432,6 @@ def train_svm_active(
         Initial-design and per-round candidate generators, respectively.
     initial_sampling_options, sampling_options : mapping, optional
         Keyword arguments forwarded to the corresponding sampling function.
-    duplicate_retry_multiplier : int, default=10
-        Positive factor multiplying ``candidate_count`` when the first selected
-        batch contains no eligible design. The retry pool has
-        ``candidate_count * duplicate_retry_multiplier`` rows.
     logging_level : int, str, or None, default="info"
         Standard logging level, ``"off"``, or ``None``.
     logger : logging.Logger, optional
@@ -1002,27 +1443,23 @@ def train_svm_active(
     allow_repeated_evaluations : bool, default=False
         Exclude already observed designs, including duplicate initial rows.
         Set True to retain repeated observations, including duplicates within a batch.
-    initial_evaluation_ledger : ndarray, shape (n_known, n_design), optional
-        Finite coordinates of earlier evaluations, including exterior history. Exclude these
-        designs unless repeats are enabled. Coordinates do not supply training labels.
+        The run keeps a ledger of the training designs and every evaluated design. A
+        resumed run starts it from the model's training rows only.
     max_evaluations : int, optional
         Limit new expensive evaluations, including initialization rows. Do not count
         resumed observations. Truncate the final batch to the remaining budget.
-    maximum_model_fits : int, optional
-        Cap initial and update fits. None permits all configured iterations.
-    maximum_no_progress_rounds : int, default=1
-        Consecutive rounds without a novel design, after the duplicate retry, that
-        stop the run with ``no_novel_designs``.
     retain_trace : bool, default=True
         Store every completed SvmActiveLearningIteration in the result.
     snapshot_policy : ActiveLearningSnapshotPolicy, optional
-        Controls full, checkpoint, parameter-only, or absent model snapshots.
+        Controls full, checkpoint, parameter-only, or absent model snapshots. The default
+        keeps every pre-update classifier.
         :class:`ActiveLearningSnapshotPolicy` states the memory and run-time cost of
         each mode.
     retain_candidates : bool, default=True
-        Retain candidate designs and scores in each iteration record. A retained
-        trace then stores about ``8 * candidate_count * (n_dimensions + 1)`` bytes per
-        round, and a retry round stores ``duplicate_retry_multiplier`` times more.
+        Retain candidate designs and scores in each iteration record, so the record
+        shows why each design was selected. A retained trace then stores about
+        ``8 * candidate_count * (n_dimensions + 1)`` bytes per round, and a retry round
+        stores the retry pool instead, usually ten times more.
     trace_sink : callable, optional
         Receive each completed trace record as it completes. Set
         ``retain_trace=False`` to stream records without storing them.
@@ -1030,26 +1467,34 @@ def train_svm_active(
     Returns
     -------
     SvmActiveLearningResult
-        Final classifier, all designs/labels/measures, and one trace record per
-        round. ``completed_rounds`` counts the rounds that refitted the classifier, and
-        ``elapsed_seconds`` holds the wall-clock time of the call.
+        Final classifier, all designs/labels/measures, one trace record per round, and
+        the labeling ``predicate``. ``completed_rounds`` counts the rounds that refitted
+        the classifier, and ``elapsed_seconds`` holds the wall-clock time of the call.
         The selection policy prefers smallest absolute decision score.
-        If three initial proposal batches contain no eligible rows, return model
-        None, empty training data, and stop_reason="no_novel_designs". Return the
-        coordinate ledger even when initialization cannot produce a model.
 
     Raises
     ------
     ValueError
-        If configuration, sampling/classifier batches or mapping outputs are invalid.
+        If configuration, sampling/classifier batches or mapping outputs are invalid, if
+        ``initial_model`` is given without ``resume_predicate`` (or the reverse), or if
+        ``resume_predicate`` does not match ``measure_choice`` and the limits.
 
     Notes
     -----
     Rank candidate designs by the absolute decision score and select eligible rows
     nearest zero. Evaluate actual measures, classify them against inclusive limits, and
-    refit. If every proposal is known, use the configured retry budget before
-    no-progress stopping. Filter initialization before physical evaluation; an eligible
-    partial batch is sufficient. Skipped coordinates consume no evaluation budget.
+    refit. If every candidate of the pool is known, draw one retry pool of
+    ``max(C, min(10 * C, 2_000_000, floor(67_108_864 / (3 * d + 8))))`` rows for
+    ``C = candidate_count`` and ``d`` is the number of design variables. The rule keeps
+    the retry pool within an estimated 512 MiB (``67_108_864`` doubles at ``3 * d + 8``
+    doubles per row) and never below the first pool. If the retry pool also holds no
+    novel design, the round keeps its record and the run stops with
+    ``no_novel_designs``. Drop duplicate initial rows before physical evaluation;
+    dropped coordinates consume no evaluation budget.
+
+    Labels from one feasibility rule mixed with labels from another would make the
+    classifier answer neither question. The resume check therefore requires the
+    predicate of the earlier labels before it evaluates anything.
 
     Exact coordinates identify known designs. Nearby coordinates remain distinct.
     A coordinate ledger records past evaluations without inventing missing labels.
@@ -1079,19 +1524,21 @@ def train_svm_active(
         initial_region_growth,
         candidate_count,
         number_new_samples_per_iteration,
-        duplicate_retry_multiplier,
     )
-    policy = snapshot_policy or ActiveLearningSnapshotPolicy()
-    retry_count = candidate_count * duplicate_retry_multiplier
+    policy = _resolve_snapshot_policy(snapshot_policy)
+    # Retry pool: ten times larger, at most 2,000,000 rows and an estimated 512 MiB
+    # (67,108,864 doubles at 3*d + 8 doubles per row), never smaller than the first pool.
+    retry_count = max(
+        candidate_count,
+        min(10 * candidate_count, 2_000_000, 67_108_864 // (3 * design_space.dimension + 8)),
+    )
     generator = np.random.default_rng(rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     effective = _learning_run_options(
         iterations,
         candidate_count,
         max_evaluations=max_evaluations,
-        maximum_model_fits=maximum_model_fits,
         allow_repeated_evaluations=allow_repeated_evaluations,
-        maximum_no_progress_rounds=maximum_no_progress_rounds,
         retain_trace=retain_trace,
         initial_rng_state=initial_rng_state,
         route_options={
@@ -1099,21 +1546,31 @@ def train_svm_active(
             "one_class_options": dict(one_class_options or {}),
             "snapshot_policy": policy,
             "retain_candidates": retain_candidates,
-            "duplicate_retry_multiplier": duplicate_retry_multiplier,
             "retry_candidate_count": retry_count,
         },
     )
     progress = ProgressLog(
         logging.getLogger(__name__) if logger is None else logger, _logging_level(logging_level)
     )
-    known = _validated_evaluation_ledger(initial_evaluation_ledger, design_space)
     use_performance = _use_performance(measure_choice)
 
-    # Omitted limits classify designs with responses <= 0. The limits take the supplied
-    # width now and broadcast to the evaluated output width later.
+    # Omitted limits leave their side unrestricted. The limits take the supplied width now
+    # and broadcast to the evaluated output width later.
     lower, upper = _response_limits(lower_limits, upper_limits)
 
-    # Initialize: fit labels of novel initial samples, or resume a fitted classifier.
+    # A resumed classifier must come with the rule that labeled its data; check it before
+    # any sampling or evaluation, so labels of two rules never mix.
+    if initial_model is not None:
+        if resume_predicate is None:
+            raise ValueError("initial_model requires resume_predicate, the rule of its labels")
+        if not resume_predicate.matches(ClassificationPredicate(measure_choice, lower, upper)):
+            raise ValueError(
+                "resume_predicate does not match measure_choice and the classification limits"
+            )
+    elif resume_predicate is not None:
+        raise ValueError("resume_predicate requires initial_model")
+
+    # Initialize: fit labels of distinct initial samples, or resume a fitted classifier.
     initial_designs = np.empty((0, design_space.dimension), dtype=float)
     initial_evaluation = BottomUpEvaluation(None, None)
     all_performance: FloatArray | None = None
@@ -1127,34 +1584,14 @@ def train_svm_active(
             if initial_region is None
             else initial_region.grown(design_space, initial_region_growth)
         )
-        initial_designs = _initial_novel_sample(
+        initial_designs = _initial_sample(
             initial_sampling_function,
             region,
             initial_count,
             generator,
             initial_sampling_options,
-            known,
             allow_repeated_evaluations,
         )
-        if not initial_designs.shape[0]:
-            return SvmActiveLearningResult(
-                None,
-                initial_designs,
-                np.empty(0, dtype=bool),
-                None,
-                None,
-                lower,
-                upper,
-                initial_designs,
-                initial_evaluation,
-                options,
-                initial_rng_state,
-                (),
-                stop_reason=LearningStopReason.NO_NOVEL_DESIGNS,
-                effective_options=effective,
-                evaluation_ledger=known,
-                elapsed_seconds=time.perf_counter() - started,
-            )
         initial_evaluation = _evaluate_bottom_up(
             bottom_up_mapping, initial_designs, allow_infinite=True
         )
@@ -1178,15 +1615,15 @@ def train_svm_active(
             or np.any(~np.isfinite(designs))
         ):
             raise ValueError("initial_model must contain valid aligned training data")
-    known = _stable_unique_rows(np.vstack((known, designs)))
+    # In-run ledger: the training rows and every evaluated row.
+    known = _stable_unique_rows(designs)
 
     history = _RoundHistory[SvmActiveLearningIteration](
         retain_trace, trace_sink, policy.retain_final
     )
-    no_progress = 0
     stop_reason = LearningStopReason.ITERATIONS_COMPLETED
     for iteration in range(1, iterations + 1):
-        budget_stop = _budget_stop_reason(effective, evaluated_rows, fits)
+        budget_stop = _budget_stop_reason(effective, evaluated_rows)
         if budget_stop is not None:
             stop_reason = budget_stop
             break
@@ -1220,9 +1657,8 @@ def train_svm_active(
 
         # Evaluate the selection within the budget; decide finality before the refit.
         selected = selected[: _remaining_evaluations(effective, evaluated_rows)]
-        no_progress = no_progress + 1 if selected.shape[0] == 0 else 0
         is_final = _is_final_round(
-            effective, iteration, no_progress, evaluated_rows, fits, selected.shape[0]
+            effective, iteration, evaluated_rows, selected.shape[0], stop_without_progress=True
         )
         parameters_before, model_before = _capture_model_snapshot(
             policy, model, iteration, iterations, actual_final=is_final
@@ -1260,7 +1696,8 @@ def train_svm_active(
             has_snapshot=model_before is not None or parameters_before is not None,
         )
         progress.report("Done with iteration %d!", iteration)
-        if no_progress >= maximum_no_progress_rounds:
+        # A round without a novel design after the retry stops the run.
+        if not selected.shape[0]:
             stop_reason = LearningStopReason.NO_NOVEL_DESIGNS
             break
 
@@ -1286,4 +1723,5 @@ def train_svm_active(
         known,
         final_checkpoint=history.final_checkpoint,
         elapsed_seconds=time.perf_counter() - started,
+        predicate=ClassificationPredicate(measure_choice, lower, upper),
     )

@@ -21,8 +21,8 @@ import numpy as np
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
+from designopt.core.plotting.level_sets import marching_tetrahedra
 from designopt.surrogate.model_protocols import SurrogateModel, _real_numeric_array
-from designopt.surrogate.plotting_geometry import _marching_tetrahedra
 from designopt.surrogate.top_down import TopDownActiveLearningResult
 from designopt.surrogate.validation import CrossValidationResult
 
@@ -555,7 +555,7 @@ def plot_top_down_iteration_progress(
                     for limit, style in ((lower_limit, lower_style), (upper_limit, upper_style)):
                         if not np.isfinite(limit):
                             continue
-                        triangles = _marching_tetrahedra(
+                        triangles = marching_tetrahedra(
                             grids[0],
                             grids[1],
                             grids[2],

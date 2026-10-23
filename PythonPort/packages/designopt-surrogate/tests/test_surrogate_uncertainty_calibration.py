@@ -86,6 +86,34 @@ def test_physical_budget_and_batch_limit_are_independent() -> None:
     assert result.error_count == 0
 
 
+def test_score_stratified_checks_round_the_evenly_spaced_ranks() -> None:
+    """Six candidates and three checks evaluate the sorted ranks 0, 3, and 5 (zero-based).
+
+    The one-based positions ``linspace(1, 6, 3)`` are 1, 3.5, and 6. The rank rule gives
+    the ranks 1, 4, and 6, because it rounds the tie 3.5 away from zero. Zero-based, these
+    are 0, 3, and 5. Truncation of the zero-based positions 0, 2.5, and 5 would check rank 2
+    instead of rank 3.
+    """
+    evaluated: list[np.ndarray] = []
+
+    def physical_response(designs: np.ndarray) -> np.ndarray:
+        """Return the exact coordinate response and record the physical input designs."""
+        evaluated.append(designs.copy())
+        return designs[:, :1]
+
+    result = find_uncertainty_score(
+        physical_response,
+        CoordinatePrediction(),
+        -np.inf,
+        0.0,
+        number_candidate_samples=6,
+        maximum_evaluations=3,
+        sampling_function=calibration_points,
+    )
+    np.testing.assert_array_equal(np.flatnonzero(np.isfinite(result.evaluated_label)), [0, 3, 5])
+    np.testing.assert_array_equal(np.vstack(evaluated), result.candidate_designs[[0, 3, 5]])
+
+
 def test_default_calibration_caps_physical_rows() -> None:
     """The default physical-row cap prevents evaluating a larger cheap candidate pool."""
     physical_rows: list[int] = []
@@ -311,6 +339,36 @@ def test_uncertainty_search_checks_box_before_expensive_work() -> None:
         )
 
 
+def test_validation_region_replaces_the_training_box() -> None:
+    """An explicit region beyond the training box is sampled; a wrong width fails first.
+
+    The training designs cover [-1, 1]. The region [2, 3] lies outside them, as an
+    extrapolation check needs.
+    """
+    region = Box([2.0], [3.0])
+    result = find_uncertainty_score(
+        lambda designs: designs[:, :1],
+        CoordinatePrediction(),
+        -np.inf,
+        0.0,
+        number_candidate_samples=3,
+        sampling_function=calibration_points,
+        validation_region=region,
+    )
+    assert_allclose(result.sampling_box.lower, [2.0])
+    assert_allclose(result.sampling_box.upper, [3.0])
+    assert_allclose(np.sort(result.candidate_designs[:, 0]), [2.0, 2.5, 3.0])
+    with pytest.raises(ValueError, match="validation_region"):
+        find_uncertainty_score(
+            forbidden,
+            CoordinatePrediction(),
+            -np.inf,
+            0.0,
+            sampling_function=calibration_points,
+            validation_region=Box([2.0, 2.0], [3.0, 3.0]),
+        )
+
+
 def test_uncertainty_search_query_boundary_precedes_expensive_evaluation() -> None:
     """A malformed prediction batch fails before score ranking or evaluation."""
 
@@ -362,11 +420,17 @@ def test_uncertainty_threshold_matches_single_observed_error_score() -> None:
     assert result.threshold == pytest.approx(1.0)
 
 
-@pytest.mark.parametrize("scoring_weight, expected", [(1.0, 0.75), (2.0, 1.5)])
+@pytest.mark.parametrize("scoring_weight, expected", [(1.0, 0.75), (2.0, 0.5)])
 def test_uncertainty_threshold_encloses_every_observed_error(
     scoring_weight: float, expected: float
 ) -> None:
-    """Unequal error margins use the conservative maximum on one shared score scale."""
+    """Unequal error margins use the conservative maximum on one shared score scale.
+
+    The model predicts the violation 0.25 at x = 0 and the margin -0.75 at x = 1, and both
+    labels are wrong. The weight w multiplies a violation and divides a satisfying margin,
+    the sign rule of ``measure_to_deficit``, so the scores are 0.25 * w and -0.75 / w. The
+    threshold is the larger absolute score: 0.75 for w = 1 and 0.5 for w = 2.
+    """
     model = LinearSurrogate().fit([[0.0], [1.0]], [0.25, -0.75])
     result = validate_uncertainty_threshold(
         model,

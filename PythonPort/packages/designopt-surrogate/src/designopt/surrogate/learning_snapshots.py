@@ -67,15 +67,15 @@ class SnapshotMode(StrEnum):
 class ActiveLearningSnapshotPolicy:
     """Choose the pre-update active-learning state that round records retain.
 
-    ``METRICS_ONLY`` retains no extra model state and is the default.
-    ``PARAMETERS`` calls ``parameter_snapshotter`` at selected iterations.
-    ``CHECKPOINTS`` deep-copies full models at its interval, while ``FULL_MODELS``
-    copies the full model at every iteration. The policy is deterministic
+    ``FULL_MODELS`` copies the full pre-update model at every iteration and is the
+    default. ``CHECKPOINTS`` deep-copies full models at
+    its interval. ``PARAMETERS`` calls ``parameter_snapshotter`` at selected iterations.
+    ``METRICS_ONLY`` retains no extra model state. The policy is deterministic
     (reproducible for the same inputs): the same settings retain the same rounds.
 
     Parameters
     ----------
-    mode : SnapshotMode, default=SnapshotMode.METRICS_ONLY
+    mode : SnapshotMode, default=SnapshotMode.FULL_MODELS
         Kind of snapshot retained in iteration records.
     cadence : int, default=1
         Positive one-based interval for parameter and checkpoint snapshots.
@@ -114,9 +114,15 @@ class ActiveLearningSnapshotPolicy:
     ``parameter_snapshotter`` returns. The copy time grows with the copied state.
     The library does not limit this memory. Choose the mode, the cadence, and the
     iteration count so the retained copies fit the available memory.
+
+    The full-model default serves education and inspection first. With every
+    pre-update model, a reader can plot iteration progress and reconstruct the
+    predictions of any earlier round. Its cost is the memory and copy time above. Select
+    ``SnapshotMode.METRICS_ONLY`` for long runs or large models when that history is not
+    needed. The fitted models and the selected designs do not depend on the mode.
     """
 
-    mode: SnapshotMode = SnapshotMode.METRICS_ONLY
+    mode: SnapshotMode = SnapshotMode.FULL_MODELS
     cadence: int = 1
     retain_final: bool = True
     parameter_snapshotter: ModelParameterSnapshotter[Any] | None = field(
@@ -199,7 +205,7 @@ def _resolve_snapshot_policy(
     Parameters
     ----------
     snapshot_policy : ActiveLearningSnapshotPolicy or None
-        Requested policy. None selects the default metrics-only policy.
+        Requested policy. None selects the default full-model policy.
 
     Returns
     -------
@@ -238,8 +244,8 @@ def _capture_model_snapshot[T](
     iteration, total_iterations : int
         Current one-based round and requested nonnegative round count.
     actual_final : bool, default=False
-        Current round is final because a budget, the iteration count, or the
-        no-progress allowance forbids the next round.
+        Current round is final because the evaluation budget, the iteration count, or a
+        round without a novel design forbids the next round.
 
     Returns
     -------

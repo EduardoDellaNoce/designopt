@@ -25,8 +25,8 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import NDArray
 
 from designopt.core.arrays import FloatArray, as_samples
+from designopt.core.plotting.level_sets import crosses_level, marching_tetrahedra
 from designopt.surrogate.model_protocols import _real_numeric_array
-from designopt.surrogate.plotting_geometry import _crosses_level, _marching_tetrahedra
 
 
 class DecisionClassifier(Protocol):
@@ -114,7 +114,7 @@ def plot_classifier_decision_boundary_2d(
     first, second = np.meshgrid(intervals[0], intervals[1], indexing="xy")
     query = np.column_stack((first.ravel(), second.ravel()))
     scores = _signed_score(classifier, query, score_index).reshape(first.shape)
-    if not _crosses_level(scores, level):
+    if not crosses_level(scores, level):
         return ()
     contour_options = cast(dict[str, Any], artist_options)
     contour = axes.contour(first, second, scores, levels=[level], **contour_options)
@@ -128,7 +128,7 @@ def plot_classifier_decision_boundary_3d(
     classifier: DecisionClassifier,
     training_samples: object,
     *,
-    resolution: int = 25,
+    resolution: int = 41,
     level: float = 0.0,
     score_index: int = 0,
     **artist_options: object,
@@ -145,10 +145,11 @@ def plot_classifier_decision_boundary_3d(
     training_samples : array_like
         Nonempty finite matrix with three nonconstant columns; its extrema
         define the cuboid query grid.
-    resolution : int, default=25
+    resolution : int, default=41
         Number of grid coordinates per dimension; must be at least two. The
         classifier scores ``resolution**3`` designs, so the work grows with the cube
-        of the resolution.
+        of the resolution. The default 41 gives 40 cells per axis and 68,921 scored
+        designs. A smaller value is cheaper and places the surface less accurately.
     level : float, default=0.0
         Finite decision-score level extracted from the grid.
     score_index : int, default=0
@@ -187,7 +188,7 @@ def plot_classifier_decision_boundary_3d(
     first, second, third = np.meshgrid(*intervals, indexing="ij")
     query = np.column_stack((first.ravel(), second.ravel(), third.ravel()))
     scores = _signed_score(classifier, query, score_index).reshape(first.shape)
-    triangles = _marching_tetrahedra(
+    triangles = marching_tetrahedra(
         first,
         second,
         third,

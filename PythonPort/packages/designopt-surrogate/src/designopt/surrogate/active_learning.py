@@ -27,7 +27,6 @@ from typing import Any, Literal, Protocol, cast
 
 import numpy as np
 from scipy.optimize import minimize
-from scipy.special import ndtr
 
 from designopt.core import BottomUpMapping
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord
@@ -50,7 +49,7 @@ from designopt.surrogate.learning_boundaries import (
     _evaluate_measure,
     _existing_rows,
     _initial_evaluation_count,
-    _initial_novel_sample,
+    _initial_sample,
     _is_final_round,
     _learning_run_options,
     _model_training_data,
@@ -59,7 +58,6 @@ from designopt.surrogate.learning_boundaries import (
     _stable_unique_rows,
     _use_performance,
     _validate_box_sample,
-    _validated_evaluation_ledger,
 )
 from designopt.surrogate.learning_snapshots import (
     ActiveLearningSnapshotPolicy,
@@ -285,6 +283,11 @@ def scipy_uncertainty_optimizer(
     On a fixed box SciPy skips the optimization and returns the start. A missing count
     is reported as unavailable, not as zero and not as a failure.
 
+    Each start runs one plain bounded local solve. No feasibility repair runs before it,
+    and no best-feasible point replaces its endpoint. The convergence flag, status, and
+    work counts therefore describe the returned design; a replacement point would carry
+    the evidence of another point. Several independent starts keep the search robust.
+
     Acquisition is the score used to rank proposed designs. A vectorized function
     accepts several designs in one call.
     Convergence means the optimizer met its numerical convergence criteria. An iteration
@@ -427,7 +430,7 @@ def _gaussian_limits_and_deviation(
     upper_limits: FloatArray,
     uncertainty_kind: object,
 ) -> tuple[FloatArray, FloatArray, FloatArray]:
-    """Validate the inputs that both Gaussian limit scores need.
+    """Validate the inputs that the Gaussian limit score needs.
 
     Parameters
     ----------
@@ -525,7 +528,6 @@ def gaussian_misclassification_acquisition(
     limits.
     The Gaussian assumption models each uncertain response with a normal distribution.
     This acquisition ranks candidates; it is not a misclassification probability.
-    ``gaussian_misclassification_probability`` calculates that separate probability quantity.
     """
     if options:
         names = ", ".join(sorted(options))
@@ -559,88 +561,6 @@ def gaussian_misclassification_acquisition(
     no_limit = ~np.isfinite(lower) & ~np.isfinite(upper)
     scores[:, no_limit] = exploration_factor * deviation[:, no_limit]
     return np.max(scores, axis=1)
-
-
-def gaussian_misclassification_probability(
-    prediction: Prediction,
-    lower_limits: FloatArray,
-    upper_limits: FloatArray,
-    *,
-    uncertainty_kind: str | None = None,
-) -> FloatArray:
-    """Return the probability that any Gaussian prediction is misclassified.
-
-    Parameters
-    ----------
-    prediction : Prediction
-        Sample-major surrogate prediction (one row per design) with nonnegative
-        standard deviations.
-    lower_limits : FloatArray
-        One lower limit per predicted measure. Negative infinity marks an absent limit.
-    upper_limits : FloatArray
-        One upper limit per predicted measure, not below the lower limit. Positive
-        infinity marks an absent limit.
-    uncertainty_kind : {"response", "latent"}, optional
-        Require this named uncertainty quantity in the prediction metadata.
-
-    Returns
-    -------
-    numpy.ndarray of shape (n_samples,)
-        Probability in ``[0, 1]`` that Gaussian responses reverse the design's
-        mean-based inside-or-outside classification. Assume independent output
-        responses. An output with zero deviation keeps its mean-based label with
-        certainty.
-
-    Raises
-    ------
-    ValueError
-        If the prediction has no standard deviation, names another uncertainty kind, or
-        the limits are misaligned, NaN, or reversed.
-
-    Notes
-    -----
-    Classify the design as inside only when every output mean satisfies its limits.
-    For an inside mean prediction, return the probability of any output violation.
-    For an outside mean prediction, return the probability that every output is inside.
-    Combine output probabilities under the independent-Gaussian assumption.
-    Stable tail and complement formulas preserve small representable probabilities.
-    The standardized distance ``(limit - mean) / deviation`` uses the deviation as given,
-    also when it is subnormal (positive but below the smallest normal float64). Raising
-    such a deviation to a larger floor would shrink the distance and change the
-    probability. A distance that overflows becomes infinite, which is its limit.
-
-    Misclassification means the uncertain response can have a different
-    inside-or-outside label from its predicted mean.
-    The Gaussian assumption models each uncertain response with a normal distribution.
-    Multiplying output probabilities requires the stated independence assumption.
-    """
-
-    lower, upper, deviation = _gaussian_limits_and_deviation(
-        prediction, lower_limits, upper_limits, uncertainty_kind
-    )
-    mean = prediction.mean
-    # Divide by every positive deviation, including subnormal ones. Only zero deviations
-    # get the placeholder 1; the deviation == 0 branches below replace their results.
-    safe_deviation = np.where(deviation > 0.0, deviation, 1.0)
-    with np.errstate(over="ignore"):
-        lower_z = (lower[None, :] - mean) / safe_deviation
-        upper_z = (upper[None, :] - mean) / safe_deviation
-    probability_inside = np.where(
-        lower_z >= 0, ndtr(-lower_z) - ndtr(-upper_z), ndtr(upper_z) - ndtr(lower_z)
-    )
-    probability_inside = np.where(
-        deviation == 0.0, (mean >= lower) & (mean <= upper), probability_inside
-    )
-    probability_outside = ndtr(lower_z) + ndtr(-upper_z)
-    probability_outside = np.where(
-        deviation == 0.0, (mean < lower) | (mean > upper), probability_outside
-    )
-    predicted_inside = np.all((mean >= lower) & (mean <= upper), axis=1)
-    with np.errstate(divide="ignore"):
-        log_all_inside = np.sum(np.log(probability_inside), axis=1)
-        log_complement = np.sum(np.log1p(-probability_outside), axis=1)
-    all_inside_probability = np.exp(log_all_inside)
-    return np.where(predicted_inside, -np.expm1(log_complement), all_inside_probability)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -687,12 +607,13 @@ class ActiveLearningResult(ImmutableArrayRecord):
     Parameters
     ----------
     model : SurrogateModel or None
-        Final fitted model. None when initialization had no novel design.
+        Final fitted model. :func:`train_active` always fits one, because its nonempty
+        initial designs always hold a distinct row. None only in a record that a caller
+        built directly.
     design_samples : ndarray of shape (n_samples, n_dimensions)
         Initial and selected designs in evaluation order.
     measures : ndarray of shape (n_samples, n_outputs)
-        Measured responses paired with ``design_samples``. Shape ``(0, 0)`` when
-        initialization had no novel design.
+        Measured responses paired with ``design_samples``.
     iterations : tuple of ActiveLearningIteration
         Retained round records. Empty when ``retain_trace`` is false.
     evaluated_rows : int, default=0
@@ -708,7 +629,7 @@ class ActiveLearningResult(ImmutableArrayRecord):
     completed_rounds : int, default=0
         Rounds that evaluated a selected design and refitted the model.
     evaluation_ledger : ndarray of shape (n_known, n_dimensions) or None
-        Distinct known coordinates: the supplied ledger and every evaluated design.
+        Distinct coordinates of every design evaluated in this run.
     elapsed_seconds : float or None
         Wall-clock time of the whole call.
 
@@ -717,8 +638,9 @@ class ActiveLearningResult(ImmutableArrayRecord):
     The selection trace is the sequence of saved records for completed training rounds.
     ``proposal_rounds`` counts every candidate pool drawn. ``completed_rounds`` counts
     rounds that evaluated a selected design and refitted the model. An all-known pool
-    counts only as a proposal round. Both counts remain available when the trace is not
-    retained. ``stop_reason`` names the rule that stopped the run. ``elapsed_seconds`` is
+    counts only as a proposal round and stops the run. Both counts remain available when
+    the trace is not retained. ``stop_reason`` names the rule that stopped the run.
+    ``elapsed_seconds`` is
     the wall-clock time of the whole call, including initialization; it is None only in a
     record that a caller built directly.
     """
@@ -754,10 +676,7 @@ def train_active(
     acquisition_function: AcquisitionFunction = gaussian_misclassification_acquisition,
     exploration_factor: float = 0.0,
     allow_repeated_evaluations: bool = False,
-    initial_evaluation_ledger: FloatArray | None = None,
     max_evaluations: int | None = None,
-    maximum_model_fits: int | None = None,
-    maximum_no_progress_rounds: int = 1,
     retain_trace: bool = True,
     trace_sink: Callable[[Any], None] | None = None,
 ) -> ActiveLearningResult:
@@ -803,17 +722,9 @@ def train_active(
     allow_repeated_evaluations : bool, default=False
         Exclude already observed designs, including duplicate initial rows.
         Set True to collect repeated observations of noisy functions.
-    initial_evaluation_ledger : ndarray, optional
-        Prior evaluation coordinates, without responses. Exclude known rows before
-        initialization and return model=None with no_novel_designs when exhausted.
     max_evaluations : int, optional
         Limit new expensive evaluations, including initialization rows. Do not count
         resumed observations. Truncate the final batch to the remaining budget.
-    maximum_model_fits : int, optional
-        Cap initial and update fits. None permits all configured iterations.
-    maximum_no_progress_rounds : int, default=1
-        Consecutive all-known candidate pools that stop the run with
-        ``no_novel_designs``. A larger value permits retries with new pools.
     retain_trace : bool, default=True
         Store every completed ActiveLearningIteration in the result. Each record
         holds two vectors of the design width and output width. With
@@ -843,9 +754,9 @@ def train_active(
     -----
     Predict candidates with the current model and select the largest eligible
     acquisition score. Evaluate that design, append the observed response, and create a
-    fresh fitted model. The iteration count, the evaluation budget, the fit budget, and
-    the no-progress allowance can each stop the run. ``stop_reason`` names the first
-    of them that applies.
+    fresh fitted model. The iteration count, the evaluation budget, and the first
+    all-known candidate pool can each stop the run. ``stop_reason`` names the first of
+    them that applies.
 
     The default acquisition subtracts nearest-boundary distance from exploration-scaled
     predictive deviation, then takes the largest score across outputs. On bounded outputs,
@@ -859,9 +770,10 @@ def train_active(
     A mapping of options stores option names as keys and their settings as values.
     The trace is the sequence of completed-round records. A trace sink receives each
     record as it completes.
-    All-known pools consume proposal rounds and the consecutive no-progress allowance.
-    They produce no selected-design record or model fit. A novel selection resets
-    the allowance. This preserves the basic trainer's accepted-design trace meaning.
+    An all-known pool consumes a proposal round, produces no selected-design record or
+    model fit, and stops the run with ``no_novel_designs``. The next pool would come from
+    the same sampler and the same model, so it is unlikely to hold a novel design. This
+    preserves the basic trainer's accepted-design trace meaning.
     """
     started = time.perf_counter()
     for name, value, minimum in (
@@ -876,9 +788,7 @@ def train_active(
         iterations,
         candidate_count,
         max_evaluations=max_evaluations,
-        maximum_model_fits=maximum_model_fits,
         allow_repeated_evaluations=allow_repeated_evaluations,
-        maximum_no_progress_rounds=maximum_no_progress_rounds,
         retain_trace=retain_trace,
         initial_rng_state=copy.deepcopy(generator.bit_generator.state),
     )
@@ -898,33 +808,23 @@ def train_active(
     if np.any(~np.isfinite(x)) or np.any(x < lower) or np.any(x > upper):
         raise ValueError("initial_designs must be finite and in bounds")
     design_space = Box(lower, upper)
-    known = _validated_evaluation_ledger(initial_evaluation_ledger, design_space)
 
-    # Initialize: evaluate the novel initial rows within the evaluation budget and fit.
-    x = _eligible_evaluation_rows(x, known, allow_repeated_evaluations)
+    # Initialize: evaluate the distinct initial rows within the evaluation budget and fit.
+    # The run starts without known designs, so at least one initial row remains.
+    x = _eligible_evaluation_rows(
+        x, np.empty((0, design_space.dimension), dtype=np.float64), allow_repeated_evaluations
+    )
     x = x[: _initial_evaluation_count(effective, x.shape[0])]
-    if not x.shape[0]:
-        return ActiveLearningResult(
-            None,
-            x,
-            np.empty((0, 0)),
-            (),
-            stop_reason=LearningStopReason.NO_NOVEL_DESIGNS,
-            effective_options=effective,
-            evaluation_ledger=known,
-            elapsed_seconds=time.perf_counter() - started,
-        )
     y = _evaluate_measure(measure_function, x)
-    known = _stable_unique_rows(np.vstack((known, x)))
+    known = _stable_unique_rows(x)
     model = model_factory().fit(x, y)
     evaluated_rows, fits = x.shape[0], 1
 
     history = _RoundHistory[ActiveLearningIteration](retain_trace, trace_sink)
     proposal_rounds = 0
-    no_progress = 0
     stop_reason = LearningStopReason.ITERATIONS_COMPLETED
     for iteration in range(1, iterations + 1):
-        budget_stop = _budget_stop_reason(effective, evaluated_rows, fits)
+        budget_stop = _budget_stop_reason(effective, evaluated_rows)
         if budget_stop is not None:
             stop_reason = budget_stop
             break
@@ -950,17 +850,13 @@ def train_active(
         if acquisition.shape != (candidates.shape[0],) or np.any(~np.isfinite(acquisition)):
             raise ValueError("acquisition_function returned invalid scores")
 
-        # Exclude known candidates. An all-known pool is a proposal round without progress.
+        # Exclude known candidates. An all-known pool stops the run.
         if not allow_repeated_evaluations:
             existing = _existing_rows(candidates, known)
             if np.all(existing):
-                no_progress += 1
-                if no_progress >= maximum_no_progress_rounds:
-                    stop_reason = LearningStopReason.NO_NOVEL_DESIGNS
-                    break
-                continue
+                stop_reason = LearningStopReason.NO_NOVEL_DESIGNS
+                break
             acquisition[existing] = -np.inf
-        no_progress = 0
 
         # Evaluate the largest score, record the round, and refit a fresh model.
         selected_index = int(np.argmax(acquisition))
@@ -1145,12 +1041,12 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
     Parameters
     ----------
     model : SurrogateModel or None
-        Final model. None when initialization found no eligible design.
+        Final model. :func:`train_bayesian_uncertainty` always returns one; None only in
+        a record that a caller built directly.
     design_samples : ndarray of shape (n_samples, n_dimensions)
         Training designs retained by the final model.
     measures : ndarray of shape (n_samples, n_outputs)
-        Training responses retained by the final model. Shape ``(0, 0)`` when
-        initialization found no eligible design.
+        Training responses retained by the final model.
     initial_designs : ndarray of shape (n_initial, n_dimensions)
         Designs evaluated by initialization. Empty after a resumed model.
     initial_performance, initial_physical_feasibility : ndarray or None
@@ -1175,8 +1071,8 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
     completed_rounds : int, default=0
         Rounds that evaluated at least one design and updated the model.
     evaluation_ledger : ndarray of shape (n_known, n_dimensions) or None
-        Distinct known coordinates: the supplied ledger, the training designs, and every
-        evaluated design.
+        Distinct known coordinates: the training designs and every design evaluated in
+        this run.
     final_checkpoint : BayesianUncertaintyIteration or None
         Record of the final round with its pre-update state.
     elapsed_seconds : float or None
@@ -1188,11 +1084,12 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
     designs. The trace stores training-round records, and the saved generator state
     describes the random source before training. ``completed_rounds`` counts rounds
     that evaluated at least one design and updated the model, also when the trace is not
-    retained. A round without a novel proposal keeps its record but does not count.
+    retained. A round without a novel proposal keeps its record, does not count, and
+    stops the run.
     ``final_checkpoint`` holds the record of the final round, with its pre-update state,
-    when final state retention is enabled. It remains available when iteration history
-    is streamed. Metrics-only mode, ``retain_final=False``, or a run without learning
-    rounds leaves it None.
+    when final state retention is enabled, as in the default full-model policy. It
+    remains available when iteration history is streamed. Metrics-only mode,
+    ``retain_final=False``, or a run without learning rounds leaves it None.
     ``stop_reason`` names the rule that stopped the run. ``elapsed_seconds`` is the
     wall-clock time of the whole call, including initialization; it is None only in a
     record that a caller built directly.
@@ -1242,10 +1139,7 @@ def train_bayesian_uncertainty(
     logger: logging.Logger | None = None,
     rng: np.random.Generator | int | None = None,
     allow_repeated_evaluations: bool = False,
-    initial_evaluation_ledger: FloatArray | None = None,
     max_evaluations: int | None = None,
-    maximum_model_fits: int | None = None,
-    maximum_no_progress_rounds: int = 1,
     retain_trace: bool = True,
     trace_sink: Callable[[Any], None] | None = None,
     nonconvergence: Literal["use_candidate", "error"] = "use_candidate",
@@ -1255,8 +1149,10 @@ def train_bayesian_uncertainty(
     Parameters
     ----------
     bottom_up_mapping : BottomUpMapping or callable
-        Evaluator returning finite performance and/or physical-feasibility measures for
-        sample-major (one row per sample) designs.
+        Evaluator returning performance and/or physical-feasibility measures for
+        sample-major (one row per sample) designs. The selected group must be finite. The
+        other group can hold signed infinite requirement signals; it does not enter the
+        model and stays unchanged in the records. NaN is always an error.
     design_space : Box
         Inclusive domain for initial samples, optimization starts, and selected
         designs.
@@ -1293,9 +1189,9 @@ def train_bayesian_uncertainty(
     optimizer_options : mapping, optional
         Keyword arguments forwarded to ``optimizer``.
     snapshot_policy : ActiveLearningSnapshotPolicy, optional
-        Policy for metrics only, parameters, periodic checkpoints, or full models. The default
-        stores metrics without model parameters or full pre-update models.
-        ``ActiveLearningSnapshotPolicy(SnapshotMode.FULL_MODELS)`` keeps every pre-update model.
+        Policy for metrics only, parameters, periodic checkpoints, or full models. The
+        default keeps every pre-update model.
+        ``ActiveLearningSnapshotPolicy(SnapshotMode.METRICS_ONLY)`` keeps no model copy.
         :class:`ActiveLearningSnapshotPolicy` states the memory and run-time cost of each mode.
     logging_level : int, str, or None, default="info"
         Standard logging level, ``"off"``, or ``None``.
@@ -1307,19 +1203,12 @@ def train_bayesian_uncertainty(
         An integer seed creates a new generator through ``numpy.random.default_rng``.
     allow_repeated_evaluations : bool, default=False
         Exclude already observed designs, including duplicate initial rows.
-        Set True to collect repeated observations of noisy functions.
-    initial_evaluation_ledger : ndarray, optional
-        Prior evaluation coordinates, independent of retained training rows.
-        Historical rows can lie outside the current proposal bounds.
-        Three exhausted initial proposals return model=None with no_novel_designs.
+        Set True to collect repeated observations of noisy functions. The run keeps a
+        ledger of the training designs and every evaluated design. A resumed run starts
+        it from the model's retained training rows only.
     max_evaluations : int, optional
         Limit new expensive evaluations, including initialization rows. Do not count
         resumed observations. Truncate the final batch to the remaining budget.
-    maximum_model_fits : int, optional
-        Cap initial and update fits. None permits all configured iterations.
-    maximum_no_progress_rounds : int, default=1
-        Consecutive rounds without a novel proposal that stop the run with
-        ``no_novel_designs``.
     retain_trace : bool, default=True
         Store every completed BayesianUncertaintyIteration in the result. Each record
         holds ``batch_size`` starts, optimized designs, and scores for every output,
@@ -1357,10 +1246,11 @@ def train_bayesian_uncertainty(
     Optimize predictive standard deviation separately for each output, then choose
     eligible bounded proposals. Evaluate the selected bottom-up response group and
     update the model with actual observations. Retain round counts even when model
-    snapshots or iteration records are omitted. A round is final when the iteration
-    count, the evaluation budget, the fit budget, or the no-progress allowance forbids
-    the next round. The snapshot policy uses this decision to keep the final
-    pre-update state.
+    snapshots or iteration records are omitted. The first round without a novel
+    proposal stops the run with ``no_novel_designs``. A round is final
+    when the iteration count, the evaluation budget, or such an empty round forbids the
+    next round. The snapshot policy uses this decision to keep the final pre-update
+    state.
 
     A Gaussian process models unknown responses using covariance between observed and
     queried designs.
@@ -1396,9 +1286,7 @@ def train_bayesian_uncertainty(
         iterations,
         batch_size,
         max_evaluations=max_evaluations,
-        maximum_model_fits=maximum_model_fits,
         allow_repeated_evaluations=allow_repeated_evaluations,
-        maximum_no_progress_rounds=maximum_no_progress_rounds,
         retain_trace=retain_trace,
         initial_rng_state=initial_rng_state,
         route_options={
@@ -1408,7 +1296,6 @@ def train_bayesian_uncertainty(
             "snapshot_policy": resolved_snapshot_policy,
         },
     )
-    known = _validated_evaluation_ledger(initial_evaluation_ledger, design_space)
     if initial_region is not None:
         if initial_region.dimension != design_space.dimension:
             raise ValueError("initial_region and design_space dimensions must match")
@@ -1416,41 +1303,26 @@ def train_bayesian_uncertainty(
     else:
         region = design_space
 
-    # Initialize: fit a new model to novel initial samples, or resume a fitted model.
+    # Initialize: fit a new model to distinct initial samples, or resume a fitted model.
     initial_designs = np.empty((0, design_space.dimension), dtype=float)
     initial_evaluation = BottomUpEvaluation(None, None)
     evaluated_rows, fits = 0, 0
     if initial_model is None:
         initial_count = _initial_evaluation_count(effective, number_initial_evaluations)
         progress.report("Performing initial random sampling...")
-        initial_designs = _initial_novel_sample(
+        initial_designs = _initial_sample(
             initial_sampling_function,
             region,
             initial_count,
             generator,
             initial_sampling_options,
-            known,
             allow_repeated_evaluations,
         )
-        if not initial_designs.shape[0]:
-            return BayesianUncertaintyResult(
-                None,
-                initial_designs,
-                np.empty((0, 0)),
-                initial_designs,
-                None,
-                None,
-                design_space,
-                options,
-                initial_rng_state,
-                (),
-                stop_reason=LearningStopReason.NO_NOVEL_DESIGNS,
-                effective_options=effective,
-                evaluation_ledger=known,
-                elapsed_seconds=time.perf_counter() - started,
-            )
-        initial_evaluation = _evaluate_bottom_up(bottom_up_mapping, initial_designs)
-        measures = _chosen_measure(initial_evaluation, use_performance)
+        # Signed infinity can remain in the unused group; the fitted group must be finite.
+        initial_evaluation = _evaluate_bottom_up(
+            bottom_up_mapping, initial_designs, allow_infinite=True
+        )
+        measures = _chosen_measure(initial_evaluation, use_performance, require_finite=True)
         model = model_factory(**model_settings).fit(initial_designs, measures)
         designs = initial_designs.copy()
         evaluated_rows, fits = initial_designs.shape[0], 1
@@ -1459,15 +1331,15 @@ def train_bayesian_uncertainty(
         designs, measures = _model_training_data(model)
         if designs.shape[1] != design_space.dimension:
             raise ValueError("initial_model design dimension does not match design_space")
-    known = _stable_unique_rows(np.vstack((known, designs)))
+    # In-run ledger: the training rows and every evaluated row.
+    known = _stable_unique_rows(designs)
 
     history = _RoundHistory[BayesianUncertaintyIteration](
         retain_trace, trace_sink, resolved_snapshot_policy.retain_final
     )
-    no_progress = 0
     stop_reason = LearningStopReason.ITERATIONS_COMPLETED
     for iteration in range(1, iterations + 1):
-        budget_stop = _budget_stop_reason(effective, evaluated_rows, fits)
+        budget_stop = _budget_stop_reason(effective, evaluated_rows)
         if budget_stop is not None:
             stop_reason = budget_stop
             break
@@ -1576,13 +1448,12 @@ def train_bayesian_uncertainty(
             _remaining_evaluations(effective, evaluated_rows),
         )
         proposed = proposed[rows]
-        no_progress = no_progress + 1 if not proposed.shape[0] else 0
         is_final = _is_final_round(
-            effective, iteration, no_progress, evaluated_rows, fits, proposed.shape[0]
+            effective, iteration, evaluated_rows, proposed.shape[0], stop_without_progress=True
         )
         if proposed.shape[0]:
-            evaluation = _evaluate_bottom_up(bottom_up_mapping, proposed)
-            evaluated_measure = _chosen_measure(evaluation, use_performance)
+            evaluation = _evaluate_bottom_up(bottom_up_mapping, proposed, allow_infinite=True)
+            evaluated_measure = _chosen_measure(evaluation, use_performance, require_finite=True)
             known = _stable_unique_rows(np.vstack((known, proposed)))
         else:
             evaluation = BottomUpEvaluation(None, None)
@@ -1611,7 +1482,9 @@ def train_bayesian_uncertainty(
             has_snapshot=model_before is not None or parameters_before is not None,
         )
         progress.report("Done with iteration %d!", iteration)
-        if no_progress >= maximum_no_progress_rounds:
+        # The first round without a novel proposal stops the run.
+        if not proposed.shape[0]:
+            progress.warning("No new points to evaluate found in iteration %d", iteration)
             stop_reason = LearningStopReason.NO_NOVEL_DESIGNS
             break
 
