@@ -1,0 +1,365 @@
+//! Prediction capabilities and shared training-data checks.
+
+use designopt_core::{DesignOptError, Result};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, concatenate};
+
+/// The source of a predictive variance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum UncertaintyKind {
+    /// Variation of the underlying modeled response function.
+    Latent,
+    /// Latent variation plus independent modeled observation noise.
+    Response,
+}
+
+/// Finite sample-major means and optional, aligned nonnegative standard deviations.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Prediction {
+    pub mean: Array2<f64>,
+    pub standard_deviation: Option<Array2<f64>>,
+    pub uncertainty_kind: Option<UncertaintyKind>,
+}
+
+impl Prediction {
+    /// Validate means and optional deviations. Return an error for nonfinite or misaligned values.
+    /// A supplied uncertainty kind requires supplied standard deviations.
+    pub fn new(
+        mean: Array2<f64>,
+        standard_deviation: Option<Array2<f64>>,
+        uncertainty_kind: Option<UncertaintyKind>,
+    ) -> Result<Self> {
+        if !mean.iter().all(|v| v.is_finite()) {
+            return Err(DesignOptError::Numerical(
+                "prediction means must be finite".into(),
+            ));
+        }
+        if let Some(sigma) = &standard_deviation {
+            if sigma.dim() != mean.dim() || !sigma.iter().all(|v| v.is_finite() && *v >= 0.0) {
+                return Err(DesignOptError::Numerical(
+                    "prediction deviations must be finite, nonnegative, and aligned with means"
+                        .into(),
+                ));
+            }
+        } else if uncertainty_kind.is_some() {
+            return Err(DesignOptError::InvalidInput(
+                "uncertainty kind requires standard deviations".into(),
+            ));
+        }
+        Ok(Self {
+            mean,
+            standard_deviation,
+            uncertainty_kind,
+        })
+    }
+
+    /// Return selected output columns in the supplied order, including repeated or zero columns.
+    /// Every index must be below the prediction width.
+    pub fn select(&self, indices: &[usize]) -> Result<Self> {
+        if indices.iter().any(|&i| i >= self.mean.ncols()) {
+            return Err(DesignOptError::InvalidInput(
+                "prediction output index is out of range".into(),
+            ));
+        }
+        Self::new(
+            self.mean.select(Axis(1), indices),
+            self.standard_deviation
+                .as_ref()
+                .map(|s| s.select(Axis(1), indices)),
+            self.uncertainty_kind,
+        )
+    }
+}
+
+/// A model that predicts finite response means for finite sample-major query designs.
+pub trait PredictionModel {
+    /// Return one response row per query, or an input, unfitted-model, or numerical error.
+    fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction>;
+
+    /// Return latent uncertainty when available. Other models retain their ordinary prediction convention.
+    fn predict_latent(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
+        self.predict(samples)
+    }
+
+    /// Predict selected zero-based outputs. An empty index slice returns zero output columns.
+    fn predict_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> Result<Prediction> {
+        self.predict(samples)?.select(indices)
+    }
+}
+
+/// A prediction model that can replace its fit using paired observations.
+pub trait TrainableModel: PredictionModel {
+    /// Fit paired matrices. Discard rows containing nonfinite designs or responses.
+    /// Return an error when no finite row remains. Commit model state only after a successful fit.
+    fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()>;
+
+    /// Fit with nonnegative observation weights. The default rejects supplied weights explicitly.
+    /// Implementations that support weights override this method; no weight is silently ignored.
+    fn fit_weighted(
+        &mut self,
+        samples: ArrayView2<'_, f64>,
+        measures: ArrayView2<'_, f64>,
+        weights: Option<ArrayView1<'_, f64>>,
+    ) -> Result<()> {
+        if weights.is_some() {
+            return Err(DesignOptError::InvalidInput(
+                "this model does not support training sample weights".into(),
+            ));
+        }
+        self.fit(samples, measures)
+    }
+
+    /// Fit paired observations using a quadratic residual weight matrix `W`.
+    /// The finite square matrix has one row and column per raw training row.
+    /// Supporting models filter both matrix axes with accepted finite paired rows.
+    /// Their retained matrix must be symmetric, positive semidefinite, and nonzero.
+    /// Use `r^T W r` directly for each response residual vector `r`; do not invert `W`.
+    /// Return success only after committing the fit. Errors preserve the previous fit.
+    /// The default returns `InvalidInput` without fitting because matrix weights are unsupported.
+    fn fit_generalized(
+        &mut self,
+        _samples: ArrayView2<'_, f64>,
+        _measures: ArrayView2<'_, f64>,
+        _weight_matrix: ArrayView2<'_, f64>,
+    ) -> Result<()> {
+        Err(DesignOptError::InvalidInput(
+            "this model does not support generalized training weights".into(),
+        ))
+    }
+
+    /// Return the fitted predictor count for adjusted R-squared, or `None` when unavailable.
+    fn n_predictors(&self) -> Option<usize> {
+        None
+    }
+}
+
+/// A trainable model with retained data and append-and-refit updates.
+pub trait SurrogateModel: TrainableModel {
+    /// Return accepted finite designs and responses, or `None` before the first successful fit.
+    fn training_data(&self) -> Option<&TrainingData>;
+
+    /// Append compatible finite observations and refit. Return an error when no new finite row remains.
+    /// Unweighted updates refit the combined data without weights. Use `update_weighted` to retain explicit weights.
+    fn update(
+        &mut self,
+        samples: ArrayView2<'_, f64>,
+        measures: ArrayView2<'_, f64>,
+    ) -> Result<()> {
+        let combined = appended_training(self.training_data(), samples, measures)?;
+        self.fit(combined.samples.view(), combined.measures.view())
+    }
+
+    /// Append observations and fit with weights for every combined row, in retained-then-new order.
+    /// Weights correspond to raw new rows before filtering, and all retained old rows.
+    fn update_weighted(
+        &mut self,
+        samples: ArrayView2<'_, f64>,
+        measures: ArrayView2<'_, f64>,
+        combined_weights: ArrayView1<'_, f64>,
+    ) -> Result<()> {
+        validate_shapes(samples, measures)?;
+        // Validate the new batch before combining, so an all-invalid update cannot refit old data.
+        TrainingData::from_arrays(samples, measures, None)?;
+        let (x, y) = if let Some(old) = self.training_data() {
+            if samples.ncols() != old.samples.ncols() || measures.ncols() != old.measures.ncols() {
+                return Err(DesignOptError::InvalidInput(
+                    "new input and output widths must match the fitted data".into(),
+                ));
+            }
+            (
+                concatenate(Axis(0), &[old.samples.view(), samples])
+                    .map_err(|e| DesignOptError::InvalidInput(e.to_string()))?,
+                concatenate(Axis(0), &[old.measures.view(), measures])
+                    .map_err(|e| DesignOptError::InvalidInput(e.to_string()))?,
+            )
+        } else {
+            (samples.to_owned(), measures.to_owned())
+        };
+        self.fit_weighted(x.view(), y.view(), Some(combined_weights))
+    }
+}
+
+impl<T: PredictionModel + ?Sized> PredictionModel for Box<T> {
+    /// Forward a sample-major query to the boxed prediction model.
+    fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
+        (**self).predict(samples)
+    }
+    /// Forward latent prediction without changing the uncertainty convention.
+    fn predict_latent(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
+        (**self).predict_latent(samples)
+    }
+    /// Forward selected output prediction to preserve specialized implementations.
+    fn predict_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> Result<Prediction> {
+        (**self).predict_selected(samples, indices)
+    }
+}
+
+impl<T: TrainableModel + ?Sized> TrainableModel for Box<T> {
+    /// Forward paired-data fitting to the boxed model.
+    fn fit(&mut self, x: ArrayView2<'_, f64>, y: ArrayView2<'_, f64>) -> Result<()> {
+        (**self).fit(x, y)
+    }
+    /// Forward explicitly weighted fitting without silently dropping weights.
+    fn fit_weighted(
+        &mut self,
+        x: ArrayView2<'_, f64>,
+        y: ArrayView2<'_, f64>,
+        w: Option<ArrayView1<'_, f64>>,
+    ) -> Result<()> {
+        (**self).fit_weighted(x, y, w)
+    }
+    /// Forward paired observations and their quadratic weight matrix to the boxed model.
+    /// Preserve the model's matrix validation, fit result, and unsupported-operation error.
+    fn fit_generalized(
+        &mut self,
+        samples: ArrayView2<'_, f64>,
+        measures: ArrayView2<'_, f64>,
+        weight_matrix: ArrayView2<'_, f64>,
+    ) -> Result<()> {
+        (**self).fit_generalized(samples, measures, weight_matrix)
+    }
+    /// Return the boxed model's optional fitted predictor count.
+    fn n_predictors(&self) -> Option<usize> {
+        (**self).n_predictors()
+    }
+}
+
+impl<T: SurrogateModel + ?Sized> SurrogateModel for Box<T> {
+    /// Borrow accepted training data from the boxed model.
+    fn training_data(&self) -> Option<&TrainingData> {
+        (**self).training_data()
+    }
+    /// Forward append-and-refit updates to preserve model-specific update behavior.
+    fn update(&mut self, x: ArrayView2<'_, f64>, y: ArrayView2<'_, f64>) -> Result<()> {
+        (**self).update(x, y)
+    }
+    /// Forward explicit combined-data weights to the boxed model.
+    fn update_weighted(
+        &mut self,
+        x: ArrayView2<'_, f64>,
+        y: ArrayView2<'_, f64>,
+        w: ArrayView1<'_, f64>,
+    ) -> Result<()> {
+        (**self).update_weighted(x, y, w)
+    }
+}
+
+/// Accepted finite observations and their optional, aligned observation weights.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct TrainingData {
+    pub samples: Array2<f64>,
+    pub measures: Array2<f64>,
+    pub sample_weights: Option<Array1<f64>>,
+    /// Original row indices that survived finite-row filtering.
+    pub accepted_rows: Vec<usize>,
+    pub discarded_rows: usize,
+}
+
+impl TrainingData {
+    /// Copy finite paired rows from nonempty-width arrays. Filter weights with exactly the same row mask.
+    /// Weights must be finite and nonnegative before filtering, with positive mass after filtering.
+    pub fn from_arrays(
+        samples: ArrayView2<'_, f64>,
+        measures: ArrayView2<'_, f64>,
+        weights: Option<ArrayView1<'_, f64>>,
+    ) -> Result<Self> {
+        validate_shapes(samples, measures)?;
+        if let Some(w) = weights {
+            validate_weights(w, samples.nrows())?;
+        }
+        let accepted_rows: Vec<usize> = (0..samples.nrows())
+            .filter(|&i| {
+                samples
+                    .row(i)
+                    .iter()
+                    .chain(measures.row(i).iter())
+                    .all(|v| v.is_finite())
+            })
+            .collect();
+        if accepted_rows.is_empty() {
+            return Err(DesignOptError::InvalidInput(
+                "training requires at least one finite paired row".into(),
+            ));
+        }
+        let sample_weights = weights.map(|w| w.select(Axis(0), &accepted_rows));
+        if let Some(w) = &sample_weights {
+            validate_weights(w.view(), accepted_rows.len())?;
+        }
+        Ok(Self {
+            samples: samples.select(Axis(0), &accepted_rows),
+            measures: measures.select(Axis(0), &accepted_rows),
+            sample_weights,
+            discarded_rows: samples.nrows() - accepted_rows.len(),
+            accepted_rows,
+        })
+    }
+}
+
+/// Reject mismatched rows or empty input/output widths before fitting.
+pub(crate) fn validate_shapes(x: ArrayView2<'_, f64>, y: ArrayView2<'_, f64>) -> Result<()> {
+    if x.nrows() != y.nrows() || x.ncols() == 0 || y.ncols() == 0 {
+        return Err(DesignOptError::InvalidInput(
+            "training arrays require equal row counts and positive input/output widths".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate finite queries of the fitted width. Empty query batches are valid.
+pub(crate) fn validate_query(x: ArrayView2<'_, f64>, width: usize) -> Result<()> {
+    if x.ncols() != width || !x.iter().all(|v| v.is_finite()) {
+        return Err(DesignOptError::InvalidInput(
+            "queries must be finite and match the fitted input width".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Check one finite, nonnegative weight per row, positive mass, and a finite sum.
+pub(crate) fn validate_weights(w: ArrayView1<'_, f64>, rows: usize) -> Result<()> {
+    if w.len() != rows
+        || !w.iter().all(|v| v.is_finite() && *v >= 0.0)
+        || !w.iter().any(|v| *v > 0.0)
+        || !w.sum().is_finite()
+    {
+        return Err(DesignOptError::InvalidInput(
+            "weights require one finite nonnegative value per row, with positive finite sum".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Combine retained rows with accepted new rows after checking both widths.
+pub(crate) fn appended_training(
+    old: Option<&TrainingData>,
+    x: ArrayView2<'_, f64>,
+    y: ArrayView2<'_, f64>,
+) -> Result<TrainingData> {
+    let new = TrainingData::from_arrays(x, y, None)?;
+    if let Some(old) = old {
+        if x.ncols() != old.samples.ncols() || y.ncols() != old.measures.ncols() {
+            return Err(DesignOptError::InvalidInput(
+                "new input and output widths must match the fitted data".into(),
+            ));
+        }
+        let x = concatenate(Axis(0), &[old.samples.view(), new.samples.view()])
+            .map_err(|e| DesignOptError::InvalidInput(e.to_string()))?;
+        let y = concatenate(Axis(0), &[old.measures.view(), new.measures.view()])
+            .map_err(|e| DesignOptError::InvalidInput(e.to_string()))?;
+        TrainingData::from_arrays(x.view(), y.view(), None)
+    } else {
+        Ok(new)
+    }
+}
+
+/// Return a consistent error when prediction precedes fitting.
+pub(crate) fn unfitted() -> DesignOptError {
+    DesignOptError::InvalidInput("the surrogate has not been fitted".into())
+}

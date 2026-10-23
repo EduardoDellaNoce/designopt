@@ -1,0 +1,1060 @@
+//! Kernel ridge regression with explicit native kernel formulas and observation weights.
+//!
+//! Guarded moderate training bounds its difference from the stable kernel and retains the original SVD rank threshold.
+//! Private moderate radial training interleaves stable pairs and reuses kernel symmetry.
+//! A direct Gaussian PSD comparison certifies the guarded path. The polynomial witness remains on the stable fallback.
+//! A checked inverse remains the fallback certificate for other well-conditioned systems.
+//! Only kernel ridge prediction uses guarded squared-distance matrix multiplication.
+//! The shared public kernel remains unchanged for support-vector models.
+
+use crate::gaussian_process::{location_scale, transform};
+use crate::linalg::{array, least_squares};
+use crate::protocol::{unfitted, validate_query};
+use crate::{Prediction, PredictionModel, SurrogateModel, TrainableModel, TrainingData};
+use designopt_core::{DesignOptError, Result};
+use nalgebra::{DMatrix, Dyn, linalg::Cholesky};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+
+/// Kernel families used by native regression and support-vector classifiers.
+/// Sigmoid kernels and some polynomial settings need not be positive semidefinite. SVM fitting restricts its kernel domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegressionKernel {
+    Linear,
+    RadialBasis,
+    Polynomial,
+    Sigmoid,
+}
+
+/// Kernel ridge settings. Gamma defaults to the reciprocal input width, as in the Python estimator family.
+#[derive(Debug, Clone)]
+pub struct KernelRidgeOptions {
+    pub kernel: RegressionKernel,
+    pub alpha: f64,
+    pub gamma: Option<f64>,
+    pub degree: u32,
+    pub coefficient: f64,
+    pub standardize: bool,
+}
+
+impl Default for KernelRidgeOptions {
+    fn default() -> Self {
+        Self {
+            kernel: RegressionKernel::RadialBasis,
+            alpha: 1.0,
+            gamma: None,
+            degree: 3,
+            coefficient: 1.0,
+            standardize: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct KernelRidgeFit {
+    options: KernelRidgeOptions,
+    centers: Array2<f64>,
+    mean: Array1<f64>,
+    scale: Array1<f64>,
+    gamma: f64,
+    dual: Array2<f64>,
+    certified_cholesky: bool,
+    response_scale: Array1<f64>,
+}
+
+/// Native kernel ridge regression. Fit one shared kernel system with independent response columns.
+/// Squared-norm regularization stabilizes nonlinear regression in the kernel feature space.
+/// This interpretation requires a positive-semidefinite kernel. Indefinite kernels retain the algebraic regularized solve only.
+/// This model provides means only; it does not fabricate posterior uncertainty.
+#[derive(Debug, Clone, Default)]
+pub struct KernelRidgeSurrogate {
+    pub options: KernelRidgeOptions,
+    data: Option<TrainingData>,
+    fitted: Option<KernelRidgeFit>,
+    pub numerical_rank: Option<usize>,
+}
+
+impl KernelRidgeSurrogate {
+    /// Construct an unfitted native kernel ridge model. Validate all options before fitting.
+    pub fn new(options: KernelRidgeOptions) -> Self {
+        Self {
+            options,
+            ..Self::default()
+        }
+    }
+}
+
+impl PredictionModel for KernelRidgeSurrogate {
+    /// Multiply fitted dual coefficients by query-to-center kernel values. Reject nonfinite predictions.
+    fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
+        let fit = self.fitted.as_ref().ok_or_else(unfitted)?;
+        validate_query(samples, fit.centers.ncols())?;
+        let queries = transform(samples, &fit.mean, &fit.scale)?;
+        if fit.certified_cholesky && fit.options.kernel == RegressionKernel::RadialBasis {
+            let fast = ridge_radial_matrix(queries.view(), fit.centers.view(), fit.gamma);
+            let mean = fast.values.dot(&fit.dual);
+            if ridge_prediction_bound(&fast, &fit.dual, &fit.response_scale, mean.view()) {
+                return Prediction::new(mean, None, None);
+            }
+        }
+        let kernel = kernel_matrix(
+            queries.view(),
+            fit.centers.view(),
+            fit.options.kernel,
+            fit.gamma,
+            fit.options.degree,
+            fit.options.coefficient,
+        )?;
+        Prediction::new(kernel.dot(&fit.dual), None, None)
+    }
+}
+
+impl TrainableModel for KernelRidgeSurrogate {
+    /// Fit unweighted kernel ridge regression with squared-function-norm penalty alpha.
+    fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
+        self.fit_weighted(samples, measures, None)
+    }
+
+    /// Solve `(sqrt(W) K sqrt(W) + alpha I) c = sqrt(W) Y`, then retain dual coefficients `sqrt(W) c`.
+    /// Sample weights retain their absolute scale, so changing every weight changes the relative regularization.
+    /// Standardization uses unweighted finite training coordinates, matching a StandardScaler-before-estimator pipeline.
+    fn fit_weighted(
+        &mut self,
+        samples: ArrayView2<'_, f64>,
+        measures: ArrayView2<'_, f64>,
+        weights: Option<ArrayView1<'_, f64>>,
+    ) -> Result<()> {
+        if !self.options.alpha.is_finite()
+            || self.options.alpha < 0.0
+            || self
+                .options
+                .gamma
+                .is_some_and(|v| !v.is_finite() || v <= 0.0)
+            || !self.options.coefficient.is_finite()
+            || self.options.degree > i32::MAX as u32
+        {
+            return Err(DesignOptError::InvalidInput("kernel ridge requires nonnegative finite alpha, positive finite gamma, finite coefficient, and degree fitting i32".into()));
+        }
+        let data = TrainingData::from_arrays(samples, measures, weights)?;
+        let (mean, scale) = location_scale(data.samples.view(), self.options.standardize)?;
+        let centers = transform(data.samples.view(), &mean, &scale)?;
+        let gamma = self.options.gamma.unwrap_or(1.0 / samples.ncols() as f64);
+        let roots = data
+            .sample_weights
+            .as_ref()
+            .map_or_else(|| Array1::ones(centers.nrows()), |w| w.mapv(f64::sqrt));
+        let b = DMatrix::from_fn(centers.nrows(), measures.ncols(), |i, j| {
+            roots[i] * data.measures[[i, j]]
+        });
+        let fast = if self.options.kernel == RegressionKernel::RadialBasis {
+            ridge_guarded_training(centers.view(), roots.view(), &b, gamma, self.options.alpha)
+        } else {
+            None
+        };
+        let (coefficients, rank, certified_cholesky) = if let Some(coefficients) = fast {
+            (coefficients, centers.nrows(), true)
+        } else {
+            let private_training = if self.options.kernel == RegressionKernel::RadialBasis
+                && (1.0e-50..=1.0e50).contains(&self.options.alpha)
+            {
+                ridge_symmetric_training_kernel(centers.view(), gamma)
+            } else {
+                None
+            };
+            let kernel = match private_training {
+                Some(kernel) => kernel,
+                None => kernel_matrix(
+                    centers.view(),
+                    centers.view(),
+                    self.options.kernel,
+                    gamma,
+                    self.options.degree,
+                    self.options.coefficient,
+                )?,
+            };
+            let a = DMatrix::from_fn(centers.nrows(), centers.nrows(), |i, j| {
+                roots[i] * kernel[[i, j]] * roots[j] + if i == j { self.options.alpha } else { 0.0 }
+            });
+            // Keep the original stable kernel for fitting and for every SVD fallback.
+            // A successful factorization alone does not establish the SVD numerical rank.
+            let admitted = if self.options.kernel == RegressionKernel::RadialBasis
+                && (1.0e-50..=1.0e50).contains(&self.options.alpha)
+            {
+                ridge_psd_certificate(&a, centers.view(), roots.view(), gamma, self.options.alpha)
+                    .and_then(|certificate| ridge_cholesky_solution(&a, &b, &certificate))
+                    .or_else(|| {
+                        ridge_cholesky_certificate(&a)
+                            .and_then(|certificate| ridge_cholesky_solution(&a, &b, &certificate))
+                    })
+            } else {
+                None
+            };
+            let certified_cholesky = admitted.is_some();
+            let (coefficients, rank) = match admitted {
+                Some(coefficients) => (coefficients, a.nrows()),
+                None => least_squares(&a, &b, None)?,
+            };
+            (coefficients, rank, certified_cholesky)
+        };
+        let mut dual = array(&coefficients);
+        for i in 0..dual.nrows() {
+            dual.row_mut(i).mapv_inplace(|v| v * roots[i]);
+        }
+        self.fitted = Some(KernelRidgeFit {
+            options: self.options.clone(),
+            centers,
+            mean,
+            scale,
+            gamma,
+            dual,
+            certified_cholesky,
+            response_scale: Array1::from_shape_fn(data.measures.ncols(), |column| {
+                data.measures
+                    .column(column)
+                    .iter()
+                    .map(|value| value.abs())
+                    .fold(0.0, f64::max)
+            }),
+        });
+        self.data = Some(data);
+        self.numerical_rank = Some(rank);
+        Ok(())
+    }
+}
+
+impl SurrogateModel for KernelRidgeSurrogate {
+    fn training_data(&self) -> Option<&TrainingData> {
+        self.data.as_ref()
+    }
+}
+
+/// Keep the actual direct-square system and certified bounds against two different reference systems.
+/// `old_difference` bounds its difference from the original rounded stable system in spectral and infinity norm.
+/// `ideal_difference` bounds its difference from the exact Gaussian positive-semidefinite system, including diagonal rounding.
+struct RidgeGuardedSystem {
+    matrix: DMatrix<f64>,
+    old_difference: f64,
+    ideal_difference: f64,
+}
+
+/// Build a finite moderate radial system and bounds against the original stable and exact Gaussian systems.
+/// Inputs are stored finite center rows, nonnegative stored square-root weights, weighted responses, gamma, and positive alpha.
+/// Return the actual rounded matrix and two norm bounds. Return None for uncertain ranges or arithmetic.
+///
+/// Stored coordinates, weights, gamma, and alpha are exact real constants in the reference argument.
+/// The exact Gaussian matrix has entries exp(-gamma*sum((x_i-x_j)^2)). It is positive semidefinite.
+/// Congruence by the diagonal root-weight matrix preserves that property. Adding alpha*I gives minimum eigenvalue at least alpha.
+/// Direct-distance arithmetic and weighting give an entrywise envelope for the actual matrix minus this reference.
+/// Diagonal multiplication and addition require their own envelope. The old/fast envelope has an exact zero diagonal.
+///
+/// The comparison assumes round-to-nearest float64 arithmetic, gradual underflow,
+/// and at most eight epsilon units of relative error per hypot, sqrt, and exp on the admitted domain.
+/// Rust does not guarantee this global library bound. Qualification tests finite cases, not the complete domain.
+/// The original polynomial witness remains unchanged for the stable fallback and does not use this library assumption.
+fn ridge_guarded_system(
+    centers: ArrayView2<'_, f64>,
+    roots: ArrayView1<'_, f64>,
+    response: &DMatrix<f64>,
+    gamma: f64,
+    alpha: f64,
+) -> Option<RidgeGuardedSystem> {
+    let count = centers.nrows();
+    let width = centers.ncols();
+    if count < 2
+        || width == 0
+        || width > 64
+        || roots.len() != count
+        || response.nrows() != count
+        || !(1.0e-4..=1.0e4).contains(&alpha)
+        || !(1.0e-8..=1.0e8).contains(&gamma)
+        || centers.iter().any(|value| {
+            !value.is_finite() || (*value != 0.0 && !(1.0e-100..=1.0e4).contains(&value.abs()))
+        })
+        || roots.iter().any(|value| {
+            !value.is_finite()
+                || *value < 0.0
+                || (*value != 0.0 && !(1.0e-10..=1.0e10).contains(value))
+        })
+        || response.iter().any(|value| {
+            !value.is_finite() || (*value != 0.0 && !(1.0e-50..=1.0e50).contains(&value.abs()))
+        })
+    {
+        return None;
+    }
+    let comparison_roundoff = ridge_roundoff(64 * width + 128);
+    let direct_roundoff = ridge_roundoff(2 * width + 2);
+    let weighted_roundoff = ridge_roundoff(16);
+    let diagonal_roundoff = ridge_roundoff(2);
+    let mut matrix = DMatrix::zeros(count, count);
+    let mut difference_rows = vec![0.0; count];
+    let mut ideal_rows = vec![0.0; count];
+    for row in 0..count {
+        let diagonal = roots[row] * roots[row] + alpha;
+        matrix[(row, row)] = diagonal;
+        // Two positive operations round r_i^2+alpha. Inflate its computed scale to bound the exact positive sum.
+        ideal_rows[row] =
+            diagonal_roundoff * diagonal * (1.0 + 64.0 * f64::EPSILON) + f64::MIN_POSITIVE;
+        let point = centers.row(row);
+        for start in (0..row).step_by(4) {
+            let lanes = (row - start).min(4);
+            // Repeat the last active point in inactive lanes. Such lanes cannot introduce a new failure condition.
+            let points = [
+                centers.row(start),
+                centers.row(start + 1.min(lanes - 1)),
+                centers.row(start + 2.min(lanes - 1)),
+                centers.row(start + 3.min(lanes - 1)),
+            ];
+            let mut squared = [0.0; 4];
+            let mut invalid = false;
+            for (coordinate, &value) in point.iter().enumerate() {
+                let differences = [
+                    value - points[0][coordinate],
+                    value - points[1][coordinate],
+                    value - points[2][coordinate],
+                    value - points[3][coordinate],
+                ];
+                for lane in 0..4 {
+                    let term = differences[lane] * differences[lane];
+                    invalid |= !term.is_finite() || (differences[lane] != 0.0 && !term.is_normal());
+                    // Each active lane accumulates its squared terms in increasing coordinate order.
+                    squared[lane] += term;
+                }
+            }
+            if invalid {
+                return None;
+            }
+            // Finish lanes in original column order. This retains every old/fast envelope accumulation bit.
+            for (lane, &squared_distance) in squared.iter().enumerate().take(lanes) {
+                let column = start + lane;
+                let exponent = gamma * squared_distance;
+                if !exponent.is_finite()
+                    || exponent > 64.0
+                    || (exponent != 0.0 && !exponent.is_normal())
+                {
+                    return None;
+                }
+                let value = (-exponent).exp();
+                let kernel_difference =
+                    ridge_radial_error(exponent, comparison_roundoff * exponent, value)
+                        + 16.0 * f64::EPSILON * value;
+                if !kernel_difference.is_finite() {
+                    return None;
+                }
+                let forward = roots[row] * value * roots[column];
+                let reverse = roots[column] * value * roots[row];
+                matrix[(row, column)] = forward;
+                matrix[(column, row)] = reverse;
+                let error = (roots[row] * roots[column] * kernel_difference
+                    + weighted_roundoff * forward.abs().max(reverse.abs())
+                    + f64::MIN_POSITIVE)
+                    * (1.0 + 64.0 * f64::EPSILON);
+                if !error.is_finite() {
+                    return None;
+                }
+                difference_rows[row] += error;
+                difference_rows[column] += error;
+
+                // Bound direct arithmetic against the exact Gaussian exponent of stored coordinates.
+                // The enlargement also converts an exact-relative bound into a computed-exponent bound.
+                let ideal_exponent_error =
+                    direct_roundoff * exponent * (1.0 + 8.0 * direct_roundoff);
+                let ideal_kernel_error = ridge_radial_error(exponent, ideal_exponent_error, value);
+                let ideal_error = (roots[row] * roots[column] * ideal_kernel_error
+                    + weighted_roundoff * forward.abs().max(reverse.abs())
+                    + f64::MIN_POSITIVE)
+                    * (1.0 + 64.0 * f64::EPSILON);
+                if !ideal_error.is_finite() {
+                    return None;
+                }
+                ideal_rows[row] += ideal_error;
+                ideal_rows[column] += ideal_error;
+            }
+        }
+    }
+    let old_difference = difference_rows.into_iter().fold(0.0_f64, f64::max)
+        * (1.0 + 4.0 * ridge_roundoff(count + 8))
+        + f64::MIN_POSITIVE;
+    let ideal_difference = ideal_rows.into_iter().fold(0.0_f64, f64::max)
+        * (1.0 + 4.0 * ridge_roundoff(count + 8))
+        + f64::MIN_POSITIVE;
+    if !old_difference.is_finite() || !ideal_difference.is_finite() {
+        return None;
+    }
+    Some(RidgeGuardedSystem {
+        matrix,
+        old_difference,
+        ideal_difference,
+    })
+}
+
+/// Solve a moderate radial system only after certifying its actual matrix and the original stable matrix.
+/// Return coefficients for finite aligned input rows and responses. Return None for the unchanged stable fallback.
+/// The Gaussian PSD bound replaces the polynomial witness only in this guarded path.
+/// The old rank cutoff, 64-fold rank margin, arithmetic-range guard, and original-system residual criterion remain unchanged.
+fn ridge_guarded_training(
+    centers: ArrayView2<'_, f64>,
+    roots: ArrayView1<'_, f64>,
+    response: &DMatrix<f64>,
+    gamma: f64,
+    alpha: f64,
+) -> Option<DMatrix<f64>> {
+    let count = centers.nrows();
+    let RidgeGuardedSystem {
+        matrix,
+        old_difference,
+        ideal_difference,
+    } = ridge_guarded_system(centers, roots, response, gamma, alpha)?;
+    let (one, infinity) = ridge_matrix_norms(&matrix)?;
+    let old_largest = (one.sqrt() * infinity.sqrt() + old_difference) * (1.0 + 32.0 * f64::EPSILON);
+    // The ideal envelope includes diagonal rounding; the old/fast envelope alone does not.
+    let old_smallest = (alpha - ideal_difference - old_difference) * (1.0 - 32.0 * f64::EPSILON)
+        - f64::MIN_POSITIVE;
+    let rank_cutoff = f64::EPSILON * count as f64 * old_largest;
+    let arithmetic = ridge_roundoff(2 * count + 8);
+    if !old_smallest.is_finite()
+        || old_smallest <= 64.0 * rank_cutoff
+        || arithmetic * (old_largest / old_smallest) > f64::EPSILON.sqrt()
+    {
+        return None;
+    }
+    let inverse_old = (count as f64).sqrt() / old_smallest * (1.0 + 64.0 * f64::EPSILON);
+    if !ridge_svd_arithmetic_range(&matrix, response, inverse_old) {
+        return None;
+    }
+    let factor = Cholesky::new(matrix.clone())?;
+    let solution = factor.solve(response);
+    if !solution.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let residual = response - &matrix * &solution;
+    if !residual.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    for column in 0..response.ncols() {
+        let x_norm = solution
+            .column(column)
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0_f64, f64::max);
+        let b_norm = response
+            .column(column)
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0_f64, f64::max);
+        let r_norm = residual
+            .column(column)
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0_f64, f64::max);
+        // This original-system check adds a nonnegative perturbation term, so it implies the removed fast-only check.
+        let residual_old = r_norm
+            + arithmetic * (infinity * x_norm + b_norm)
+            + old_difference * x_norm
+            + f64::MIN_POSITIVE;
+        let forward_old = inverse_old * residual_old;
+        if !forward_old.is_finite() || forward_old > f64::EPSILON.sqrt() * (1.0 + x_norm) {
+            return None;
+        }
+    }
+    Some(solution)
+}
+
+/// Keep a kernel-ridge-only matrix and an absolute error envelope for each query row.
+/// The envelope compares its entries with the original stable radial formula.
+struct RidgeRadialMatrix {
+    values: Array2<f64>,
+    row_error: Array1<f64>,
+}
+
+/// Bound accumulated float64 roundoff for a stated number of arithmetic operations.
+/// Return infinity when the usual finite-precision denominator is not safely positive.
+fn ridge_roundoff(operations: usize) -> f64 {
+    let amount = operations as f64 * f64::EPSILON;
+    if amount < 0.5 {
+        amount / (1.0 - amount)
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// Evaluate one original stable radial value for finite, equal-width coordinate rows.
+fn ridge_stable_pair(left: ArrayView1<'_, f64>, right: ArrayView1<'_, f64>, gamma: f64) -> f64 {
+    let norm = left
+        .iter()
+        .zip(right.iter())
+        .fold(0.0_f64, |norm, (&a, &b)| norm.hypot(a - b));
+    (-(gamma.sqrt() * norm).powi(2)).exp()
+}
+
+/// Build a private radial training matrix from finite moderate rows and gamma, or return None for public-kernel fallback.
+/// Nonzero coordinates and gamma must lie in `[1e-50,1e50]`. Coordinate order and each stable pair formula remain unchanged.
+/// The unit diagonal follows hypot of zero differences and exp(0)=1. Opposite entries reuse radial symmetry.
+/// Weighting retains its original multiplication order. Four independent pairs interleave the same coordinate-order hypot folds.
+fn ridge_symmetric_training_kernel(
+    centers: ArrayView2<'_, f64>,
+    gamma: f64,
+) -> Option<Array2<f64>> {
+    if centers.ncols() == 0
+        || !(1.0e-50..=1.0e50).contains(&gamma)
+        || centers.iter().any(|value| {
+            !value.is_finite() || (*value != 0.0 && !(1.0e-50..=1.0e50).contains(&value.abs()))
+        })
+    {
+        return None;
+    }
+    let count = centers.nrows();
+    let root_gamma = gamma.sqrt();
+    let mut kernel = Array2::zeros((count, count));
+    for row in 0..count {
+        kernel[[row, row]] = 1.0;
+        let point = centers.row(row);
+        let mut column = 0;
+        while column + 4 <= row {
+            let points = [
+                centers.row(column),
+                centers.row(column + 1),
+                centers.row(column + 2),
+                centers.row(column + 3),
+            ];
+            let mut norms = [0.0_f64; 4];
+            // Each lane retains the original subtraction and coordinate-order hypot fold.
+            for coordinate in 0..centers.ncols() {
+                let value = point[coordinate];
+                norms[0] = norms[0].hypot(value - points[0][coordinate]);
+                norms[1] = norms[1].hypot(value - points[1][coordinate]);
+                norms[2] = norms[2].hypot(value - points[2][coordinate]);
+                norms[3] = norms[3].hypot(value - points[3][coordinate]);
+            }
+            for lane in 0..4 {
+                let value = (-(root_gamma * norms[lane]).powi(2)).exp();
+                if !value.is_finite() {
+                    return None;
+                }
+                kernel[[row, column + lane]] = value;
+                kernel[[column + lane, row]] = value;
+            }
+            column += 4;
+        }
+        while column < row {
+            let value = ridge_stable_pair(point, centers.row(column), gamma);
+            if !value.is_finite() {
+                return None;
+            }
+            kernel[[row, column]] = value;
+            kernel[[column, row]] = value;
+            column += 1;
+        }
+    }
+    Some(kernel)
+}
+
+/// Convert a finite nonnegative exponent error into an absolute radial-value envelope.
+/// Return infinity when the small-error exponential bound is not applicable.
+fn ridge_radial_error(exponent: f64, error: f64, value: f64) -> f64 {
+    if !exponent.is_finite() || !error.is_finite() || error > 0.125 {
+        return f64::INFINITY;
+    }
+    // exp(error)<=1+2*error on [0,0.125], so the bound needs no extra exponential.
+    error * (1.0 + error) * (value * (1.0 + 2.0 * error)).min(1.0)
+        + 8.0 * f64::EPSILON * value
+        + f64::MIN_POSITIVE
+}
+
+/// Use direct squared differences when norm expansion cancels or overflows.
+/// Retain the original hypot formula for nonnormal products, overflow, or uncertain exponent error.
+fn ridge_direct_pair(
+    left: ArrayView1<'_, f64>,
+    right: ArrayView1<'_, f64>,
+    gamma: f64,
+) -> (f64, f64) {
+    let mut squared = 0.0;
+    for (&a, &b) in left.iter().zip(right.iter()) {
+        let difference = a - b;
+        let term = difference * difference;
+        if !term.is_finite() || (difference != 0.0 && term < f64::MIN_POSITIVE) {
+            return (ridge_stable_pair(left, right, gamma), 0.0);
+        }
+        squared += term;
+    }
+    let exponent = gamma * squared;
+    let error = ridge_roundoff(8 * left.len() + 32) * exponent;
+    let value = (-exponent).exp();
+    let bound = ridge_radial_error(exponent, error, value);
+    if !bound.is_finite() {
+        (ridge_stable_pair(left, right, gamma), 0.0)
+    } else {
+        (value, bound)
+    }
+}
+
+/// Evaluate private kernel ridge radial values from finite aligned rows and positive gamma.
+/// Matrix multiplication expands squared distance. Its error bound detects cancellation near coincident or translated rows.
+/// Direct squared differences avoid cancellation. Stable hypot handles remaining extreme-value cases.
+fn ridge_radial_matrix(
+    left: ArrayView2<'_, f64>,
+    right: ArrayView2<'_, f64>,
+    gamma: f64,
+) -> RidgeRadialMatrix {
+    let width = left.ncols();
+    let distance_roundoff = ridge_roundoff(2 * width + 8);
+    let reference_roundoff = ridge_roundoff(4 * width + 16);
+    // Relative dot-product bounds require normal coordinate products. A nonnormal square disables expansion.
+    let squared_norm = |row: ArrayView1<'_, f64>| {
+        let mut norm = 0.0;
+        for &value in row {
+            let term = value * value;
+            if !term.is_finite() || (value != 0.0 && !term.is_normal()) {
+                return f64::NAN;
+            }
+            norm += term;
+        }
+        norm
+    };
+    let left_norm = Array1::from_shape_fn(left.nrows(), |row| squared_norm(left.row(row)));
+    let right_norm = Array1::from_shape_fn(right.nrows(), |row| squared_norm(right.row(row)));
+    let left_root_norm = left_norm.mapv(f64::sqrt);
+    let right_root_norm = right_norm.mapv(f64::sqrt);
+    let finite_norms = left_norm
+        .iter()
+        .chain(right_norm.iter())
+        .all(|value| value.is_finite());
+    let mut values = if finite_norms {
+        left.dot(&right.t())
+    } else {
+        Array2::zeros((left.nrows(), right.nrows()))
+    };
+    let mut row_error = Array1::<f64>::zeros(left.nrows());
+    for (row, mut values_row) in values.outer_iter_mut().enumerate() {
+        let norm = left_norm[row];
+        let root_norm = left_root_norm[row];
+        let mut maximum_error = 0.0_f64;
+        for (column, slot) in values_row.iter_mut().enumerate() {
+            let expanded = if finite_norms {
+                let sum = norm + right_norm[column];
+                let squared = sum - 2.0 * *slot;
+                let magnitude = sum + 2.0 * root_norm * right_root_norm[column];
+                let distance_error = distance_roundoff * magnitude;
+                if !squared.is_finite()
+                    || !distance_error.is_normal()
+                    || squared <= 16.0 * distance_error
+                {
+                    None
+                } else {
+                    let exponent = gamma * squared;
+                    let exponent_error = gamma * distance_error + reference_roundoff * exponent;
+                    let value = (-exponent).exp();
+                    let bound = ridge_radial_error(exponent, exponent_error, value);
+                    bound.is_finite().then_some((value, bound))
+                }
+            } else {
+                None
+            };
+            let (value, error) = expanded
+                .unwrap_or_else(|| ridge_direct_pair(left.row(row), right.row(column), gamma));
+            *slot = value;
+            maximum_error = maximum_error.max(error);
+        }
+        row_error[row] = maximum_error;
+    }
+    RidgeRadialMatrix { values, row_error }
+}
+
+/// Admit private fast predictions only when a propagated, response-scaled roundoff budget covers every output.
+/// The budget scales with the number of model terms, not a blanket relative comparison of predictions near zero.
+fn ridge_prediction_bound(
+    fast: &RidgeRadialMatrix,
+    dual: &Array2<f64>,
+    response_scale: &Array1<f64>,
+    mean: ArrayView2<'_, f64>,
+) -> bool {
+    if !mean.iter().all(|value| value.is_finite()) {
+        return false;
+    }
+    let summation = ridge_roundoff(2 * dual.nrows() + 4);
+    for output in 0..dual.ncols() {
+        let coefficient_norm: f64 = dual.column(output).iter().map(|value| value.abs()).sum();
+        let budget =
+            4096.0 * f64::EPSILON * (dual.nrows() + 1) as f64 * (1.0 + response_scale[output]);
+        for row in 0..mean.nrows() {
+            let bound = (fast.row_error[row] + 2.0 * summation) * coefficient_norm;
+            if !bound.is_finite() || bound > budget {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Keep a factor and certified inverse-norm bounds for a finite square kernel ridge system.
+struct RidgeCholeskyCertificate {
+    factor: Cholesky<f64, Dyn>,
+    inverse_infinity: f64,
+}
+
+/// Bound an ordinary radial system's inverse infinity norm through a positive-semidefinite comparison.
+/// Inputs are the actual rounded weighted system, finite center rows, square-root weights, gamma, and alpha.
+/// Return (inverse-norm upper bound, matrix perturbation upper bound), or None when admission is uncertain.
+///
+/// Scaled float64 coordinates are exact constants in this argument. Their exact Gram matrix is G.
+/// Positive float64 coefficients define `P(t)=sum(c[k]*t^k)`, with degree 16.
+/// Each entrywise power of G is a Gram matrix of tensor features. Thus P(G) is positive semidefinite.
+/// Nonnegative float64 amplitudes define S=diag(amplitude)*P(G)*diag(amplitude), which is also positive semidefinite.
+/// No accuracy assumption about hypot, sqrt, or exp enters this positive-semidefinite statement.
+/// We compare the actual system with S+alpha*I, including polynomial evaluation and matrix-product rounding.
+/// A one/infinity norm bound on this difference gives sigma_min(A)>=alpha-norm(A-S-alpha*I,2).
+/// The positive margin must exceed the original singular value decomposition cutoff by a factor of 64.
+fn ridge_psd_inverse_bound(
+    matrix: &DMatrix<f64>,
+    centers: ArrayView2<'_, f64>,
+    roots: ArrayView1<'_, f64>,
+    gamma: f64,
+    alpha: f64,
+) -> Option<(f64, f64)> {
+    let count = matrix.nrows();
+    if count == 0
+        || matrix.ncols() != count
+        || centers.nrows() != count
+        || roots.len() != count
+        || centers.ncols() == 0
+        || !alpha.is_finite()
+        || alpha < 1.0e-200
+        || !gamma.is_finite()
+        || gamma <= 0.0
+    {
+        return None;
+    }
+    let (a_one, a_infinity) = ridge_matrix_norms(matrix)?;
+    let largest_bound = a_one.sqrt() * a_infinity.sqrt() * (1.0 + 16.0 * f64::EPSILON);
+    let arithmetic = ridge_roundoff(2 * count + 8);
+    let rank_threshold = f64::EPSILON * count as f64 * largest_bound;
+    // Even a perfect PSD comparison cannot give a lower bound above alpha. Reject impossible admissions early.
+    if alpha <= 64.0 * rank_threshold || arithmetic * (largest_bound / alpha) > f64::EPSILON.sqrt()
+    {
+        return None;
+    }
+    let coordinate_scale = (2.0 * gamma).sqrt();
+    if !coordinate_scale.is_finite() || coordinate_scale == 0.0 {
+        return None;
+    }
+    let scaled = centers.mapv(|value| coordinate_scale * value);
+    // Nonnormal coordinate products complicate relative bounds. Other certificates handle those cases.
+    if scaled
+        .iter()
+        .any(|value| !value.is_finite() || (*value != 0.0 && value.abs() < 1.0e-150))
+    {
+        return None;
+    }
+    let norm_roundoff = ridge_roundoff(2 * centers.ncols() + 8);
+    let norm_enlargement = 1.0 + 4.0 * norm_roundoff;
+    let mut amplitude = Vec::with_capacity(count);
+    for row in 0..count {
+        let norm: f64 = scaled.row(row).iter().map(|value| value * value).sum();
+        let upper = norm * norm_enlargement + f64::MIN_POSITIVE;
+        if !upper.is_finite() || upper > 8.0 || !roots[row].is_finite() || roots[row] < 0.0 {
+            return None;
+        }
+        // The returned exponential and product are exact constants in S, not approximations in its PSD proof.
+        let value = roots[row] * (-0.5 * norm).exp();
+        if !value.is_finite() || value > 1.0e100 || (value != 0.0 && value < 1.0e-100) {
+            return None;
+        }
+        amplitude.push(value);
+    }
+    let products = scaled.dot(&scaled.t());
+    let mut coefficient = [1.0; 17];
+    for degree in 1..coefficient.len() {
+        coefficient[degree] = coefficient[degree - 1] / degree as f64;
+    }
+    // Evaluate positive envelopes once at |t|=8. Horner's rule gives both P_abs and its derivative.
+    let mut absolute_polynomial = coefficient[16];
+    let mut derivative = 0.0;
+    for degree in (0..16).rev() {
+        derivative = derivative * 8.0 + absolute_polynomial;
+        absolute_polynomial = absolute_polynomial * 8.0 + coefficient[degree];
+    }
+    let polynomial_roundoff = ridge_roundoff(2 * coefficient.len() + 8);
+    let envelope_enlargement = 1.0 + 4.0 * polynomial_roundoff;
+    absolute_polynomial *= envelope_enlargement;
+    derivative *= envelope_enlargement;
+    // Cauchy-Schwarz bounds every absolute dot-product sum by 8 under the row-norm restriction.
+    let dot_error = 8.0 * norm_roundoff * norm_enlargement + f64::MIN_POSITIVE;
+    // The final term bounds gradual-underflow errors through all Horner multiplications by |t|<=8.
+    let polynomial_error = (polynomial_roundoff * absolute_polynomial
+        + derivative * dot_error
+        + f64::MIN_POSITIVE * 8.0_f64.powi(20))
+        * envelope_enlargement;
+    if !polynomial_error.is_finite() {
+        return None;
+    }
+    let mut symmetric_error = vec![0.0; count];
+    let weighted_roundoff = ridge_roundoff(4);
+    let diagonal_roundoff = ridge_roundoff(2);
+    for row in 0..count {
+        for column in 0..=row {
+            let product = products[[row, column]];
+            let reverse_product = products[[column, row]];
+            if !product.is_finite()
+                || product.abs() + dot_error > 8.0
+                || !reverse_product.is_finite()
+                || reverse_product.abs() + dot_error > 8.0
+            {
+                return None;
+            }
+            let evaluate = |value: f64| {
+                let mut polynomial = coefficient[16];
+                for degree in (0..16).rev() {
+                    polynomial = polynomial * value + coefficient[degree];
+                }
+                polynomial
+            };
+            let polynomial = evaluate(product);
+            // GEMM may use different reductions for opposite entries. Reuse only identical results.
+            let reverse_polynomial = if product.to_bits() == reverse_product.to_bits() {
+                polynomial
+            } else {
+                evaluate(reverse_product)
+            };
+            let diagonal = if row == column { alpha } else { 0.0 };
+            let forward = amplitude[row] * polynomial * amplitude[column] + diagonal;
+            let reverse = amplitude[column] * reverse_polynomial * amplitude[row] + diagonal;
+            let difference = (matrix[(row, column)] - forward)
+                .abs()
+                .max((matrix[(column, row)] - reverse).abs());
+            let pair_scale = amplitude[row] * amplitude[column];
+            let underflow = f64::MIN_POSITIVE * (1.0 + amplitude[row] + amplitude[column]);
+            let error = (difference
+                + pair_scale
+                    * (polynomial_error
+                        + weighted_roundoff * polynomial.abs().max(reverse_polynomial.abs()))
+                + diagonal_roundoff * diagonal
+                + underflow)
+                * (1.0 + 64.0 * f64::EPSILON);
+            if !error.is_finite() {
+                return None;
+            }
+            symmetric_error[row] += error;
+            if row != column {
+                symmetric_error[column] += error;
+            }
+        }
+    }
+    // This symmetric entrywise envelope bounds both matrix norms, even if weighting rounded A asymmetrically.
+    let enlargement = 1.0 + 4.0 * ridge_roundoff(count + 8);
+    let perturbation = symmetric_error.into_iter().fold(0.0_f64, f64::max)
+        * enlargement
+        * (1.0 + 16.0 * f64::EPSILON)
+        + 2.0 * f64::MIN_POSITIVE;
+    let singular_lower = (alpha - perturbation) * (1.0 - 8.0 * f64::EPSILON) - f64::MIN_POSITIVE;
+    let condition_bound = largest_bound / singular_lower * (1.0 + 16.0 * f64::EPSILON);
+    if !singular_lower.is_finite()
+        || singular_lower <= 64.0 * rank_threshold
+        || !condition_bound.is_finite()
+        || arithmetic * condition_bound > f64::EPSILON.sqrt()
+    {
+        return None;
+    }
+    // ||A^-1||inf <= sqrt(n)*||A^-1||2 <= sqrt(n)/singular_lower.
+    let inverse_infinity = (count as f64).sqrt() / singular_lower * (1.0 + 32.0 * f64::EPSILON);
+    inverse_infinity
+        .is_finite()
+        .then_some((inverse_infinity, perturbation))
+}
+
+/// Factor a radial system only after its polynomial comparison certifies full numerical rank.
+/// Return the factor and inverse bound for a later checked solve, or None for conservative fallback.
+fn ridge_psd_certificate(
+    matrix: &DMatrix<f64>,
+    centers: ArrayView2<'_, f64>,
+    roots: ArrayView1<'_, f64>,
+    gamma: f64,
+    alpha: f64,
+) -> Option<RidgeCholeskyCertificate> {
+    let (inverse_infinity, _) = ridge_psd_inverse_bound(matrix, centers, roots, gamma, alpha)?;
+    let factor = Cholesky::new(matrix.clone())?;
+    Some(RidgeCholeskyCertificate {
+        factor,
+        inverse_infinity,
+    })
+}
+
+/// Return conservatively enlarged matrix one- and infinity-norms, or None for overflow/nonfinite entries.
+/// Positive row/column sums use an explicit accumulated-roundoff allowance.
+fn ridge_matrix_norms(matrix: &DMatrix<f64>) -> Option<(f64, f64)> {
+    let mut rows = vec![0.0; matrix.nrows()];
+    if matrix.nrows() == 0 {
+        return Some((f64::MIN_POSITIVE, f64::MIN_POSITIVE));
+    }
+    let mut one = 0.0_f64;
+    for column in matrix.as_slice().chunks_exact(matrix.nrows()) {
+        let mut sum = 0.0;
+        for (row_sum, &value) in rows.iter_mut().zip(column) {
+            if !value.is_finite() {
+                return None;
+            }
+            let magnitude = value.abs();
+            sum += magnitude;
+            *row_sum += magnitude;
+        }
+        one = one.max(sum);
+    }
+    let infinity = rows.into_iter().fold(0.0_f64, f64::max);
+    let enlargement = 1.0 + 4.0 * ridge_roundoff(matrix.nrows().max(matrix.ncols()) + 4);
+    let one = one * enlargement + f64::MIN_POSITIVE;
+    let infinity = infinity * enlargement + f64::MIN_POSITIVE;
+    (one.is_finite() && infinity.is_finite()).then_some((one, infinity))
+}
+
+/// Certify full numerical rank using a checked approximate inverse, not Cholesky success alone.
+/// For R=I-A*B with norm(R)<1, norm(A^-1)<=norm(B)/(1-norm(R)).
+/// Separate one/infinity bounds control singular values even when weighted rounding makes A slightly asymmetric.
+fn ridge_cholesky_certificate(matrix: &DMatrix<f64>) -> Option<RidgeCholeskyCertificate> {
+    let count = matrix.nrows();
+    if count == 0 || matrix.ncols() != count {
+        return None;
+    }
+    let (a_one, a_infinity) = ridge_matrix_norms(matrix)?;
+    let factor = Cholesky::new(matrix.clone())?;
+    let inverse = factor.inverse();
+    let (b_one, b_infinity) = ridge_matrix_norms(&inverse)?;
+    let residual = DMatrix::identity(count, count) - matrix * inverse;
+    let (computed_one, computed_infinity) = ridge_matrix_norms(&residual)?;
+    let arithmetic = ridge_roundoff(2 * count + 8);
+    // Multiply reciprocal matrix scales before the small roundoff coefficient to avoid underflow.
+    let residual_one = computed_one + arithmetic * (a_one * b_one);
+    let residual_infinity = computed_infinity + arithmetic * (a_infinity * b_infinity);
+    if residual_one >= 0.125 || residual_infinity >= 0.125 {
+        return None;
+    }
+    let inverse_one = b_one / (1.0 - residual_one) * (1.0 + 8.0 * f64::EPSILON);
+    let inverse_infinity = b_infinity / (1.0 - residual_infinity) * (1.0 + 8.0 * f64::EPSILON);
+    let largest_bound = a_one.sqrt() * a_infinity.sqrt() * (1.0 + 16.0 * f64::EPSILON);
+    let inverse_bound = inverse_one.sqrt() * inverse_infinity.sqrt() * (1.0 + 16.0 * f64::EPSILON);
+    let condition_bound = largest_bound * inverse_bound;
+    let rank_threshold = f64::EPSILON * count as f64 * largest_bound;
+    if !condition_bound.is_finite()
+        || 1.0 / inverse_bound <= 64.0 * rank_threshold
+        || arithmetic * condition_bound > f64::EPSILON.sqrt()
+    {
+        return None;
+    }
+    Some(RidgeCholeskyCertificate {
+        factor,
+        inverse_infinity,
+    })
+}
+
+/// Solve an admitted full-rank system and reject a nonfinite or inaccurate backward residual.
+/// Each output has its own scale-aware forward-error bound through the certified inverse infinity norm.
+fn ridge_cholesky_solution(
+    matrix: &DMatrix<f64>,
+    response: &DMatrix<f64>,
+    certificate: &RidgeCholeskyCertificate,
+) -> Option<DMatrix<f64>> {
+    if response.nrows() != matrix.nrows() || !response.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    // Keep extreme arithmetic on the original SVD path. Its projections can overflow before division.
+    if !ridge_svd_arithmetic_range(matrix, response, certificate.inverse_infinity) {
+        return None;
+    }
+    let solution = certificate.factor.solve(response);
+    if !solution.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let residual = response - matrix * &solution;
+    if !residual.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let (_, a_infinity) = ridge_matrix_norms(matrix)?;
+    let arithmetic = ridge_roundoff(2 * matrix.ncols() + 8);
+    for column in 0..response.ncols() {
+        let x_norm = solution
+            .column(column)
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0_f64, f64::max);
+        let b_norm = response
+            .column(column)
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0_f64, f64::max);
+        let r_norm = residual
+            .column(column)
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0_f64, f64::max);
+        let residual_bound =
+            r_norm + arithmetic * (a_infinity * x_norm + b_norm) + f64::MIN_POSITIVE;
+        let forward_bound = certificate.inverse_infinity * residual_bound;
+        if !forward_bound.is_finite() || forward_bound > f64::EPSILON.sqrt() * (1.0 + x_norm) {
+            return None;
+        }
+    }
+    Some(solution)
+}
+
+/// Keep extreme matrix, response-projection, and divided-response ranges on the original SVD path.
+/// Inputs are a finite square system, its response columns, and a positive inverse infinity-norm bound.
+/// Return false conservatively. Do not manufacture an SVD error or broaden the set of successful fits.
+///
+/// The dependency scales A before factorization, rescales its singular values, computes U^T*b,
+/// divides by singular values, and computes V times that result. Both orthogonal projections can grow.
+/// Nonzero matrix and response values must lie in `[1e-50,1e50]`, as must the inverse bound.
+/// Products and squared products of these scales remain normal and finite with wide float64 range margins.
+/// This guard selects the original algorithm for extreme values; it does not predict its exact error result.
+fn ridge_svd_arithmetic_range(
+    matrix: &DMatrix<f64>,
+    response: &DMatrix<f64>,
+    inverse_infinity: f64,
+) -> bool {
+    let count = matrix.nrows();
+    if count == 0 || !(1.0e-50..=1.0e50).contains(&inverse_infinity) {
+        return false;
+    }
+    let moderate = |value: &f64| {
+        value.is_finite() && (*value == 0.0 || (1.0e-50..=1.0e50).contains(&value.abs()))
+    };
+    matrix.iter().all(moderate) && response.iter().all(moderate)
+}
+
+/// Evaluate a finite kernel matrix between equal-width finite coordinate batches.
+/// Radial-basis gamma multiplies squared Euclidean distance. Polynomial and sigmoid gamma multiply the dot product.
+pub fn kernel_matrix(
+    left: ArrayView2<'_, f64>,
+    right: ArrayView2<'_, f64>,
+    kernel: RegressionKernel,
+    gamma: f64,
+    degree: u32,
+    coefficient: f64,
+) -> Result<Array2<f64>> {
+    if left.ncols() == 0
+        || left.ncols() != right.ncols()
+        || !left.iter().chain(right.iter()).all(|v| v.is_finite())
+        || !gamma.is_finite()
+        || gamma <= 0.0
+        || !coefficient.is_finite()
+        || degree > i32::MAX as u32
+    {
+        return Err(DesignOptError::InvalidInput("kernel arrays must be finite with equal positive widths, positive gamma, and finite kernel controls".into()));
+    }
+    let result = Array2::from_shape_fn((left.nrows(), right.nrows()), |(i, j)| match kernel {
+        RegressionKernel::Linear => left.row(i).dot(&right.row(j)),
+        RegressionKernel::RadialBasis => {
+            let distance = left
+                .row(i)
+                .iter()
+                .zip(right.row(j).iter())
+                .fold(0.0_f64, |norm, (&a, &b)| norm.hypot(a - b));
+            (-(gamma.sqrt() * distance).powi(2)).exp()
+        }
+        RegressionKernel::Polynomial => {
+            (gamma * left.row(i).dot(&right.row(j)) + coefficient).powi(degree as i32)
+        }
+        RegressionKernel::Sigmoid => (gamma * left.row(i).dot(&right.row(j)) + coefficient).tanh(),
+    });
+    if !result.iter().all(|v| v.is_finite()) {
+        return Err(DesignOptError::Numerical(
+            "kernel values are not finite".into(),
+        ));
+    }
+    Ok(result)
+}
