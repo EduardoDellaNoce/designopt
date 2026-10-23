@@ -25,7 +25,8 @@ and ``feasible`` None. A denied offspring batch keeps the population and archive
 completed generation; the interrupted generation has no record. A denied final archive check keeps
 the unchecked archive with ``feasible`` None and keeps the loop status in ``solver_status``.
 
-For a finite objective span above the largest float, ``_crowding_distance`` rescales the span.
+Integer coordinates are rounded. A finite objective span above the largest float raises
+``ValueError``; rescale the objectives.
 
 Examples
 --------
@@ -226,6 +227,13 @@ def pareto_search(
         ``final_population_constraints`` is None, and ``qualification_available`` is False.
         After a denied final archive check, ``qualification_available`` is False and
         ``solver_status`` keeps the loop status.
+
+    Raises
+    ------
+    ValueError
+        The bounds are not finite, there are more initial designs than ``population_size``, the
+        objective has fewer than two columns, or the span of an objective column in a ranked
+        front exceeds the float64 range (rescale the objectives).
     """
 
     options = ParetoSearchOptions() if options is None else options
@@ -781,10 +789,15 @@ def _crowding_distance(objectives: FloatArray) -> FloatArray:
 
     Use the Non-dominated Sorting Genetic Algorithm II (NSGA-II) distance rule. Give boundary
     members infinite distance and sum normalized neighboring gaps for interior members. Include
-    every positive resolved span, regardless of objective units. Rescale overflowing spans before
-    subtraction to preserve finite normalized gaps. For at most two members, return infinite
-    distance for every member. Larger distance favors wider objective-space coverage within the same
-    rank.
+    every positive resolved span, regardless of objective units. For at most two members, return
+    infinite distance for every member. Larger distance favors wider objective-space coverage
+    within the same rank.
+
+    The span is the plain difference of the largest and smallest column values. Two finite
+    objectives of opposite sign near the float64 limit give a span above the largest float, so
+    the subtraction overflows to infinity. The numeric-domain policy uses plain formulas and owned
+    errors outside ordinary engineering magnitudes, so the function raises an error instead of
+    rescaling the column.
 
     Parameters
     ----------
@@ -796,6 +809,11 @@ def _crowding_distance(objectives: FloatArray) -> FloatArray:
     FloatArray
         Dimensionless distances aligned with input rows. Boundary rows have
         infinite distance. Constant columns contribute no interior distance.
+
+    Raises
+    ------
+    ValueError
+        The span of an objective column exceeds the float64 range.
     """
     count, objective_count = objectives.shape
     if count <= 2:
@@ -808,8 +826,10 @@ def _crowding_distance(objectives: FloatArray) -> FloatArray:
         with np.errstate(over="ignore"):
             span = values[-1] - values[0]
         if np.isinf(span):
-            values = values / np.max(np.abs(values))
-            span = values[-1] - values[0]
+            raise ValueError(
+                f"objective span of column {column} exceeds the float64 range; rescale the "
+                "objectives."
+            )
         if span > 0.0:
             interior = order[1:-1]
             distance[interior] += (values[2:] - values[:-2]) / span

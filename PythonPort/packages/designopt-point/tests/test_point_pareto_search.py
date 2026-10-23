@@ -124,17 +124,9 @@ def test_near_equal_pareto_vectors_have_an_acyclic_front() -> None:
     np.testing.assert_array_equal(nondominated_mask([[0.0, 0.0], [1.0, 1.0]]), [True, False])
 
 
-@pytest.mark.parametrize("scale", [1e-200, 1.0, 1e200, 1e308])
-def test_capped_pareto_archive_preserves_resolved_spacing_across_objective_units(
-    scale: float,
-) -> None:
-    """A three-member cap removes x = 0.1, the member with the smallest crowding distance.
-
-    The objectives 2x - 1 and 1 - 2x span [-1, 1] times the scale. Normalized neighbor gaps give
-    crowding 0.4 at x = 0.1 and 1.8 at x = 0.2. At scale 1e308 the raw span 2e308 overflows, so
-    the normalization must not form it.
-    """
-    problem = OptimizationProblem.from_bounds(
+def _scaled_linear_tradeoff(scale: float) -> OptimizationProblem:
+    """Return the objectives 2x - 1 and 1 - 2x times ``scale`` at x = 0, 0.1, 0.2, and 1."""
+    return OptimizationProblem.from_bounds(
         lambda points: (
             scale * np.column_stack((2.0 * points[:, 0] - 1.0, 1.0 - 2.0 * points[:, 0]))
         ),
@@ -142,13 +134,38 @@ def test_capped_pareto_archive_preserves_resolved_spacing_across_objective_units
         [0.0],
         [1.0],
     )
+
+
+@pytest.mark.parametrize("scale", [1e-200, 1.0, 1e200])
+def test_capped_pareto_archive_preserves_resolved_spacing_across_objective_units(
+    scale: float,
+) -> None:
+    """A three-member cap removes x = 0.1, the member with the smallest crowding distance.
+
+    The objectives 2x - 1 and 1 - 2x span [-1, 1] times the scale. Normalized neighbor gaps give
+    crowding 0.4 at x = 0.1 and 1.8 at x = 0.2 at every representable scale.
+    """
     result = pareto_search(
-        problem,
+        _scaled_linear_tradeoff(scale),
         options=ParetoSearchOptions(
             population_size=4, max_iterations=0, archive_size_limit=3, front_tolerance=0.0
         ),
     )
     np.testing.assert_allclose(np.sort(result.pareto_designs[:, 0]), [0.0, 0.2, 1.0], atol=1e-12)
+
+
+def test_objective_span_above_float64_range_is_an_owned_error() -> None:
+    """At scale 1e308 the finite objectives span 2e308, which the crowding distance rejects.
+
+    The function raises ValueError because the objective span exceeds the float64 range.
+    """
+    with pytest.raises(ValueError, match="exceeds the float64 range"):
+        pareto_search(
+            _scaled_linear_tradeoff(1e308),
+            options=ParetoSearchOptions(
+                population_size=4, max_iterations=0, archive_size_limit=3, front_tolerance=0.0
+            ),
+        )
 
 
 def test_pareto_search_returns_a_dedicated_nondominated_archive() -> None:
