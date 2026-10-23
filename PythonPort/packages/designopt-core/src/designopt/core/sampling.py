@@ -1,7 +1,8 @@
 """Generate design samples within a box using an explicit random generator.
 
 Methods include uniform, Latin-hypercube, full-factorial, and hybrid hit-and-run sampling. A
-region predicate can restrict feasible samples. Iteration budgets bound candidate work. Each
+region predicate can restrict feasible samples. Iteration budgets bound candidate work; the
+optional proposal limit and chain-step budget state hard work limits. Each
 sampling method uses its own geometric construction or random rule for moving from the current
 point to the next point.
 
@@ -249,13 +250,15 @@ def random_sample(
     rng: np.random.Generator | int | None,
     region_criterion: RegionCriterion | None = None,
     max_iterations: int = 1000,
+    max_proposals: int | None = None,
     backend_options: RandomBackendOptions | Mapping[str, object] | None = None,
 ) -> FloatArray:
     """Draw uniform samples from a box and optionally reject samples outside the requested region.
 
     Each candidate uses independent unit coordinates mapped into the box. Reject rows where the
     supplied region function returns false. Drawing candidates and retaining accepted rows is
-    rejection sampling. The iteration limit bounds the candidate rows considered.
+    rejection sampling. The iteration limit bounds the candidate batches, and the optional
+    proposal limit bounds the candidate rows exactly.
 
     Parameters
     ----------
@@ -273,7 +276,10 @@ def random_sample(
         Function called once for all candidate rows, returning one Boolean per candidate,
         optionally as the first element of a tuple.
     max_iterations : int, default=1000
-        Maximum number of full ``n_sample`` candidate batches.
+        Maximum number of candidate batches.
+    max_proposals : int or None, default=None
+        Nonnegative hard total of proposed candidate rows, including rejected rows of every
+        batch. ``None`` sets no proposal limit.
     backend_options : RandomBackendOptions or mapping, optional
         Draw precision. A mapping accepts the NumPy data type key ``dtype``.
 
@@ -285,35 +291,48 @@ def random_sample(
     Raises
     ------
     TypeError
-        If ``design_box`` is not a :class:`Box`, ``n_sample`` or ``max_iterations`` is not
-        an integer, or ``backend_options`` has an unsupported type.
+        If ``design_box`` is not a :class:`Box`, ``n_sample``, ``max_iterations``, or
+        ``max_proposals`` is not an integer, or ``backend_options`` has an unsupported type.
     ValueError
-        If the box has no dimension, ``n_sample`` is negative, ``max_iterations`` is below
-        one, a backend option is unknown or invalid, or the criterion does not return one
-        Boolean per in-box candidate.
+        If the box has no dimension, ``n_sample`` or ``max_proposals`` is negative,
+        ``max_iterations`` is below one, a backend option is unknown or invalid, or the
+        criterion does not return one Boolean per in-box candidate.
     RuntimeError
         If rejection sampling cannot collect the requested count within the maximum number
-        of candidate batches.
+        of candidate batches (message ``maximum iterations reached``), or within the proposal
+        limit (message ``proposal limit reached``).
 
     Notes
     -----
-    Accepted rows keep their draw order. Each batch draws ``n_sample`` candidates, so the
-    work bound is ``max_iterations * n_sample`` candidate rows. When the region covers a
-    fraction ``p`` of the box, one batch accepts about ``p * n_sample`` rows on average.
+    Accepted rows keep their draw order. Each batch draws ``min(n_sample, max_proposals -
+    proposed)`` candidates, where ``proposed`` counts the rows of the earlier batches. The
+    work bound is therefore ``min(max_iterations * n_sample, max_proposals)`` candidate rows,
+    and so also region-criterion evaluations. ``max_proposals`` states this bound exactly,
+    which matters for an expensive criterion; ``max_iterations`` bounds it only in multiples
+    of ``n_sample``. When the region covers a fraction ``p`` of the box, one batch accepts
+    about ``p`` times its row count on average.
     """
 
     _validate_box_dimension(design_box)
     n_sample = validate_integer(n_sample, "n_sample", minimum=0)
     max_iterations = validate_integer(max_iterations, "max_iterations", minimum=1)
+    proposal_limit = (
+        None
+        if max_proposals is None
+        else validate_integer(max_proposals, "max_proposals", minimum=0)
+    )
     backend = _random_backend_options(backend_options)
     generator = np.random.default_rng(rng)
     result = np.empty((n_sample, design_box.dimension), dtype=np.float64)
     generated = 0
+    proposed = 0
     for _ in range(max_iterations):
         if generated == n_sample:
             return result
+        batch_size = _proposal_batch_size(n_sample, proposal_limit, proposed, generated)
+        proposed += batch_size
         normalized = generator.random(
-            (n_sample, design_box.dimension),
+            (batch_size, design_box.dimension),
             dtype=backend.dtype,  # type: ignore[arg-type]
         )
         candidates = design_box.interpolate(normalized)
@@ -333,6 +352,7 @@ def latin_hypercube_sample(
     rng: np.random.Generator | int | None,
     region_criterion: RegionCriterion | None = None,
     max_iterations: int = 1000,
+    max_proposals: int | None = None,
     scramble: bool | None = None,
     strength: int | None = None,
     optimization: str | None = None,
@@ -361,7 +381,12 @@ def latin_hypercube_sample(
         Function called once for all candidate rows, returning one Boolean per candidate,
         optionally as the first element of a tuple.
     max_iterations : int, default=1000
-        Maximum number of complete Latin-hypercube batches.
+        Maximum number of Latin-hypercube batches.
+    max_proposals : int or None, default=None
+        Nonnegative hard total of proposed candidate rows, including rejected rows of every
+        batch. ``None`` sets no proposal limit. When the remaining budget is smaller than
+        ``n_sample``, the last batch is a smaller Latin hypercube with one row per remaining
+        proposal.
     scramble : bool, optional
         Override implementation scrambling.
     strength : {1, 2}, optional
@@ -383,20 +408,29 @@ def latin_hypercube_sample(
     Raises
     ------
     TypeError
-        If ``design_box`` is not a :class:`Box`, ``n_sample`` or ``max_iterations`` is not
-        an integer, or a Latin-hypercube option has an unsupported type.
+        If ``design_box`` is not a :class:`Box`, ``n_sample``, ``max_iterations``, or
+        ``max_proposals`` is not an integer, or a Latin-hypercube option has an unsupported
+        type.
     ValueError
-        If the box has no dimension, ``n_sample`` is negative, ``max_iterations`` is below
-        one, a Latin-hypercube option is unknown or invalid, or the criterion does not return
-        one Boolean per in-box candidate.
+        If the box has no dimension, ``n_sample`` or ``max_proposals`` is negative,
+        ``max_iterations`` is below one, a Latin-hypercube option is unknown or invalid, or
+        the criterion does not return one Boolean per in-box candidate. SciPy also raises it
+        when a strength-two design does not accept the row count of a batch.
     RuntimeError
-        If the requested feasible count is not reached within ``max_iterations`` batches.
+        If the requested feasible count is not reached within ``max_iterations`` batches
+        (message ``maximum iterations reached``), or within the proposal limit (message
+        ``proposal limit reached``).
 
     Notes
     -----
     SciPy's scrambling, orthogonal-array strength, and post-optimization settings shape each
     Latin hypercube. Fixed dimensions,
     with equal bounds, stay at their bound; only free dimensions receive Latin strata.
+
+    Each batch draws ``min(n_sample, max_proposals - proposed)`` rows, where ``proposed``
+    counts the rows of the earlier batches. ``max_proposals`` therefore bounds the
+    region-criterion evaluations exactly. Each batch is its own Latin hypercube, so the strata of a
+    smaller last batch are wider than those of a full batch.
 
     SciPy does not draw Latin-hypercube values from ``rng`` itself. Each sampler spawns a
     child generator from the seed sequence of ``rng`` and draws from that child. A seed
@@ -412,6 +446,11 @@ def latin_hypercube_sample(
     _validate_box_dimension(design_box)
     n_sample = validate_integer(n_sample, "n_sample", minimum=0)
     max_iterations = validate_integer(max_iterations, "max_iterations", minimum=1)
+    proposal_limit = (
+        None
+        if max_proposals is None
+        else validate_integer(max_proposals, "max_proposals", minimum=0)
+    )
     backend = _latin_hypercube_backend_options(backend_options)
     scramble_value = backend.scramble if scramble is None else scramble
     strength_value = backend.strength if strength is None else strength
@@ -430,14 +469,17 @@ def latin_hypercube_sample(
         return result
     generator = np.random.default_rng(rng)
     generated = 0
+    proposed = 0
     free = design_box.upper > design_box.lower
     for _ in range(max_iterations):
-        candidates = np.tile(design_box.lower, (n_sample, 1))
+        batch_size = _proposal_batch_size(n_sample, proposal_limit, proposed, generated)
+        proposed += batch_size
+        candidates = np.tile(design_box.lower, (batch_size, 1))
         if np.any(free):
             normalized = _best_latin_hypercube(
-                int(np.count_nonzero(free)), n_sample, generator, resolved
+                int(np.count_nonzero(free)), batch_size, generator, resolved
             )
-            unit = np.zeros((n_sample, design_box.dimension))
+            unit = np.zeros((batch_size, design_box.dimension))
             unit[:, free] = normalized
             candidates = design_box.interpolate(unit)
         accepted = candidates[_is_feasible(candidates, design_box, region_criterion)]
@@ -630,6 +672,11 @@ class HitAndRunOptions(ImmutableArrayRecord):
         depends on the current point.
     thinning_steps : int, default=10
         Transitions generated between returned samples.
+    max_steps : int or None, default=None
+        Nonnegative hard budget of chain transitions. A call with ``n_sample > 0`` raises
+        ``ValueError`` before the chain starts when
+        ``burn_in_steps + n_sample * thinning_steps`` exceeds it. ``None`` sets no budget.
+        Initialization has its own finite attempt controls above.
     thinning_criterion : {"last", "max-distance"}, default="max-distance"
         Retain the final transition or the thinning candidate farthest from already returned
         samples.
@@ -656,10 +703,11 @@ class HitAndRunOptions(ImmutableArrayRecord):
     Raises
     ------
     ValueError
-        If a count is not a positive integer (``burn_in_steps`` may be zero), a probability
-        or acceptance ratio lies outside its interval, the radius factors are not positive
-        with ``minimum <= initial <= maximum``, the radius update factor does not exceed one,
-        a switch is not Boolean, or a search or thinning control is invalid.
+        If a count is not a positive integer (``burn_in_steps`` may be zero), ``max_steps``
+        is neither a nonnegative integer nor None, a probability or acceptance ratio lies
+        outside its interval, the radius factors are not positive with
+        ``minimum <= initial <= maximum``, the radius update factor does not exceed one, a
+        switch is not Boolean, or a search or thinning control is invalid.
     """
 
     initial_point: FloatArray | None = None
@@ -668,6 +716,7 @@ class HitAndRunOptions(ImmutableArrayRecord):
     initial_line_scan_grid_points: int = 100
     burn_in_steps: int = 100
     thinning_steps: int = 10
+    max_steps: int | None = None
     thinning_criterion: str = "max-distance"
     ball_walk_probability: float = 0.2
     ball_walk_initial_radius_factor: float = 0.1
@@ -711,6 +760,12 @@ class HitAndRunOptions(ImmutableArrayRecord):
                 or value < (0 if allow_zero else 1)
             ):
                 raise ValueError(f"{name} has an invalid value")
+        if self.max_steps is not None and (
+            isinstance(self.max_steps, bool)
+            or not isinstance(self.max_steps, (int, np.integer))
+            or self.max_steps < 0
+        ):
+            raise ValueError("max_steps must be a nonnegative integer or None")
         if not isinstance(self.thinning_criterion, str) or (
             self.thinning_criterion.casefold() not in {"last", "max-distance"}
         ):
@@ -813,7 +868,9 @@ def point_hit_and_run_sample(
         ``options`` is not a :class:`HitAndRunOptions`.
     ValueError
         If the box has no dimension, ``n_sample`` is negative, ``initial_point`` has another
-        width, or the criterion does not return one Boolean per in-box row.
+        width, the criterion does not return one Boolean per in-box row, or
+        ``burn_in_steps + n_sample * thinning_steps`` exceeds ``options.max_steps``. The
+        budget check runs before the chain starts, so no criterion call is spent.
     RuntimeError
         If no feasible initial point can be found.
 
@@ -843,6 +900,12 @@ def point_hit_and_run_sample(
     config = options if options is not None else HitAndRunOptions()
     if config.initial_point is not None and config.initial_point.size != design_box.dimension:
         raise ValueError("initial_point width must match the design box")
+    chain_steps = config.burn_in_steps + n_sample * config.thinning_steps
+    if n_sample > 0 and config.max_steps is not None and chain_steps > config.max_steps:
+        raise ValueError(
+            f"step limit exceeded: burn-in and thinning need {chain_steps} chain steps, "
+            f"more than max_steps={config.max_steps}"
+        )
     if n_sample == 0:
         return np.empty((0, design_box.dimension), dtype=np.float64)
     generator = np.random.default_rng(rng)
@@ -1113,6 +1176,46 @@ def _is_feasible(
         raise ValueError("region_criterion must return one boolean per sample")
     inside[inside] = region.reshape(-1)
     return inside
+
+
+def _proposal_batch_size(
+    n_sample: int,
+    proposal_limit: int | None,
+    proposed: int,
+    generated: int,
+) -> int:
+    """Return the row count of the next rejection batch within the proposal limit.
+
+    Parameters
+    ----------
+    n_sample : int
+        Requested number of accepted rows.
+    proposal_limit : int or None
+        Hard total of proposed rows, or None for no limit.
+    proposed : int
+        Rows proposed by the earlier batches.
+    generated : int
+        Rows accepted so far, for the error message.
+
+    Returns
+    -------
+    int
+        ``min(n_sample, proposal_limit - proposed)``, or ``n_sample`` without a limit.
+
+    Raises
+    ------
+    RuntimeError
+        If the proposal limit is spent before the sample is full.
+    """
+    if proposal_limit is None:
+        return n_sample
+    batch_size = min(n_sample, proposal_limit - proposed)
+    if batch_size <= 0:
+        raise RuntimeError(
+            f"proposal limit reached; generated {generated} of {n_sample} samples after "
+            f"{proposed} proposals"
+        )
+    return batch_size
 
 
 def _validate_box_dimension(design_box: Box) -> None:

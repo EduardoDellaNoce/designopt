@@ -45,7 +45,6 @@ def closest_points_with_different_labels(
     metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
     maximum_pairwise_distances: int | None = 1_000_000,
-    degenerate_distance_policy: str = "error",
 ) -> BoolArray:
     """Select samples that are nearest to at least one sample with the opposite label.
 
@@ -61,14 +60,12 @@ def closest_points_with_different_labels(
     metric : str, default="euclidean"
         Distance metric understood by :func:`scipy.spatial.distance.cdist`.
     distance_options : mapping, optional
-        Additional metric-specific keyword arguments.
+        Additional metric-specific keyword arguments. Only ``"seuclidean"`` uses the variance
+        ``V`` and only ``"mahalanobis"`` uses the inverse covariance ``VI``; other metrics
+        ignore them, as described for :func:`prepare_distance_metric`.
     maximum_pairwise_distances : int | None, default=1000000
         Positive maximum count of distance values stored in one block. ``None`` stores the
         complete matrix of opposite-class distances in one block.
-    degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
-        Explicit policy for singular pooled scale or covariance. A pseudoinverse inverts
-        nonzero covariance directions while leaving unresolved directions zero. This is
-        supported for Mahalanobis only; ``"euclidean"`` replaces the metric.
 
     Returns
     -------
@@ -81,7 +78,8 @@ def closest_points_with_different_labels(
     ValueError
         If samples are not finite, labels are not one Boolean per row,
         ``maximum_pairwise_distances`` is not a positive integer or None, or the metric
-        settings are invalid or singular under ``"error"``.
+        settings are invalid, singular, or ill-conditioned, as for
+        :func:`prepare_distance_metric`.
     TypeError
         If ``distance_options`` is not a mapping or None.
     DistanceMetricError
@@ -110,10 +108,7 @@ def closest_points_with_different_labels(
     negative = points[negative_indices]
     positive = points[positive_indices]
     metric, fixed_options = prepare_distance_metric(
-        np.vstack((negative, positive)),
-        metric,
-        distance_options,
-        degenerate_distance_policy=degenerate_distance_policy,
+        np.vstack((negative, positive)), metric, distance_options
     )
     maximum = (
         negative.shape[0] * positive.shape[0]
@@ -166,8 +161,8 @@ def boundary_samples(
     labels: object,
     metrics: Sequence[str] = ("euclidean", "seuclidean", "cityblock", "chebyshev", "mahalanobis"),
     *,
+    distance_options: Mapping[str, object] | None = None,
     maximum_pairwise_distances: int | None = 1_000_000,
-    degenerate_distance_policy: str = "error",
 ) -> BoolArray:
     """Estimate a class boundary by selecting nearest opposite-class samples under several metrics.
 
@@ -181,11 +176,14 @@ def boundary_samples(
         One class label per row.
     metrics : sequence of str
         Distance metrics combined into the estimate.
+    distance_options : mapping, optional
+        One shared list of metric keyword arguments. The variance vector ``V`` goes only to
+        ``"seuclidean"``, and the inverse covariance ``VI`` goes only to ``"mahalanobis"``.
+        Every other key goes to every metric. ``None`` estimates ``V`` and ``VI`` from the
+        pooled samples.
     maximum_pairwise_distances : int | None, default=1000000
         Positive maximum count of distance values stored in one metric block. ``None``
         stores each complete distance matrix in one block.
-    degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
-        Explicit singular-metric policy forwarded to each boundary selection.
 
     Returns
     -------
@@ -198,21 +196,32 @@ def boundary_samples(
     ------
     ValueError
         If an input or a metric setting is invalid, as for
-        :func:`closest_points_with_different_labels`.
+        :func:`closest_points_with_different_labels`. Singular pooled statistics raise; select
+        a metric list without ``"seuclidean"`` or ``"mahalanobis"``, or supply ``V`` or ``VI``.
+    TypeError
+        If ``distance_options`` is not a mapping or None.
     DistanceMetricError
         If a distance is undefined or not representable.
+
+    Notes
+    -----
+    Each statistic belongs to one metric. :func:`prepare_distance_metric` forwards it only to
+    that metric, so one explicit option list stays valid with the default list of several
+    metrics.
     """
 
     points = as_samples(samples)
     label_array = _labels(labels, points.shape[0])
+    if distance_options is not None and not isinstance(distance_options, Mapping):
+        raise TypeError("distance_options must be a mapping or None")
     result = np.zeros(points.shape[0], dtype=np.bool_)
     for metric in metrics:
         result |= closest_points_with_different_labels(
             points,
             label_array,
             metric=metric,
+            distance_options=distance_options,
             maximum_pairwise_distances=maximum_pairwise_distances,
-            degenerate_distance_policy=degenerate_distance_policy,
         )
     return result
 
@@ -264,13 +273,12 @@ def prepare_distance_metric(
     samples: object,
     metric: str,
     distance_options: Mapping[str, object] | None = None,
-    *,
-    degenerate_distance_policy: str = "error",
 ) -> tuple[str, dict[str, object]]:
     """Prepare distance parameters from one pooled reference population.
 
-    Estimate variances or covariance once so later blocks use the same metric. Diagnose singular
-    estimates unless an explicit fallback is selected.
+    Estimate variances or covariance once so later blocks use the same metric. Singular,
+    nonfinite, or ill-conditioned statistics raise ``ValueError``; the function never
+    replaces the metric.
 
     Variance measures squared spread along one coordinate. Covariance also measures how
     coordinates vary together. Standardized Euclidean distance divides squared coordinate
@@ -289,31 +297,28 @@ def prepare_distance_metric(
         SciPy distance metric name.
     distance_options : mapping, optional
         Authoritative metric options. Standardized Euclidean accepts a finite positive
-        variance vector V; Mahalanobis accepts a finite symmetric positive-definite inverse
-        covariance VI.
-    degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
-        Explicit response to singular estimated scale/covariance. A pseudoinverse uses only
-        covariance directions with nonzero eigenvalues. It applies to Mahalanobis and
-        permits a supplied semidefinite VI.
+        variance vector V; Mahalanobis accepts a finite, symmetric, positive-definite,
+        well-conditioned inverse covariance VI. Only ``"seuclidean"`` uses ``V`` and only
+        ``"mahalanobis"`` uses ``VI``; other metrics ignore them without validation.
 
     Returns
     -------
     metric : str
-        Effective metric in lower case, including an explicitly selected Euclidean fallback.
-        The misspelling ``"chebychev"`` becomes ``"chebyshev"``.
+        Effective metric in lower case. The misspelling ``"chebychev"`` becomes
+        ``"chebyshev"``.
     options : dict
-        Fixed options suitable for scipy.spatial.distance.cdist.
+        Fixed options suitable for scipy.spatial.distance.cdist. They contain ``V`` only for
+        ``"seuclidean"`` and ``VI`` only for ``"mahalanobis"``.
 
     Raises
     ------
     ValueError
-        If ``metric`` is not nonempty text, the policy is unknown, or the samples are not
-        finite. Also if a supplied ``V`` has the wrong shape or a variance that is not
-        positive and finite. Also if a supplied ``VI`` has the wrong shape, is not finite or
-        symmetric, or is not positive definite. Under ``"pseudoinverse"``, a positive
-        semidefinite ``VI`` is accepted. Also if an estimate is singular and the policy does
-        not resolve it: ``"error"``, or ``"pseudoinverse"`` with a standardized Euclidean
-        variance or a non-finite covariance.
+        If ``metric`` is not nonempty text or the samples are not finite. Also if a supplied
+        ``V`` has the wrong shape or a variance that is not positive and finite. Also if a
+        supplied ``VI`` has the wrong shape or fails the matrix test in the Notes. Also if a
+        pooled variance is not positive and finite, or a pooled covariance fails the matrix
+        test. The message names the metric and suggests an explicit metric such as
+        ``"euclidean"``.
     TypeError
         If ``distance_options`` is not a mapping or None.
 
@@ -323,6 +328,21 @@ def prepare_distance_metric(
     variance or covariance inverse is derived exactly once from all reference and query rows
     participating in a selection operation. The variance and covariance use the unbiased
     ``n - 1`` divisor. Fewer than two rows give a zero estimate, which counts as singular.
+
+    A covariance or a supplied ``VI`` passes the matrix test when it is finite, symmetric
+    within ``100 * spacing(max|matrix|)``, has a Cholesky factorization, and has a reciprocal
+    1-norm condition number ``1 / cond(matrix, 1)`` above ``100 * eps``. The Cholesky
+    factorization exists exactly for a symmetric positive-definite matrix. A nonsingular
+    matrix can still be ill-conditioned: with a reciprocal condition near ``1e-14``, its
+    inverse has a large relative error, so Mahalanobis distances along the weak direction are
+    dominated by rounding. The test rejects such a metric instead of returning a weakly
+    founded ranking. A matrix and its inverse have the same condition number, so the test
+    applies equally to a covariance and to ``VI``.
+
+    Each statistic belongs to one metric, so the function forwards ``V`` and ``VI`` only to
+    their own metric. One shared option mapping then stays valid for a list of metrics, as in
+    :func:`boundary_samples`. SciPy would otherwise reject ``V`` or ``VI`` as an unexpected
+    keyword of another metric.
     """
 
     if not isinstance(metric, str) or not metric:
@@ -331,9 +351,12 @@ def prepare_distance_metric(
         raise TypeError("distance_options must be a mapping or None")
     reference_population = as_samples(samples)
     normalized_metric = "chebyshev" if metric.casefold() == "chebychev" else metric.casefold()
-    if degenerate_distance_policy not in {"error", "euclidean", "pseudoinverse"}:
-        raise ValueError("degenerate_distance_policy must be error, euclidean, or pseudoinverse")
     supplied = dict(distance_options or {})
+    # Each statistic belongs to one metric. Other metrics ignore it.
+    if normalized_metric != "seuclidean":
+        supplied.pop("V", None)
+    if normalized_metric != "mahalanobis":
+        supplied.pop("VI", None)
     dimension = reference_population.shape[1]
     if normalized_metric == "seuclidean":
         with np.errstate(over="ignore", invalid="ignore"):
@@ -349,24 +372,19 @@ def prepare_distance_metric(
         if np.any(~np.isfinite(variance)) or np.any(variance <= 0.0):
             if "V" in supplied:
                 raise ValueError("distance_options V must contain positive finite variances")
-            if "V" not in supplied and degenerate_distance_policy == "euclidean":
-                return "euclidean", supplied
             raise ValueError(
-                "singular pooled variance; choose degenerate_distance_policy='euclidean'"
+                "metric 'seuclidean' has a singular pooled variance; choose an explicit "
+                "metric such as 'euclidean'"
             )
         supplied["V"] = variance
     elif normalized_metric == "mahalanobis":
         if "VI" in supplied:
             inverse = as_float_array(supplied["VI"], name="distance_options VI")
-            if inverse.shape != (dimension, dimension) or not np.all(np.isfinite(inverse)):
-                raise ValueError("distance_options VI must be a finite dimension-sized matrix")
-            if not np.allclose(inverse, inverse.T, rtol=1e-12, atol=0.0):
-                raise ValueError("distance_options VI must be symmetric")
-            eigenvalues = np.linalg.eigvalsh(inverse)
-            if np.any(eigenvalues < 0.0) or (
-                np.any(eigenvalues <= 0.0) and degenerate_distance_policy != "pseudoinverse"
-            ):
-                raise ValueError("distance_options VI must be positive definite")
+            if inverse.shape != (dimension, dimension):
+                raise ValueError("distance_options VI must be a dimension-sized matrix")
+            failure = _positive_definite_failure(inverse)
+            if failure:
+                raise ValueError(f"distance_options VI is {failure}")
             supplied["VI"] = inverse
         else:
             with np.errstate(over="ignore", invalid="ignore"):
@@ -375,20 +393,52 @@ def prepare_distance_metric(
                     if reference_population.shape[0] > 1
                     else np.zeros((dimension, dimension))
                 )
-            finite = np.all(np.isfinite(covariance))
-            singular = not finite or np.linalg.matrix_rank(covariance) < dimension
-            if singular:
-                if degenerate_distance_policy == "euclidean":
-                    return "euclidean", supplied
-                if degenerate_distance_policy == "pseudoinverse" and finite:
-                    supplied["VI"] = np.linalg.pinv(covariance, hermitian=True)
-                else:
-                    raise ValueError(
-                        "singular pooled covariance; choose degenerate_distance_policy"
-                    )
-            else:
-                supplied["VI"] = np.linalg.inv(covariance)
+            failure = _positive_definite_failure(covariance)
+            if failure:
+                raise ValueError(
+                    f"metric 'mahalanobis' has a singular pooled covariance ({failure}); "
+                    "choose an explicit metric such as 'euclidean'"
+                )
+            supplied["VI"] = np.linalg.inv(covariance)
     return normalized_metric, supplied
+
+
+def _positive_definite_failure(matrix: FloatArray) -> str:
+    """Return why a square matrix is not a usable covariance, or an empty string.
+
+    Parameters
+    ----------
+    matrix : numpy.ndarray
+        Square matrix to test, a covariance or an inverse covariance.
+
+    Returns
+    -------
+    str
+        Empty when the matrix is finite, symmetric within ``100 * spacing(max|matrix|)``,
+        positive definite (a Cholesky factorization exists), and has a reciprocal 1-norm
+        condition number above ``100 * eps``. Otherwise a short reason for the error message.
+
+    Notes
+    -----
+    The reciprocal 1-norm condition number is ``1 / cond(matrix, 1)``. A matrix without
+    rows has nothing to test.
+    """
+    if matrix.shape[0] == 0:
+        return ""
+    if not np.all(np.isfinite(matrix)):
+        return "not finite"
+    symmetry_tolerance = 100.0 * np.spacing(np.max(np.abs(matrix)))
+    if np.any(np.abs(matrix - matrix.T) > symmetry_tolerance):
+        return "not symmetric"
+    try:
+        np.linalg.cholesky(matrix)
+    except np.linalg.LinAlgError:
+        return "not positive definite"
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        reciprocal_condition = 1.0 / np.linalg.cond(matrix, 1)
+    if not reciprocal_condition > 100.0 * np.finfo(np.float64).eps:
+        return "ill-conditioned"
+    return ""
 
 
 def select_max_distance(
@@ -399,7 +449,6 @@ def select_max_distance(
     normalize_dimensions: bool = True,
     metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
-    degenerate_distance_policy: str = "error",
 ) -> IntArray:
     """Select query rows one at a time, each farthest from the references and earlier choices.
 
@@ -426,9 +475,8 @@ def select_max_distance(
         SciPy distance name and keyword arguments. When standardized Euclidean or
         Mahalanobis parameters are omitted, they are computed once from the pooled reference
         rows and all query rows, then held fixed throughout selection, which chooses the
-        farthest available row at each step.
-    degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
-        Explicit fallback for a singular pooled metric estimate.
+        farthest available row at each step. A singular pooled estimate raises. Only
+        ``"seuclidean"`` uses ``V`` and only ``"mahalanobis"`` uses ``VI``.
 
     Returns
     -------
@@ -475,10 +523,7 @@ def select_max_distance(
         reference_points = normalized[:n_reference]
         query_points = normalized[n_reference:]
     metric, fixed_distance_options = prepare_distance_metric(
-        np.vstack((reference_points, query_points)),
-        metric,
-        distance_options,
-        degenerate_distance_policy=degenerate_distance_policy,
+        np.vstack((reference_points, query_points)), metric, distance_options
     )
     if reference_points.shape[0] == 0:
         distance = np.full(query_points.shape[0], np.inf)
@@ -507,7 +552,6 @@ def sort_min_distance(
     normalize_dimensions: bool = True,
     metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
-    degenerate_distance_policy: str = "error",
 ) -> tuple[IntArray, FloatArray]:
     """Order samples along a nearest-neighbor path with the smallest longest segment.
 
@@ -531,9 +575,8 @@ def sort_min_distance(
         geometry and can create a zero vector; disable it when the original origin is
         meaningful.
     metric, distance_options : optional
-        SciPy distance name and keyword arguments.
-    degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
-        Explicit fallback for a singular pooled metric estimate.
+        SciPy distance name and keyword arguments. A singular pooled estimate raises. Only
+        ``"seuclidean"`` uses ``V`` and only ``"mahalanobis"`` uses ``VI``.
 
     Returns
     -------
@@ -583,12 +626,7 @@ def sort_min_distance(
     )
     if normalize_dimensions:
         points = Box(np.min(points, axis=0), np.max(points, axis=0)).unit_coordinates(points)
-    metric, fixed_options = prepare_distance_metric(
-        points,
-        metric,
-        distance_options,
-        degenerate_distance_policy=degenerate_distance_policy,
-    )
+    metric, fixed_options = prepare_distance_metric(points, metric, distance_options)
     distances = _distances(points, points, metric, fixed_options)
     best_max = np.inf
     best_order = np.empty(0, dtype=np.int64)
@@ -645,9 +683,9 @@ def region_limit_line_search(
         halving).
     first_search : {"bracketing", "linear", "none"}, default="bracketing"
         Initial probing strategy. ``"bracketing"`` starts at the box-boundary step divided
-        by ``2**max_iterations`` and doubles toward that boundary. ``"linear"`` uses steps
-        spaced by the box-boundary step divided by ``max_iterations``. ``"none"`` probes
-        only the box boundary before refinement.
+        by ``2**min(max_iterations, 52)`` and doubles toward that boundary. ``"linear"`` uses
+        steps spaced by the box-boundary step divided by ``max_iterations``. ``"none"``
+        probes only the box boundary before refinement.
     tolerance : float, optional
         Positive absolute step-width stopping tolerance for bisection.
 
@@ -669,12 +707,23 @@ def region_limit_line_search(
         direction is not finite, an initial point lies outside the design space,
         ``max_iterations`` is not positive, ``first_search`` names no strategy, ``tolerance``
         is not positive and finite, or the criterion does not return one Boolean per sample.
+        Also if a distance to a box face along a nonzero direction component, a box-boundary
+        step, or a ray point ``initial + step * direction`` is not finite. Rescale the
+        coordinates or the direction in that case.
 
     Notes
     -----
     Repeatedly halving the detected interval is bisection. It preserves the endpoint states and
     narrows their bracket to the tolerance or iteration limit. The initial state can be true or
-    false. Endpoint names refer to agreement with that initial state.
+    false. Endpoint names refer to agreement with that initial state. Bisection also stops
+    when every midpoint equals one of its endpoints in floating-point arithmetic, because no
+    further halving can change a bracket.
+
+    The bracketing start uses at most 52 halvings. A step below ``2**-52`` of the
+    box-boundary step is not resolvable relative to that step, so more halvings would only
+    add criterion calls. The start ``maximum * 2**-k`` uses :func:`numpy.ldexp`, which scales
+    by a power of two without forming ``2**max_iterations``, so a large ``max_iterations``
+    cannot overflow.
 
     To interpret the bracket as the nearest boundary, membership must change only once along
     the bounded ray. Multiple crossings or narrow intervals can lie between probes. The search
@@ -699,13 +748,25 @@ def region_limit_line_search(
         raise ValueError("first_search must be 'bracketing', 'linear', or 'none'")
     if tolerance is not None and (not np.isfinite(tolerance) or tolerance <= 0.0):
         raise ValueError("tolerance must be positive and finite")
-    relevant = initial - design_space.lower
-    relevant = np.where(direction > 0.0, design_space.upper - initial, relevant)
-    with np.errstate(divide="ignore", invalid="ignore"):
+    # Distance from each point to the box face that its direction component approaches.
+    with np.errstate(over="ignore", invalid="ignore"):
+        relevant = np.where(
+            direction > 0.0, design_space.upper - initial, initial - design_space.lower
+        )
+    if np.any(~np.isfinite(relevant[direction != 0.0])):
+        raise ValueError(
+            "a distance to a box face is not finite, outside the float64 range; rescale the "
+            "coordinates"
+        )
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
         limits = relevant / np.abs(direction)
     limits[direction == 0.0] = np.inf
     maximum = np.min(limits, axis=1)
     maximum[np.all(direction == 0.0, axis=1)] = 0.0
+    if np.any(~np.isfinite(maximum)):
+        raise ValueError(
+            "a box-boundary step is not finite, outside the float64 range; rescale the direction"
+        )
     if region_criterion is None:
         return maximum, None
 
@@ -713,7 +774,8 @@ def region_limit_line_search(
     lower = np.zeros(initial.shape[0], dtype=np.float64)
     mode = first_search.casefold()
     if mode == "bracketing":
-        upper = maximum / (2.0**max_iterations)
+        # At most 52 halvings: smaller steps are not resolvable relative to the boundary step.
+        upper = np.ldexp(maximum, -min(max_iterations, 52))
         increments = None
     elif mode == "linear":
         increments = maximum / max_iterations
@@ -721,7 +783,7 @@ def region_limit_line_search(
     else:
         increments = None
         upper = maximum.copy()
-    current = _criterion_state(region_criterion, initial + upper[:, None] * direction)
+    current = _ray_state(region_criterion, initial, upper, direction)
     has_boundary = current != initial_state
     active = (~has_boundary) & (upper < maximum)
     for _ in range(max_iterations):
@@ -735,9 +797,8 @@ def region_limit_line_search(
         else:
             upper[active] = maximum[active]
         active_indices = np.flatnonzero(active)
-        current[active] = _criterion_state(
-            region_criterion,
-            initial[active] + upper[active, None] * direction[active],
+        current[active] = _ray_state(
+            region_criterion, initial[active], upper[active], direction[active]
         )
         has_boundary[active_indices] = current[active_indices] != initial_state[active_indices]
         active = (~has_boundary) & (upper < maximum)
@@ -755,121 +816,16 @@ def region_limit_line_search(
             if tolerance is not None and np.all(high - low <= tolerance):
                 break
             middle = low + (high - low) / 2.0
-            state = _criterion_state(region_criterion, origin + middle[:, None] * ray)
+            # A midpoint equal to an endpoint cannot change any bracket.
+            if np.all((middle == low) | (middle == high)):
+                break
+            state = _ray_state(region_criterion, origin, middle, ray)
             same = state == state_zero
             low[same] = middle[same]
             high[~same] = middle[~same]
         lower[has_boundary] = low
         outside[has_boundary] = high
     return lower, outside
-
-
-def grow_positive_label_region(
-    samples: object,
-    labels: object,
-    design_space: Box,
-    growth_rate: float,
-    *,
-    metric: str = "euclidean",
-    degenerate_distance_policy: str = "error",
-) -> tuple[FloatArray, BoolArray]:
-    """Grow and shrink samples radially about the positive-sample centroid, then relabel them.
-
-    The centroid is the mean of the positive samples' coordinate vectors. Use normalized box
-    coordinates for displacements and nearest-sample labeling so coordinate units do not
-    change the result.
-
-    Parameters
-    ----------
-    samples : array_like
-        Original points inside ``design_space``.
-    labels : array_like of bool
-        One label per point; at least one must be true.
-    design_space : Box
-        Bounds used for direction scaling and clipping.
-    growth_rate : float
-        Nonnegative maximum sum of absolute coordinate changes, called L1 length, for each
-        normalized radial move. Also the labeling distance threshold under ``metric``.
-    metric : str, default="euclidean"
-        Distance metric for assigning labels to expanded points. It does not change the
-        radial direction normalization.
-    degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
-        Explicit fallback for a singular pooled metric estimate.
-
-    Returns
-    -------
-    expanded_samples : numpy.ndarray
-        Unique original, outward-grown, and inward-shrunk points in physical coordinates,
-        sorted by ``numpy.unique``.
-    expanded_labels : numpy.ndarray
-        True where the normalized distance to the nearest original positive sample is at
-        most ``growth_rate``.
-
-    Raises
-    ------
-    ValueError
-        If the sample width differs from ``design_space``, a sample lies outside it, a label
-        vector is invalid, no label is true, ``growth_rate`` is negative or not finite, or the
-        metric settings are invalid.
-    DistanceMetricError
-        If a labeling distance is undefined or not representable.
-
-    Notes
-    -----
-    Divide each centroid offset by the sum of its absolute coordinates to form a radial
-    direction. This sum is the L1 or Manhattan norm. Each nonzero direction has L1 norm one.
-    An unrestricted ray move therefore has L1 length ``growth_rate``. Its Euclidean length can
-    be smaller. A direction [0.5, 0.5] with growth_rate 0.2 moves by [0.1, 0.1]. Box
-    boundaries shorten moves, and points at the centroid keep zero displacement.
-
-    Compare each expanded point with its nearest original positive sample under ``metric``.
-    The same ``growth_rate`` is the acceptance threshold for that separate distance
-    calculation. Changing ``metric`` can change labels without changing the radial moves.
-
-    Replacing coordinates below or above an allowed interval with its nearest endpoint is
-    clipping. Coordinatewise clipping is the Euclidean projection onto an axis-aligned box: it
-    returns the nearest in-box point in that coordinate system. Here final clipping corrects
-    rounding after the ray moves have already been bounded.
-    """
-
-    points = as_samples(samples)
-    label_array = _labels(labels, points.shape[0])
-    if points.shape[1] != design_space.dimension:
-        raise ValueError("sample width must match design_space")
-    if not np.all(design_space.classify(points)[0]):
-        raise ValueError("all samples must lie inside design_space")
-    if not np.isfinite(growth_rate) or growth_rate < 0.0:
-        raise ValueError("growth_rate must be nonnegative and finite")
-    positive = points[label_array]
-    if positive.shape[0] == 0:
-        raise ValueError("at least one positively labeled sample is required")
-    unit_points = design_space.unit_coordinates(points)
-    unit_positive = unit_points[label_array]
-    center = np.mean(unit_positive, axis=0)
-    offsets = unit_points - center
-    l1_norm = np.linalg.norm(offsets, ord=1, axis=1)
-    directions = np.zeros_like(offsets)
-    nonzero = l1_norm > 0.0
-    directions[nonzero] = offsets[nonzero] / l1_norm[nonzero, None]
-    free = design_space.upper > design_space.lower
-    unit_space = Box(np.zeros(design_space.dimension), free.astype(np.float64))
-    outward_limit, _ = region_limit_line_search(None, unit_points, directions, unit_space)
-    inward_limit, _ = region_limit_line_search(None, unit_points, -directions, unit_space)
-    grown = unit_points + np.minimum(growth_rate, outward_limit)[:, None] * directions
-    shrunk = unit_points - np.minimum(growth_rate, inward_limit)[:, None] * directions
-    normalized = np.unique(
-        np.clip(np.vstack((unit_points, grown, shrunk)), unit_space.lower, unit_space.upper),
-        axis=0,
-    )
-    expanded = design_space.interpolate(normalized)
-    metric, options = prepare_distance_metric(
-        np.vstack((normalized, unit_positive)),
-        metric,
-        degenerate_distance_policy=degenerate_distance_policy,
-    )
-    distances = _nearest_distances(normalized, unit_positive, metric, options)
-    expanded_labels = distances <= growth_rate
-    return expanded, np.asarray(expanded_labels, dtype=np.bool_)
 
 
 def _nearest_distances(
@@ -980,3 +936,46 @@ def _criterion_state(criterion: RegionCriterion, samples: FloatArray) -> BoolArr
     if state.dtype != np.bool_ or state.size != samples.shape[0]:
         raise ValueError("region criterion must return one boolean per sample")
     return np.asarray(state.reshape(-1), dtype=np.bool_)
+
+
+def _ray_state(
+    criterion: RegionCriterion,
+    origins: FloatArray,
+    steps: FloatArray,
+    directions: FloatArray,
+) -> BoolArray:
+    """Evaluate the region predicate at the ray points ``origin + step * direction``.
+
+    Parameters
+    ----------
+    criterion : callable
+        Region predicate, as for :func:`_criterion_state`.
+    origins, directions : numpy.ndarray
+        Ray origins and directions with one ray per row.
+    steps : numpy.ndarray
+        One step per ray, at most the box-boundary step of that ray.
+
+    Returns
+    -------
+    numpy.ndarray
+        One Boolean membership state per ray.
+
+    Raises
+    ------
+    ValueError
+        If a ray point is not finite, before the predicate is called, or if the predicate
+        output is invalid.
+
+    Notes
+    -----
+    The exact ray point lies inside the finite box, because the step never exceeds the box
+    limit. Rounding of ``step * direction`` at a face near the float64 limit can still
+    overflow. The check keeps an infinite coordinate from reaching the predicate.
+    """
+    with np.errstate(over="ignore", invalid="ignore"):
+        points = origins + steps[:, None] * directions
+    if not np.all(np.isfinite(points)):
+        raise ValueError(
+            "a ray point is not finite, outside the float64 range; rescale the coordinates"
+        )
+    return _criterion_state(criterion, points)

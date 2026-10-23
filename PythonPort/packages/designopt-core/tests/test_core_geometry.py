@@ -17,12 +17,14 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
+from designopt.core.evaluation import DeficitScoringPolicy
 from designopt.core.geometry import (
     Box,
     ConvexPolytope,
     Ellipsoid,
     HullConsistencyError,
     bounding_boxes,
+    box_measure,
     circle_2d,
     compute_convex_hull,
     convex_hull,
@@ -30,7 +32,6 @@ from designopt.core.geometry import (
     ellipsoid_3d,
     find_convex_hull_facet_normal_inside,
     find_facet_reference_point_normal,
-    find_triangulation_facets,
     grow_box,
     is_in_convex_hull_linear_programming,
     is_in_convex_hull_with_facet_normal,
@@ -68,21 +69,39 @@ def test_box_fixed_volume_zero_growth_and_clipped_growth() -> None:
     assert grow_box(current, containing, 1.0) == containing
 
 
-@pytest.mark.parametrize(
-    "box_quantity",
-    [
-        lambda wide: wide.measure,
-        lambda wide: wide.unit_coordinates([[0.0]]),
-        lambda wide: grow_box(Box([-1.0], [1.0]), wide, 0.1),
-    ],
-    ids=["measure", "unit-coordinates", "growth"],
-)
-def test_box_side_length_outside_float64_range_raises_value_error(
-    box_quantity: Callable[[Box], object],
-) -> None:
-    """The side length 1e308 - (-1e308) = 2e308 exceeds the float64 maximum of 1.8e308."""
+def test_box_with_an_overflowing_side_length_maps_and_grows_but_its_measure_raises() -> None:
+    """The side length 1e308 - (-1e308) = 2e308 exceeds the float64 maximum of 1.8e308.
+
+    Division by the largest bound magnitude 1e308 gives the unit coordinate
+    (0 - (-1)) / (1 - (-1)) = 0.5 for the point 0. The box [-1, 1] also has the unit bounds
+    0.5 at this scale. Growth 0.25 moves them to 0.25 and 0.75, which interpolate to -5e307
+    and 5e307.
+    """
+    wide = Box([-1e308], [1e308])
+    assert_array_equal(wide.unit_coordinates([[0.0]]), [[0.5]])
+    assert_allclose(
+        grow_box(Box([-1.0], [1.0]), wide, 0.25).as_array(), [[-5e307], [5e307]], rtol=1e-15
+    )
     with pytest.raises(ValueError, match="not finite"):
-        box_quantity(Box([-1e308], [1e308]))
+        _ = wide.measure
+
+
+def test_box_measure_compensates_extreme_widths_and_scales_by_a_reference() -> None:
+    """Side lengths 1e-200 and 1e200 have the product 1, although 1e-200 * 1e-200 underflows.
+
+    Relative to the reference widths 2 and 4, the box [0, 1] x [0, 2] has the measure
+    (1 / 2) * (2 / 4) = 0.25. The weight two on the first side gives (1 / 2)**2 * (2 / 4) =
+    0.125. A zero factor gives zero.
+    """
+    widths = np.array([1e-200, 1e-200, 1e200, 1e200])
+    assert box_measure(Box(np.zeros(4), widths)) == pytest.approx(1.0, rel=1e-14)
+    reference = Box([0.0, 0.0], [2.0, 4.0])
+    box = Box([0.0, 0.0], [1.0, 2.0])
+    assert box_measure(box, reference_box=reference) == 0.25
+    assert box_measure(box, weights=[2.0, 1.0], reference_box=reference) == pytest.approx(
+        0.125, rel=1e-15
+    )
+    assert box_measure(box, factor=0.0) == 0.0
 
 
 def test_box_snapshot_survives_source_mutation_and_pickle() -> None:
@@ -206,7 +225,7 @@ def test_convex_hull_classification_is_translation_scale_and_rotation_invariant(
             assert score[0] < 0.0
             assert score[1] > 0.0
 
-    facet_points, inward_normals, _, _ = find_convex_hull_facet_normal_inside(vertices)
+    facet_points, inward_normals, _, _, _ = find_convex_hull_facet_normal_inside(vertices)
     inside, score = is_in_convex_hull_with_facet_normal(
         facet_points + np.array([1e15, -1e15]),
         inward_normals,
@@ -226,7 +245,9 @@ def test_facet_and_linear_programming_membership_agree_for_a_square() -> None:
     query = np.array([[0.5, 0.5], [2.0, 0.5]])
     indices, measure = compute_convex_hull(points)
     assert measure == pytest.approx(1.0, abs=1e-12)
-    references, normals, found_indices, found_measure = find_convex_hull_facet_normal_inside(points)
+    references, normals, found_indices, found_measure, _ = find_convex_hull_facet_normal_inside(
+        points
+    )
     expected_edges = {frozenset(edge) for edge in ((0, 1), (1, 2), (2, 3), (3, 0))}
     assert {frozenset(edge) for edge in indices} == expected_edges
     assert {frozenset(edge) for edge in found_indices} == expected_edges
@@ -259,6 +280,59 @@ def test_lp_membership_supports_lower_dimensional_convex_sets(
         convex_hull(generators)
 
 
+def test_facet_offsets_keep_every_hull_point_inside() -> None:
+    """With the returned offsets, every input point classifies inside even with zero tolerance.
+
+    The interval [0, 1] with the offset 0.5 on its upper facet accepts 1.25 with the score
+    -0.25 and rejects 1.75 with the score 0.25.
+    """
+    points = np.array([[0.1, 0.2], [0.7, 0.3], [0.4, 0.9], [0.35, 0.45], [0.3, 0.6]])
+    facet_points, normals, _, _, offsets = find_convex_hull_facet_normal_inside(points)
+    assert offsets.shape == (facet_points.shape[0],)
+    assert np.all(offsets >= 0.0)
+    assert np.all(offsets < 1e-12)
+    inside, _ = is_in_convex_hull_with_facet_normal(
+        facet_points, normals, points, tolerance=0.0, facet_offset=offsets
+    )
+    assert np.all(inside)
+    shifted, score = is_in_convex_hull_with_facet_normal(
+        [[0.0], [1.0]], [[1.0], [-1.0]], [[1.25], [1.75]], tolerance=0.0, facet_offset=[0.0, 0.5]
+    )
+    assert_array_equal(shifted, [True, False])
+    assert_allclose(score, [-0.25, 0.25], atol=1e-12)
+
+
+def test_variant_score_policy_ranks_facet_deficits_without_changing_labels() -> None:
+    """The interval [0, 1] gives 0.25 the facet margins 0.25 and 0.75, and 1.5 the violation 0.5.
+
+    The default variant score is the negative geometric mean -sqrt(0.25 * 0.75) = -0.4330 and
+    the violation norm 0.5. The worst-case scorer gives -0.25 and 0.5.
+    """
+    references, normals, queries = [[0.0], [1.0]], [[1.0], [-1.0]], [[0.25], [1.5]]
+    default_inside, default_score = is_in_convex_hull_with_facet_normal(
+        references, normals, queries, tolerance=0.0, compute_variant_score=True
+    )
+    worst_inside, worst_score = is_in_convex_hull_with_facet_normal(
+        references,
+        normals,
+        queries,
+        tolerance=0.0,
+        compute_variant_score=True,
+        variant_score_policy=DeficitScoringPolicy(score_good="worst-case"),
+    )
+    assert_array_equal(default_inside, [True, False])
+    assert_array_equal(worst_inside, [True, False])
+    assert_allclose(default_score, [-np.sqrt(0.25 * 0.75), 0.5], atol=1e-12)
+    assert_allclose(worst_score, [-0.25, 0.5], atol=1e-12)
+    with pytest.raises(TypeError, match="variant_score_policy"):
+        is_in_convex_hull_with_facet_normal(
+            references,
+            normals,
+            queries,
+            variant_score_policy="max",  # type: ignore[arg-type]
+        )
+
+
 def test_facet_membership_is_translation_invariant_in_local_units() -> None:
     """The exterior offset 2**-11 is representable next to the origin 1e12."""
     for origin in (0.0, 1e12):
@@ -284,37 +358,6 @@ def test_vertex_reference_points_and_unit_facet_normals() -> None:
 def test_facet_indices_reject_raw_noninteger_data(invalid: object) -> None:
     with pytest.raises(ValueError, match="facet_indices"):
         find_facet_reference_point_normal([[0, 0], [2, 0], [0, 2]], invalid)
-
-
-def test_shared_triangle_edge_is_excluded_from_free_boundary() -> None:
-    """Two hand-built triangles expose four outer edges and one shared edge.
-
-    A triangulation without triangles has no edges, but each edge still has two vertices.
-    """
-    facets, free, boundary = find_triangulation_facets([[0, 1, 2], [1, 2, 3]])
-    assert {tuple(edge) for edge in facets[free]} == {(0, 1), (0, 2), (1, 3), (2, 3)}
-    assert {tuple(edge) for edge in facets[~free]} == {(1, 2)}
-    assert set(boundary) == {0, 1, 2, 3}
-    empty_facets, empty_free, empty_boundary = find_triangulation_facets(
-        np.empty((0, 3), dtype=np.int64)
-    )
-    assert empty_facets.shape == (0, 2)
-    assert empty_free.shape == (0,)
-    assert empty_boundary.shape == (0,)
-
-
-@pytest.mark.parametrize(
-    "indices",
-    [
-        [[0, 1 + 1j, 2]],
-        np.array([[0, 1 + 0j, 2]], dtype=object),
-        [[0, 1.5, 2]],
-        [[False, True, False]],
-    ],
-)
-def test_triangulation_indices_reject_noninteger_raw_storage(indices: object) -> None:
-    with pytest.raises(ValueError, match="simplex_indices"):
-        find_triangulation_facets(indices)
 
 
 def test_geometry_value_records_compare_exact_array_values() -> None:

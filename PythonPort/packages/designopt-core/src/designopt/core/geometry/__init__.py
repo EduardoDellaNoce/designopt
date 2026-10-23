@@ -11,7 +11,13 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from designopt.core.geometry.box import Box, bounding_boxes, grow_box, points_in_box
+from designopt.core.geometry.box import (
+    Box,
+    bounding_boxes,
+    box_measure,
+    grow_box,
+    points_in_box,
+)
 from designopt.core.geometry.convex_hull import (
     ConvexPolytope,
     HullConsistencyError,
@@ -19,7 +25,6 @@ from designopt.core.geometry.convex_hull import (
     convex_hull,
     find_convex_hull_facet_normal_inside,
     find_facet_reference_point_normal,
-    find_triangulation_facets,
     is_in_convex_hull_linear_programming,
     is_in_convex_hull_with_facet_normal,
 )
@@ -37,6 +42,7 @@ __all__: list[str] = [
     "Ellipsoid",
     "HullConsistencyError",
     "bounding_boxes",
+    "box_measure",
     "circle_2d",
     "compute_convex_hull",
     "convex_hull",
@@ -44,7 +50,6 @@ __all__: list[str] = [
     "ellipsoid_3d",
     "find_convex_hull_facet_normal_inside",
     "find_facet_reference_point_normal",
-    "find_triangulation_facets",
     "grow_box",
     "is_in_convex_hull_linear_programming",
     "is_in_convex_hull_with_facet_normal",
