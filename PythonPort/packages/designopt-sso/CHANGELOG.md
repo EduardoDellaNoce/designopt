@@ -2,18 +2,234 @@
 
 ## Unreleased
 
+- Behavior change and breaking change (candidate-regions:CR01): a region initialized from a box is that box until
+  evidence arrives. `ConvexHullRegion`, `PlanarRegion`, and `CornerRemovalRegion` report the exact box measure;
+  before, `None`. A pending hull grows by box faces, and its first fit uses the box corners as prior inside evidence,
+  so consistent labels no longer shrink it. `expanded` of an uninitialized region returns it unchanged; before, it
+  became the domain. A first pending-hull fit above 16 variables raises `GeometryUnavailableError` (`work-limit`).
+  `optimize_components` raises `ValueError` for a zero-width seed interval with `growth_rate=0`.
+  A pending planar or corner region honors `classify(include_bounding_box=False)` and returns domain membership;
+  before, it applied the box even then, so a pending `[0.4, 0.6]` region in `[0, 1]` rejected `x = 0.2`.
+- Breaking change: a planar or corner region is the domain, an envelope box, and its cuts. `generated` gains
+  `envelope`, and it raises `ValueError` without an envelope or an inside row; before, it fell back to the domain.
+  Evidence labels include the envelope, updates keep it, and a pending-region update follows the general rule
+  (retained-cut anchors and pruning). Reason: negative evidence cannot define or enlarge a region.
+  Seeded component runs can change from the first trimming. `PlanarRegion.classify` and `membership_box` use this
+  envelope, not the cut-tightened `sampling_box`; before, the tightened box, which
+  follows the configured `tolerance`, rejected `x = 0.45` for envelope `[0, 1]`, cut `x >= 0.5`, and
+  `distance_to_plane_tolerance=0.1`. `sampling_box` still sets proposals, measure samples, growth, updates, and
+  plots. Product-family searches can intersect a larger planar membership box. Classification solves no linear
+  program; the planar proposal box (up to 2d linear programs) is computed at its first use. (candidate-regions:CR03)
+- Behavior change: planar and corner growth move only in-domain evidence rows, along their rays up to the first domain
+  face; before, clipping bent the directions and moved outside rows in. Corner growth without inside evidence keeps
+  the anchors. The envelope still grows by `grow_box`. (candidate-regions:CR04)
+- Behavior change: planar `plane-direction` growth moves each anchor along the unit normal in unit-domain coordinates,
+  so each plane moves by exactly `growth_rate`; before, 0.0774 instead of 0.1 in one anisotropic case. Grown regions
+  change when the normalization is not proportional to the domain widths. (candidate-regions:CR05)
+- Behavior change and new option: `planar_trimming_candidates` gains `membership_tolerance`. The proposal `tolerance`
+  only selects eligible rows, and the masks replay the applied membership, so ranked masks equal the applied cuts;
+  before, a tolerance shifted the anchor and the masks disagreed. With a positive tolerance,
+  `PlanarRegion.sampling_box` uses the tolerance-shifted cuts. Defaults change only for rows within rounding of a
+  plane. (candidate-regions:CR06)
+- Breaking change and default change: `prune_planar_cuts` loses `parallel_tolerance` and `digit_rounding`, and
+  `redundancy_tolerance` becomes `redundancy_margin` (default `1e-6`, on the keep side); only bitwise-equal unit
+  normals group without a linear program. Before, near-parallel grouping could accept points the unpruned region
+  rejects. `PlanarRegion.redundancy_digit_rounding_tolerance` is removed. The detailed check runs only in updates that
+  add cuts, evidence keeps only retained-cut anchors, and growth with `check_redundant_trimming_growth=True` applies
+  only the equal-normal rule. `check_redundancy_cadence` defaults to 1 instead of 5. Tradeoff: more
+  linear programs per update; set a larger cadence to save solves. (candidate-regions:CR07)
+- Breaking change and new option: `MeasureEstimate` gains `accepted_count`, `confidence_level`, `fraction_interval`,
+  and `measure_interval` (Wilson score interval); `estimate_measure` gains `confidence_level=0.95` and
+  loses `maximum_evaluations`. Before, zero or full hits reported a zero standard error. A region without cuts returns
+  its exact envelope measure without sampling. The 100,000-sample cap is removed. Tradeoff: large regions cost more
+  membership evaluations. (candidate-regions:CR08)
+- New options and default change: `GeometryWorkPolicy` gains `precision_digits=12` and
+  `maximum_combinations=1_000_000`; every description rounds, box endpoints included. A hull before its first fit and
+  an uncut planar region compare as boxes, and `geometry_is_subset` accepts the container object itself without a
+  proof. `PlanarRegion.convex_hull` defaults to `maximum_candidates=1_000_000` instead of 100,000. Tradeoff: more
+  reconstruction work before a work limit. (candidate-regions:CR10)
+- Behavior change: `PlanarRegion.convex_hull` and `convex_hull_evidence` reconstruct the envelope box of a pending
+  region. Before, they returned the undefined result. (candidate-regions:CR11)
+- Behavior change: `AnalyticalRegion.classify` raises `ValueError` for a NaN, complex, or nonnumeric score. Before, a
+  NaN labeled the row outside. Reason: a failed callback must not become a membership claim. (candidate-regions:CR12)
+- Behavior change: `planar_trimming_candidates` and `corner_removal_candidates` return zero proposals for an all-false
+  `is_keep`; before, they raised `ValueError`. Component SSO results do not change. (candidate-regions:CR15)
+- Behavior change: `CornerRemovalRegion.updated` aligns anchors with `detach_tolerance` only in updates that add cuts,
+  uses the spans before the update, and stores the aligned retained anchors. Results with the default
+  `detach_tolerance=0` change only through the retained anchors. (candidate-regions:CR16)
+- Behavior change: `ConvexHullRegion.classify` takes the score from `ConvexPolytope.classify`, which now includes the
+  facet tolerance. Labels do not change; inferred-tolerance scores shift by the rounding tolerance.
+  (core-geometry:CG-01)
+- New options: `ConvexHullRegion` gains `compute_variant_score` and `variant_score_policy`, and `PlanarRegion` gains
+  `variant_score_policy`. Defaults do not
+  change. (core-geometry:CG-03)
+- Behavior change and new option: `box_measure_volume` uses the range-safe `box_measure`, so compensating sides give a
+  finite volume and `fraction_useful=0` gives 0 instead of NaN. Weighted volumes change at about `1e-15` relative. New
+  `reference_box` gives a dimensionless relative volume. (core-geometry:CG-04)
+- Breaking change: `CompensationEvaluator.a_space_degenerate_distance_policy` is removed. A degenerate pooled A-space
+  metric raises `ValueError`; choose an explicit `a_space_distance_metric`. (core-geometry:CG-07)
+- Interface change (breaking, no alias): `FastForwardEvaluator` replaces
+  `treat_designs_outside_prediction_range_as_bad` and `empty_prediction_range_policy` with `performance_trusted_range`
+  and `physical_trusted_range`, forwarded to `SurrogateMapping`. An out-of-range row is not predicted, gets `+inf`,
+  and still goes to high fidelity. `raw_performance_deficit` and `raw_physical_feasibility_deficit` are removed. The
+  default (no screening) does not change. (evaluation-mapping:EM-05)
+- Behavior change (default): `CompensationEvaluator` ranks nearby witnesses in unit A-space coordinates when
+  `a_space_normalize_dimensions=True` (default); before, physical units dominated. A fixed A-space dimension adds no
+  distance. A missing `V` or `VI` comes from the stored witnesses of each A row, and a singular estimate raises
+  `ValueError`. With unequal A scales, selected designs and work counts can change.
+  (evaluation-mapping:EM-13)
+- Behavior change (default): `CompensationEvaluator` tries the B-space center start last, after the additional starts,
+  and computes it as `lower / 2 + upper / 2`. Under the first-satisfying stop, a satisfying additional start now wins
+  over the center. (evaluation-mapping:EM-14)
+- Behavior change (default): `CompensationEvaluator.maximum_cached_designs` defaults to `None` (keep every witness)
+  instead of 1024, accepts 0, and applies once when the store persists. During a call, every accepted row stays;
+  repeatable mode removes repeated rows before the cap. Tradeoff: more thorough start sets, with memory and distance
+  work that grow with the stored rows. (evaluation-mapping:EM-15)
+- Interface change (breaking, no alias): `CompensationEvaluator.verify_optimizer_evaluation` is removed, so every
+  optimizer-returned design is verified. Before, `False` could return deficits that the base evaluator never produced.
+  The default behavior does not change. (evaluation-mapping:EM-16)
+- Interface change (breaking, no alias): `MeasureDeficitOptions.normalize_with_measure` is removed, so evaluators and
+  the X-Ray domain always use limit-based factors. Before, a batch-dependent scale gave the same design different
+  deficits for other batches or chunk sizes. Pass explicit `normalization_factor` values when the limits give no
+  scale. The default does not change. (evaluation-mapping:EM-03)
+- Breaking change: evaluation caps never set iteration limits. Missing phase limits come only from
+  `maximum_iterations` (`None`: 20 + 20). Before, a cap without phase limits was split between the phases, so a
+  10,000-row cap ran 50 + 50 iterations. A run reports `evaluation-limit` only when a cap refused a batch or was
+  exhausted. Tradeoff: with a total cap and no phase caps, exploration can
+  spend the whole cap and leave no consolidation; set `maximum_exploration_evaluations` to reserve it. Default runs do
+  not change. (sso-search:SSO-01)
+- Behavior change and new record: each exploration batch updates the growth rate once, after its rollback decision.
+  A rollback multiplies the rate by `min(0.5, minimum_growth_factor)`, also at purity one, and the
+  initial rate is clipped to its bounds. New `GrowthRateUpdate` and the record fields `growth_rate_update` and
+  `growth_rate_after_rollback`; the volume adaptation functions lose their NaN fallback. Tradeoff: every rollback
+  multiplies the next rate by 0.2 by default, so runs grow more cautiously but no longer repeat a rejected growth
+  step. (sso-search:SSO-02)
+- Behavior change: box growth adaptation compares normalized geometric volumes, independent of
+  `BoxSsoOptions.measure`. Before, the default measure multiplied by the useful fraction, which counted the purity
+  evidence twice. Default box runs change when boxes contain non-useful rows. (sso-search:SSO-03)
+- Behavior change: a consolidation batch that meets `consolidation_purity` skips trimming but still runs leanness
+  under `LeannessPolicy.ALWAYS`, and its component rows join the reused evidence. Tradeoff: one more
+  leanness pass per pure batch, so regions shrink earlier in consolidation. (sso-search:SSO-04)
+- Behavior change: `make_box_lean` skips a boundary move that cannot exclude the removal row (a tie with the closest
+  kept coordinate, or no kept row on that side). Before, such a move could collapse an interval to
+  zero width. The guard compares with the nearest inside row, so after a move has excluded the removal row, a later
+  move of the same row is skipped when that nearest row is kept; that face can stay beyond the kept rows.
+  (sso-search:SSO-05)
+- Behavior change: `TrimmingPasses.REDUCED` uses one coverage rule for boxes and components: each
+  group's best pass covers its retained anchors. Box runs default to `FULL` and do not change; a direct
+  `trim_box(..., passes="reduced")` can evaluate fewer passes. (sso-search:SSO-06)
+- Behavior change: under `LeannessPolicy.ALWAYS`, component SSO applies leanness also after a trimming search that
+  stopped at `maximum_trimming_passes`, as box SSO does. The default `None` does not change runs.
+  (sso-search:SSO-07)
+- Behavior change and new fields: the `VolumeInsideViable` criterion ranks the sample estimate of the retained
+  viable volume; before, region measures that ignore viable rows. New `CutDiagnostics.viable_volume` and
+  `ComponentTrimResult.viable_volume`. No default criteria list uses it. (sso-search:SSO-08)
+- Behavior change: an anchored component trimming pass relaxes the anchor when no cut can keep it, as a
+  fallback; before, such proposals were discarded, and the observed unacceptable row could stay inside. Default
+  component runs can keep fewer excluded and fewer viable rows. (sso-search:SSO-09)
+- New function: `estimate_solution_space_purity` and `SolutionSpacePurityEstimate` validate a region with independent
+  uniform draws and a 95 percent Wilson interval. A NaN deficit raises `ValueError`; `+inf` rejects the
+  design. (sso-search:SSO-11)
+- New option: `BoxSsoOptions.geometry_change`, an exploration convergence metric,
+  recorded in `BoxIterationRecord.geometry_change`. `None` keeps the largest normalized endpoint change.
+  (sso-search:SSO-14)
+- New option: `case_limits` (`BatchCaseLimits`) of `batch_sso_stochastic_analysis` caps the sample counts, iteration
+  limits, and evaluation cap of every case with one sample factor; `CaseLimitsWarning`
+  names changed or equalized cases, and `BatchSsoRun` gains `executed_options`. Tradeoff: a limited study is cheaper
+  and can give lower-quality regions. (sso-search:SSO-15)
+- Breaking change: `SsoTerminationReason.INVALID_SAMPLE` becomes `NO_VALID_SAMPLE` (`"no-valid-sample"`). It is
+  reported, at its status priority, when the returned region keeps no acceptable and useful row of the latest
+  evidence (`has_useful_retained_evidence`). Before, such runs reported a limit or convergence. The check needs no
+  model evaluation. (sso-search:SSO-16)
+- Documentation: `choose_component_trim_result` states that every supplied pass takes part, also a pass without
+  sampled rows. (sso-search:SSO-18)
+- Breaking change: the enumeration caps `maximum_schemes`, `maximum_vectors`, `maximum_patterns`,
+  `DEFAULT_MAXIMUM_SCHEMES`, and `DEFAULT_MAXIMUM_PATTERNS` are removed, so complete requests such as B(10)
+  assignments run instead of raising `OverflowError`. `restricted_assignment_schemes` replaces `maximum_states` with
+  `evaluation_budget` (entered search states) and returns `RestrictedAssignmentEnumeration` with `complete` and
+  `stop_reason`. Cost risk: a very large request runs long; estimate it with `bell_number`. (product-family:PF01)
+- Behavior change: `common_bounds` and every witness check intersect the declared `bounds` of each region with its
+  membership box. Before, a witness could lie outside a member's design space. Reason `"disjoint-bounds"` and
+  certificate `"empty-bound-intersection"` replace `"disjoint-membership-boxes"`. (product-family:PF03)
+- Behavior change (default) and new options: `find_common_design` uses one local SLSQP solve
+  (`scipy_bounded_optimizer`) on the membership-signed cumulative score; before, SciPy differential
+  evolution with a penalty. New `membership_residual_function` and `membership_residual_options`. Removed:
+  `ConstraintPenaltyPolicy`, `constraint_penalty`, `maximum_iterations`, `rng`, and `CommonDesignResult.budget`.
+  Tradeoff: much cheaper, but a local solve can miss a witness of a nonconvex intersection; pass a global
+  `score_optimizer` to restore that search. Seeded results change. (product-family:PF04)
+- Behavior change (default) and new options: `CommonDesignOptions` gains `existing_sample_ranking` (`"worst-case"`
+  default) and `initial_design`. Without a verified retained row, the search starts from the first pooled row.
+  Before, retained rows were ranked by the cumulative score, so the returned witness and the start can change.
+  (product-family:PF05)
+- Behavior change: only the retained rows, the start, and the proposal are verified; a point that the solver only
+  visited is no longer returned as a witness. (product-family:PF06)
+- Behavior change: depth-level clique search runs at most about `n**2` searches per pass instead of
+  `2**(k - 1)`; all policies share one ranking rule. Auto mode for 9 to 30 variants can return different groupings.
+  (product-family:PF07)
+- New options: `random_compatible_groups` gains `constraint_function`, `constraint_options`, and `sample_ranking`
+  (`"worst-case"` default), which also breaks ties. No default change. (product-family:PF08)
+- Breaking change: `assignment_schemes_from_commonality` is removed; use `restricted_assignment_schemes` with the
+  allowed masks. (product-family:PF09)
+- Breaking change: `worst_incompatible_score_groups`, `ScoreGroupingMethod`, `score_compatible_groups`, and
+  `exhaustive_score_compatible_groups` are removed; use `clique_compatible_groups` with repeat search.
+  (product-family:PF10)
+- Breaking change and new option: per-group constraint functions return inequalities only, and the new
+  `family_constraint_function` returns inequality and equality residuals of the complete packed design.
+  `BoundedOptimizer` and `scipy_bounded_optimizer` take `equality_constraint`. Before, equalities became nonsmooth
+  `abs(equality) - 1e-8` inequalities. (product-family:PF11)
+- Behavior change and new option: `feasibility_tolerance=1e-6` is the one allowance of every
+  stage, and bounds are exact. Before, cost verification accepted `1e-10` outside the bounds and `1e-8` residuals, and
+  the common-design stage required zero. Tradeoff: claimed feasibility is "within `1e-6` absolute".
+  (product-family:PF12)
+- Behavior change: candidate selection ignores the reported cost; the proposal must strictly lower the recomputed cost
+  of the verified start, and a raw `+inf` cost reaches the solver. New `SubproblemEvidence` records in
+  `SubproblemResult.evidence` and `CommonDesignResult.evidence`. (product-family:PF13)
+- Behavior change and new option: in `optimize_component_product_family_exhaustive`, a group whose witness search
+  missed starts at its bound midpoint and is cost-solved; before, the assignment was unavailable. Tradeoff: more cost
+  solves. The box optimizer gains `initial_designs_by_component`. (product-family:PF14)
+- Breaking change: `SearchCache` and every `cache` parameter and field are removed; a private memo reuses answers
+  within one call. New `subset_results` and `assignment_results` list the conclusive answers. Tradeoff: repeated calls
+  repeat their work. (product-family:PF15)
+- Breaking change: work budgets use one stop reason, `"evaluation-budget"`.
+  `CliqueSearchOptions.maximum_common_design_evaluations` becomes `evaluation_budget`, and `maximum_pattern_checks`,
+  `RandomGroupingOptions.maximum_classification_cells`, and `CommonDesignOptions.maximum_evaluations` are removed.
+  `validate_component_commonality` gains `evaluation_budget` and the fields `unresolved_patterns`, `complete`, and
+  `stop_reason`. (product-family:PF17)
+- Behavior change and breaking change: X-Ray projection records keep the raw deficit of an inactive quantity; the
+  activation decides only labels, scores, and violation indices. New `XRayDomain.limit_evaluator()`;
+  `XRayDomain.active_qoi_limits` is removed. Before, records and exports showed `-inf` for an inactive quantity.
+  Labels and optimization results do not change. (xray-projection:XRP-01)
+- Breaking change: `physical_feasibility_active` is removed from the selective projections and their records, so a
+  positive physical deficit always gives `is_feasible=False`. Before, a mask could report a physically violating row
+  as feasible. (xray-projection:XRP-02)
+- Behavior change: a projection evaluated in several batches keeps the complete metadata of each batch in
+  `batch_metadata`; the several-batch `bottom_up_mapping_output` tuple is removed. Before, fields such as a prediction
+  deviation were lost. Cost: more retained memory. (xray-projection:XRP-04)
+- Behavior change and breaking change: the candidate-space plotters place boundaries at the zero level of the
+  label-consistent signed score (1-D linear crossing, 2-D filled contour, 3-D marching tetrahedra).
+  Before, binary labels displaced boundaries by up to one cell. A custom region must return `score`, and the 2-D and
+  3-D return types change. The 3-D default plot is faster. (xray-projection:XRP-08)
+- New protocol member and breaking change: `CandidateRegion.plot_envelope` gives the box that the plotters grid, with
+  `ceil(1 / step_size)` equal segments; a custom region must provide it. Before, every plot covered the whole domain,
+  so evidence-backed regions now get a finer spacing at the same cost. (xray-projection:XRP-09)
+- New option and default change: `evaluate_selective_projection` and `plot_selective_projection` accept
+  `maximum_total_samples` (default 2,000,000; `None` removes the cap), checked before sampling. A standalone
+  projection above the cap now fails. (xray-projection:XRP-11)
+- Breaking change: X-Ray admission uses only the fixed total of 2,000,000 projection samples. `XRayResourceLimits`
+  loses its count, memory, row, and byte fields, `XRayWorkPlan.validate()` takes no argument, and
+  `XRayOptimizationWorkPlan.validate` is removed. Before, for example 528 pairs or a CSV export above 200 MiB were
+  rejected. Default change: such workloads run when they fit in memory. (xray-projection:XRP-11)
 - Behavior change: integer controls use the core rule `designopt.core.validation.validate_integer`. A Boolean, a
   float, text, or another non-integer raises `TypeError` instead of `ValueError`. An integer below the minimum raises
   `ValueError`. The rule applies to the region fields `measure_samples`, `check_redundancy_cadence`,
-  `measure_estimation_factor`, `redundancy_batch_size`, `redundancy_maximum_cells`, and
-  `redundancy_digit_rounding_tolerance`; to `estimate_measure` (`number_samples`, `seed`, `maximum_evaluations`); to
+  `measure_estimation_factor`, `redundancy_batch_size`, and `redundancy_maximum_cells`; to `estimate_measure`
+  (`number_samples` and `seed`); to
   `PlanarTrimmingOptions` and `CornerTrimmingOptions` (`maximum_candidates`) and the trimming target index; to
   `SamplingControls`; to the region samplers (`number_samples`, `maximum_batches`,
   `maximum_evaluations_per_component`); to `sample_set_hit_and_run` (`number_samples`, `number_candidate_samples`,
   `steps_per_sample`, `maximum_direction_attempts`, `boundary_refinement_steps`); to the `maximum_cells` cap of the
   geometry comparisons and corner redundancy proofs; and to the family enumeration counts (`n_elements`,
-  `n_variants`, `n_ones`) and work limits (`maximum_schemes`, `maximum_patterns`, `maximum_vectors`,
-  `maximum_states`, `evaluation_budget`). The private copies `_positive_integer`, `_integer`, and `_optional_count`
+  `n_variants`, `n_ones`) and work limit (`evaluation_budget`). The private copies `_positive_integer`, `_integer`, and `_optional_count`
   of `designopt.sso.regions.base` and `_validate_nonnegative_integer` of `designopt.sso.family.assignments` are
   removed.
 - Behavior change: the optional work limits above, `SamplingControls`, the trimming `maximum_candidates`, the
@@ -258,37 +474,25 @@
   and validates sampler results once. Results are unchanged.
 - Correctness fix (result signal): product-family infeasibility certificates use membership boxes. A membership box is
   a box outside which a region's `classify` accepts no design; the new read-only `RegionQuery.membership_box` returns
-  it, or `None` when the region gives none. `common_bounds` intersects membership boxes, and that box is also the
-  differential-evolution search box and the witness bounds of every group.
-  - Before, the declared domains `bounds` were intersected. That certificate was false for an `AnalyticalRegion` with
-    `consider_sampling_box=False`, which accepts designs outside its bounds: two such regions with disjoint bounds were
-    reported `CERTIFIED_INFEASIBLE` although they share designs. For built-in regions in one shared domain the
-    certificate never fired: two disjoint fitted boxes gave a search miss after 1,162 score rows instead of a proof.
-  - Membership boxes: `BoundingBoxRegion` the fitted `box` (else `bounds`); `PlanarRegion` and `CornerRemovalRegion`
-    the `sampling_box`; a fitted `ConvexHullRegion` its `bounds`, because the facet tolerance accepts points far
-    outside the vertex box (the wedge (0, 0), (1, 0.01), (1, -0.01) with tolerance 1e-3 accepts (-0.05, 0)); an
-    unfitted hull its `sampling_box`; `AnalyticalRegion` its `sampling_box`, or `None` with
-    `consider_sampling_box=False`.
-  - A region without a membership box constrains no coordinate. A family search raises `ValueError` only when no
-    region of the queried group has a membership box, because the search box is then unbounded.
-  - `all_inclusive_bounds`, the proposal envelope of random grouping and of the worst-incompatible ranking point, now
-    joins the `sampling_box` of each region (else its membership box, else its bounds). Random grouping of small boxes
-    in a large 5-D domain now completes instead of raising `RuntimeError`.
-  - The certificate reason is `"disjoint-membership-boxes"` and the certificate `"empty-membership-box-intersection"`
-    (before `"disjoint-bounds"` and `"empty-bounding-box-intersection"`).
+  it, or `None` when the region gives none. `common_bounds`, the common-design search box, and the witness bounds of
+  every group intersect the membership boxes with the declared `bounds`; product-family:PF03 states this rule, its
+  certificate names, and the reason for keeping the declared bounds.
+  - Membership boxes: `BoundingBoxRegion` the fitted `box` (else `bounds`); `PlanarRegion` its envelope and
+    `CornerRemovalRegion` its `sampling_box`, which is its envelope (candidate-regions:CR03); a fitted
+    `ConvexHullRegion` its `bounds`, because the facet tolerance accepts points far outside the vertex box (the wedge
+    (0, 0), (1, 0.01), (1, -0.01) with tolerance 1e-3 accepts (-0.05, 0)); an unfitted hull its `sampling_box`;
+    `AnalyticalRegion` its `sampling_box`, or `None` with `consider_sampling_box=False`.
+  - `all_inclusive_bounds`, the proposal envelope of random grouping, now joins the `sampling_box` of each region
+    (else its membership box, else its bounds). Random grouping of small boxes in a large 5-D domain now completes
+    instead of raising `RuntimeError`.
   - Changed results: component-family optimization receives the tighter membership-box block bounds, so seeded results
-    change. Witness bounds of grouping results are membership-box intersections.
+    change.
 - Interface (no alias): the product-family region protocols merge into `RegionQuery` (`bounds`, `membership_box`,
   `classify`). `FamilyRegionQuery`, `ScoredFamilyRegionQuery`, and the family `CandidateRegion` alias are removed; the
   `lower_bounds`/`upper_bounds`/`contains` adapter form and its normalized-distance score are gone. A family adapter
   now implements `RegionQuery`, and its `classify` must return a `RegionClassification`. The family result record
   `OptimizationResult` is renamed `SubproblemResult`, so it no longer shares its name with the point-optimization
   result.
-- Behavior change: `find_common_design` passes the incumbent, or the box midpoint, to differential evolution as `x0`,
-  as its documentation stated. Seeded results change. `score_optimizer_options` can set `x0`.
-- Behavior change: `CommonDesignResult.budget` reports the generation limit in effect, `maxiter` when supplied, else
-  `maximum_iterations`. It is `None` for a supplied score optimizer or with `check_score_optimization=False`. Before,
-  it reported `maximum_iterations` in every case.
 - Performance: the common-design search validates its regions once per search instead of once per score row, and
   classifies each row once: the default score and the membership labels come from the same classification. The
   incumbent keeps the feasibility computed when its row was scored, so known designs are not classified and checked
@@ -297,10 +501,6 @@
   could drop the box that set an earlier lower bound, so the reported box was a smaller box around the stabbing point.
   For A = [0, 3] x [2, 3], B = [2, 3] x [0, 1], C = A, the group {A, C} now shares [0, 3] x [2, 3] instead of
   [2, 3] x [2, 3]. The grouping itself is unchanged.
-- Correctness fix: the scalar `measure` property of planar and corner regions draws at most 100,000 rows when the
-  count comes from `measure_estimation_factor` times the evidence rows. Before, more than 10,000 evidence rows exceeded
-  the 100,000-row estimate budget and the property raised a work-limit error, which component runs did not catch.
-  Estimates below the bound are unchanged. An explicit `measure_samples` above 100,000 still raises that error.
 - Correctness fix: `sample_set_hit_and_run` rejects a custom `selection_strategy` result that is not an exact integer
   index vector. Before, `[0.9, 1.9]` was cast silently to the rows `[0, 1]`.
 - Behavior change: rejection samplers that reach `maximum_evaluations`, `maximum_evaluations_per_component`, or
@@ -312,14 +512,13 @@
   `maximum_evaluations` cap admits `k` units per complete design. Before, it counted complete designs, unlike
   `sample_individual_feasible`.
 - Behavior change: a `SearchDiagnostics` snapshot in a completed product-family result is read-only. Assigning to or
-  deleting a field raises `dataclasses.FrozenInstanceError`. The counters of a `SearchCache` stay changeable.
+  deleting a field raises `dataclasses.FrozenInstanceError`.
 - Interface: remove parameters without effect. `PlanarRegion.updated` no longer takes `parallel_tolerance`: its cheap
-  pass always compared directions by decimal rounding. `assignment_schemes_from_commonality` no longer takes
-  `cadence_removal`, a batch cadence that did not change the result.
+  pass always compared directions by decimal rounding.
 - Behavior change: `corner_removal_candidates` defaults to `use_vectorized_operations=False`, as
   `CornerTrimmingOptions` does. Both modes give the same masks and cuts; the default now uses the smaller workspace.
-- The hull growth error from a box names its fixed limit of 100,000 corner points instead of a nonexistent
-  `maximum_candidates` argument.
+- The hull error for a box with too many corners names its fixed limit of 100,000 corner points instead of a
+  nonexistent `maximum_candidates` argument. Since candidate-regions:CR01, the first fit of a pending hull raises it.
 - Behavior change: the batch-table reader applies the literal limits of its `InputLimits` (`maximum_string_length`,
   `maximum_literal_depth`, and `maximum_literal_elements`) as given, also when they are raised above the defaults.
   Before, the core literal parser capped them at 1,000,000 characters, depth 32, and 100,000 elements. X-Ray workbook
@@ -406,8 +605,9 @@
     28,255 to 477 in (b). Proposal-box linear programs rise from 14,560 to 14,780 and from 39,042 to 39,684. Run time
     falls from 108 s to 79 s in (a) and from 270 s to 200 s in (b). All recorded results above stay bit-identical.
     The proposal-box linear programs of the trial copies now take most of the remaining trimming time.
-- Behavior change: the default `PlanarRegion.check_redundancy_cadence` is 5 instead of 1, so the detailed redundancy
-  check runs at every fifth update. `CornerRemovalRegion` keeps its default 10.
+- Behavior change, reverted by candidate-regions:CR07 (the default is 1 again): the default
+  `PlanarRegion.check_redundancy_cadence` was 5 instead of 1, so the detailed redundancy check ran at every fifth
+  update. `CornerRemovalRegion` keeps its default 10. The evidence below records that intermediate change.
   - Between checks, a planar region can keep cuts that later cuts made redundant. Their anchors still join the
     evidence, and growth moves them, so results change from the second iteration on.
   - After witness reuse and trial copies, the detailed checks are a small part of the work: 187 of 14,967 linear
@@ -430,8 +630,8 @@
   - `maximum_sampler_evaluations` is unchanged. Runs below the old cap give identical results.
 - Behavior change: `all_binary_vectors`, `iter_binary_vectors`, and `iter_commonality_patterns` drop
   `maximum_elements` (default 100,000). It raised `OverflowError` when the Boolean entry count or the row length
-  exceeded it. This allocation guard had no documented need. The enumeration budgets `maximum_vectors` and
-  `maximum_patterns` remain and bound the row count. Calls below the old cap give identical results.
+  exceeded it. This allocation guard had no documented need. Calls below the old cap give identical results.
+  (product-family:PF01 later also removes the enumeration budgets `maximum_vectors` and `maximum_patterns`.)
 - Behavior change: a geometry comparison no longer crashes when Qhull cannot build the hull of nearly flat convex
   vertices. `geometry_key`, `geometry_change`, and `geometry_is_subset` raise `GeometryUnavailableError` with status
   `arithmetic-unavailable`. Before, the SciPy `QhullError` escaped.
@@ -518,10 +718,7 @@
 - Behavior change: each product-family operation takes its common-design search through one channel.
   - `find_common_design(regions, options=None)` takes one `CommonDesignOptions` record. Its keyword arguments and
     `CommonDesignOptions.bind()` are removed; use `find_common_design(regions, CommonDesignOptions(...))`.
-    `CommonDesignOptions` now rejects an invalid `maximum_iterations` when it is constructed. Before, the search
-    rejected it, and an empty region list returned `no-regions` first.
-  - `clique_compatible_groups`, `exhaustive_score_compatible_groups`, `worst_incompatible_score_groups`,
-    `score_compatible_groups`, and `validate_component_commonality` take one `common_design` argument: `None`, a
+  - `clique_compatible_groups` and `validate_component_commonality` take one `common_design` argument: `None`, a
     `CommonDesignOptions`, or a finder function. It replaces `common_design_finder` and `common_design_options`.
     Another value raises `TypeError`. `score_function_factory` is removed; a finder that builds its score from its
     regions replaces it. `greedy_compatible_groups` is removed; it only returned `assignment` and `designs` of
@@ -532,11 +729,10 @@
     The operation's `constraint_function`, `constraint_options`, and `use_variant_score` (now `True` by default
     instead of `None`) apply to the built-in common-design search. Options that set the constraint fields or
     `use_variant_score=False` raise `ValueError`. Before, an operation value overrode the option value, and an
-    unset operation value fell back to the option value. Options without their own `rng` still receive the
-    operation's generator.
+    unset operation value fell back to the option value.
   - The `subproblem_optimization_cache` and `partial_commonality_pattern_cache` parameters and the
-    `MetaheuristicFamilyResult` properties of the same names are removed. Use `cache=SearchCache(common_designs=...,
-    subproblem_optimizations=...)` and `result.cache`.
+    `MetaheuristicFamilyResult` properties of the same names are removed (product-family:PF15 removes the shared
+    cache that replaced them).
   - The errors for an invalid claimed witness now start with "common_design finder" instead of naming the
     removed `common_design_finder` parameter.
 - Behavior change: the exhaustive box and component optimizers drop `result_budget`. It stopped at the same count as
@@ -677,10 +873,9 @@
   cuts. `CornerRemovalRegion.redundancy_batch_size` stays; it sets the proof batch size. Results are unchanged.
 - Behavior change: `maximum_iterations` of `BoxSsoOptions` and `ComponentSsoOptions` is an optional total with
   default `None`. Each phase iteration limit comes from one source. Two explicit phase limits are used as given.
-  Otherwise, `maximum_function_evaluations` allocates each missing phase limit, as before. Without a budget, the total
-  allocates it; `None` means a total of 40. An explicit total must equal the sum of two explicit phase limits, must
-  not be smaller than one explicit phase limit, and cannot be combined with an evaluation budget unless both phase
-  limits are explicit. These conflicts raise `ValueError`. Before, explicit phase limits and an evaluation budget
+  Otherwise, the total allocates each missing phase limit; `None` means a total of 40. Evaluation caps take no part
+  (sso-search:SSO-01). An explicit total must equal the sum of two explicit phase limits and must not be smaller than
+  one explicit phase limit. These conflicts raise `ValueError`. Before, explicit phase limits and an evaluation budget
   silently replaced the total: `maximum_iterations=2` with phase limits 8 and 4 ran 12 iterations.
   `maximum_iterations=None` now means the default total instead of raising `ValueError`.
   Runs that set no total, or a total without a conflict, are unchanged; the default gives 20 iterations to each phase.
@@ -835,26 +1030,29 @@
   Remove `SlicePlotPolicy`, the `allocation_policy` parameter of the slice plotters, and the step-size grid cap.
   Slice plotters classify the grid in fixed batches of 10,000 rows. The batch size does not change membership.
   Remove `maximum_total_samples`, `maximum_evidence_bytes`, and `maximum_axes` from `evaluate_selective_projection`
-  and `plot_selective_projection`. Remove the unused `XRayResourceLimits.from_policy` adapter.
+  and `plot_selective_projection` (xray-projection:XRP-11 restores `maximum_total_samples` with the default
+  2,000,000). Remove the unused `XRayResourceLimits.from_policy` adapter.
   These functions no longer raise `OverflowError`, `RuntimeError`, or `ValueError` for the removed caps.
   The trimming-candidate cap no longer makes a trimming search incomplete. This cause of `work-limit` no longer occurs.
   The operation-total proposal cap no longer stops a component run with `work-limit`.
   A bound sampler `maximum_evaluations` still stops a component run with `work-limit` before sampling.
-  A region measure estimate that exceeds its sample budget still stops a component run with `work-limit`.
+  A region measure that raises `GeometryUnavailableError` with status `work-limit` still stops a component run with
+  `work-limit`; built-in measure estimates have no sample cap since candidate-regions:CR08.
   Scientific budgets stay: iteration and evaluation budgets, `model_work`, `maximum_trimming_passes`, region `maximum_candidates`,
-  sampler `maximum_evaluations` and `maximum_batches`, geometry `maximum_cells` and `maximum_linear_programs`, and family enumeration caps.
+  sampler `maximum_evaluations` and `maximum_batches`, geometry `maximum_cells` and `maximum_linear_programs`, and the
+  family `evaluation_budget`.
   Results of runs that no removed limit stopped are unchanged.
-- Box and component runs that end with `invalid-consolidation-sample` without any acceptable sampled design now log
-  a warning to check the initial design. An infeasible initial design typically causes this. The status is unchanged.
+- Box and component runs that end with `no-valid-sample` (named `invalid-consolidation-sample` before
+  sso-search:SSO-16) without any acceptable sampled design now log a warning to check the initial design. An infeasible initial design typically causes this. The status is unchanged.
 - Behavior change (approved result change): corner and planar region updates, and corner growth, keep only the coordinate
   extrema of earlier evidence. They add the new samples, moved copies, and cut anchors.
   Before, every earlier row stayed, so evidence and measure cost grew each iteration and runs stopped early with `work-limit`.
   On the separable two-component test, default runs now complete 40 iterations with region lengths near the exact 2 and 1.
   Region shapes differ from earlier releases from about iteration 4. Measure estimates use fewer samples, so they are less precise.
-- Behavior change: `optimize_components` ends with `work-limit` when a region measure estimate exceeds its sample budget.
-  Before, the error escaped and the run crashed.
-  The run keeps the last regions that have a measure. Region estimates now raise `GeometryUnavailableError`
-  with status `work-limit` for this case; it is still a `ValueError`.
+- Behavior change: `optimize_components` ends with `work-limit` when a region measure raises
+  `GeometryUnavailableError` with status `work-limit`, which is still a `ValueError`. Before, the error escaped and
+  the run crashed. The run keeps the last regions that have a measure. Built-in planar and corner estimates have no
+  sample budget since candidate-regions:CR08, so they no longer raise this error.
 - Behavior change: an incomplete trim no longer stops a component run; the search continues, as box runs already did.
   When a box or component run then reaches its iteration limit, it reports `work-limit` (or `geometry-unavailable`)
   instead of `iteration-limit`. Before, box runs reported `iteration-limit` once a later trim completed.

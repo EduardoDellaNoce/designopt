@@ -9,13 +9,24 @@
     containment, the hit-and-run start over free coordinates, structured-array snapshots, and empty triangulations.
     New: one integer validator, `validate_integer`; samplers accept an integer seed as `rng`; `copy_generator`.
     Mappings are frozen, and `DerivativePolicy` moved to point. A lower limit of `+inf` or an upper limit of `-inf`
-    raises `ValueError`, because no measure can satisfy it.
+    raises `ValueError`, because no measure can satisfy it. Audit consolidation: `numdiff` derivatives default
+    to relative steps and accept bounds; hull scores include the facet tolerance, and hulls return facet offsets; the
+    degenerate-distance fallback is removed; `SurrogateMapping` screens trusted ranges; the worst-case scorers divide
+    satisfying margins by their weights; `classification_evaluation_metrics` returns nine values. New: `box_measure`,
+    filter continuation state, and `marching_tetrahedra`.
   - Point: see [packages/designopt-point/CHANGELOG.md](packages/designopt-point/CHANGELOG.md). Result signals:
     steepest descent, conjugate gradient, quasi-Newton, and modified Newton report `STALLED`, not success, when the
     objective-change stop fires away from a stationary point; budget stops are never a success; SciPy work limits
     map to budget statuses. Fixes: the conjugate-gradient recurrence with normalized directions, best-feasible
     selection, refinement merit, and SciPy history rows. Options name their generator `rng`; results record
     `initial_rng_state` and `elapsed_seconds`. The package root imports eagerly and no longer exports the plot views.
+    Audit consolidation: SLP is the steered l1 exact-penalty method, MMA solves Svanberg's subproblem natively,
+    SQP gains curvature policies and Powell damping, and every constrained method reports `STALLED` after a failed
+    stationarity check. Every local method, `limited_memory_bfgs` and `trust_region` included, uses the relative
+    projected-gradient test, and line searches accept only a strict decrease. Differential evolution, particle swarm,
+    and the Bayesian surrogate use their canonical rules and defaults. `EvaluationBudget` has one `total` cap, and
+    budget denials end every method with `MAX_EVALUATIONS` instead of an exception. The callback LP wrapper and the QP
+    start repair use the native simplex.
   - SSO: see [packages/designopt-sso/CHANGELOG.md](packages/designopt-sso/CHANGELOG.md). Result signals:
     product-family infeasibility certificates use membership boxes, model-work counts belong to each operation and
     count each model row once, and sampler exhaustion ends a run with `WORK_LIMIT`. Rejected designs: the validity
@@ -23,19 +34,54 @@
     high fidelity.
     `logging_level` uses the standard `logging` severities. Owner-approved removals: the component selector trio,
     the option aliases, and the X-Ray confirmation phrase and trusted destination.
+    Audit consolidation: planar and corner regions are the domain, an envelope box, and their cuts, and a
+    region initialized from a box is that box; measure estimates report Wilson intervals. Evaluation caps no longer
+    set iteration limits, growth adapts once per batch, and `no-valid-sample` replaces `invalid-consolidation-sample`.
+    Product-family searches use one `feasibility_tolerance`, a local score search, and no enumeration caps.
+    `CompensationEvaluator` ranks witnesses in unit coordinates, `FastForwardEvaluator` screens trusted ranges, and
+    X-Ray admission keeps only the total-sample cap.
   - Surrogate: see [packages/designopt-surrogate/CHANGELOG.md](packages/designopt-surrogate/CHANGELOG.md).
     Top-down learning skips unscheduled rounds and reports its region fallback truthfully; Gaussian-process searches
     score only folds of the named kernel and count only fits that run. New: `LearningStopReason` and
     `elapsed_seconds`. Removed: the `models` hub module, the cascade forwarder, `save_models`, and kernel aliases.
+    Audit consolidation: each Gaussian-process output selects its kernel and basis by cross-validation and is
+    fitted by marginal likelihood; the support-vector classifier standardizes and tunes; the learner factories tune
+    by default. These defaults cost more fits. Candidate pools use `default_candidate_count(d)` rows (1,000,000 up
+    to 15 variables), top-down rounds without a novel
+    design continue, and full-model snapshots are the default.
   - Truss: see [packages/designopt-truss/CHANGELOG.md](packages/designopt-truss/CHANGELOG.md). The equilibrium check
     accepts valid rigid trusses with near-zero bar forces. A tube wall thicker than its radius, a rejected solve, or a
     rejected node position gives that row `+inf` performance and a `+inf` structural-rejection deficit, instead of
     invented finite values or an error for the whole batch. Unused two-bar models, the dependent-material wrapper,
-    and `PreparedTrussApplication` are removed.
+    and `PreparedTrussApplication` are removed. Audit consolidation: a nonpositive tube value rejects only its
+    row, and section quantities outside the float64 range raise `ValueError`.
   - X-Ray application: see [apps/designopt-xray/CHANGELOG.md](apps/designopt-xray/CHANGELOG.md). The figure and the
     exported numbers always describe the same samples, a second controller cannot run beside an active worker, and
-    the window draws projections with the library rule. `XRayViewState` is removed.
+    the window draws projections with the library rule. `XRayViewState` is removed. Audit consolidation: the
+    save path no longer limits export bytes, and selections no longer record raw predicted deficits.
 - Examples (the examples project has no changelog of its own):
+  - `solution_space_sphere` and `data_to_model_to_solution_space` validate their regions with the new
+    `estimate_solution_space_purity`. `solution_space_sphere.run()` returns the box and the estimate, and
+    `DataToSolutionSpaceResult.validation_purity` becomes `validation` (breaking). (sso-search:SSO-11)
+  - `benchmarking_surrogate.py` fits one fixed Gaussian-process family (squared exponential, constant basis) instead
+    of the new default family selection. Tradeoff: about 100 fewer fits per
+    output and update, but accuracy and acquisition can differ from the default. Tutorial 03 fixes the same family.
+    On its nine samples, the default selection picks the quadratic trend, which treats the oscillation as noise
+    (validation RMSE about 0.073); the fixed family follows it (about 0.009). (surrogate-regression:SR04)
+  - Breaking: `quadrotor_uav_model` bounds the rotor speed by the motor no-load speed `Kv*battery_voltage/60` (new
+    option `battery_voltage=24.0`) and adds `QuadrotorResult.speed_diagnostics`. Before, thrust and speed were
+    overpredicted. Default change: designs above the bound lose thrust and speed (one audit design: thrust-to-weight
+    7.66 to 1.36). (truss-examples:TE-07)
+  - Breaking: `brachistochrone_endpoint_squared_error` becomes `brachistochrone_endpoint_error` and returns signed
+    residuals; squared residuals slowed Newton-type solvers. The cycloid functions (`brachistochrone_endpoint_error`,
+    `solve_brachistochrone`, and `BrachistochroneSolution.absolute_height`) evaluate `theta - sin(theta)` with the Taylor
+    series through `theta**17/17!` below `abs(theta) = 1`, so it keeps a relative error of about
+    `2*eps` at every angle. Before, a three-term series below `1e-3` left only 9 to 10 digits just above that
+    threshold. (truss-examples:TE-08)
+  - New examples (truss-examples:TE-09, TE-10, TE-12): `continuous_area_stiffness.py` (stiffness of bars with sampled
+    area distributions, with a range check), `car_crash_feasible_geometry` (the closed-form crash region and its
+    largest box), and `uav_seed_search.py` (check and repair of quadrotor starting designs; a NaN or `+inf` deficit
+    never becomes the best candidate).
   - Tutorials print analytic references beside their results. Tutorials 02 and 09 add `sampled_purity` checks that use
     separate generators. Tutorials 02, 03, and 09 add an optional `figure_path`, and tutorial 06 adds
     `figure_folder`; both are off by default and draw with library views. `inspect_optimization_decisions` adds
@@ -94,6 +140,9 @@
     `qualification_policy_version`, `artifacts`, and `artifact_error`. The report now lists the file names in
     `distributions/` under `archives`, and `package_checks_passed` requires exactly one wheel and one sdist of each
     distribution with the same version. The archive digests are no longer recorded.
+  - The report field `environment.tools` also records the installed SymPy version, or `null` when SymPy is not
+    installed. SymPy is the optional extra `designopt-point[symbolic]` of the symbolic coefficient extraction, so the
+    record names the version that its tests ran with. (core-numerics:CNUM-15)
 - Removed before any release exists: `prepare_release.py`, `publish_qualified_artifacts.py`, and their tests. Set a
   version with `uv version --package <distribution> <version> --no-sync` (see CONTRIBUTING, "Set a version"). The
   citation rendering of candidate packaging moved into `noxfile.py` (`render_citation`) and is unchanged, except that

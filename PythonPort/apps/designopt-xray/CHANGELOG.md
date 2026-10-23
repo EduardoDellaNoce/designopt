@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Behavior change: the nearest-sample selection no longer records `raw_performance_deficit` and
+  `raw_physical_feasibility_deficit`, because `FastForwardEvaluator` no longer predicts out-of-range rows. Measures
+  and effective deficits stay. (evaluation-mapping:EM-05)
+- Breaking change: `XRayRenderPolicy.plan` no longer takes `memory_limit`, `save()` no longer estimates or limits the
+  export bytes, and the staged export has no combined byte check. The panel and raster limits still apply. Reason: the
+  engine removed its memory and output limits, so a workload that fits in memory runs. (xray-projection:XRP-11)
 - Documentation and callers: the README example and the tests import `DesignVariable`, `QuantityOfInterest`,
   `XRayDomain`, and the other X-Ray names from `designopt.sso.xray`, `DesignEvaluation` from `designopt.core`, and
   `Box` from `designopt.core.geometry`, because `designopt.sso` no longer lists them. The job service imports

@@ -2,6 +2,299 @@
 
 ## Unreleased
 
+- Interface change (breaking, no alias): `AugmentedLagrangianOptions.feasibility_tolerance` is renamed
+  `constraint_tolerance` (default `1e-6`), the name of the constraint tolerance of the other point methods.
+  It still sets only the feasibility check of the KKT test; the final `feasible` verdict
+  keeps the tolerance of each constraint source. Results do not change. (point-constrained:PC-19)
+- Behavior change and new method: `ConstraintValues.violation` returns the largest excess per row, the standard
+  reported violation; the new `total_violation` returns the former sum, which pattern and Pareto search keep using.
+  The constraint plot shows the largest violation. Feasibility verdicts do not change. (evaluation-mapping:EM-06)
+- Fix (behavior change): `optimize_performance_score` reports `INFEASIBLE` when a raw physical deficit of the selected
+  observation is positive; before, deficits within the solver tolerance passed as feasible.
+  (evaluation-mapping:EM-07)
+- Behavior change: a mapped workflow reports `objective = inf` for a selected design that the model rejected, and
+  gives the solver the inequality placeholder 0 instead of 1 for rejected rows. Tradeoff: solver paths
+  through rejected rows can change; rejected rows stay infeasible. (evaluation-mapping:EM-08)
+- Behavior change: a mapped inequality may return `-inf` only in a row whose raw response contains `-inf`; otherwise
+  `ValueError`. Before, `log(0)` became a satisfied residual. (evaluation-mapping:EM-09)
+- Behavior change: `EvaluationOptions` rejects negative merit weights; they rewarded larger
+  violations. (evaluation-mapping:EM-11)
+- Behavior change: `ObjectiveEvaluator` calls the penalty and barrier policies only when `penalty_constant > 0` or
+  records are requested, and penalties may saturate to `+inf`. Before, a large residual raised even when the penalty
+  was unused. The README states this rule. (evaluation-mapping:EM-12)
+- Behavior change and new options: the mapped-workflow response cache reuses a response only for the exact latest
+  matrix. New `noisy_repeat_evaluations=False` takes one fresh final observation,
+  kept in `MappedOptimizationResult.final_evaluation`, and `constraint_tolerance=1e-6` sets its check. Tradeoff:
+  deterministic runs can need extra model rows. (workflow-policies:WF-01)
+- Behavior change: feasible-start recovery keeps the linear constraints as hard constraints and minimizes only the
+  nonlinear violation, the standard phase-one problem (`nonlinear_constraint_violation`). Recovery
+  stays opt-in. (point-global:PG-14)
+- New features: mapped workflows accept an empty start when no variable is fixed, and the new
+  `optimize_quantities_of_interest_pareto` returns `MappedParetoResult` for two or more mapped objectives. A rejected
+  archive design gives `INFEASIBLE` and `success=False`. (point-global:PG-22)
+- Behavior change: `steepest_descent`, `conjugate_gradient`, `quasi_newton`, and `modified_newton` test first-order
+  stationarity after every gradient evaluation: the projected-gradient infinity norm must be at most
+  `gradient_tolerance * max(1, ||pg_0||_inf)`. Before, an absolute mapping that mixes design and
+  gradient units could certify a narrow-box design with gradient 1. A coordinate within `4 * eps` of a bound after a
+  step is placed on it. Tradeoff: the relative threshold is less strict for badly scaled large objectives.
+  (point-gradient:PG01)
+- Behavior change and interface change (breaking, no alias): `golden_section_search` evaluates its returned step and
+  accepts it only for a strict decrease; `converged` means "accepted". The line-search methods keep the design after a
+  rejected search and stop with `NO_FEASIBLE_STEP`. Before, a solver could commit an uphill point.
+  `GoldenSectionOptions.evaluate_final_step` is removed, and the line-search plots mark the design-update step. Cost:
+  one final evaluation per search. (point-gradient:PG02)
+- Behavior change: `GoldenSectionOptions` and `BacktrackingOptions` gain `initial_step=1.0`, the natural
+  Newton step; before, 1% of the limit or the full limit.
+  `sectioning_relative_tolerance` must lie in `(0, 1]`. Tradeoff: golden search on wide boxes brackets nearer the
+  start and can select another local minimum on multimodal lines. (point-gradient:PG03)
+- Behavior change: the guarded interpolation of `golden_section_search` tests the 1-norm condition number,
+  and an overflowed vertex returns the best sample instead of the middle one. Ordinary brackets do not
+  change. (point-gradient:PG04)
+- Behavior change (default) and new option: finite-difference gradient and Jacobian steps default to `cbrt(eps)` and
+  Hessian steps to `1e-4` (before `sqrt(eps)` and `cbrt(eps)`); before, the gradient of `1e10 + x**2` came out 0. New
+  `LocalOptions.typical_x=1.0`, and step options accept one value per variable. Trajectories change; probe counts do
+  not. (point-gradient:PG05)
+- Behavior change: bounded stencils apply the nominal weights and raise `ValueError` when rounding distorts a probe
+  offset beyond the stencil representation limit. The `h**2` gate is removed, so narrow boxes such as
+  `[0, 1e-160]` work. (point-gradient:PG06)
+- Breaking change: `modified_newton` requires a `hessian_function` value symmetric within `1e-8 * max|H|` and uses its
+  symmetric part; before, Cholesky read only the lower triangle of any matrix.
+  (point-gradient:PG07)
+- Behavior change and interface change (breaking): `conjugate_gradient` uses projected gradients and restarts when the
+  blocked set changes. The coefficient function is also called on the first step, with a zero previous gradient;
+  `conjugacy_coefficient` holds its raw value and the new `effective_coefficient` the used value. Interior runs do not
+  change. (point-gradient:PG08)
+- Behavior change: `fletcher_reeves_coefficient` returns `(||g_k|| / ||g_(k-1)||)**2` with overflow-safe norms;
+  before, an `eps` cutoff made it zero near gradient norms of `1.5e-8`. (point-gradient:PG09)
+- Behavior change and interface change (breaking, no alias): `modified_newton` repairs indefinite curvature with the
+  smallest tried multiple of the identity (Nocedal and Wright, Algorithm 3.3); before, it fell back to
+  the negative gradient. `ModifiedNewtonOptions` is removed (use `LocalOptions`), and `used_gradient_fallback` becomes
+  `hessian_shift`. Cost: one Cholesky factorization per shift. (point-gradient:PG10)
+- Behavior change: at active bounds, `modified_newton` and `quasi_newton` take the projected-Newton step on the free
+  coordinates. Before, removing outward components afterwards moved free coordinates wrongly. `quasi_newton` no longer
+  resets to the identity, and `reset_to_identity` is removed. Interior runs do not change. (point-gradient:PG11)
+- Fix: `bfgs_inverse_update` symmetrizes as `0.5 * H + 0.5 * H.T` and tests finiteness afterwards, so an overflowing
+  update is skipped instead of returning an infinite matrix. A negative or nonfinite `curvature_tolerance` raises
+  `ValueError`. (point-gradient:PG12)
+- Interface change (breaking, no alias) and behavior change: `EvaluationBudget` has one field, `total`, for objective
+  and constraint rows together; replace `objective=a, constraints=b` with
+  `total=a + b`. A denied batch stops the gradient solvers with `MAX_EVALUATIONS` and the last accepted design instead
+  of raising. A denied final check gives `feasible=None`, and `solver_status` keeps the loop status. The constrained
+  methods (SLP, SQP, MMA, `penalty_barrier`, `augmented_lagrangian`) and `pareto_search` follow the same contract;
+  before, they raised `EvaluationBudgetExceededError` and lost the completed run (Sol findings C1-01 and C1-02). A
+  denied initial evaluation returns the start with a NaN objective and `final_constraints=None`
+  (`ConstrainedOptimizationResult.final_constraints` is now `ConstraintValues | None`). A later denial keeps the last
+  accepted design, residuals, history, and counts. A denied final stationarity check gives `MAX_EVALUATIONS` instead
+  of `CONVERGED`, because the claim was not verified. When an inner solver of `penalty_barrier` or
+  `augmented_lagrangian` catches a denial and returns, the outer method stops at its last accepted design instead of
+  judging the inner design; an inner budget stop is never convergence evidence. `MultiobjectiveOptimizationResult`
+  gains `solver_status` and `qualification_available`, and `final_population_constraints` can be `None`: a denied
+  initial population or final archive check gives `feasible=None`, and after a denied archive check `solver_status`
+  keeps the loop status. The derivative counters of these methods count only completed derivatives, and
+  `augmented_lagrangian` `counts.subproblems` counts every returned inner solve. Reason: a budget stop is a normal
+  termination with truthful evidence. (point-gradient:PG13)
+- Behavior change and new function: the line-search methods reuse the trial value at the accepted design, and each
+  distinct finite-difference probe design is evaluated once. `finite_difference_hessian` gains `value_at_point`;
+  `finite_difference_gradient_and_hessian` takes the gradient from one Hessian stencil. Cost: fewer objective rows;
+  deterministic values do not change. (point-gradient:PG14)
+- Behavior change: the four line-search methods accept outward infinite bounds, and the line searches accept
+  `maximum_step=inf`. `limited_memory_bfgs` and `trust_region` also accept them (point-gradient:PG17). The
+  constrained methods (SLP, SQP, MMA, penalty/barrier, and the augmented Lagrangian method) keep the finite-box
+  requirement. (point-gradient:PG15)
+- Interface change (breaking, no alias): `backtracking_search` takes `directional_derivative` instead of `gradient`
+  and gains `bounds`; `golden_section_search` gains `bounds`. With bounds, trials are clipped to the box and
+  derivative probes stay inside it. (point-gradient:PG16)
+- Behavior change: `is_negligible_step` compares each coordinate with `10 * spacing(max |reference|)`;
+  before, a norm test treated a step of `1e-10` at `x = 1` as zero. SLP and SQP now line-search small steps, so some
+  runs take more iterations. (point-gradient:PG20)
+- Breaking behavior and interface change (no alias): `sequential_linear_programming` is the steered l1 exact-penalty
+  method. Each iteration solves an always-feasible elastic linear program with `simplex`, steers the penalty
+  weight at infeasible designs, and accepts a trial by its merit ratio. Before, it kept only feasible trials, so
+  `x - 2 = 0` from `x = 0` stopped at the start; now it converges. `SlpOptions`: `move_limit_update` 0.5 (was 0.9),
+  `minimum_move_limit` `1e-6` (was 0.05), new `initial_penalty_weight`, `optimality_tolerance`, and `simplex_options`;
+  the line-search and retry options are removed. New record `SlpIteration`. Tradeoff: intermediate designs can be
+  infeasible, and iterates and counts change. (point-constrained:PC-07)
+- Breaking behavior change: `absolute_move_limits` moves each coordinate by `move_limit * (upper - lower)`, a fraction
+  of the box width; before, `move_limit` was in physical units. The default relative mode does not
+  change. (point-constrained:PC-08)
+- Behavior change: `sequential_quadratic_programming` sets merit weights strictly above the QP multipliers;
+  before, a zero multiplier gave the weight `1e-6`. A rejected merit search keeps the design and stops with
+  `NO_FEASIBLE_STEP`. A QP step below the subproblem accuracy (rounding, or `10 * tolerance * width`) is a zero step,
+  and a zero step that does not converge stops the run. Tradeoff: a true step below the subproblem accuracy is not
+  taken. (point-constrained:PC-09)
+- Behavior change and new options: `SqpOptions` gains `curvature_policy` (`"diagonal-shift"` default, or `"strict"`)
+  and `minimum_subproblem_curvature=1e-8`. The shift changes only the step model, not the BFGS matrix.
+  New `SqpResult` and `SqpIteration` records. Tradeoff: zero or weak curvature is lifted to `1e-8`, so a zero Hessian
+  gives a regularized, bound-limited step. (point-constrained:PC-10)
+- Breaking interface change (no alias): `damped_bfgs_hessian_update` replaces `bfgs_hessian_update`, applies Powell
+  damping, and returns a `BfgsUpdateRecord`; `SqpOptions.curvature_tolerance` is removed. Before, weak or negative
+  secant curvature skipped the update. The default route (`use_bfgs=False`) does not change. (point-constrained:PC-11)
+- Behavior change (default): `DerivativePolicy` gradient and Jacobian steps default to `cbrt(eps)` and the Hessian
+  step to `1e-4` (before `sqrt(eps)` and `cbrt(eps)`), so central differences have lower rounding
+  error. Iterates change; probe counts do not. (point-constrained:PC-12)
+- Breaking behavior change: `sequential_quadratic_programming` requires a `hessian_function` result symmetric within
+  `1e-8 * max|H|` and uses its symmetric part; a larger asymmetry raises `ValueError`.
+  (point-constrained:PC-12)
+- Breaking behavior and interface change (no alias): the final stationarity check of SLP, SQP, MMA, and
+  `penalty_barrier` reports `STALLED` instead of `NO_FEASIBLE_STEP` when descent remains. It uses these rules: an
+  l1-direction linear program with `simplex` (`StationarityOptions.simplex_options` replaces
+  `linear_program_options`), a tolerance relative to the initial projected gradient, and width-relative bound
+  activity. Inactive bounds no longer truncate the direction. Tradeoff: designs near a narrow bound now report
+  `STALLED` when descent remains. (point-constrained:PC-13)
+- Breaking behavior and interface change (no alias): `method_of_moving_asymptotes` solves Svanberg's subproblem with
+  artificial variables by a native primal-dual interior-point method; SciPy SLSQP is no longer used.
+  New `MmaOptions` fields `artificial_linear_cost=1000`, `artificial_quadratic_cost=1`, and
+  `subproblem_tolerance=1e-7`; the `subproblem_solver` contract and the records change. An inconsistent linearization
+  no longer stops the run. Tradeoff: `c = 1000` assumes values of order 1 to 100. (point-constrained:PC-14)
+- Behavior change and new option: `MmaOptions.asymptote_distance_bounds=(0.01, 10.0)` clamps the asymptote
+  distances. Fixed coordinates leave the subproblem; with every coordinate fixed, one iteration without
+  derivatives decides the status. Tradeoff: better conditioning, less curvature adaptation. (point-constrained:PC-15)
+- Behavior change and new option: `penalty_barrier` cannot converge after one subproblem, and barrier mode also
+  requires the duality gap below `PenaltyOptions.duality_gap_tolerance=1e-6`. The factor updates only before a next
+  subproblem. Before, a bound could freeze the design away from an active constraint and report `CONVERGED`. Tradeoff:
+  penalty mode needs two outer solves, and barrier runs can need about 20 times more inner solves.
+  (point-constrained:PC-16)
+- New options: `PenaltyOptions.penalty_function` (default `squared_inequality_penalty`) and `barrier_function`
+  (default `logarithmic_barrier`, or `inverse_barrier`). Defaults
+  give the same formulas. A NaN or `-inf` merit now raises `ValueError`. (point-constrained:PC-17)
+- Behavior change: with `bounds`, a coefficient probe may cross a bound by at most `4 * spacing(|center| + scale)` and
+  is clipped; before, about 6 percent of random intervals were rejected. A `center` on a bound of a
+  movable coordinate without `scale` raises `ValueError`; before, the coordinate got a false zero coefficient.
+  (core-numerics:CNUM-11)
+- Behavior change: the coefficient extractors and callback wrappers raise `ValueError` when rounding changes a probe
+  offset by more than `max(1e-6 * |factor|, 32 * eps)`. Before, a center of `1e16` with scale 3 returned the slope
+  1.3333 without a signal. (core-numerics:CNUM-12)
+- Breaking behavior change: when every recovered coefficient is zero below the floating-point resolution of the center
+  value, the extractors return the model with a `RuntimeWarning` instead of raising `ValueError`, so the valid
+  constant `1e20` is accepted. (core-numerics:CNUM-13)
+- Behavior change: quadratic recovery uses the centered diagonal `((f(+e) - c) + (f(-e) - c)) / 2` and raises
+  `ValueError` for nonfinite or underflowing coefficients. Before, `f = 1e308` returned `inf` and NaN terms.
+  (core-numerics:CNUM-14)
+- New function and extra: `extract_program_coefficients_symbolic` recovers exact coefficients with SymPy and proves
+  the polynomial degree, which numeric probes cannot. The new extras `designopt-point[symbolic]` and `[all]` install
+  `sympy`, and the umbrella `designopt` installs `designopt-point[all]`. The numeric routes do not change.
+  (core-numerics:CNUM-15)
+- Behavior change: numeric model validation of `extract_program_coefficients` and both callback wrappers uses the
+  four validation designs (the probe center and three fixed off-center patterns) with their allowances, and
+  checks every constraint column like the objective. Before, `1e10 + x**2` passed
+  as an affine constraint. Cost: the wrappers evaluate four validation rows instead of three. (core-numerics:CNUM-16)
+- Breaking interface change (no alias): `optimization_linear_programming` solves its model with the dense two-phase
+  `simplex` and takes `SimplexOptions` instead of `LPBackendOptions`. Before, the HiGHS absolute tolerance returned
+  `x = 0` as `OPTIMAL` for `min -1e-8 * x` on `[0, 1]`. Tradeoff: dense tableaus are slower for large programs; use
+  `solve_linear_program` (HiGHS) for those. (point-constrained:PC-01)
+- Breaking behavior change: `solve_quadratic_program` follows these active-set rules: width scaling, scaled
+  initial activity, relative stationarity, multiplier-contribution release, and the certificate residuals. The
+  duality-gap sign is corrected; before, a multiplier on an inactive row could cancel remaining descent and pass a
+  false optimum. `lagrange_tolerance` must be positive. Iteration counts can change slightly.
+  (point-constrained:PC-03)
+- Breaking behavior change and new options: `solve_quadratic_program` repairs an infeasible clipped start with simplex
+  Phase I instead of HiGHS, with the new `ActiveSetOptions.feasibility_max_iterations=100`. A failed repair returns
+  the clipped start with `feasible=False` and a status. New `preparation_iterations` and `preparation_result` keep the
+  evidence. Tradeoff: a repair can stop at 100 pivots. (point-constrained:PC-04)
+- Behavior change: the active-set flat-descent test suppresses a zero-curvature slope only within the roundoff bound
+  of the full gradient. Before, 198 of 200 random constant-objective problems with a rotated equality reported a false
+  `UNBOUNDED`. (point-constrained:PC-05)
+- New capability: `simplex` accepts lower bounds of `-inf` through a free-coordinate split; each split adds one
+  tableau column. (point-global:PG-18)
+- New option and changed default: `SimplexOptions.pivot_rule` (`"dantzig"` default, or `"bland"`) with the
+  attainable-gain materiality rule; before, a Bland-type first-column order. Tradeoff: Dantzig usually needs
+  fewer pivots but loses
+  Bland's anti-cycling guarantee; set `pivot_rule="bland"` for it. Budgeted partial results change.
+  (point-global:PG-19)
+- Breaking behavior and interface change: `differential_evolution` applies canonical DE/rand/1/bin:
+  three distinct donors other than the target, the full mutation factor, per-coordinate projection, and binomial
+  crossover with one forced coordinate. Before, the donors could include the target and `crossover_probability=0`
+  disabled variation. `population_size >= 4` and `0 < mutation_factor <= 2`; `recombination_mask` is a coordinate
+  mask, and the plot style fields become `target_vector` and `recombination_donor`. Seeded results change, also for
+  the default `penalty_barrier`. (point-global:PG-01)
+- Breaking behavior change: `particle_swarm` uses the canonical inertia-weight update with independent factors per
+  coordinate, the Clerc-Kennedy defaults `inertia=0.7298` and `cognitive=social=1.49618`, and `velocity_bounds=0.2` as
+  a fraction of each design width. Before, 0.5 coefficients and 0.3 absolute units. `normalize_coefficients` and
+  `randomize_coefficients` are removed. Seeded results change. (point-global:PG-02)
+- Breaking behavior change: `particle_swarm` clips each coordinate that leaves the box and zeroes only that velocity
+  coordinate (an absorbing bound). Before, one crossed coordinate shortened the whole move. Seeded results change.
+  (point-global:PG-03)
+- Behavior change: `genetic_algorithm` reuses the known value of a proposal that repeats a population row
+  (`evaluation_is_reused`), and ages grow every generation, so `maximum_population_age` is truthful. Tradeoff: reuse
+  assumes a deterministic objective. The objective row count can fall. (point-global:PG-04)
+- Behavior change: `normalized_fitness` gives `+inf` zero fitness and accepts `exponent >= 0`; `genetic_algorithm`
+  reports the new `NO_FINITE_CANDIDATE` without a finite incumbent instead of raising, and accepts barrier objectives.
+  `inverse_fitness` returns `min(f) / f` for finite positive values. Default finite runs do not change.
+  (point-global:PG-05)
+- Behavior change: one-member `genetic_algorithm` and `particle_swarm` runs use the best-objective change (tolerance
+  `1e-6`). Before, the zero objective range stopped them as `CONVERGED` after one generation.
+  Tradeoff: more generations and better designs. (point-global:PG-06)
+- Breaking behavior change: `sampling_optimization` evaluates at most `max_evaluations` supplied points, in batches of
+  `ceil(sqrt(n))` rows by default; processing every supplied point below the cap reports the new
+  `EVALUATIONS_COMPLETED`. Before, supplied points ignored the cap. Tradeoff: a point set longer than
+  `max_evaluations` (default 1000) is truncated. (point-global:PG-07)
+- Behavior change: a sampling row is feasible only with a finite objective, passing residuals, and a position in the
+  design domain. Outside sweep rows stay recorded as diagnostics but cannot become the incumbent or reach the
+  threshold. (point-global:PG-08)
+- Behavior change: `sampling_optimization` with `objective_threshold=np.inf` stops at the first batch with a feasible
+  design; before, the threshold was ignored. (point-global:PG-09)
+- Breaking behavior change: the default Bayesian Gaussian process is fitted by maximum marginal likelihood on
+  standardized inputs and responses, with a constant mean and the noise floor `max(1e-3, 0.01 * std(y))`.
+  Before, a fixed unit-amplitude kernel on raw coordinates. In the fit, the length scale (standardized design units)
+  and the signal standard deviation (response units) are at least `1e-6`, which keeps the kernel finite, and no
+  setting has an upper bound. A design coordinate whose sample standard deviation is below `sqrt(eps)` (about
+  `1.49e-8`) stays in design units (center 0, scale 1); before, only a zero deviation did, and such a coordinate was
+  stretched to unit spread, which changed the predicted uncertainty. New options `signal_variance` and
+  `noise_standard_deviation_lower_bound`. Removed without alias: `noise_bounds` and `length_scale_bounds` (default
+  `(1e-3, 1e3)`); an interim `signal_variance_bounds` (default `(1e-6, 1e6)`) is also gone. Reason: the hard
+  bounds fitted a different model; for example, a constant response stopped at the
+  signal variance `1e-6` with a far response deviation of `0.00141421` instead of `0.001`. Tradeoff: each fit costs
+  one L-BFGS-B search with lower bounds only, and seeded runs choose different designs. (point-global:PG-10)
+- New option and behavior change: `BayesianOptions.max_training_samples` (default `None`) fits each model to the
+  newest observations. With `retain_surrogates=False`, models are fitted only when an acquisition needs them.
+  `model_trainer` may return any `SurrogateModel`. Tradeoff: a finite window lowers the fitting cost but can change
+  acquisition choices. Default runs fit the same models. (point-global:PG-11)
+- New option: `BayesianOptions.reevaluate_final_candidate` (default `False`) observes the selected design once more; a
+  failing fresh observation withdraws threshold success (`INFEASIBLE` or the new `FINAL_OBJECTIVE_THRESHOLD_FAILED`).
+  (point-global:PG-12)
+- Behavior change: `expected_improvement` and `probability_of_improvement` use the Gaussian formulas for every
+  positive deviation; before, deviations up to machine epsilon used the zero-uncertainty limit, a scale-dependent
+  cutoff. (point-global:PG-13)
+- Behavior change: under `problem.evaluation_budget`, `differential_evolution`, `genetic_algorithm`, `particle_swarm`,
+  and `bayesian_optimization` stop with `MAX_EVALUATIONS` and keep their best design instead of raising. A denied
+  initial batch reports `feasible=None` without a constraint query. The final check reuses the newest constraint
+  observation of the returned design. Tradeoff: a budgeted run stores its evaluated rows. Runs without a budget do not
+  change. (point-global:PG-16)
+- Fix (status): `genetic_algorithm` reports `NO_FINITE_CANDIDATE` when an age replacement leaves no member with a
+  finite objective after a finite incumbent was found, and returns that incumbent. Before, the early stop reported
+  `MAX_ITERATIONS`, although the iteration limit did not end the run. (point-global:PG-16)
+- Behavior change: without `convergence_function`, `differential_evolution`, `genetic_algorithm`, and
+  `particle_swarm` pass `convergence_options` to the default criterion. Its only option, `tolerance`, replaces
+  `population_tolerance` (or `1e-6` for one
+  member); another name raises `TypeError`. Before, the options were silently ignored. The default range rule also
+  returns `False` without a `RuntimeWarning` for a population with an infinite objective. (point-global:PG-16)
+- Fix: `optimize_quantities_of_interest` and `optimize_performance_score` observe no design for qualification when
+  the evaluation budget denied the initial batch; the objective stays NaN and `feasible` stays `None`, in both modes.
+  Before, the workflow evaluated the unevaluated start once more, outside the budget. The workflow now returns
+  before qualification when the solver returns no design. (point-gradient:PG13)
+- Breaking behavior change: a sampling sweep (`outside_points="sweep"`) with `integer_variables` evaluates the
+  supplied points unchanged; rows outside the bounds or with fractional integer coordinates are
+  infeasible diagnostics. (point-global:PG-20)
+- Breaking behavior change: `nelder_mead` and `covariance_matrix_adaptation` return status `MAX_EVALUATIONS` with the
+  best retained design when the evaluation budget denies a batch; before, they raised `EvaluationBudgetExceededError`.
+- Fix: when the problem evaluation budget denies a `nelder_mead` expansion, the result keeps the evaluated reflection
+  that beat the best vertex. Before, the run returned the older best vertex. (point-global:PG-17)
+- Behavior change: `limited_memory_bfgs` and `trust_region` use the projected-gradient stationarity rule, accept
+  outward infinite bounds, and return `MAX_EVALUATIONS` at the last accepted design when the budget denies a batch.
+  Before, an absolute mapping could certify a narrow-box design, and a budget denial raised. Tradeoff: the relative
+  threshold is less strict for badly scaled large objectives. (point-gradient:PG17)
+- Behavior change and new option: `limited_memory_bfgs` uses the shared bound rules and `backtracking_search`, and
+  `trust_region` places held coordinates exactly on their bounds and requires a symmetric `hessian_function`.
+  Both options records gain `typical_x`. Tradeoff: the L-BFGS Armijo test accepts an equal value when
+  the predicted decrease is below rounding. (point-gradient:PG17)
+- Breaking behavior change: `gauss_newton` and `levenberg_marquardt` test stationarity relative to the initial
+  residual gradient, linearize at the start of each pass, and report `STALLED` instead of `NO_FEASIBLE_STEP` after a
+  small step that fails the test. A run that uses all iterations ends with `MAX_ITERATIONS` and one Jacobian fewer.
+  Tradeoff: an initial gradient norm above one can stop earlier at a less accurate design.
+  (point-gradient:PG18)
+- New options: `ackley` and `branin` accept their benchmark coefficients as keywords; a coefficient that is not a
+  finite real scalar raises `ValueError`. The defaults do not change.
+  (truss-examples:TE-11)
 - Behavior change: integer controls use the core rule `designopt.core.validation.validate_integer`. The options
   records keep their error types: `TypeError` for a wrong type and `ValueError` for a value below the minimum. The
   messages now state the requirement and the received value. The private `designopt.point.options._validate_integer`
@@ -173,8 +466,8 @@
   that its accounting boundary replaces; `EvaluationCounts` documents that the boundary owns the row and batch
   counts. Dead status-message branches and unused genetic-algorithm and pattern-search state are removed.
 - Documentation: Gauss-Newton and Levenberg-Marquardt state that they have no design bounds and no
-  `evaluation_budget`. `ParticleSwarmOptions.randomize_coefficients` states that the signed draws can repel a particle
-  from its remembered design, unlike the textbook draws on `[0, c]`.
+  `evaluation_budget`. `ParticleSwarmOptions.randomize_coefficients` stated that the signed draws can repel a particle
+  from its remembered design, unlike the textbook draws on `[0, c]`; point-global:PG-02 removes the option.
 - Interface change: the SciPy adapters take one typed options record, like every other point solver.
   `scipy_minimize(problem, options=ScipyMinimizeOptions(...))` replaces the keyword parameters `method`, `options`
   (the SciPy mapping), `gradient`, `hessian`, `history_limit`, and `retain_backend_result`; the SciPy mapping is now
@@ -252,7 +545,9 @@
   `convergence_function` requests a stop), the solver computes one more gradient `g` at the accepted design `x`.
   It reports `CONVERGED` when the projected gradient norm `max|x - clip(x - g, lower, upper)|` is at most the new
   `LocalOptions.gradient_tolerance` (default `1e-6`, the tolerance that `trust_region` and `limited_memory_bfgs`
-  already use). Otherwise it reports the new non-success status `OptimizationStatus.STALLED`.
+  already use). Otherwise it reports the new non-success status `OptimizationStatus.STALLED`. Since
+  point-gradient:PG01, the threshold is `gradient_tolerance * max(1, ||pg_0||_inf)`, tested after every gradient
+  evaluation, with the infinity norm of the projected gradient.
   Before, a small objective change alone gave success; for example, conjugate gradient on the Rosenbrock function
   with default options reported success at a projected gradient of `1.35e-2`.
   Tradeoff: iterates and iteration counts do not change, but each such stop costs one extra gradient (with finite
@@ -433,7 +728,8 @@
   (one-dimensional without constraints, one-dimensional with an active reciprocal inequality, and two-dimensional
   with a linearized equality), the new path returns the same point and objective as the former `scipy_minimize` path.
 - Behavior change: `mma_subproblem` takes `options` (`MmaOptions`; it reads `tolerance` and
-  `subproblem_max_iterations`, by default 1e-6 and 200) and `subproblem_solver` (the callback of
+  `subproblem_max_iterations`, by default 1e-6 and 200; since point-constrained:PC-14, `subproblem_tolerance=1e-7`
+  replaces `tolerance` there) and `subproblem_solver` (the callback of
   `method_of_moving_asymptotes`) instead of `optimization_function` and `optimization_options`.
   It returns the new `MmaSubproblemResult` (`point`, `objective_value`, `success`, `message`) instead of
   `OptimizationResult`. Before, SciPy defaults applied (`ftol` 1e-6, 100 iterations).
@@ -519,7 +815,8 @@
   zero weight, and with zero multipliers the SQP Lagrangian equals the objective. Thus the values are unchanged.
   The SQP merit search and the Lagrangian Hessian with nonzero multipliers still use the residuals.
   Without an evaluation budget, iteration histories, returned points, objectives and statuses are unchanged.
-  Reported constraint counts drop, and an `EvaluationBudget` with a constraint limit runs out later.
+  Reported constraint counts drop, and an `EvaluationBudget` with a constraint limit runs out later
+  (point-gradient:PG13 later replaces the per-kind limits with one `total`).
   Such a run therefore stops at a later design, and its budget incumbent can differ.
   With `EvaluationBudget(constraints=25)` on the module docstring example, SQP now stops with the incumbent
   `x = 0.5` instead of `x = 0.04`, and SLP converges instead of stopping.
