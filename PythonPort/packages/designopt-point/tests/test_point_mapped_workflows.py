@@ -23,6 +23,7 @@ from designopt.point import (
     BayesianOptions,
     EvaluationBudget,
     GeneticAlgorithmOptions,
+    MappedParetoResult,
     ParetoSearchOptions,
     SamplingOptions,
     optimize_performance_score,
@@ -383,7 +384,9 @@ def test_raw_rejection_cannot_be_hidden_by_custom_mappers() -> None:
 def test_unknown_constraint_width_supports_an_initial_empty_usable_batch() -> None:
     """An empty vectorized constraint result declares its columns before all-invalid sampling.
 
-    The rejection column remains sufficient to reject every candidate.
+    The rejection column remains sufficient to reject every candidate. The status names the
+    model rejection, and ``solver_status`` keeps the termination of the sampling run: the
+    qualification describes the returned design, not the run.
     """
     result = optimize_quantities_of_interest(
         CallableMapping(lambda points: np.full((len(points), 1), np.inf)),
@@ -397,7 +400,8 @@ def test_unknown_constraint_width_supports_an_initial_empty_usable_batch() -> No
         options=SamplingOptions(points=np.array([[0.5]])),
     )
     assert not result.optimization.feasible
-    assert result.optimization.status is OptimizationStatus.INFEASIBLE
+    assert result.optimization.status is OptimizationStatus.REJECTED_DESIGN
+    assert result.optimization.solver_status is OptimizationStatus.EVALUATIONS_COMPLETED
 
 
 def test_discovered_constraint_width_skips_rejected_row_mappers() -> None:
@@ -445,7 +449,7 @@ def test_discovered_constraint_width_skips_rejected_row_mappers() -> None:
     )
     assert not result.optimization.success
     assert not result.optimization.feasible
-    assert result.optimization.status is OptimizationStatus.INFEASIBLE
+    assert result.optimization.status is OptimizationStatus.REJECTED_DESIGN
 
 
 @pytest.mark.parametrize("invalid", [np.inf, -np.inf, np.nan])
@@ -463,12 +467,17 @@ def test_usable_objective_mapper_must_return_finite_values(invalid: float) -> No
         )
 
 
-def test_bayesian_global_tolerance_cannot_certify_raw_rejection() -> None:
+@pytest.mark.parametrize("noisy", [False, True])
+def test_bayesian_global_tolerance_cannot_certify_raw_rejection(noisy: bool) -> None:
     """A global tolerance of two cannot certify a selected raw positive-infinity observation.
 
     The finite rejection placeholder is one. Raw final evidence has stronger meaning than
-    a solver tolerance, and final qualification must retain that meaning. The reported objective
-    is positive infinity; the Bayesian record keeps the placeholder of its selected observation.
+    a solver tolerance, and final qualification must retain that meaning. In both modes the
+    qualified copy reports REJECTED_DESIGN with the objective positive infinity, in one
+    construction. The observation identity stays exact: the index, the selected point, and the
+    raw ``evaluated_objectives`` row with its placeholder one. ``solver_status`` keeps the
+    threshold stop that the solver reached under its tolerance. Deterministic mode qualifies the
+    observation by index without a model row; noisy mode observes the design once more.
     """
     result = optimize_quantities_of_interest(
         CallableMapping(lambda points: np.full((len(points), 1), np.inf)),
@@ -483,17 +492,27 @@ def test_bayesian_global_tolerance_cannot_certify_raw_rejection() -> None:
             constraint_tolerance=2.0,
             objective_threshold=2.0,
         ),
+        noisy_repeat_evaluations=noisy,
     )
     assert not result.optimization.feasible
     assert not result.optimization.success
     assert not result.optimization.useful_completion
-    assert result.optimization.status is OptimizationStatus.INFEASIBLE
+    assert result.optimization.status is OptimizationStatus.REJECTED_DESIGN
+    assert result.optimization.solver_status is OptimizationStatus.OBJECTIVE_THRESHOLD
     selected = result.optimization.selected_observation_index
+    assert selected == 0
+    assert_allclose(result.optimization.point, result.optimization.evaluated_points[selected])
     assert np.isposinf(result.objective)
-    assert result.optimization.objective_value == pytest.approx(
-        result.optimization.evaluated_objectives[selected], abs=1e-12
-    )
-    assert result.number_of_evaluations == result.optimization.counts.objective
+    assert np.isposinf(result.optimization.objective_value)
+    assert result.optimization.evaluated_objectives[selected] == pytest.approx(1.0, abs=0.0)
+    if noisy:
+        # Noisy mode observes every solver request and the returned design once more.
+        counts = result.optimization.counts
+        assert result.number_of_evaluations == counts.objective + counts.constraints + 1
+        assert result.final_evaluation is not None
+    else:
+        assert result.number_of_evaluations == result.optimization.counts.objective
+        assert result.final_evaluation is None
 
 
 def test_performance_score_uses_physical_deficits_as_constraints() -> None:
@@ -664,7 +683,7 @@ def test_initial_all_rejected_score_batch_needs_no_score_reduction(
     assert np.isposinf(result.optimization.objective_value)
     assert not result.optimization.feasible
     assert not result.optimization.success
-    assert result.optimization.status is OptimizationStatus.INFEASIBLE
+    assert result.optimization.status is OptimizationStatus.REJECTED_DESIGN
 
 
 def test_performance_score_rejects_an_evaluator_that_returns_measures() -> None:
@@ -775,7 +794,8 @@ def test_performance_workflow_keeps_inactive_physical_evidence(inactive_only: bo
 def test_small_positive_physical_deficit_fails_final_qualification() -> None:
     """A raw physical deficit of 5e-7 passes the solver tolerance 1e-6 but violates its label.
 
-    Requirement satisfaction is deficit <= 0, so the selected design is reported infeasible.
+    Requirement satisfaction is deficit <= 0, so the selected design is reported infeasible
+    with the qualification status FINAL_FEASIBILITY_FAILED.
     """
 
     class Evaluator:
@@ -793,7 +813,7 @@ def test_small_positive_physical_deficit_fails_final_qualification() -> None:
     assert result.optimization.evaluated_constraints.feasible()[0]
     assert result.optimization.feasible is False
     assert not result.optimization.success
-    assert result.optimization.status is OptimizationStatus.INFEASIBLE
+    assert result.optimization.status is OptimizationStatus.FINAL_FEASIBILITY_FAILED
     assert result.objective == pytest.approx(-1.0, abs=1e-12)
 
 
@@ -867,6 +887,9 @@ def test_noisy_mode_qualifies_the_returned_design_with_one_fresh_observation(lim
     passes = limit == 10.0
     assert result.optimization.feasible is passes
     assert result.optimization.success is passes
+    assert result.optimization.status is (
+        OptimizationStatus.CONVERGED if passes else OptimizationStatus.FINAL_FEASIBILITY_FAILED
+    )
 
 
 @pytest.mark.parametrize("noisy", [False, True])
@@ -952,5 +975,125 @@ def test_mapped_pareto_search_returns_reconstructed_archive_designs() -> None:
     assert_allclose(result.designs[:, 1], 7.0, atol=0.0)
     assert_allclose(result.designs[:, :1], result.optimization.pareto_designs, atol=0.0)
     assert not np.any(result.rejected)
+    assert np.all(result.final_feasible)
     assert_allclose(result.objectives, result.optimization.pareto_objectives, atol=0.0)
     assert result.final_evaluation is not None
+
+
+def test_noisy_pareto_mode_qualifies_the_archive_with_one_fresh_observation() -> None:
+    """Noisy Pareto mode observes the archive once more and reports that observation.
+
+    A first run counts the mapping calls of the seeded search, N. A second run repeats the same
+    requests and changes only call N, the fresh archive observation: it adds 10 to the first
+    objective column and violates the inequality ``physical <= 0`` in the first archive row. The
+    search path is therefore identical. The returned objective rows are the fresh rows, and
+    ``final_feasible`` marks only the first row as failed. The failed row withdraws success and
+    feasibility with FINAL_FEASIBILITY_FAILED, and
+    ``solver_status`` keeps the loop termination.
+    """
+    calls = [0]
+    final_call = [0]
+
+    def model(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Return x**2 and (1 - x)**2, changed only on the selected call number."""
+        calls[0] += 1
+        first = points[:, 0] ** 2
+        second = (1.0 - points[:, 0]) ** 2
+        violation = np.zeros((len(points), 1))
+        if calls[0] == final_call[0]:
+            first = first + 10.0
+            violation[0, 0] = 1.0
+        return np.column_stack((first, second)), violation
+
+    def run() -> MappedParetoResult:
+        """Run the seeded noisy Pareto workflow from a reset call counter."""
+        calls[0] = 0
+        return optimize_quantities_of_interest_pareto(
+            CallableMapping(model),
+            [0.5],
+            [0.0],
+            [1.0],
+            lambda performance, physical: performance,
+            inequality=lambda performance, physical: physical,
+            options=ParetoSearchOptions(population_size=4, max_iterations=1, rng=7),
+            noisy_repeat_evaluations=True,
+        )
+
+    reference = run()
+    final_call[0] = calls[0]
+    result = run()
+    assert np.all(reference.final_feasible)
+    assert result.number_of_evaluations == reference.number_of_evaluations
+    assert_allclose(
+        result.optimization.pareto_designs, reference.optimization.pareto_designs, atol=0.0
+    )
+    final = result.final_evaluation
+    assert final is not None
+    assert_allclose(final.designs, result.designs, atol=0.0)
+    offset = np.array([10.0, 0.0])
+    assert_allclose(result.objectives, result.optimization.pareto_objectives + offset, atol=1e-12)
+    assert not np.any(result.rejected)
+    assert not result.final_feasible[0]
+    assert np.all(result.final_feasible[1:])
+    assert not result.optimization.success
+    assert result.optimization.feasible is False
+    assert result.optimization.status is OptimizationStatus.FINAL_FEASIBILITY_FAILED
+    assert result.optimization.solver_status is reference.optimization.status
+
+
+def test_failed_noisy_threshold_recheck_reports_final_objective_threshold_failed() -> None:
+    """A fresh final objective above the sampling threshold withdraws the threshold success.
+
+    Each model call returns its call index. Sampling observes the objective 0, below the
+    threshold 0.5, and its constraint request observes call 1. The fresh final observation has
+    the objective 2, above the threshold. The status then names the failed recheck,
+    FINAL_OBJECTIVE_THRESHOLD_FAILED. The design stays feasible, and ``solver_status``
+    keeps the threshold stop of the sampling run.
+    """
+    calls = [0]
+
+    def model(points: np.ndarray) -> np.ndarray:
+        """Return the number of earlier calls as the measure of every requested row."""
+        value = float(calls[0])
+        calls[0] += 1
+        return np.full((len(points), 1), value)
+
+    result = optimize_quantities_of_interest(
+        CallableMapping(model),
+        [0.25],
+        [0.0],
+        [1.0],
+        lambda performance, physical: performance[:, 0],
+        solver="sampling",
+        options=SamplingOptions(points=np.array([[0.25]]), objective_threshold=0.5),
+        noisy_repeat_evaluations=True,
+    )
+    assert result.objective == pytest.approx(2.0, abs=0.0)
+    assert result.optimization.status is OptimizationStatus.FINAL_OBJECTIVE_THRESHOLD_FAILED
+    assert result.optimization.solver_status is OptimizationStatus.OBJECTIVE_THRESHOLD
+    assert not result.optimization.success
+    assert result.optimization.feasible is True
+
+
+def test_deterministic_run_keeps_the_record_that_qualified_the_returned_design() -> None:
+    """A deterministic sampling run returns the response of its returned design.
+
+    The sweep (0, 0.25, 1) runs as one batch. The returned design 0.25 is a row subset of that
+    batch, so final qualification observes it once more. That one-row record, the fourth model
+    row, is ``final_evaluation``; the metrics retention keeps it as the last record.
+    """
+    result = optimize_quantities_of_interest(
+        CallableMapping(lambda samples: (samples[:, [0]] - 0.25) ** 2),
+        [0.5],
+        [0.0],
+        [1.0],
+        lambda performance, physical: performance[:, 0],
+        solver="sampling",
+        options=SamplingOptions(points=np.array([[0.0], [0.25], [1.0]]), batch_size=3),
+    )
+    final = result.final_evaluation
+    assert final is not None
+    assert_allclose(final.designs, [[0.25]], atol=0.0)
+    assert_allclose(final.performance, [[0.0]], atol=1e-12)
+    assert final is result.evaluations[-1]
+    assert result.number_of_evaluations == 4

@@ -145,7 +145,6 @@ from designopt.point.methods.population import (
 from designopt.point.methods.quasi_newton import quasi_newton
 from designopt.point.methods.sampling_optimization import (
     SamplingOptions,
-    SamplingResult,
     sampling_optimization,
 )
 from designopt.point.methods.sequential_linear_programming import (
@@ -195,6 +194,7 @@ from designopt.point.results import (
     OptimizationResult,
     OptimizationStatus,
     PopulationOptimizationResult,
+    SamplingResult,
     SequentialOptimizationResult,
 )
 from designopt.point.workflow_dispatch import SolverSpec, describe_solver, list_solvers, solve

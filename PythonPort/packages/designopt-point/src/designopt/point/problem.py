@@ -660,6 +660,37 @@ class ConstraintValues(ImmutableArrayRecord):
 
         return int(self.inequality.shape[0])
 
+    def row(self, index: int) -> ConstraintValues:
+        """Return the residuals of one sample as a one-row record with the same tolerances.
+
+        A solver uses this to keep the constraint values of one accepted design (its constraint
+        witness) out of a batch observation.
+
+        Parameters
+        ----------
+        index : int
+            Sample row in ``[0, sample_count)``.
+
+        Returns
+        -------
+        ConstraintValues
+            Inequality and equality rows of that sample, shapes (1, n_inequalities) and
+            (1, n_equalities), with this record's per-column tolerances.
+
+        Raises
+        ------
+        IndexError
+            ``index`` lies outside ``[0, sample_count)``.
+        """
+        if not 0 <= index < self.sample_count:
+            raise IndexError("constraint sample index is out of range.")
+        return ConstraintValues(
+            self.inequality[index : index + 1],
+            self.equality[index : index + 1],
+            self.inequality_tolerance,
+            self.equality_tolerance,
+        )
+
     def feasible(self, tolerance: float | None = None) -> BoolArray:
         """Return feasibility flags under the standard residual convention.
 

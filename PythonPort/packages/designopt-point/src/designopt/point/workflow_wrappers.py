@@ -50,6 +50,7 @@ from designopt.point.results import (
     MultiobjectiveOptimizationResult,
     OptimizationResult,
     OptimizationStatus,
+    PopulationOptimizationResult,
     SequentialOptimizationResult,
 )
 from designopt.point.workflow_logging import (
@@ -794,7 +795,11 @@ def _return_best_feasible(
         success=False,
         message=result.message + " Selected the best retained feasible design.",
     )
-    if isinstance(selected, (PatternSearchResult, ConstrainedOptimizationResult)):
+    if isinstance(
+        selected,
+        (PatternSearchResult, ConstrainedOptimizationResult, PopulationOptimizationResult),
+    ):
+        # Replace the residual record of the solver design by that of the selected design.
         return replace(
             selected,
             final_constraints=ConstraintValues(

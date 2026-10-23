@@ -100,14 +100,19 @@ class MappedOptimizationResult(ImmutableArrayRecord):
         Reported scalar objective of the selected design. It is positive infinity when the model
         rejected the selected observation (raw ``+inf``), because the finite rejection
         placeholder of the solver is not an objective value. In noisy mode it is the objective of
-        the fresh final observation. Otherwise it equals ``optimization.objective_value``. It is
-        NaN (unavailable) when the evaluation budget denied the initial batch, because the solver
-        evaluated no design. The solver scalarization and constraint terms determine its meaning.
+        the fresh final observation on the solver's objective scale: the scalarization and
+        constraint terms of ``optimization.evaluation_options`` applied to the fresh mapped
+        values. Otherwise it equals
+        ``optimization.objective_value``. It is NaN (unavailable) when the evaluation budget
+        denied the initial batch, because the solver evaluated no design.
     optimization : OptimizationResult
         Solver result for the free coordinate problem, with the final qualification applied to
-        ``feasible``, ``success``, ``status``, and ``message``. A non-Bayesian copy also reports
-        the qualified objective in ``objective_value``. A Bayesian result keeps the objective of
-        its selected observation, because that record identifies the observation by index.
+        ``feasible``, ``success``, ``status``, and ``message``. A failed qualification reports
+        status REJECTED_DESIGN, FINAL_FEASIBILITY_FAILED, or FINAL_OBJECTIVE_THRESHOLD_FAILED;
+        ``solver_status`` keeps the termination of the solver run. A non-Bayesian copy also
+        reports the qualified objective in ``objective_value``. A Bayesian copy reports positive
+        infinity for a rejected design (REJECTED_DESIGN) and otherwise keeps the objective of its
+        selected observation, because that record identifies the observation by index.
     evaluations : tuple[ResponseRecord, ...]
         Mapping response records selected by the configured retention policy.
     number_of_evaluations : int
@@ -118,9 +123,14 @@ class MappedOptimizationResult(ImmutableArrayRecord):
     responses_truncated : bool
         Whether an explicit response-record cap discarded earlier records.
     final_evaluation : ResponseRecord | None
-        Fresh final observation of the returned design in noisy mode. The returned objective and
-        the final constraint check both come from this one record. None in deterministic mode
-        and after a denied initial batch.
+        Mapping record that qualified the returned design, the evidence behind ``feasible``,
+        ``status``, and the reported objective. In noisy mode it is the fresh final observation;
+        the returned objective and the final constraint check both come from it. In
+        deterministic mode it is the response of the returned design that final qualification
+        reused or observed once more. None after a denied initial batch. None also for a
+        deterministic Bayesian result: ``optimization.selected_observation_index`` identifies
+        its qualifying observation without a new model row, and ``response_retention="all"``
+        keeps the mapping record of the batch that holds it.
     """
 
     design: FloatArray
@@ -140,25 +150,36 @@ class MappedParetoResult(ImmutableArrayRecord):
     Return the nondominated archive of a mapped multiobjective search. A Pareto archive is a set
     of feasible tradeoffs in which no design is no worse in every objective and strictly better in
     at least one. Each archive row is reconstructed into a full design. Each row is qualified
-    against the raw model observation of its design: a raw ``+inf`` response rejects the row and
-    sets its objective row to positive infinity.
+    against one model observation of its design: a raw ``+inf`` response rejects the row and
+    sets its objective row to positive infinity. In noisy mode the observation is fresh, and a
+    mapped residual above ``constraint_tolerance`` also fails the row.
 
     Attributes
     ----------
     designs : FloatArray
         Full archive designs with fixed coordinates restored, shape (n_archive, n_variables).
     objectives : FloatArray
-        Objective rows aligned with ``designs``, shape (n_archive, n_objectives). A rejected row
-        holds positive infinity in every column.
+        Objective rows aligned with ``designs``, shape (n_archive, n_objectives). In noisy mode
+        they come from the fresh archive observation. A rejected row holds positive infinity in
+        every column.
     rejected : BoolArray
         Boolean mask, shape (n_archive,). True marks an archive design that the model rejected.
+    final_feasible : BoolArray
+        Boolean mask, shape (n_archive,). True marks a row that passed the final check of its
+        observation. In deterministic mode it equals ``~rejected``. In noisy mode it also
+        requires mapped inequality residuals and absolute equality residuals within
+        ``constraint_tolerance``. ``optimization.feasible`` is True only when every row
+        passes.
     optimization : MultiobjectiveOptimizationResult
-        Pareto-search result for the free-coordinate problem. When any archive row is rejected,
-        it is a copy with ``success`` False and status INFEASIBLE; otherwise it is unchanged.
+        Pareto-search result for the free-coordinate problem. When any archive row fails its
+        final check, it is a copy with ``feasible`` and ``success`` False and status
+        REJECTED_DESIGN (any rejected row) or FINAL_FEASIBILITY_FAILED. ``solver_status`` keeps
+        ``Feasible=false`` with 'RejectedDesign' or 'FinalFeasibilityFailed'. ``solver_status``
+        keeps the loop termination. Otherwise it is unchanged.
     evaluations : tuple[ResponseRecord, ...]
         Mapping response records selected by the configured retention policy.
     final_evaluation : ResponseRecord | None
-        Observation of the archive designs used for the rejection check, or None for an empty
+        Observation of the archive designs used for the final check, or None for an empty
         archive.
     number_of_evaluations : int
         Actual uncached model rows, including the archive observation.
@@ -171,6 +192,7 @@ class MappedParetoResult(ImmutableArrayRecord):
     designs: FloatArray
     objectives: FloatArray
     rejected: BoolArray
+    final_feasible: BoolArray
     optimization: MultiobjectiveOptimizationResult
     evaluations: tuple[ResponseRecord, ...]
     final_evaluation: ResponseRecord | None = None
@@ -282,7 +304,8 @@ def optimize_quantities_of_interest(
         returned objective and the final constraint check then come from that observation.
         ``optimization.feasible`` is False when the final check fails, the solver verdict when
         it passes, and None when the solver gave no verdict. An ``OBJECTIVE_THRESHOLD`` stop is
-        rechecked against the final objective; a failed recheck sets ``success`` False.
+        rechecked against the final objective; a failed recheck sets ``success`` False and the
+        status FINAL_OBJECTIVE_THRESHOLD_FAILED.
     constraint_tolerance : float, default=1e-6
         Finite nonnegative residual allowance of the final noisy-observation check, applied to
         the mapped inequality residuals and to the absolute mapped equality residuals. The
@@ -293,8 +316,8 @@ def optimize_quantities_of_interest(
     -------
     MappedOptimizationResult
         Reconstructed full candidate, scalar objective, free-coordinate solver result, retained
-        mapping response records, and the final observation of noisy mode. The objective is
-        positive infinity when the model rejected the selected design.
+        mapping response records, and the mapping record that qualified the returned design.
+        The objective is positive infinity when the model rejected the selected design.
 
     Raises
     ------
@@ -310,10 +333,13 @@ def optimize_quantities_of_interest(
     Final qualification checks the selected observation, independently of solver completion
     flags. In deterministic mode, the selected observation is the latest response when it
     describes exactly the returned design; otherwise the workflow observes that design once
-    more. A Bayesian result supplies its selected observation by index instead. A raw ``+inf``
-    rejection then sets ``feasible`` and ``success`` False and the status INFEASIBLE. When the
-    evaluation budget denied the initial batch, the solver evaluated no design and reports a NaN
-    objective. Then no final observation runs in either mode: ``objective`` stays NaN and
+    more. ``final_evaluation`` keeps that record. A Bayesian result supplies its selected
+    observation by index instead and needs no model row. A raw ``+inf`` rejection then sets
+    ``feasible`` and ``success`` False and the status REJECTED_DESIGN. A failed noisy residual
+    check reports FINAL_FEASIBILITY_FAILED. Each failure keeps ``solver_status``, the termination
+    of the solver run, because the qualification describes the returned design and not the run. When
+    the evaluation budget denied the initial batch, the solver evaluated no design and reports a
+    NaN objective. Then no final observation runs in either mode: ``objective`` stays NaN and
     NaN and ``optimization.feasible`` stays None.
 
     Noisy mode combines two checks of the returned design. The solver's own verdict covers
@@ -364,6 +390,8 @@ def optimize_quantities_of_interest_pareto(
     response_retention: Literal["none", "metrics", "all"] = "metrics",
     maximum_response_records: int | None = None,
     evaluation_budget: EvaluationBudget | None = None,
+    noisy_repeat_evaluations: bool = False,
+    constraint_tolerance: float = 1e-6,
 ) -> MappedParetoResult:
     """Approximate the Pareto front of quantities derived from one cached bottom-up response.
 
@@ -371,15 +399,29 @@ def optimize_quantities_of_interest_pareto(
     The objective mapper returns two or more columns, one per minimized quantity, so the search
     keeps the objectives separate instead of scalarizing them. Constraint mappers, raw rejection,
     the latest-response cache, and response retention follow
-    :func:`optimize_quantities_of_interest`. The cache assumes a deterministic mapping.
+    :func:`optimize_quantities_of_interest`. The cache assumes a deterministic mapping, unless
+    ``noisy_repeat_evaluations`` is True.
 
-    After the search, the workflow observes the archive designs once (the cache reuses the latest
-    response when it holds exactly these rows) and qualifies each row. A raw ``+inf`` response
-    rejects its row: ``rejected`` is True and its objective row is positive infinity. Any
-    rejected row also sets ``optimization.success`` False and the status INFEASIBLE. The
-    permanent rejection inequality normally keeps rejected rows out of the archive already; this
-    check verifies the returned rows from the raw model evidence, independently of the solver
+    After the search, the workflow observes the archive designs once and qualifies each row:
+
+    1. Observe the archive. Deterministic mode reuses the latest response when it holds exactly
+       these rows. Noisy mode observes every archive design once more.
+    2. Reject each row with a raw ``+inf`` response: ``rejected`` is True and its objective row
+       is positive infinity.
+    3. In noisy mode, take the returned objective rows from the mapped objective of the fresh
+       observation, and fail each row whose mapped inequality residual, or absolute mapped
+       equality residual, exceeds ``constraint_tolerance``.
+    4. ``final_feasible`` keeps the per-row verdict. When any row fails, ``optimization`` is a
+       copy with ``feasible`` and ``success`` False and the status REJECTED_DESIGN (any
+       rejected row) or FINAL_FEASIBILITY_FAILED. ``solver_status`` keeps the loop termination.
+       ``RejectedDesign`` or ``FinalFeasibilityFailed`` with cleared completion flags.
+       ``solver_status`` keeps the loop termination.
+
+    The permanent rejection inequality normally keeps rejected rows out of the archive already;
+    this check verifies the returned rows from the model evidence, independently of the solver
     tolerance. It costs up to one model row per archive design.
+    Pareto objectives are not scalarized, so the fresh objective rows are already on the scale
+    of the archive objectives.
 
     Parameters
     ----------
@@ -409,18 +451,31 @@ def optimize_quantities_of_interest_pareto(
         Optional hard cap on retained records in ``all`` mode.
     evaluation_budget : EvaluationBudget | None
         Optional total solver callback row cap. The archive observation is not a solver callback.
+    noisy_repeat_evaluations : bool, default=False
+        Request independent mapping observations, as for
+        :func:`optimize_quantities_of_interest`. True evaluates the mapping again for every
+        solver request and observes every archive design once more after the search. The
+        returned objective rows and the final residual check then come from that observation.
+    constraint_tolerance : float, default=1e-6
+        Finite nonnegative residual allowance of the final noisy-observation check, applied to
+        the mapped inequality residuals and to the absolute mapped equality residuals of each
+        archive row. Deterministic mode does not use it.
 
     Returns
     -------
     MappedParetoResult
-        Reconstructed full archive designs, objective rows, per-row rejection mask, the
-        Pareto-search result, retained responses, the archive observation, and actual model rows.
+        Reconstructed full archive designs, objective rows, per-row rejection and final
+        feasibility masks, the Pareto-search result, retained responses, the archive
+        observation, and actual model rows.
 
     Raises
     ------
     ValueError
-        The inputs are invalid, the objective mapper returns fewer than two columns, or a mapper
-        returns a value that its channel does not allow.
+        The inputs are invalid, the objective mapper returns fewer than two columns, a mapper
+        returns a value that its channel does not allow, or ``constraint_tolerance`` is negative
+        or not finite.
+    TypeError
+        ``noisy_repeat_evaluations`` is not a boolean.
 
     Notes
     -----
@@ -428,6 +483,11 @@ def optimize_quantities_of_interest_pareto(
     infeasible members by their summed overall constraint violation. Success does not certify
     that the complete Pareto front was found.
     """
+    if not isinstance(noisy_repeat_evaluations, bool):
+        raise TypeError("noisy_repeat_evaluations must be a boolean.")
+    tolerance = _as_real_scalar(constraint_tolerance, name="constraint_tolerance")
+    if not np.isfinite(tolerance) or tolerance < 0.0:
+        raise ValueError("constraint_tolerance must be finite and nonnegative.")
     initial, bounds, fixed = _workflow_inputs(initial_design, lower, upper, fixed_variables)
     cache = _ResponseCache(
         lambda designs: _mapping_measures(mapping, designs),
@@ -435,6 +495,7 @@ def optimize_quantities_of_interest_pareto(
         fixed,
         response_retention,
         maximum_response_records,
+        noisy=noisy_repeat_evaluations,
     )
 
     def mapped_objective(free_points: FloatArray) -> FloatArray:
@@ -462,31 +523,50 @@ def optimize_quantities_of_interest_pareto(
     optimization = solve(free_problem, "pareto-search", options=options)
     if not isinstance(optimization, MultiobjectiveOptimizationResult):
         raise TypeError("pareto-search must return a MultiobjectiveOptimizationResult.")
-    # Qualify every archive row against the raw observation of its design.
+    # Step 1: observe the archive once. Noisy mode requests a fresh observation of every row.
     archive = optimization.pareto_designs
     final_evaluation: ResponseRecord | None = None
-    rejected = np.zeros(archive.shape[0], dtype=np.bool_)
-    if archive.shape[0]:
-        final_evaluation = cache.evaluate(archive)
-        rejected = _rejected_rows(final_evaluation)
     objectives = np.array(optimization.pareto_objectives, dtype=np.float64)
+    rejected = np.zeros(archive.shape[0], dtype=np.bool_)
+    final_feasible = np.zeros(archive.shape[0], dtype=np.bool_)
+    if archive.shape[0]:
+        final_evaluation = cache.evaluate(archive, fresh=noisy_repeat_evaluations)
+        # Step 2: a raw +inf response rejects its row.
+        rejected = _rejected_rows(final_evaluation)
+        final_feasible = ~rejected
+        if noisy_repeat_evaluations:
+            # Step 3: the fresh observation supplies the returned objective rows and the final
+            # residual check of each row. The last inequality column is the rejection signal,
+            # which step 2 already owns.
+            objectives = _mapped_values(cache, final_evaluation, objective, "objective")
+            final_inequality, final_equality = _constraint_values(
+                cache, final_evaluation, inequality, equality
+            )
+            residuals_violated = np.any(final_inequality[:, :-1] > tolerance, axis=1) | np.any(
+                np.abs(final_equality) > tolerance, axis=1
+            )
+            final_feasible = final_feasible & ~residuals_violated
     objectives[rejected] = np.inf
-    if np.any(rejected):
-        # A rejected archive design withdraws success. The
-        # loop status follows unless it already differs (a denied final archive check).
+    if not np.all(final_feasible):
+        # Step 4: a failed archive row withdraws success. Both statuses (REJECTED_DESIGN and
+        # FINAL_FEASIBILITY_FAILED) also make the derived property optimization.feasible False.
+        # solver_status keeps the termination of the loop.
+        any_rejected = bool(np.any(rejected))
         optimization = replace(
             optimization,
             success=False,
-            status=OptimizationStatus.INFEASIBLE,
-            solver_status=OptimizationStatus.INFEASIBLE
-            if optimization.solver_status is optimization.status
-            else optimization.solver_status,
-            message="The model explicitly rejects an archive design.",
+            status=OptimizationStatus.REJECTED_DESIGN
+            if any_rejected
+            else OptimizationStatus.FINAL_FEASIBILITY_FAILED,
+            message="The model explicitly rejects an archive design."
+            if any_rejected
+            else "The final observation of an archive design violates a mapped constraint.",
         )
     return MappedParetoResult(
         designs=cache.expand(archive),
         objectives=objectives,
         rejected=rejected,
+        final_feasible=final_feasible,
         optimization=optimization,
         evaluations=tuple(cache.history),
         final_evaluation=final_evaluation,
@@ -554,7 +634,8 @@ def _optimize_mapped_quantities(
     2. Solve it with the selected solver.
     3. Find the observation that qualifies the returned design: a fresh final observation in
        noisy mode, otherwise the selected observation.
-    4. Qualify the solver result with that observation and report the objective.
+    4. Qualify the solver result with that observation, report the objective, and keep the
+       qualifying mapping record in ``final_evaluation``.
 
     A NaN solver objective marks a run without an evaluated design: the evaluation budget denied
     the initial batch. Steps 3 and 4 then observe nothing, so no model row is added for a design
@@ -591,7 +672,7 @@ def _optimize_mapped_quantities(
     -------
     MappedOptimizationResult
         Full candidate, qualified solver result, reported objective, raw response evidence,
-        actual model row count, and the final observation of noisy mode.
+        actual model row count, and the mapping record that qualified the returned design.
 
     Raises
     ------
@@ -684,12 +765,13 @@ def _optimize_mapped_quantities(
             objective_threshold=_objective_threshold(optimization, options),
         )
     else:
-        # Steps 3 and 4, deterministic mode: qualify the selected observation of the design.
-        optimization, rejected = _qualify_rejection_evidence(
+        # Steps 3 and 4, deterministic mode: qualify the selected observation of the design and
+        # keep its mapping record (None for a Bayesian result, qualified by index).
+        optimization, final_evaluation = _qualify_rejection_evidence(
             cache, optimization, physical_feasibility_check=physical_feasibility_check
         )
-        # A rejected design has no objective value; the solver value is a finite placeholder.
-        reported_objective = np.inf if rejected else optimization.objective_value
+        # A rejected design reports positive infinity instead of the finite solver placeholder.
+        reported_objective = optimization.objective_value
     design = cache.expand(point)[0]
     return MappedOptimizationResult(
         design=design,
@@ -737,8 +819,9 @@ def optimize_performance_score(
     The solver tolerance guides the search; final feasibility uses the requirement label
     ``deficit <= 0``. After the solve, the workflow reads the raw physical deficits of the
     selected observation. If any of them is positive, the result reports ``feasible`` and
-    ``success`` False and the status INFEASIBLE, whatever the solver reported. A raw ``+inf``
-    deficit rejects the design and sets the reported objective to positive infinity.
+    ``success`` False and the status FINAL_FEASIBILITY_FAILED, whatever the solver reported. A
+    raw ``+inf`` deficit rejects the design: the status is REJECTED_DESIGN and the reported
+    objective is positive infinity. ``solver_status`` keeps the termination of the solver run.
 
     Parameters
     ----------
@@ -793,14 +876,18 @@ def optimize_performance_score(
     -------
     MappedOptimizationResult
         Full selected candidate, weighted deficit score, qualified solver result, retained
-        evaluator response records, and the final observation of noisy mode. The score is
-        positive infinity when the evaluator rejected the selected design.
+        evaluator response records, and the evaluator record that qualified the returned
+        design. The score is positive infinity when the evaluator rejected the selected design.
 
     Notes
     -----
     The weighted physical residuals that the solver receives are ``finite_solver_residuals``
-    of the raw deficits. Their signs equal the raw deficit signs, because the weights are
-    positive and ``-inf`` and ``+inf`` map to -1 and +1. A solver tolerance ``t`` accepts a
+    of the raw deficits of the usable rows. Their signs equal the raw deficit signs, because the
+    weights are positive and ``-inf`` maps to -1. A rejected row (any raw ``+inf``) gets the
+    objective placeholder 1, the residual placeholder 0 in every physical column, and the
+    rejection column +1. Its partial
+    physical deficits are not trusted solver evidence, so all rejected rows rank equally in a
+    solver that ranks infeasible rows by summed violation. A solver tolerance ``t`` accepts a
     residual up to ``t``, that is a raw deficit up to ``t / weight``. Such a design violates its
     requirement label, so final qualification reports it as infeasible. A Bayesian result
     supplies the selected observation through ``selected_constraints``; other results use the
@@ -875,7 +962,9 @@ def optimize_performance_score(
 
         Multiply physical residual columns by positive weights and replace inactive -infinity values
         with -1. A finite negative residual marks a satisfied inactive solver constraint while
-        retained response evidence keeps its original output value.
+        retained response evidence keeps its original output value. The workflow calls this
+        mapper with the usable rows only, so it never receives a ``+inf`` deficit; rejected rows
+        get the residual placeholder 0.
 
         Parameters
         ----------
@@ -1245,7 +1334,7 @@ def _qualify_rejection_evidence(
     result: OptimizationResult,
     *,
     physical_feasibility_check: bool = False,
-) -> tuple[OptimizationResult, bool]:
+) -> tuple[OptimizationResult, ResponseRecord | None]:
     """Keep explicit rejection and physical requirements authoritative in deterministic mode.
 
     Ordinary routes already qualify their final domain and mapped constraints through callback
@@ -1254,15 +1343,16 @@ def _qualify_rejection_evidence(
 
     - A Bayesian result identifies its selected observation by index. Read its residuals in
       ``selected_constraints``; do not evaluate the model again.
-    - Another result uses the response of the returned design. The final accounting check
-      normally requested exactly that design, so the cache reuses its response. Otherwise the
-      deterministic mapping is observed once more.
+    - Another result uses the response of the returned design. The cache reuses that response
+      when the latest request was exactly that design. Otherwise the deterministic mapping is
+      observed once more.
 
     Inspect the unweighted rejection column independently of a Bayesian tolerance override.
     With ``physical_feasibility_check`` (performance score), also require every raw physical
     deficit to be at most zero, the requirement label of ``deficit_to_label_score``. A Bayesian
-    observation stores weighted residuals; their signs equal the raw deficit signs, because the
-    weights are positive and ``-inf`` and ``+inf`` map to -1 and +1.
+    observation stores weighted residuals of the usable rows; their signs equal the raw deficit
+    signs, because the weights are positive and ``-inf`` maps to -1. A rejected Bayesian row
+    holds the residual placeholder 0, so only its rejection column is positive.
 
     Parameters
     ----------
@@ -1277,18 +1367,19 @@ def _qualify_rejection_evidence(
     Returns
     -------
     result : OptimizationResult
-        ``result`` unchanged, or a copy with ``feasible`` and ``success`` False and status
-        INFEASIBLE when the model rejected the returned design or a raw physical deficit is
-        positive. A non-Bayesian copy of a rejected design reports ``objective_value`` positive
-        infinity; a Bayesian copy keeps the objective of its selected observation and sets
-        ``useful_completion`` False.
-    rejected : bool
-        True when the selected observation holds a raw ``+inf`` rejection.
+        ``result`` unchanged, or a qualified copy with ``feasible`` and ``success`` False. A
+        raw ``+inf`` rejection gives the status REJECTED_DESIGN and ``objective_value``
+        positive infinity, also for a Bayesian copy, whose index and point still identify the
+        observation. A positive raw physical deficit gives FINAL_FEASIBILITY_FAILED and keeps
+        the objective. ``solver_status`` keeps the termination of the solver run.
+    record : ResponseRecord | None
+        Mapping record that qualified the returned design, or None for a Bayesian result.
     """
+    record: ResponseRecord | None = None
     if isinstance(result, BayesianOptimizationResult):
         if result.selected_observation_index is None:
             # The budget denied the initial batch, so no observation exists to qualify.
-            return result, False
+            return result, None
         selected = result.selected_constraints.inequality[0]
         rejected = bool(selected[-1] > 0.0)
         physical_violated = bool(np.any(selected[:-1] > 0.0))
@@ -1297,24 +1388,23 @@ def _qualify_rejection_evidence(
         rejected = bool(_rejected_rows(record)[0])
         physical_violated = bool(np.any(record.physical_feasibility[0] > 0.0))
     if rejected:
+        # A rejected design has no objective value; the solver value is a finite placeholder.
         qualified = _withdraw_success(
             result,
             "The selected model observation explicitly rejects the design.",
-            infeasible=True,
+            status=OptimizationStatus.REJECTED_DESIGN,
+            objective_value=np.inf,
         )
-        if not isinstance(qualified, BayesianOptimizationResult):
-            qualified = replace(qualified, objective_value=np.inf)
-        return qualified, True
+        return qualified, record
     if physical_feasibility_check and physical_violated:
-        return (
-            _withdraw_success(
-                result,
-                "The selected observation violates a physical-feasibility requirement.",
-                infeasible=True,
-            ),
-            False,
+        qualified = _withdraw_success(
+            result,
+            "The selected observation violates a physical-feasibility requirement.",
+            status=OptimizationStatus.FINAL_FEASIBILITY_FAILED,
+            objective_value=result.objective_value,
         )
-    return result, False
+        return qualified, record
+    return result, record
 
 
 def _qualify_noisy_final_observation(
@@ -1333,18 +1423,19 @@ def _qualify_noisy_final_observation(
     covers every requirement the solver received with the solver's tolerance, including bounds,
     linear constraints, and integer variables. The final observation check requires:
 
-    - no raw ``+inf`` rejection;
-    - mapped inequality residuals at most ``constraint_tolerance`` and mapped equality
-      magnitudes at most ``constraint_tolerance``;
-    - with ``physical_feasibility_check``, every raw physical deficit at most zero.
+    - no raw ``+inf`` rejection (otherwise status REJECTED_DESIGN);
+    - mapped inequality residuals at most ``constraint_tolerance``, mapped equality magnitudes
+      at most ``constraint_tolerance``, and, with ``physical_feasibility_check``, every raw
+      physical deficit at most zero (otherwise status FINAL_FEASIBILITY_FAILED).
 
-    A failed final check sets ``feasible`` and ``success`` False and the status INFEASIBLE. A
-    passing final check keeps the solver verdict: True, False, or None when the solver gave none,
-    because requirements that only the solver sees stay unverified. The solver verdict also
-    describes the solver's own noisy observation, so a design whose solver observation failed
-    stays infeasible: ``feasible`` is True only when every check passes. An
-    ``OBJECTIVE_THRESHOLD`` stop is rechecked against the final objective; a failed recheck sets
-    ``success`` False and keeps the status, which names the stop rule that fired.
+    A failed final check sets ``feasible`` and ``success`` False. A passing final check keeps the
+    solver verdict: True, False, or None when the solver gave none, because requirements that
+    only the solver sees stay unverified. The solver verdict also describes the solver's own
+    noisy observation, so a design whose solver observation failed stays infeasible:
+    ``feasible`` is True only when every check passes. An ``OBJECTIVE_THRESHOLD`` stop is
+    rechecked against the final objective; a failed recheck sets ``success`` False and the
+    status FINAL_OBJECTIVE_THRESHOLD_FAILED.
+    ``solver_status`` keeps the termination of the solver run in every case.
 
     Parameters
     ----------
@@ -1367,12 +1458,13 @@ def _qualify_noisy_final_observation(
     Returns
     -------
     OptimizationResult
-        Qualified copy. A non-Bayesian copy reports ``final_objective`` in ``objective_value``;
-        a Bayesian copy keeps the objective of its selected observation.
+        Qualified copy. A non-Bayesian copy reports ``final_objective`` in ``objective_value``.
+        A Bayesian copy keeps the objective of its selected observation, except that a rejected
+        design reports positive infinity; status and objective change in one construction.
     """
     inequality, equality = final_constraints
     rejected = bool(_rejected_rows(final_evaluation)[0])
-    # The last inequality column is the rejection signal; the rejection check above owns it.
+    # The last inequality column is the rejection signal; the rejection check owns it.
     residuals_violated = bool(
         np.any(inequality[:, :-1] > constraint_tolerance)
         or np.any(np.abs(equality) > constraint_tolerance)
@@ -1380,46 +1472,58 @@ def _qualify_noisy_final_observation(
     physical_violated = physical_feasibility_check and bool(
         np.any(final_evaluation.physical_feasibility[0] > 0.0)
     )
-    qualified = result
+    # A Bayesian record identifies its selected observation, so it keeps that objective. A
+    # rejected design has no objective value, so every copy then reports final_objective, +inf.
+    keeps_observation_objective = isinstance(result, BayesianOptimizationResult) and not rejected
+    objective_value = result.objective_value if keeps_observation_objective else final_objective
+    failure: tuple[OptimizationStatus, str] | None = None
     if rejected:
-        qualified = _withdraw_success(
-            result, "The final model observation explicitly rejects the design.", infeasible=True
+        failure = (
+            OptimizationStatus.REJECTED_DESIGN,
+            "The final model observation explicitly rejects the design.",
         )
     elif physical_violated:
-        qualified = _withdraw_success(
-            result,
+        failure = (
+            OptimizationStatus.FINAL_FEASIBILITY_FAILED,
             "The final observation violates a physical-feasibility requirement.",
-            infeasible=True,
         )
     elif residuals_violated:
-        qualified = _withdraw_success(
-            result, "The final observation violates a mapped constraint.", infeasible=True
+        failure = (
+            OptimizationStatus.FINAL_FEASIBILITY_FAILED,
+            "The final observation violates a mapped constraint.",
         )
     elif (
         result.status is OptimizationStatus.OBJECTIVE_THRESHOLD
         and objective_threshold is not None
         and final_objective > objective_threshold
     ):
-        qualified = _withdraw_success(
-            result,
+        failure = (
+            OptimizationStatus.FINAL_OBJECTIVE_THRESHOLD_FAILED,
             "The final observation does not reach the objective threshold.",
-            infeasible=False,
         )
-    if not isinstance(qualified, BayesianOptimizationResult):
-        qualified = replace(qualified, objective_value=final_objective)
-    return qualified
+    if failure is None:
+        return replace(result, objective_value=objective_value)
+    status, message = failure
+    return _withdraw_success(result, message, status=status, objective_value=objective_value)
 
 
 def _withdraw_success(
-    result: OptimizationResult, message: str, *, infeasible: bool
+    result: OptimizationResult,
+    message: str,
+    *,
+    status: OptimizationStatus,
+    objective_value: float,
 ) -> OptimizationResult:
     """Return a copy of a solver result whose final qualification failed.
 
-    Clear ``success`` and replace the message. With ``infeasible`` True, also set ``feasible``
-    False and the status INFEASIBLE. The failure of the solver design also qualifies the solver
-    run as INFEASIBLE, so ``solver_status`` follows when it described the same design. A design
-    from best-feasible selection keeps the termination of the solver run. A Bayesian copy also
-    sets ``useful_completion`` False.
+    Clear ``success``, report the failed qualification in ``status``, and replace the message
+    and the objective in one construction. REJECTED_DESIGN and FINAL_FEASIBILITY_FAILED also set
+    ``feasible`` False; FINAL_OBJECTIVE_THRESHOLD_FAILED keeps the feasibility verdict.
+    ``solver_status`` keeps the termination of the solver run, for example CONVERGED or
+    MAX_ITERATIONS: the qualification describes the returned design, not the run, so no evidence
+    of the run is lost. A Bayesian copy also sets
+    ``useful_completion`` False. One construction matters for a Bayesian copy: its record accepts
+    the objective positive infinity only together with the status REJECTED_DESIGN.
 
     Parameters
     ----------
@@ -1427,30 +1531,39 @@ def _withdraw_success(
         Accounted solver result.
     message : str
         Explanation of the failed check.
-    infeasible : bool
-        True when the failed check is a feasibility check.
+    status : OptimizationStatus
+        REJECTED_DESIGN, FINAL_FEASIBILITY_FAILED, or FINAL_OBJECTIVE_THRESHOLD_FAILED.
+    objective_value : float
+        Reported objective of the qualified copy: positive infinity for a rejected design.
 
     Returns
     -------
     OptimizationResult
         Qualified copy.
     """
-    if infeasible:
-        qualified = replace(
+    feasibility_failed = status in (
+        OptimizationStatus.REJECTED_DESIGN,
+        OptimizationStatus.FINAL_FEASIBILITY_FAILED,
+    )
+    feasible = False if feasibility_failed else result.feasible
+    if isinstance(result, BayesianOptimizationResult):
+        return replace(
             result,
-            feasible=False,
+            feasible=feasible,
             success=False,
-            status=OptimizationStatus.INFEASIBLE,
-            solver_status=OptimizationStatus.INFEASIBLE
-            if result.solver_status is result.status
-            else result.solver_status,
+            status=status,
             message=message,
+            objective_value=objective_value,
+            useful_completion=False,
         )
-    else:
-        qualified = replace(result, success=False, message=message)
-    if isinstance(qualified, BayesianOptimizationResult):
-        qualified = replace(qualified, useful_completion=False)
-    return qualified
+    return replace(
+        result,
+        feasible=feasible,
+        success=False,
+        status=status,
+        message=message,
+        objective_value=objective_value,
+    )
 
 
 def _final_objective(

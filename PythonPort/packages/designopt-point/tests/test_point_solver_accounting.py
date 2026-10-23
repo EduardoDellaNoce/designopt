@@ -6,7 +6,10 @@ A hard total budget stops before a callback row exceeds the cap and keeps the be
 The local gradient methods and the constrained methods return a budget stop as a MAX_EVALUATIONS
 result, and a denied final feasibility check leaves feasibility unavailable. Under a finite budget,
 the final check reuses the constraint rows observed with the returned design, so it needs no new
-row. A denied stationarity check or an inner budget stop is not convergence evidence.
+row; a result's own record of that design comes first. Observations of one design with
+conflicting verdicts certify nothing, so the final check queries again. Sampling and Bayesian
+results read the constraint row of their selected observation, also without a budget. A denied
+stationarity check or an inner budget stop is not convergence evidence.
 Callbacks see every iteration. Retained history keeps stride checkpoints and the last iteration.
 Final feasibility uses each configured residual channel and its tolerance.
 
@@ -339,6 +342,7 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         genetic_algorithm,
         particle_swarm,
         partial(bayesian_optimization, options=BayesianOptions(initial_evaluations=1)),
+        partial(sampling_optimization, options=SamplingOptions(max_evaluations=4, rng=3)),
     ],
     ids=[
         "steepest_descent",
@@ -351,6 +355,7 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         "genetic_algorithm",
         "particle_swarm",
         "bayesian_optimization",
+        "sampling_optimization",
     ],
 )
 def test_zero_budget_returns_the_initial_design_without_an_objective(
@@ -404,8 +409,9 @@ def test_finite_budget_qualifies_a_population_design_without_a_new_constraint_ro
     Every objective batch also evaluates the inequality ``0.9 - x1 <= 0``, so each objective row
     costs one constraint row. The merit ignores the constraint (penalty constant zero), so the
     returned population design can be infeasible and can come from an earlier generation. The
-    final check reuses the newest observation of that design (its constraint witness), so it
-    adds no constraint row, and ``feasible`` agrees with the constraint at the returned design.
+    deterministic constraint gives every observation of that design the same verdict, so the
+    final check reuses those observations (its constraint witness) and adds no constraint row,
+    and ``feasible`` agrees with the constraint at the returned design. This is the rule
     for the population solvers.
     """
     problem = OptimizationProblem(
@@ -418,6 +424,171 @@ def test_finite_budget_qualifies_a_population_design_without_a_new_constraint_ro
     result = solver(problem, convergence_function=lambda state: False)
     assert result.counts.constraints == result.counts.objective
     assert result.feasible is bool(0.9 - result.point[0] <= 1e-6)
+
+
+def test_conflicting_equal_population_observations_leave_feasibility_unavailable() -> None:
+    """Equal population members with conflicting verdicts do not certify the returned design.
+
+    Differential evolution keeps no witness of its own. Its four initial members are all
+    x = 0, and the first column of the two-column objective, [2, 0, 3, 4], makes the second
+    member the accepted best design. The constraint callback returns -1 (satisfied) for the
+    first row of a four-row batch and +1 (violated) for the other rows, so the observations of
+    x = 0 disagree. Coordinate equality cannot tell which observation the solver accepted, so
+    the boundary requests the final constraint query instead of borrowing the first verdict.
+    The initial objective and constraint batches spend the whole total budget of eight rows,
+    so the budget denies that query. The result is the budget stop: MAX_EVALUATIONS,
+    feasible=None, success=False, and
+    the nominal CONVERGED solver status.
+    """
+    objective_batches: list[FloatArray] = []
+    constraint_batches: list[FloatArray] = []
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Record the batch and give the second of four equal designs the lowest objective."""
+        objective_batches.append(points.copy())
+        first = np.array([2.0, 0.0, 3.0, 4.0]) if len(points) == 4 else np.ones(len(points))
+        return np.column_stack((first, np.zeros(len(points))))
+
+    def inequality(points: FloatArray) -> FloatArray:
+        """Record the batch, satisfy the first row of a four-row batch, and violate the rest."""
+        constraint_batches.append(points.copy())
+        return np.array([-1.0, 1.0, 1.0, 1.0]) if len(points) == 4 else np.ones(len(points))
+
+    problem = OptimizationProblem.from_bounds(
+        objective,
+        np.zeros((4, 1)),
+        [0.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=inequality),
+        evaluation_budget=EvaluationBudget(total=8),
+    )
+    result = differential_evolution(
+        problem,
+        options=DifferentialEvolutionOptions(
+            population_size=4, max_iterations=1, population_tolerance=10.0, rng=0
+        ),
+    )
+    population = np.zeros((4, 1))
+    assert len(objective_batches) == 1
+    assert np.array_equal(objective_batches[0], population)
+    assert len(constraint_batches) == 1
+    assert np.array_equal(constraint_batches[0], population)
+    assert result.counts.objective == 4
+    assert result.counts.constraints == 4
+    assert_allclose(result.point, [0.0], atol=0.0)
+    assert result.objective_value == pytest.approx(0.0, abs=0.0)
+    assert result.status is OptimizationStatus.MAX_EVALUATIONS
+    assert result.solver_status is OptimizationStatus.CONVERGED
+    assert result.feasible is None
+    assert not result.success
+
+
+def test_finite_budget_qualifies_a_constrained_result_by_its_own_record() -> None:
+    """Under a finite budget, the result's own ``final_constraints`` qualify the returned design.
+
+    The stateful constraint returns +1 (violated) at its first call and -1 afterwards. The
+    fixture solver accepts its first observation of x = 0.5 and records those residuals in
+    ``final_constraints``. It then observes the same design once more, feasibly, which also
+    makes that design the feasible incumbent of the boundary. The witness of the returned design
+    is the accepted observation, so the converged result
+    becomes infeasible although the newest observation passes, and the final check spends no
+    constraint row.
+    """
+    calls = [0]
+
+    def inequality(points: FloatArray) -> FloatArray:
+        """Return a violated residual at the first call and a satisfied one afterwards."""
+        calls[0] += 1
+        return np.full((len(points), 1), 1.0 if calls[0] == 1 else -1.0)
+
+    def solver(problem: OptimizationProblem) -> ConstrainedOptimizationResult:
+        """Accept the first observation of the design, then observe the design again."""
+        point = np.array([0.5])
+        rows = point.reshape(1, -1)
+        value = float(np.asarray(problem.objective(rows)).reshape(-1)[0])
+        accepted = problem.evaluate_constraints(rows)
+        problem.objective(rows)
+        problem.evaluate_constraints(rows)
+        return ConstrainedOptimizationResult(
+            problem=problem,
+            point=point,
+            objective_value=value,
+            status=OptimizationStatus.CONVERGED,
+            success=True,
+            message="fixture",
+            n_iterations=1,
+            counts=EvaluationCounts(),
+            initial_point=point,
+            initial_objective_value=value,
+            final_constraints=accepted,
+        )
+
+    problem = OptimizationProblem(
+        lambda points: points[:, 0] ** 2,
+        [[0.5]],
+        Bounds([0.0], [1.0]),
+        NonlinearConstraints(inequality=inequality),
+        evaluation_budget=EvaluationBudget(total=10),
+    )
+    result = solve(problem, solver)
+    assert result.feasible is False
+    assert not result.success
+    assert result.status is OptimizationStatus.INFEASIBLE
+    assert calls[0] == 2
+    assert result.counts.constraints == 2
+
+
+def test_sampling_qualifies_its_selected_row_without_a_new_constraint_row() -> None:
+    """Sampling feasibility is the observed verdict of the selected row, with or without budget.
+
+    Four supplied points in batches of two cost four objective rows and four constraint rows.
+    The returned design 1.0 is one of the evaluated rows, so the final check reads that row and
+    the observed verdict of its incumbent row.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda points: (points[:, 0] - 1.0) ** 2,
+        initial_design=[0.0],
+        lower=[-2.0],
+        upper=[2.0],
+        constraints=NonlinearConstraints(inequality=lambda points: points[:, 0] - 1.5),
+    )
+    points = np.array([[0.0], [0.5], [1.0], [1.5]])
+    result = sampling_optimization(problem, options=SamplingOptions(points=points, batch_size=2))
+    assert_allclose(result.point, [1.0], atol=0.0)
+    assert result.selected_observation_index == 2
+    assert result.feasible is True
+    assert result.counts.objective == 4
+    assert result.counts.constraints == 4
+
+
+def test_sampling_under_a_smaller_problem_budget_returns_max_evaluations() -> None:
+    """A problem budget smaller than the planned rows stops sampling with its incumbent.
+
+    The first batch of two points costs two objective and two constraint rows. The second
+    objective batch would exceed the total of five rows, so the run stops with MAX_EVALUATIONS
+    and the incumbent 0.5 of the completed batch, instead of raising. The message names the
+    denied callback kind.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda points: (points[:, 0] - 1.0) ** 2,
+        initial_design=[0.0],
+        lower=[-2.0],
+        upper=[2.0],
+        constraints=NonlinearConstraints(inequality=lambda points: points[:, 0] - 1.5),
+        evaluation_budget=EvaluationBudget(total=5),
+    )
+    points = np.array([[0.0], [0.5], [1.0], [1.5]])
+    result = sampling_optimization(problem, options=SamplingOptions(points=points, batch_size=2))
+    assert result.status is OptimizationStatus.MAX_EVALUATIONS
+    assert not result.success
+    assert_allclose(result.point, [0.5], atol=0.0)
+    assert result.objective_value == pytest.approx(0.25, abs=0.0)
+    assert result.feasible is True
+    assert result.n_iterations == 1
+    assert result.evaluated_points.shape == (2, 1)
+    assert "objective" in result.message
+    assert result.counts.objective == 2
+    assert result.counts.constraints == 2
 
 
 def test_denied_final_feasibility_check_leaves_feasibility_unavailable() -> None:
@@ -516,17 +687,59 @@ def test_zero_budget_constrained_methods_return_the_initial_design_without_value
     assert result.counts.objective == result.counts.constraints == 0
 
 
+@pytest.mark.parametrize(
+    "solver",
+    [
+        sequential_linear_programming,
+        sequential_quadratic_programming,
+        method_of_moving_asymptotes,
+    ],
+    ids=["slp", "sqp", "mma"],
+)
+def test_denied_initial_constraint_batch_keeps_the_observed_start_objective(
+    solver: Callable[..., ConstrainedOptimizationResult],
+) -> None:
+    """A budget of one row admits the start objective and denies its constraint batch.
+
+    The objective ``(x - 1)**2`` at the start ``x = 0`` is 1. That row was observed and charged
+    to the budget, so the result keeps it as ``objective_value`` and ``initial_objective_value``
+    instead of NaN. No residual was observed: ``final_constraints`` is None, the final
+    feasibility check is denied too, and ``feasible`` is None with MAX_EVALUATIONS.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: (points[:, 0] - 1.0) ** 2,
+        [0.0],
+        [-2.0],
+        [2.0],
+        constraints=NonlinearConstraints(inequality=lambda points: points[:, :1] - 0.5),
+        evaluation_budget=EvaluationBudget(total=1),
+    )
+    result = solver(problem)
+    assert result.status is OptimizationStatus.MAX_EVALUATIONS
+    assert not result.success and not result.converged
+    assert_allclose(result.point, [0.0], atol=0.0)
+    assert result.objective_value == 1.0
+    assert result.initial_objective_value == 1.0
+    assert result.final_constraints is None
+    assert result.feasible is None
+    assert result.n_iterations == 0
+    assert result.counts.objective == 1
+    assert result.counts.constraints == 0
+
+
 def test_denied_stationarity_check_reports_a_budget_stop_at_the_accepted_design() -> None:
     """A budget that denies the final stationarity check gives MAX_EVALUATIONS, not CONVERGED.
 
-    SLP minimizes ``(x - 0.6)**2`` subject to ``x <= 0.5`` with analytic derivatives, so its
-    stationarity check needs exactly one constraint row (the residuals for the Jacobian shape).
-    The unbudgeted reference run converges at ``x = 0.5``; its total also includes one fresh
-    final feasibility row. A budget of the reference total minus these two rows admits the whole
-    solve and denies the check. The claim is then not verified: the run keeps the accepted design,
-    its objective, residuals, and history, and reports MAX_EVALUATIONS in ``status`` and
-    ``solver_status``. The final feasibility check reuses the
-    observed residuals of the design, so ``feasible`` stays available.
+    SLP minimizes ``(x - 0.6)**2`` subject to ``x <= 0.5`` with an analytic gradient and a
+    numerical Jacobian. The stationarity check reuses the first-iteration gradient for its scale
+    and the known residuals at ``x = 0.5`` as the Jacobian stencil base, so it needs exactly the
+    two central probe rows of the constraint callback. The unbudgeted reference run converges at
+    ``x = 0.5``; its total also includes one fresh final feasibility row. A budget of the reference
+    total minus these three rows admits the whole solve and denies the check. The claim is then
+    not verified: the run keeps the accepted design, its objective, residuals, and history, and
+    reports MAX_EVALUATIONS in ``status`` and ``solver_status``. The final feasibility check
+    reuses the observed residuals of the
+    design, so ``feasible`` stays available.
     """
 
     def problem_with(budget: EvaluationBudget | None) -> OptimizationProblem:
@@ -544,19 +757,11 @@ def test_denied_stationarity_check_reports_a_budget_stop_at_the_accepted_design(
         """Return the analytic objective gradient."""
         return 2.0 * (point - 0.6)
 
-    def jacobians(problem: OptimizationProblem, point: FloatArray) -> tuple[FloatArray, FloatArray]:
-        """Return the analytic inequality Jacobian and an empty equality Jacobian."""
-        return np.ones((1, 1)), np.zeros((0, 1))
-
-    reference = sequential_linear_programming(
-        problem_with(None), gradient_function=gradient, jacobian_function=jacobians
-    )
+    reference = sequential_linear_programming(problem_with(None), gradient_function=gradient)
     assert reference.status is OptimizationStatus.CONVERGED
-    total = reference.counts.objective + reference.counts.constraints - 2
+    total = reference.counts.objective + reference.counts.constraints - 3
     result = sequential_linear_programming(
-        problem_with(EvaluationBudget(total=total)),
-        gradient_function=gradient,
-        jacobian_function=jacobians,
+        problem_with(EvaluationBudget(total=total)), gradient_function=gradient
     )
     assert result.status is OptimizationStatus.MAX_EVALUATIONS
     assert result.solver_status is OptimizationStatus.MAX_EVALUATIONS

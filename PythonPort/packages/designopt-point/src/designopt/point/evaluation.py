@@ -707,7 +707,8 @@ class ObjectiveEvaluator:
             per-sample records in the same order as the input rows.
         """
 
-        return self._evaluate(points, include_records=True)
+        values, _, records = self._evaluate(points, include_records=True)
+        return values, records
 
     def values(self, points: object) -> FloatArray:
         """Evaluate one or more designs without allocating decomposition records.
@@ -735,14 +736,49 @@ class ObjectiveEvaluator:
         See Also
         --------
         evaluate : Retain the decomposition of each scalar merit.
+        values_and_constraints : Also return the constraint values of the same batch.
         scalar : Evaluate exactly one design and return a Python float.
         """
-        values, _ = self._evaluate(points, include_records=False)
+        values, _, _ = self._evaluate(points, include_records=False)
         return values
+
+    def values_and_constraints(self, points: object) -> tuple[FloatArray, ConstraintValues]:
+        """Evaluate designs and return their merits with the constraint values of the same batch.
+
+        Return the same scalar merits and callback counts as :meth:`values`. Also return the
+        linear and nonlinear constraint values that this same callback batch observed. Row i of
+        these values is the constraint witness of design row i. A method that
+        keeps the witness with an accepted design can later qualify that exact observation
+        without another constraint call. A fresh call can disagree with the accepted observation
+        when a constraint callback is noisy or stateful. Like :meth:`values`, this method builds
+        no decomposition records, so a disabled penalty or barrier policy still does not run.
+
+        Parameters
+        ----------
+        points : object
+            Design points with one sample per row, or one design vector.
+
+        Returns
+        -------
+        values : FloatArray
+            Scalar merits with shape (n_samples,), the same values as :meth:`values`.
+        constraints : ConstraintValues
+            Constraint values with one row per design, in the supplied row order. Each column
+            keeps the tolerance of its constraint source. A problem without constraints gives
+            zero-column groups, which are feasible. ``ConstraintValues.row`` selects the witness
+            of one design.
+
+        Raises
+        ------
+        ValueError
+            Callback shapes, scalarization outputs, or raw numerical values are invalid.
+        """
+        values, constraints, _ = self._evaluate(points, include_records=False)
+        return values, constraints
 
     def _evaluate(
         self, points: object, *, include_records: bool
-    ) -> tuple[FloatArray, tuple[ObjectiveEvaluation, ...]]:
+    ) -> tuple[FloatArray, ConstraintValues, tuple[ObjectiveEvaluation, ...]]:
         """Share merit validation while allocating records only for retained evaluations.
 
         Validate callback output groups and apply the same scalar merit formula with or without
@@ -772,6 +808,8 @@ class ObjectiveEvaluator:
             comes from a barrier, from a saturated penalty, from a penalized objective value, or
             from floating-point overflow of finite terms, so it does not by itself prove barrier
             rejection.
+        constraints : ConstraintValues
+            Linear and nonlinear constraint values of this batch, one row per sample.
         records : tuple[ObjectiveEvaluation, ...]
             Per-row decomposition, or an empty tuple when ``include_records`` is False.
 
@@ -888,7 +926,7 @@ class ObjectiveEvaluator:
             raise ValueError("merit must contain finite values or positive infinity.")
 
         if not include_records:
-            return objective, ()
+            return objective, constraints, ()
 
         records = tuple(
             ObjectiveEvaluation(
@@ -908,7 +946,7 @@ class ObjectiveEvaluator:
             )
             for index in range(samples.shape[0])
         )
-        return objective, records
+        return objective, constraints, records
 
     def scalar(self, point: object) -> float:
         """Evaluate a single point and return its scalar merit.
@@ -928,7 +966,7 @@ class ObjectiveEvaluator:
             scalarization, constraint, penalty, barrier, and multiplier terms.
         """
 
-        values, _ = self._evaluate(point, include_records=False)
+        values, _, _ = self._evaluate(point, include_records=False)
         if values.size != 1:
             raise ValueError("scalar evaluation requires exactly one point.")
         return float(values[0])

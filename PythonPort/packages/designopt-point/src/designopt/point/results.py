@@ -101,6 +101,20 @@ class OptimizationStatus(StrEnum):
     FINAL_OBJECTIVE_THRESHOLD_FAILED states that a fresh final observation withdrew an earlier
     threshold success. None of these three states is a
     success.
+    STOPPED states that the caller's ``stop_callback`` returned true after a completed iteration.
+    The request takes priority over the solver's
+    own stop tests of that iteration, so STOPPED is not a success, also when a convergence test
+    or an objective threshold passed there. The SciPy adapters also report STOPPED for a backend
+    termination code that has no other name.
+
+    Two more states name a failed final qualification of the returned design, after the solver
+    run. REJECTED_DESIGN states that the model explicitly rejected the observation that qualifies
+    the returned design: a raw ``+inf`` response. FINAL_FEASIBILITY_FAILED
+    states that this observation violates a requirement: a positive raw physical deficit, a mapped
+    residual above the final tolerance, or the residuals of a Bayesian fresh final observation.
+    Neither state is a success. INFEASIBLE stays a verdict of the
+    solver run itself, so the three names keep a solver failure apart from a qualification failure
+    and a model rejection apart from a requirement violation.
     """
 
     CONVERGED = "converged"
@@ -111,6 +125,8 @@ class OptimizationStatus(StrEnum):
     EVALUATIONS_COMPLETED = "evaluations_completed"
     NO_FINITE_CANDIDATE = "no_finite_candidate"
     FINAL_OBJECTIVE_THRESHOLD_FAILED = "final_objective_threshold_failed"
+    REJECTED_DESIGN = "rejected_design"
+    FINAL_FEASIBILITY_FAILED = "final_feasibility_failed"
     INFEASIBLE = "infeasible"
     UNBOUNDED = "unbounded"
     NUMERICAL_ERROR = "numerical_error"
@@ -132,9 +148,10 @@ class EvaluationBudgetExceededError(RuntimeError):
     constraint callbacks together. An incumbent is the best feasible design captured so far.
     Steepest descent, conjugate gradient, quasi-Newton, modified Newton, Nelder-Mead, CMA-ES,
     differential evolution, the genetic algorithm, particle swarm optimization, Bayesian
-    optimization, the constrained methods (SLP, SQP, MMA, penalty/barrier, and the augmented
-    Lagrangian method), and Pareto search catch this error and return a ``MAX_EVALUATIONS``
-    result. The accounting boundary catches it when it denies the final feasibility check.
+    optimization, direct sampling, the constrained methods (SLP, SQP, MMA, penalty/barrier, and
+    the augmented Lagrangian method), and Pareto search catch this error and return a
+    ``MAX_EVALUATIONS`` result. The accounting boundary catches it when it denies the final
+    feasibility check.
 
     Attributes
     ----------
@@ -317,16 +334,22 @@ class LineSearchResult(ImmutableArrayRecord):
         """Last evaluated trial when the search rejected its step.
 
         Return the last trace record when the search did not accept its step and the trace holds
-        a trial after the start record. Return None when the search accepted its step, or when
-        it evaluated no trial (for example backtracking along a non-descent direction, or a
-        zero-length golden-section line). A rejected search returns step zero, which preserves
-        the starting design; this property keeps the rejected trial separate from that
-        no-motion result. A rejected trial with ``step_size == 0`` shows that no evaluated step
-        lowered the objective. A positive rejected trial shows only
-        that this search failed.
+        a trial after the start record. A rejected zero-length golden-section line (one
+        ``"zero_length"`` record at step zero) also returns its start record: the start is the
+        only admissible point, so the search selected the start itself. Return None when the search
+        accepted its step, or when it evaluated no trial for another reason (for example
+        backtracking along a non-descent direction). A rejected search returns step zero, which
+        preserves the starting design; this property keeps the rejected trial separate from
+        that no-motion result. A rejected trial with ``step_size == 0`` shows that no evaluated
+        step lowered the objective. A positive rejected trial shows
+        only that this search failed.
         """
-        if not self.converged and len(self.iterations) > 1:
+        if self.converged:
+            return None
+        if len(self.iterations) > 1:
             return self.iterations[-1]
+        if len(self.iterations) == 1 and self.iterations[0].search_type == "zero_length":
+            return self.iterations[0]
         return None
 
 
@@ -362,6 +385,13 @@ class StopCallback(Protocol):
 
     Receive each current iteration record and return a stop decision.
     Callbacks can observe work discarded by sparse or zero-length retained history.
+
+    Every iterative point method calls it once after each completed iteration: after the
+    iteration record is complete and the iterate is accepted, and before the method's own stop
+    tests of that iteration. A true result therefore ends the run with status STOPPED and
+    ``success=False``, also when a convergence test, an objective threshold, or a rejected step
+    of the same iteration would also end it. An iteration that the evaluation budget interrupted
+    is not complete and gets no call.
     """
 
     def __call__(self, iteration: IterationRecord, /) -> bool:
@@ -482,10 +512,14 @@ class OptimizationResult(ImmutableArrayRecord):
         BEST_FEASIBLE_SELECTED when best-feasible selection returned an earlier design.
     solver_status : OptimizationStatus | None
         Termination status of the solver run, after the final feasibility check. It equals
-        ``status`` unless best-feasible selection returned an earlier design, or the evaluation
-        budget denied the final feasibility check. In that second case ``status`` is
+        ``status`` unless best-feasible selection returned an earlier design, the evaluation
+        budget denied the final feasibility check, or a mapped workflow failed the final
+        qualification of the returned design. In the second case ``status`` is
         ``MAX_EVALUATIONS``, ``feasible`` is None, and ``solver_status`` keeps the nominal
-        termination of the solver. Construction fills an omitted value with ``status``, so a
+        termination of the solver. In the third case ``status`` is REJECTED_DESIGN,
+        FINAL_FEASIBILITY_FAILED, or FINAL_OBJECTIVE_THRESHOLD_FAILED, and ``solver_status``
+        keeps the termination of the solver run, for example CONVERGED or MAX_ITERATIONS.
+        Construction fills an omitted value with ``status``, so a
         constructed result never holds None.
     success : bool
         Whether the algorithm satisfied its success criterion. A selected earlier design has
@@ -740,12 +774,19 @@ class PopulationOptimizationResult(OptimizationResult):
         Candidate design rows after the last population update.
     final_population_objectives : FloatArray
         Objective values aligned with the final population rows.
+    final_constraints : ConstraintValues | None
+        Constraint values observed together with the objective of ``point`` (its constraint
+        witness), one row. Covariance matrix adaptation keeps them with its incumbent, so the
+        accounting boundary qualifies exactly the accepted observation. None means that the
+        method keeps no witness (differential evolution, the genetic algorithm, and particle
+        swarm optimization), or that no design was evaluated.
     """
 
     initial_population: FloatArray
     initial_population_objectives: FloatArray
     final_population: FloatArray
     final_population_objectives: FloatArray
+    final_constraints: ConstraintValues | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -828,7 +869,8 @@ class BayesianOptimizationResult(OptimizationResult):
     evaluated_points : FloatArray
         Accumulated evaluated designs, shape (n_evaluated, n_variables).
     evaluated_objectives : FloatArray
-        Observed scalar objectives aligned with all evaluated_points.
+        Observed scalar objectives aligned with all evaluated_points. A mapped workflow keeps
+        the finite placeholder objective of a rejected observation here as raw solver evidence.
     evaluated_constraints : ConstraintValues
         Constraint residuals aligned with all evaluated_points.
     selected_observation_index : int | None
@@ -836,13 +878,16 @@ class BayesianOptimizationResult(OptimizationResult):
         Coordinate equality does not replace this observation identity. None means that no
         observation exists, because the evaluation budget denied the initial batch; the result
         then holds the first planned design with a NaN objective and empty observation arrays.
+        With status REJECTED_DESIGN, ``objective_value`` is positive infinity instead of the
+        finite placeholder objective of this row, because a rejected design has no objective
+        value; the index and the point still identify the observation exactly.
     selected_constraints : ConstraintValues
         One-row constraint evidence from selected_observation_index, preserving
         each source tolerance, or zero rows when no observation exists. This property does not
         invoke a model callback.
     objective_threshold : float
-        Effective objective target used to certify success. A mapped wrapper can
-        withdraw threshold success when the selected raw observation rejects the design.
+        Effective objective target used to certify success. A mapped workflow withdraws
+        threshold success when its final qualification of the selected observation fails.
     constraint_tolerance : float | None
         Effective global feasibility override. None preserves source tolerances.
     surrogate : object | None
@@ -887,8 +932,10 @@ class BayesianOptimizationResult(OptimizationResult):
         the class object, so zero-argument ``super()`` is unreliable; call the base initializer by
         name. Then require an existing observation row matching the returned design and objective.
         Exact matching checks record identity rather than numerical proximity; repeated noisy
-        observations must remain distinguishable. Without a selected observation, require empty
-        observation arrays and a NaN objective.
+        observations must remain distinguishable. With status REJECTED_DESIGN, require the
+        objective positive infinity instead: the model rejected the observation, so its finite
+        placeholder objective is adapter data and not an objective value of the design. Without a
+        selected observation, require empty observation arrays and a NaN objective.
 
         Raises
         ------
@@ -915,9 +962,12 @@ class BayesianOptimizationResult(OptimizationResult):
             or index >= self.evaluated_constraints.sample_count
         ):
             raise ValueError("selected_observation_index must identify an existing observation.")
-        if not np.array_equal(self.point, self.evaluated_points[index]) or (
-            self.objective_value != self.evaluated_objectives[index]
-        ):
+        objective_matches = (
+            self.objective_value == np.inf
+            if self.status is OptimizationStatus.REJECTED_DESIGN
+            else self.objective_value == self.evaluated_objectives[index]
+        )
+        if not np.array_equal(self.point, self.evaluated_points[index]) or not objective_matches:
             raise ValueError("selected_observation_index must match the returned observation.")
 
     @property
@@ -933,15 +983,7 @@ class BayesianOptimizationResult(OptimizationResult):
             Inequality and equality residuals of shape ``(1, n_group_constraints)`` with the
             tolerances of ``evaluated_constraints``; zero rows when no observation exists.
         """
-        index = self.selected_observation_index
-        if index is None:
-            return self.evaluated_constraints
-        return ConstraintValues(
-            self.evaluated_constraints.inequality[index : index + 1],
-            self.evaluated_constraints.equality[index : index + 1],
-            inequality_tolerance=self.evaluated_constraints.inequality_tolerance,
-            equality_tolerance=self.evaluated_constraints.equality_tolerance,
-        )
+        return _observation_constraints(self.evaluated_constraints, self.selected_observation_index)
 
     @property
     def converged(self) -> bool:
@@ -956,6 +998,112 @@ class BayesianOptimizationResult(OptimizationResult):
             True only for a successful OBJECTIVE_THRESHOLD result.
         """
         return self.success and self.status is OptimizationStatus.OBJECTIVE_THRESHOLD
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class SamplingResult(OptimizationResult):
+    """Return all processed samples with aligned scalar objectives and constraint residuals.
+
+    These arrays include the final completed batch before a threshold, callback, or budget stop.
+    Batch history separately records the best candidate observed so far. The returned design is
+    one evaluated row, so ``selected_observation_index`` identifies its complete observation: the
+    design, its objective, and its constraint residuals. The accounting boundary qualifies the
+    returned design from that row and spends no extra constraint row.
+
+    This record lives in the common results module, as :class:`BayesianOptimizationResult` does,
+    so the accounting boundary can check results against it without an import cycle.
+
+    Attributes
+    ----------
+    evaluated_points : FloatArray
+        Evaluated sweep or sampled designs, shape (n_evaluated, n_variables).
+    evaluated_objectives : FloatArray
+        Evaluator scalar at each evaluated design, shape (n_evaluated,).
+    evaluated_constraints : ConstraintValues
+        Constraint residual rows aligned with evaluated_points.
+    selected_observation_index : int | None
+        Zero-based row of the evaluated arrays that the sampling loop selected. None means that
+        no observation exists, because the evaluation budget denied the first batch; the result
+        then holds the first planned design with a NaN objective and empty evaluated arrays. A
+        mapped workflow can replace ``objective_value`` after its final qualification, for
+        example with positive infinity for a rejected design; the index still identifies the
+        selected sampling observation.
+    selected_constraints : ConstraintValues
+        One-row constraint evidence of selected_observation_index with the source tolerances,
+        or zero rows when no observation exists. This property invokes no callback.
+    """
+
+    evaluated_points: FloatArray
+    evaluated_objectives: FloatArray
+    evaluated_constraints: ConstraintValues
+    selected_observation_index: int | None
+
+    def __post_init__(self) -> None:
+        """Fill the solver status, then validate the selected observation index.
+
+        Run the common result initialization by name, as :class:`BayesianOptimizationResult`
+        does. Then require an index of an existing evaluated row, or None with empty evaluated
+        arrays.
+
+        Raises
+        ------
+        TypeError
+            If ``selected_observation_index`` is not an integer or None.
+        ValueError
+            If the index does not identify an evaluated row, or None comes with evaluated rows.
+        """
+        OptimizationResult.__post_init__(self)
+        if self.selected_observation_index is None:
+            if len(self.evaluated_points):
+                raise ValueError("a sampling result with evaluated rows needs a selected index.")
+            return
+        index = validate_integer(
+            self.selected_observation_index, "selected_observation_index", minimum=0
+        )
+        if (
+            index >= len(self.evaluated_points)
+            or index >= len(self.evaluated_objectives)
+            or index >= self.evaluated_constraints.sample_count
+        ):
+            raise ValueError("selected_observation_index must identify an evaluated row.")
+
+    @property
+    def selected_constraints(self) -> ConstraintValues:
+        """Return the constraint residuals of the selected sampling observation.
+
+        Returns
+        -------
+        ConstraintValues
+            Inequality and equality residuals of shape ``(1, n_group_constraints)`` with the
+            tolerances of ``evaluated_constraints``; zero rows when no observation exists.
+        """
+        return _observation_constraints(self.evaluated_constraints, self.selected_observation_index)
+
+
+def _observation_constraints(constraints: ConstraintValues, index: int | None) -> ConstraintValues:
+    """Return one observation row of retained constraint residuals with its tolerances.
+
+    Parameters
+    ----------
+    constraints : ConstraintValues
+        Residual rows aligned with the evaluated observations.
+    index : int | None
+        Zero-based observation row, or None when no observation exists.
+
+    Returns
+    -------
+    ConstraintValues
+        One-row residual groups of the observation with the source tolerances, or
+        ``constraints`` itself (zero rows) when ``index`` is None.
+    """
+    if index is None:
+        return constraints
+    return ConstraintValues(
+        constraints.inequality[index : index + 1],
+        constraints.equality[index : index + 1],
+        inequality_tolerance=constraints.inequality_tolerance,
+        equality_tolerance=constraints.equality_tolerance,
+    )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -1004,6 +1152,8 @@ class ParetoStopCallback(Protocol):
 
     Receive each current Pareto generation and return a stop decision.
     Generation records provide the archive and population state needed for a custom stopping rule.
+    The call follows the :class:`StopCallback` rule: once per completed generation, before the
+    stall test.
     """
 
     def __call__(self, iteration: ParetoIteration, /) -> bool:
@@ -1041,9 +1191,12 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
         Termination status reported by the algorithm, after the final archive check.
     solver_status : OptimizationStatus | None
         Termination status of the generation loop. It equals ``status`` unless the evaluation
-        budget denied the final archive check. Then ``status`` is ``MAX_EVALUATIONS``,
+        budget denied the final archive check, or the mapped Pareto workflow failed the final
+        qualification of an archive row. In the first case ``status`` is ``MAX_EVALUATIONS``,
         ``qualification_available`` is False, and ``solver_status`` keeps the nominal
-        termination of the loop. Construction fills an omitted value with ``status``.
+        termination of the loop. In the second case ``status`` is REJECTED_DESIGN or
+        FINAL_FEASIBILITY_FAILED, ``feasible`` is False, and ``solver_status`` keeps the loop
+        termination. Construction fills an omitted value with ``status``.
     success : bool
         Whether the algorithm satisfied its success criterion.
     message : str
@@ -1063,7 +1216,8 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
     qualification_available : bool
         Whether the final check qualified the returned archive. False when the evaluation
         budget denied that check, or denied the initial population so that no design was
-        evaluated; ``feasible`` is then None. Default True.
+        evaluated; ``feasible`` is then None, unless a failed mapped final qualification sets
+        it False. Default True.
     initial_feasible_design : FloatArray
         Starting candidate after optional feasibility preparation; inspect retained feasibility
         evidence before certification.
@@ -1141,11 +1295,23 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
     def feasible(self) -> bool | None:
         """Whether a nonempty archive of qualified feasible designs was returned.
 
-        Return True when the result contains at least one archive design that passed the final
-        check. An empty archive provides no feasible returned candidate, so the value is False.
-        Return None when ``qualification_available`` is False: the evaluation budget denied the
-        final check or the initial population, so feasibility is unavailable.
+        Return True when the result contains at least one archive design and every archive
+        design passed the final check. An empty archive provides no feasible returned
+        candidate, so the value is False. Return None when ``qualification_available`` is False:
+        the evaluation budget denied the final check or the initial population, so feasibility
+        is unavailable.
+
+        Return False when ``status`` is REJECTED_DESIGN or FINAL_FEASIBILITY_FAILED. The mapped
+        Pareto workflow sets these statuses when the model observation of at least one archive
+        row fails its final check. That observation is model evidence about a returned design,
+        so it overrides the solver's archive check and an unavailable verdict. The scalar mapped
+        workflow sets ``feasible`` False for the same statuses.
         """
+        if self.status in (
+            OptimizationStatus.REJECTED_DESIGN,
+            OptimizationStatus.FINAL_FEASIBILITY_FAILED,
+        ):
+            return False
         if not self.qualification_available:
             return None
         return bool(self.pareto_designs.shape[0])
