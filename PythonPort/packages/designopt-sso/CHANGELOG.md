@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Performance: `BoundingBoxRegion.fit` tests the face projections and the domain containment with inclusive coordinate
+  comparisons only. Before, it called `Box.classify`, which also computes normalized
+  violation scores that the fit discarded. The nearest face rows come from a linear minimum instead of a stable sort;
+  the first row still wins an exact tie. Boolean labels skip the binary-value check. Regions, evidence, and results do
+  not change. A far evidence row whose unused score is not finite no longer raises `ValueError` in the fit, because
+  the fit needs no score. In a 4-D component benchmark with two 2-D box regions, trimming took about half the time.
 - Documentation (R3-06): the `plot_candidate_space_3d` docstring states that the drawn surface is exact for an affine
   score when the score preprocessing keeps the affine values, and that for any score each vertex lies within one grid
   step of a membership change in each coordinate, also on the cut edges where the boundary meets an envelope face.

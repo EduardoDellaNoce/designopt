@@ -53,32 +53,29 @@ def _face_shape_rows(samples: FloatArray, box: Box) -> BoolArray:
     -----
     A row can support a face only when its other coordinates lie inside the box.
     This projection prevents an unrelated corner point from setting a face's evidence.
-    Stable distance ordering selects the first row when distances tie.
+    The projection test uses inclusive coordinate comparisons only. It needs no normalized
+    violation scores, so a far row cannot raise
+    the score-range error of :meth:`Box.classify`.
+    The first row at the smallest distance wins an exact tie, as in a stable distance sort.
     Geometric face distances alone select the rows; membership labels do not.
     """
 
     shape = np.zeros(samples.shape[0], dtype=bool)
+    within = (samples >= box.lower) & (samples <= box.upper)
     dimensions = np.arange(box.dimension)
     for dimension in dimensions:
         other = dimensions[dimensions != dimension]
-        if other.size:
-            projected = Box(box.lower[other], box.upper[other])
-            in_projection = projected.classify(samples[:, other])[0]
-        else:
-            in_projection = np.ones(samples.shape[0], dtype=bool)
-        candidates = np.flatnonzero(in_projection)
+        candidates = np.flatnonzero(np.all(within[:, other], axis=1))
         if candidates.size == 0:
             continue
         lower_distance = samples[candidates, dimension] - box.lower[dimension]
         upper_distance = box.upper[dimension] - samples[candidates, dimension]
         for distance in (lower_distance, upper_distance):
-            order = np.argsort(np.abs(distance), kind="stable")
-            outside = order[distance[order] < 0]
-            inside = order[distance[order] >= 0]
-            if outside.size:
-                shape[candidates[outside[0]]] = True
-            if inside.size:
-                shape[candidates[inside[0]]] = True
+            for side in (distance < 0, distance >= 0):
+                rows = np.flatnonzero(side)
+                if rows.size:
+                    # argmin returns the first minimum, so the first tied row wins.
+                    shape[candidates[rows[np.argmin(np.abs(distance[rows]))]]] = True
     return shape
 
 
@@ -270,7 +267,9 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         labels = _binary_labels(is_inside, points.shape[0])
         if labels.shape != (points.shape[0],):
             raise ValueError("is_inside must have one entry per sample")
-        if np.any(labels & ~bounds.classify(points)[0]):
+        # Inclusive membership alone decides containment; violation scores are not needed.
+        in_bounds = np.all((points >= bounds.lower) & (points <= bounds.upper), axis=1)
+        if np.any(labels & ~in_bounds):
             raise ValueError("inside definition samples must lie inside candidate-region bounds")
         selected = points[labels]
         if selected.size == 0:

@@ -63,7 +63,8 @@
     and `redundancy_batch_size` is removed. The family records share `stop_reason` with `"completed"`, and a
     conflicting common-design tolerance raises. Mapping-evaluator settings fail at construction. Candidate plots
     require `step_size` in `(0, 1]` and gain `maximum_grid_points` and `membership_batch_size`; X-Ray checks the
-    total-sample rule at the projection request and drops its heuristic byte estimates.
+    total-sample rule at the projection request and drops its heuristic byte estimates. Performance: box-region fits
+    test face projections by membership only, which about halves the cost of box component trimming.
   - Surrogate: see [packages/designopt-surrogate/CHANGELOG.md](packages/designopt-surrogate/CHANGELOG.md).
     Top-down learning skips unscheduled rounds and reports its region fallback truthfully; Gaussian-process searches
     score only folds of the named kernel and count only fits that run. New: `LearningStopReason` and
