@@ -15,11 +15,15 @@
 
 - Add evidence-defined envelopes, pending hull lifecycle, local facet tolerance/scoring, cadence-controlled pruning,
   optional cached measures, and rounded comparison resolution with separate reconstruction admission.
+- Avoid temporary exponent vectors for unit-weight box measures. Preserve compensated widths, reference division, and final rounding.
 - Apply declared family product domains, independently qualify starts/final proposals, retain call-local conclusive summaries,
   requested-entry counts, and executed batch options. Remove persistent-cache and collector-cap interfaces.
 - Keep nested merit row/batch limits separate from physical callback accounting and preserve late objective work.
 
 ### Numerical behavior and result evidence
+
+- Preserve zero-attempt availability and actual attempt counts for supplied local analytic gradient and Hessian callbacks.
+  Keep numerical derivative completion and physical callback work counts unchanged.
 
 - Use relative custom-stencil steps by default. Add coordinate scales, independent bounds, fitted per-sample layouts,
   exact nonzero-weight probe selection, and sequential derivative scaling. Preserve undefined classification metrics as NaN.
@@ -153,7 +157,7 @@ Performance evidence distinguishes unchanged work from changed algorithms and un
 
 - Reject reused live callback and estimator models across cloned and reentrant fits,
   preserving retained validation models and their recorded training data.
-- Retire the positive-label radial growth helper and its centroid/step result interface.
+- Retire the Python positive-label radial growth helper and its centroid/step result interface.
   Use the supported region evidence and expansion lifecycle in maintained callers.
 - Require exact nominal evidence before reporting zero convex distance or complete containment.
   Unsupported planar model conversion returns unavailable arithmetic instead of a false geometric proof.
