@@ -6,8 +6,8 @@
 use crate::distance::{DecisionDistances, DistanceWorkspace};
 use crate::region_distances::{checked_matrix_size, validate_labels};
 use crate::{
-    DegenerateDistancePolicy, DesignOptError, DistanceMetric, DistanceMetricSource,
-    RegionDistanceOptions, Result, StatisticalDistance, prepare_distance_metric,
+    DesignOptError, DistanceMetric, DistanceMetricSource, RegionDistanceOptions, Result,
+    StatisticalDistance, prepare_distance_metric,
 };
 use ndarray::{Array1, ArrayView1, ArrayView2, Axis};
 use serde::{Deserialize, Serialize};
@@ -18,15 +18,13 @@ use std::time::Instant;
 pub struct BoundarySelectionOptions {
     /// Metrics whose masks are combined. An empty list gives an all-false mask without comparisons.
     pub metrics: Vec<DistanceMetricSource>,
-    /// Explicit policy shared by every pooled or supplied metric preparation.
-    pub degenerate_distance_policy: DegenerateDistancePolicy,
     /// Positive maximum pairwise matrix entries per block. None permits a complete opposite-class matrix.
     pub maximum_pairwise_distances: Option<usize>,
 }
 
 impl Default for BoundarySelectionOptions {
     /// Combine Euclidean, pooled standardized Euclidean, Manhattan, Chebyshev, and pooled Mahalanobis metrics.
-    /// Use explicit error on degeneracy and at most one million stored pair distances per block.
+    /// Reject invalid statistics and store at most one million pair distances per block.
     fn default() -> Self {
         Self {
             metrics: vec![
@@ -36,7 +34,6 @@ impl Default for BoundarySelectionOptions {
                 DistanceMetricSource::Supplied(DistanceMetric::Chebyshev),
                 DistanceMetricSource::Pooled(StatisticalDistance::Mahalanobis),
             ],
-            degenerate_distance_policy: DegenerateDistancePolicy::Error,
             maximum_pairwise_distances: Some(1_000_000),
         }
     }
@@ -57,6 +54,36 @@ pub struct BoundarySelectionResult {
     pub elapsed_seconds: f64,
 }
 
+/// Validate boundary inputs and return whether opposite-label distance geometry is required.
+///
+/// Samples contain finite coordinate rows. Labels contain exactly one Boolean per sample row.
+/// A supplied matrix-entry limit must be positive, including for empty or single-class inputs.
+/// Validate samples, label count, and block limit in that order. Return true only when both classes exist.
+/// No statistic is prepared and no pairwise distance is evaluated. A missing class needs no distance geometry.
+/// Bindings can use this result before converting metric-specific numerical arrays.
+pub fn validate_boundary_inputs(
+    samples: ArrayView2<'_, f64>,
+    labels: ArrayView1<'_, bool>,
+    maximum_pairwise_distances: Option<usize>,
+) -> Result<bool> {
+    validate_labels(samples, labels)?;
+    if maximum_pairwise_distances == Some(0) {
+        return Err(DesignOptError::InvalidInput(
+            "boundary pairwise block limit must be positive or absent".into(),
+        ));
+    }
+    let mut positive = false;
+    let mut negative = false;
+    for &label in labels {
+        positive |= label;
+        negative |= !label;
+        if positive && negative {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Select finite rows that are nearest to at least one row with the opposite Boolean label.
 ///
 /// Labels contain exactly one Boolean per sample. A positive block limit bounds stored pairwise distance entries.
@@ -73,12 +100,7 @@ pub fn closest_points_with_different_labels(
     maximum_pairwise_distances: Option<usize>,
 ) -> Result<BoundarySelectionResult> {
     let started = Instant::now();
-    validate_labels(samples, labels)?;
-    if maximum_pairwise_distances == Some(0) {
-        return Err(DesignOptError::InvalidInput(
-            "boundary pairwise block limit must be positive or absent".into(),
-        ));
-    }
+    let distance_required = validate_boundary_inputs(samples, labels, maximum_pairwise_distances)?;
     let positive: Vec<_> = labels
         .iter()
         .enumerate()
@@ -90,7 +112,7 @@ pub fn closest_points_with_different_labels(
         .filter_map(|(index, label)| (!label).then_some(index))
         .collect();
     let mut selected = Array1::from_elem(samples.nrows(), false);
-    if positive.is_empty() || negative.is_empty() {
+    if !distance_required {
         return Ok(BoundarySelectionResult {
             selected,
             pairwise_evaluations: 0,
@@ -206,7 +228,6 @@ pub fn boundary_samples(
             labels,
             &RegionDistanceOptions {
                 metric: source.clone(),
-                degenerate_distance_policy: options.degenerate_distance_policy,
             },
             options.maximum_pairwise_distances,
         )?;

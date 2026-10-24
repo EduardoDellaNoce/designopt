@@ -9,7 +9,7 @@ use crate::{DesignOptError, Result};
 
 /// Reconstruct sample-major Jacobians from stored finite response rows without calling a model.
 ///
-/// `step_sizes` has shape samples by design coordinates and contains positive normal finite spacings.
+/// `step_sizes` has shape samples by design coordinates and contains positive finite spacings, including subnormal values.
 /// Each sample block starts with one shared base response when `is_base_point_included` is true.
 /// Remaining rows contain perturbations grouped by coordinate, in coefficient order.
 /// `active_coefficients` contains the optional base weight first, then at least one perturbation weight.
@@ -33,10 +33,10 @@ pub fn gradient_from_function_values(
         || function_values.iter().any(|value| !value.is_finite())
         || step_sizes
             .iter()
-            .any(|value| *value <= 0.0 || !value.is_normal())
+            .any(|value| *value <= 0.0 || !value.is_finite())
     {
         return Err(DesignOptError::InvalidInput(
-            "gradient reuse requires finite values and weights, perturbation coefficients, and positive normal steps".into(),
+            "gradient reuse requires finite values and weights, perturbation coefficients, and positive finite steps".into(),
         ));
     }
     let perturbations = active_coefficients.len() - base_count;
@@ -85,9 +85,9 @@ pub fn gradient_from_function_values(
                     let value = function_values[(row, output)];
                     let product = weight * value;
                     if !product.is_finite() || (product == 0.0 && weight != 0.0 && value != 0.0) {
-                        return Err(DesignOptError::Numerical(
-                            "a stored gradient weighted product is not representable".into(),
-                        ));
+                        return Err(DesignOptError::Numerical(format!(
+                            "stored gradient product at sample {sample}, output {output}, coordinate {coordinate} is not representable"
+                        )));
                     }
                     let residual = weight.mul_add(value, -product);
                     let next = sum + product;
@@ -105,9 +105,9 @@ pub fn gradient_from_function_values(
                     || !derivative.is_finite()
                     || (numerator != 0.0 && derivative == 0.0)
                 {
-                    return Err(DesignOptError::Numerical(
-                        "a reused gradient is outside the representable numerical range".into(),
-                    ));
+                    return Err(DesignOptError::Numerical(format!(
+                        "reused gradient at sample {sample}, output {output}, coordinate {coordinate} is not finite or representable"
+                    )));
                 }
                 jacobian[(sample, output, coordinate)] = derivative;
             }

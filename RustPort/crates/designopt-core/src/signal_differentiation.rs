@@ -46,10 +46,12 @@ pub struct SignalDerivativeResult {
 /// Spacing can be a positive scalar or an aligned finite increasing coordinate vector.
 /// Coordinate interval errors are bounded by both ten coordinate spacings and `1e-6` of the first interval.
 /// This prevents a large coordinate origin from admitting a materially irregular grid.
-/// The physical divisor `step.powi(order)` must be positive, normal, and finite.
+/// The physical step must be positive and finite. Divide by it once per derivative order.
 ///
 /// Center each stencil inside the signal and shift its full width at endpoints.
-/// Polynomial weights reproduce derivatives through the stencil degree. Zero-sum weights remove constant response offsets first.
+/// Polynomial weights reproduce derivatives through the stencil degree. Subtract each derivative sample's response before weighting.
+/// This removes constant response offsets without assuming that computed weights sum to exactly zero.
+/// Sequential division never forms a step power that could underflow or overflow by itself.
 /// Return derivative values and conditioning evidence without printing warnings or changing global state.
 /// Numerical-domain errors name the spacing or derivative sample. Signal smoothness and sufficient grid resolution remain caller assumptions.
 pub fn signal_derivative(
@@ -68,13 +70,7 @@ pub fn signal_derivative(
         return Err(DesignOptError::InvalidInput("signal differentiation requires finite values, positive order, and a valid odd stencil width".into()));
     }
     let step = uniform_spacing(spacing, values.len())?;
-    let divisor = step.powf(order as f64);
-    if !divisor.is_normal() || divisor <= 0.0 {
-        return Err(DesignOptError::Numerical(
-            "signal spacing raised to the derivative order must be positive, normal, and finite"
-                .into(),
-        ));
-    }
+    let steps = vec![step; order];
     let mut derivative = Array1::zeros(values.len());
     let mut cache = HashMap::<isize, FiniteDifferenceCoefficientResult>::new();
     let mut minimum_reciprocal_condition: f64 = 1.0;
@@ -102,11 +98,12 @@ pub fn signal_derivative(
         derivative[target] = weighted_derivative(
             coefficients.coefficients.view(),
             (start..start + stencil_width).map(|index| values[index]),
-            divisor,
+            &steps,
+            values[target],
         )
         .map_err(|_| {
             DesignOptError::Numerical(format!(
-                "signal derivative at sample {target} is outside the finite numerical range"
+                "signal derivative at sample {target} is not finite; it leaves the numerical range"
             ))
         })?;
     }

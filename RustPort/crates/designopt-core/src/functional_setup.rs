@@ -57,10 +57,12 @@ impl<M> ContinuousVariableMapping<M> {
     /// Build a native functional mapping and expand one value interval and starting value per variable over its free nodes.
     ///
     /// Both bound matrices have shape `(2, n_variables)` with at least one variable.
-    /// Location bounds must be finite and strictly ordered. Value bounds must be ordered and contain no NaN.
+    /// Location bounds must be finite and ordered. Equal endpoints accept only one requested node.
+    /// Value bounds must be ordered and contain no NaN.
     /// Initial values must be finite, have one entry per variable, and lie inside their value intervals.
     /// Node counts accept one shared value or one positive value per variable.
     /// One node uses the interval midpoint. More nodes include both ends of an equally spaced unit-coordinate grid.
+    /// On an equal-endpoint domain the midpoint is that endpoint. More nodes would coincide and are invalid.
     ///
     /// Prescribed fixed support points replace coincident free nodes before setup data is expanded.
     /// Fixed values need not lie inside free-node value bounds. Their finite values are prescribed independently.
@@ -86,12 +88,12 @@ impl<M> ContinuousVariableMapping<M> {
             return Err(DesignOptError::InvalidInput("functional setup requires two-row aligned bounds and one finite initial value per variable".into()));
         }
         for variable in 0..dimension {
-            if base_variable_bounds[(0, variable)] >= base_variable_bounds[(1, variable)]
+            if base_variable_bounds[(0, variable)] > base_variable_bounds[(1, variable)]
                 || functional_bounds[(0, variable)] > functional_bounds[(1, variable)]
                 || initial_design[variable] < functional_bounds[(0, variable)]
                 || initial_design[variable] > functional_bounds[(1, variable)]
             {
-                return Err(DesignOptError::InvalidInput("functional location bounds must strictly increase and initial values must lie inside ordered value bounds".into()));
+                return Err(DesignOptError::InvalidInput("functional location bounds must be ordered and initial values must lie inside ordered value bounds".into()));
             }
         }
         let counts = &options.number_of_free_interpolation_nodes;
@@ -109,6 +111,13 @@ impl<M> ContinuousVariableMapping<M> {
         let mut variables = Vec::with_capacity(dimension);
         for variable in 0..dimension {
             let count = counts[if counts.len() == 1 { 0 } else { variable }];
+            if count > 1
+                && base_variable_bounds[(0, variable)] == base_variable_bounds[(1, variable)]
+            {
+                return Err(DesignOptError::InvalidInput(
+                    "an equal-endpoint base-variable domain accepts only one free interpolation node".into(),
+                ));
+            }
             if count
                 .checked_mul(std::mem::size_of::<f64>())
                 .is_none_or(|bytes| bytes > isize::MAX as usize)

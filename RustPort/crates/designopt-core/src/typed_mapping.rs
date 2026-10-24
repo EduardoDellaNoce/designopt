@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::{BottomUpMapping, DesignOptError, MappingResponse, Result};
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView2, Axis};
 use serde::Serialize;
 
 /// Validated optional physical measure groups and typed metadata for a declared sample count.
@@ -265,13 +265,17 @@ impl MappingPrediction<Array2<f64>> {
 pub type MappingPredictor<'callback, M> =
     dyn for<'sample> FnMut(ArrayView2<'sample, f64>) -> Result<MappingPrediction<M>> + 'callback;
 
-/// Retained auxiliary model outputs from separate performance and physical-feasibility prediction calls.
+/// Original model outputs and per-design masks for predictions skipped outside each trusted range.
 #[derive(Debug, Clone, Serialize)]
 pub struct SurrogateMappingOutput<P, F> {
-    /// Original performance model output, or unavailable when that model was absent and a default was used.
+    /// Original admitted-row model output, or None when the model was absent or its range skipped every design.
     pub performance_output: Option<P>,
-    /// Original physical-feasibility model output, or unavailable when that model was absent and a default was used.
+    /// Original admitted-row feasibility output, or None when the model was absent or its range skipped every design.
     pub physical_feasibility_output: Option<F>,
+    /// One Boolean per design: true when the performance range skipped it. None when the model is absent.
+    pub performance_prediction_skipped: Option<Array1<bool>>,
+    /// One Boolean per design: true when the feasibility range skipped it. None when the model is absent.
+    pub physical_feasibility_prediction_skipped: Option<Array1<bool>>,
 }
 
 /// Optional typed mutable predictors with independent defaults and retained prediction evidence.
@@ -280,6 +284,8 @@ pub struct SurrogateMapping<'callback, P = (), F = ()> {
     feasibility_model: Option<Box<MappingPredictor<'callback, F>>>,
     default_performance: Option<Array1<f64>>,
     default_feasibility: Option<Array1<f64>>,
+    performance_trusted_range: Option<Array2<f64>>,
+    feasibility_trusted_range: Option<Array2<f64>>,
     last_output: Option<SurrogateMappingOutput<P, F>>,
 }
 
@@ -291,6 +297,8 @@ impl SurrogateMapping<'static, (), ()> {
             feasibility_model: None,
             default_performance: None,
             default_feasibility: None,
+            performance_trusted_range: None,
+            feasibility_trusted_range: None,
             last_output: None,
         }
     }
@@ -316,6 +324,8 @@ impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
             feasibility_model: self.feasibility_model,
             default_performance: self.default_performance,
             default_feasibility: self.default_feasibility,
+            performance_trusted_range: self.performance_trusted_range,
+            feasibility_trusted_range: self.feasibility_trusted_range,
             last_output: None,
         }
     }
@@ -332,6 +342,8 @@ impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
             feasibility_model: Some(Box::new(model)),
             default_performance: self.default_performance,
             default_feasibility: self.default_feasibility,
+            performance_trusted_range: self.performance_trusted_range,
+            feasibility_trusted_range: self.feasibility_trusted_range,
             last_output: None,
         }
     }
@@ -350,33 +362,61 @@ impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
         self
     }
 
-    /// Evaluate present predictors or repeat defaults across finite sample-major design rows.
-    /// Predictions and used defaults must be finite, unlike callable physical response signals that may retain signed infinity.
+    /// Set the performance model's optional inclusive trusted design range and clear earlier bridge metadata.
+    /// The owned range has shape (2, dimensions), with lower then upper bounds. NaN is invalid.
+    /// Infinite and reversed bounds are valid. Reversed bounds admit no design. None predicts every design.
+    /// The range affects only a present model. Defaults remain independent of it.
+    pub fn with_performance_trusted_range(mut self, range: Option<Array2<f64>>) -> Result<Self> {
+        self.performance_trusted_range =
+            validate_trusted_range(range, "performance_trusted_range")?;
+        self.last_output = None;
+        Ok(self)
+    }
+
+    /// Set the feasibility model's optional inclusive trusted design range and clear earlier bridge metadata.
+    /// The owned range has two bound rows without NaN. Infinite or reversed bounds are valid.
+    /// None predicts every design. A model's range width is checked against the design width when used.
+    pub fn with_feasibility_trusted_range(mut self, range: Option<Array2<f64>>) -> Result<Self> {
+        self.feasibility_trusted_range =
+            validate_trusted_range(range, "feasibility_trusted_range")?;
+        self.last_output = None;
+        Ok(self)
+    }
+
+    /// Evaluate admitted designs with each predictor, or repeat defaults across finite sample-major rows.
+    /// Actual predictions and used defaults must be finite. Skipped prediction rows receive positive infinity.
     /// A present predictor always overrides its default. Missing predictors with absent or empty defaults leave unavailable groups.
     /// Return optional mean groups and an always-present typed output record, including when both models are absent.
     /// Callback failures propagate unchanged. Explicit responses return their metadata directly without replacing bridge metadata.
+    /// Each trusted range screens designs before prediction, so unsupported rows never reach the model.
+    /// An all-skipped group still queries zero rows once to declare output width, then discards that model output.
+    /// The result retains per-model skip masks. A trusted range is a support heuristic, not a feasibility certificate.
     pub fn response(
         &mut self,
         samples: ArrayView2<'_, f64>,
     ) -> Result<MappingResult<SurrogateMappingOutput<P, F>>> {
         validate_samples(samples)?;
-        let (performance, performance_output) = prediction_or_default(
+        let performance = prediction_or_default(
             &mut self.performance_model,
             self.default_performance.as_ref(),
+            self.performance_trusted_range.as_ref(),
             samples,
         )?;
-        let (feasibility, physical_feasibility_output) = prediction_or_default(
+        let feasibility = prediction_or_default(
             &mut self.feasibility_model,
             self.default_feasibility.as_ref(),
+            self.feasibility_trusted_range.as_ref(),
             samples,
         )?;
         MappingResult::new(
             samples.nrows(),
-            performance,
-            feasibility,
+            performance.measure,
+            feasibility.measure,
             Some(SurrogateMappingOutput {
-                performance_output,
-                physical_feasibility_output,
+                performance_output: performance.output,
+                physical_feasibility_output: feasibility.output,
+                performance_prediction_skipped: performance.skipped,
+                physical_feasibility_prediction_skipped: feasibility.skipped,
             }),
         )
     }
@@ -470,17 +510,88 @@ fn repeat_default(
     )))
 }
 
-/// Extract finite typed prediction means and move model evidence, or repeat a configured finite default when the model is absent.
-/// Return optional sample-major values and optional model metadata. Defaults never manufacture model metadata.
+/// Validate an owned two-row trusted range without NaN. Reversed and infinite bounds intentionally admit empty or unbounded ranges.
+fn validate_trusted_range(range: Option<Array2<f64>>, name: &str) -> Result<Option<Array2<f64>>> {
+    if range
+        .as_ref()
+        .is_some_and(|range| range.nrows() != 2 || range.iter().any(|value| value.is_nan()))
+    {
+        return Err(DesignOptError::InvalidInput(format!(
+            "{name} must be a (2, dimensions) [lower; upper] range without NaN"
+        )));
+    }
+    Ok(range)
+}
+
+/// One prepared prediction group keeps its mean rows, model evidence, and skipped-design mask together.
+struct PredictionGroup<M> {
+    measure: Option<Array2<f64>>,
+    output: Option<M>,
+    skipped: Option<Array1<bool>>,
+}
+
+/// Predict only rows admitted by a model's trusted range and restore their original row positions.
+/// Return optional sample-major means, original admitted-row metadata, and a per-design skip mask.
+/// Missing models use finite defaults and have no mask. All-skipped models receive a zero-row query for their output width.
 fn prediction_or_default<M>(
     model: &mut Option<Box<MappingPredictor<'_, M>>>,
     default: Option<&Array1<f64>>,
+    trusted_range: Option<&Array2<f64>>,
     samples: ArrayView2<'_, f64>,
-) -> Result<(Option<Array2<f64>>, Option<M>)> {
-    if let Some(model) = model {
+) -> Result<PredictionGroup<M>> {
+    let Some(model) = model else {
+        return Ok(PredictionGroup {
+            measure: repeat_default(default, samples.nrows(), true)?,
+            output: None,
+            skipped: None,
+        });
+    };
+    let Some(range) = trusted_range else {
         let prediction = model(samples)?;
         validate_group(&prediction.values, samples.nrows(), true)?;
-        return Ok((Some(prediction.values), Some(prediction.output)));
+        return Ok(PredictionGroup {
+            measure: Some(prediction.values),
+            output: Some(prediction.output),
+            skipped: Some(Array1::from_elem(samples.nrows(), false)),
+        });
+    };
+    if range.ncols() != samples.ncols() {
+        return Err(DesignOptError::InvalidInput(
+            "a model's trusted range must have one column per design coordinate".into(),
+        ));
     }
-    Ok((repeat_default(default, samples.nrows(), true)?, None))
+    // Applicability depends only on the input coordinates. Never attempt an unsupported prediction.
+    let skipped = Array1::from_iter(samples.rows().into_iter().map(|row| {
+        row.iter().enumerate().any(|(coordinate, &value)| {
+            value < range[(0, coordinate)] || value > range[(1, coordinate)]
+        })
+    }));
+    let admitted: Vec<usize> = (0..samples.nrows()).filter(|&row| !skipped[row]).collect();
+    let query = samples.select(Axis(0), &admitted);
+    let prediction = model(query.view())?;
+    validate_group(&prediction.values, admitted.len(), true)?;
+    if samples
+        .nrows()
+        .checked_mul(prediction.values.ncols())
+        .and_then(|size| size.checked_mul(std::mem::size_of::<f64>()))
+        .is_none_or(|bytes| bytes > isize::MAX as usize)
+    {
+        return Err(DesignOptError::InvalidInput(
+            "trusted prediction groups exceed addressable memory".into(),
+        ));
+    }
+    let mut values = Array2::from_elem((samples.nrows(), prediction.values.ncols()), f64::INFINITY);
+    for (local, &row) in admitted.iter().enumerate() {
+        values.row_mut(row).assign(&prediction.values.row(local));
+    }
+    let output = if admitted.is_empty() {
+        None
+    } else {
+        Some(prediction.output)
+    };
+    Ok(PredictionGroup {
+        measure: Some(values),
+        output,
+        skipped: Some(skipped),
+    })
 }

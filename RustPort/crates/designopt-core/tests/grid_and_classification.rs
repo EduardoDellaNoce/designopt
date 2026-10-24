@@ -30,6 +30,27 @@ fn classification_ratios_preserve_participating_populations() {
     assert_eq!(only_negative.accuracy, 1.0);
 }
 
+/// Proportion-based Matthews correlation avoids overflowing valid weighted-count products.
+#[test]
+fn large_finite_weighted_counts_keep_finite_classification_metrics() {
+    let metrics = ClassificationCounts::new(1e200, 1e200, 1e200, 1e200)
+        .unwrap()
+        .metrics()
+        .unwrap();
+    assert_eq!(metrics.accuracy, 0.5);
+    assert_eq!(metrics.f1_score, 0.5);
+    assert_eq!(metrics.balanced_accuracy, 0.5);
+    assert_eq!(metrics.false_positive_rate, 0.5);
+    assert_eq!(metrics.false_negative_rate, 0.5);
+    assert_eq!(metrics.matthews_correlation, 0.0);
+    assert!(
+        ClassificationCounts::new(1e308, 1e308, 1e308, 1e308)
+            .unwrap()
+            .metrics()
+            .is_err()
+    );
+}
+
 /// Grids use Python xy axes and keep scalar and empty secondary output channels aligned with physical points.
 #[test]
 fn grid_axes_fixed_values_and_secondary_channels_follow_python_layout() {

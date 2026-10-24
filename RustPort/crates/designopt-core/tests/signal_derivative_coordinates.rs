@@ -50,3 +50,29 @@ fn coefficient_conditioning_is_reported_separately_from_valid_weights() {
         .is_err()
     );
 }
+
+/// Sequential division retains a finite second derivative when the squared physical step is subnormal.
+#[test]
+fn signal_derivatives_accept_steps_with_subnormal_squares() {
+    let result = signal_derivative(
+        array![0.0, 1e-300, 4e-300].view(),
+        &SignalSpacing::Step(1e-160),
+        2,
+        3,
+    )
+    .unwrap();
+    assert!(
+        result
+            .values
+            .iter()
+            .all(|value| (value / 2e20 - 1.0).abs() < 1e-12)
+    );
+    let constant = signal_derivative(
+        array![1e6, 1e6, 1e6, 1e6, 1e6, 1e6, 1e6].view(),
+        &SignalSpacing::Step(1.0),
+        2,
+        7,
+    )
+    .unwrap();
+    assert!(constant.values.iter().all(|value| *value == 0.0));
+}

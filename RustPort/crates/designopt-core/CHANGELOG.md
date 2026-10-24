@@ -1,10 +1,39 @@
 # Change log
 
+## dev-del alignment
+
+- Reject singular and ill-conditioned statistical distance geometry. Remove the fallback and pseudoinverse policy.
+  Keep prepared parameters authoritative and retain optimized pairwise arithmetic and nearest-point refinement.
+
 ## Performance continuation
 
 - Calculate independent Manhattan, Chebyshev, angular, and Mahalanobis pairs together. Refine competitive nearest-distance estimates to preserve scalar winners and tie order.
 
 ## Unreleased
+
+### Geometry interface decisions
+
+- Document raw weighted/reference measure range signals separately from DesignBox.measure finite-result validation.
+- Retain positive-label radial growth as an explicit native extension after removal of the target Python helper.
+
+### Differentiation and mappings
+
+- Default custom stencils to relative steps and add typical coordinate scales plus independent bounds.
+  Replace scalar layout getters with per-sample blocks and fitted coordinate records, without aliases.
+- Fit shifted/shrunk bounded stencils, skip fixed-coordinate probes, retain all participating nonzero weights,
+  and validate node distortion and polynomial moments before callback work.
+- Divide derivative scales sequentially and permit representable results with subnormal steps.
+  Preserve signal endpoint decisions and stored-weight literal sums.
+- Add independent surrogate trusted ranges, positive-infinite skipped predictions, and optional skip masks.
+  Permit equal location endpoints for one-node functional setup.
+
+### Decisions, sampling, and measures
+
+- Correct worst-case weighting to multiply positive deficits and divide nonpositive margins.
+  Add four membership metrics and use population proportions for Matthews correlation.
+- Add proposal caps to complete-batch box-region sampling and preflight hit-and-run transition budgets.
+- Accumulate weighted/reference box measures with separated binary exponents.
+  Return final overflow as positive infinity and underflow as zero after validating every option.
 
 - Interleave four independent Euclidean norm reductions within pairwise batches. Preserve each pair's arithmetic order, underflow checks, and first-error behavior.
 
@@ -28,7 +57,7 @@
 - Add singular-value coefficient-conditioning diagnostics and expose ill-conditioning signals on custom-stencil results without global warning side effects.
 - Add mutable custom interpolation factories with sorted support data and caller-defined real-array curves, without thread-safety or static-lifetime requirements.
 - Add vectorized and per-row callback evaluation with finite sample-major outputs, retained trailing dimensions, and declared empty-batch shapes.
-- Permit authoritative positive-semidefinite Mahalanobis inverse covariance under an explicit pseudoinverse policy, preserving its scale and legitimate null-direction distances.
+- Require authoritative positive-definite Mahalanobis covariance geometry and reject singular or ill-conditioned inputs.
 - Add region-filtered uniform and Latin sampling with complete target-sized proposal batches, bounded iterations, explicit partial results, and separate region and candidate-quality evidence.
 - Add finite weighted solver residual conversion with signed infinity placeholders, preserved raw deficits, and explicit overflow or nonzero-product underflow errors.
 

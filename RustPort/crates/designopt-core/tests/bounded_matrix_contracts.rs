@@ -1,8 +1,6 @@
 //! Bounded matrix kernels retain exact reductions, cancellation signals, and scalar error priority.
 
-use designopt_core::{
-    DegenerateDistancePolicy, DistanceMetric, PreparedDistanceMetric, pairwise_distances,
-};
+use designopt_core::{DistanceMetric, PreparedDistanceMetric, pairwise_distances};
 use ndarray::{Array2, array};
 
 /// Independent pair lanes retain scalar Manhattan and Chebyshev bits across widths and incomplete final tiles.
@@ -38,16 +36,12 @@ fn absolute_distance_batches_keep_scalar_bits_and_signed_zero_contracts() {
 fn cancellation_and_angular_domains_keep_original_scalar_signals() {
     let large = 2.0_f64.powi(100);
     let points = array![[large, -large], [large.next_up(), -large.next_up()]];
-    for specification in [
-        array![[1.0, 1.0], [1.0, 1.0 + 2.0_f64.powi(-40)]],
-        array![[1.0, 1.0], [1.0, 1.0]],
-    ] {
-        let metric = PreparedDistanceMetric::new_with_policy(
+    for specification in [array![[1.0, 1.0], [1.0, 1.0 + 2.0_f64.powi(-40)]]] {
+        let metric = PreparedDistanceMetric::new(
             DistanceMetric::Mahalanobis {
                 inverse_covariance: specification,
             },
             2,
-            DegenerateDistancePolicy::Pseudoinverse,
         )
         .unwrap();
         let matrix = pairwise_distances(points.view(), points.view(), &metric).unwrap();

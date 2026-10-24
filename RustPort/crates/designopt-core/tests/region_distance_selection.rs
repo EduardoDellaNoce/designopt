@@ -1,9 +1,10 @@
 //! Fixed geometry and source tie rules define boundary masks, farthest selections, and greedy paths.
 
 use designopt_core::{
-    BoundarySelectionOptions, DegenerateDistancePolicy, DesignOptError, DistanceMetric,
-    DistanceMetricSource, PointDistanceOptions, RegionDistanceOptions, StatisticalDistance,
-    boundary_samples, closest_points_with_different_labels, select_max_distance, sort_min_distance,
+    BoundarySelectionOptions, DesignOptError, DistanceMetric, DistanceMetricSource,
+    PointDistanceOptions, RegionDistanceOptions, StatisticalDistance, boundary_samples,
+    closest_points_with_different_labels, select_max_distance, sort_min_distance,
+    validate_boundary_inputs,
 };
 use ndarray::{Array2, array};
 
@@ -14,7 +15,6 @@ fn nearest_opposite_label_ties_and_metric_unions_are_independent_of_block_size()
     let labels = array![false, false, true, true, true];
     let distance = RegionDistanceOptions {
         metric: DistanceMetricSource::Pooled(StatisticalDistance::StandardizedEuclidean),
-        ..Default::default()
     };
     let blocked =
         closest_points_with_different_labels(points.view(), labels.view(), &distance, Some(1))
@@ -48,9 +48,32 @@ fn nearest_opposite_label_ties_and_metric_unions_are_independent_of_block_size()
     assert_eq!(single.pairwise_evaluations, 0);
 }
 
+/// Boundary validation rejects finite-domain and control errors before deciding whether geometry is required.
+#[test]
+fn boundary_input_validation_keeps_error_priority_and_single_class_returns() {
+    let points = array![[0.0], [1.0]];
+    assert!(validate_boundary_inputs(points.view(), array![false, true].view(), Some(1)).unwrap());
+    assert!(!validate_boundary_inputs(points.view(), array![true, true].view(), None).unwrap());
+    assert!(
+        !validate_boundary_inputs(Array2::zeros((0, 1)).view(), array![].view(), None).unwrap()
+    );
+    assert!(matches!(
+        validate_boundary_inputs(array![[f64::NAN]].view(), array![].view(), Some(0)),
+        Err(DesignOptError::InvalidInput(message)) if message.contains("finite")
+    ));
+    assert!(matches!(
+        validate_boundary_inputs(points.view(), array![true].view(), Some(0)),
+        Err(DesignOptError::InvalidInput(message)) if message.contains("one Boolean")
+    ));
+    assert!(matches!(
+        validate_boundary_inputs(points.view(), array![true, true].view(), Some(0)),
+        Err(DesignOptError::InvalidInput(message)) if message.contains("block limit")
+    ));
+}
+
 /// Farthest-first selection uses the current nearest distance and retains lower indices on ties or empty references.
 #[test]
-fn farthest_selection_keeps_reference_geometry_and_valid_seminorm_zero_ties() {
+fn farthest_selection_keeps_reference_geometry_and_rejects_singular_mahalanobis() {
     let query = array![[1.0], [3.0], [5.0]];
     let options = PointDistanceOptions {
         normalize_dimensions: false,
@@ -71,21 +94,18 @@ fn farthest_selection_keeps_reference_geometry_and_valid_seminorm_zero_ties() {
     assert_eq!(seeded.indices, array![0, 2, 1]);
     assert_eq!(seeded.nearest_distances, array![f64::INFINITY, 1.0, 0.5]);
     assert_eq!(seeded.distance_evaluations, 6);
-    let seminorm = PointDistanceOptions {
+    let singular = PointDistanceOptions {
         normalize_dimensions: false,
         distance: RegionDistanceOptions {
             metric: DistanceMetricSource::Supplied(DistanceMetric::Mahalanobis {
                 inverse_covariance: array![[0.0]],
             }),
-            degenerate_distance_policy: DegenerateDistancePolicy::Pseudoinverse,
         },
     };
-    assert_eq!(
-        select_max_distance(array![[0.0]].view(), query.view(), None, &seminorm)
-            .unwrap()
-            .indices,
-        array![0, 1, 2]
-    );
+    assert!(matches!(
+        select_max_distance(array![[0.0]].view(), query.view(), None, &singular),
+        Err(DesignOptError::InvalidInput(_))
+    ));
 }
 
 /// Greedy paths preserve source tie rules and expose reduced-start quality controls without accepting undefined metrics.
@@ -107,7 +127,6 @@ fn nearest_neighbor_paths_report_tested_starts_and_reject_undefined_normalized_c
     let cosine = PointDistanceOptions {
         distance: RegionDistanceOptions {
             metric: DistanceMetricSource::Supplied(DistanceMetric::Cosine),
-            ..Default::default()
         },
         ..Default::default()
     };

@@ -14,7 +14,7 @@ pub enum GoodScorePolicy {
     /// Negative geometric mean, with weights as normalized exponents.
     #[default]
     GeometricMean,
-    /// Largest active deficit after multiplying every active deficit by its ranking weight.
+    /// Largest active margin after dividing each nonpositive margin by its ranking weight.
     WorstCase,
 }
 
@@ -41,8 +41,8 @@ pub struct DeficitScoringPolicy {
 ///
 /// Inputs and outputs follow `score_deficits`. Labels depend only on deficit signs.
 /// Weights must be finite and positive, with scalar or requirement width.
-/// Worst-case scores multiply all active deficits by their ranking weights, following the Python scoring contract.
-/// Ranking weights differ from conversion weights, which divide nonpositive margins.
+/// Worst-case scores multiply positive deficits by their weights and divide nonpositive margins by them.
+/// A heavier requirement then moves both its violation and its satisfying margin toward larger, more restrictive scores.
 /// Empty or all-inactive rows score -1. Positive infinity explicitly rejects a row.
 /// Worst-case policies optimize the tightest requirement rather than an aggregate margin or violation norm.
 pub fn score_deficits_with_policy(
@@ -94,7 +94,11 @@ pub fn score_deficits_with_policy(
             let weight = weights.map_or(1.0, |values| {
                 values[if values.len() == 1 { 0 } else { index }]
             });
-            let weighted = value * weight;
+            let weighted = if value > 0.0 {
+                value * weight
+            } else {
+                value / weight
+            };
             if value > 0.0 && weighted == 0.0 {
                 return Err(DesignOptError::Numerical(
                     "weighted worst-case deficit is unrepresentable".into(),

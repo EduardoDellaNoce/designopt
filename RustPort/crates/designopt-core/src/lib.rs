@@ -19,7 +19,7 @@ pub use region_distances::{
 mod boundary_selection;
 pub use boundary_selection::{
     BoundarySelectionOptions, BoundarySelectionResult, boundary_samples,
-    closest_points_with_different_labels,
+    closest_points_with_different_labels, validate_boundary_inputs,
 };
 mod point_selection;
 pub use point_selection::{
@@ -60,8 +60,7 @@ pub use differentiation::{
     finite_differences_derivative,
 };
 pub use distance::{
-    DegenerateDistancePolicy, DistanceMetric, PreparedDistanceMetric, StatisticalDistance,
-    pairwise_distances,
+    DistanceMetric, PreparedDistanceMetric, StatisticalDistance, pairwise_distances,
 };
 mod geometry;
 mod grid;
@@ -94,7 +93,8 @@ pub use conversion::{
 };
 pub use functional_setup::{ContinuousMappingOptions, ContinuousMappingSetup};
 pub use geometry::{
-    Ellipsoid, bounding_boxes, box_relative_change, circle_2d, ellipse_2d, ellipsoid_3d, sphere_3d,
+    Ellipsoid, bounding_boxes, box_measure, box_relative_change, circle_2d, ellipse_2d,
+    ellipsoid_3d, sphere_3d,
 };
 pub use integration::{
     AuxiliaryOutputPolicy, IntegrationOptions, IntegrationResult, IntegrationStage,
@@ -128,8 +128,9 @@ pub use signal::{
     spencer_smoothing,
 };
 pub use stencil_differentiation::{
-    StencilDerivativeResult, StencilDifferentiationOptions, StencilDifferentiationPlan,
-    StencilEvaluationAdapter, StencilFunction, StencilStepSize, differentiate_stencil,
+    FittedCoordinateStencil, StencilDerivativeResult, StencilDifferentiationOptions,
+    StencilDifferentiationPlan, StencilEvaluationAdapter, StencilFunction, StencilSampleLayout,
+    StencilStepSize, differentiate_stencil,
 };
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
@@ -202,22 +203,11 @@ impl DesignBox {
         &self.upper - &self.lower
     }
 
-    /// Return the product of coordinate lengths, or zero when a coordinate is fixed.
-    /// This ambient-dimensional volume can overflow or underflow. Callers must validate computed measures.
+    /// Return the ambient-dimensional volume, or zero when a coordinate is fixed.
+    /// Binary scaling preserves compensating widths. Only the final result may overflow or underflow.
     pub fn volume(&self) -> f64 {
-        if self
-            .lower
-            .iter()
-            .zip(self.upper.iter())
-            .any(|(a, b)| a == b)
-        {
-            return 0.0;
-        }
-        self.lower
-            .iter()
-            .zip(self.upper.iter())
-            .map(|(a, b)| b - a)
-            .product()
+        box_measure(self, 1.0, None, None)
+            .expect("checked box bounds and unit measure options are valid")
     }
 
     /// Test sample rows against inclusive bounds and return one Boolean per row.

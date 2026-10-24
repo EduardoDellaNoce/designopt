@@ -1,12 +1,13 @@
-//! Pooled covariance preparation fixes statistical geometry before later distance comparisons.
+//! Pooled statistics fix distance geometry before later comparisons.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use nalgebra::DMatrix;
 use ndarray::{Array1, Array2, ArrayView2};
 use serde::{Deserialize, Serialize};
 
-use super::{DistanceMetric, PreparedDistanceMetric};
+use super::{DistanceMetric, PreparedDistanceMetric, cholesky_factor};
 use crate::{DesignOptError, Result};
 
 /// Statistical geometry estimated once from the complete participating point population.
@@ -18,175 +19,60 @@ pub enum StatisticalDistance {
     Mahalanobis,
 }
 
-/// Explicit response to a singular pooled estimate or supplied Mahalanobis matrix.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DegenerateDistancePolicy {
-    /// Reject singular or nonfinite population statistics.
-    #[default]
-    Error,
-    /// Replace a singular or nonfinite estimate with Euclidean distance.
-    Euclidean,
-    /// For Mahalanobis only, invert resolved covariance eigenvalues and discard unresolved directions.
-    /// Also permit an authoritative positive-semidefinite inverse covariance without inverting it again.
-    Pseudoinverse,
-}
-
 impl PreparedDistanceMetric {
-    /// Prepare supplied distance parameters with an explicit policy for semidefinite Mahalanobis geometry.
+    /// Estimate fixed statistical distance parameters from finite sample-major population rows.
     ///
-    /// Parameters remain authoritative. `Error` and `Euclidean` retain the strict `new` contract;
-    /// neither replaces invalid supplied variances or inverse covariance with a fallback.
-    /// `Pseudoinverse` additionally permits a finite symmetric positive-semidefinite inverse covariance.
-    /// Its zero eigenvalues contribute zero distance. Negative eigenvalues remain invalid.
-    /// Other metric kinds use the strict constructor unchanged.
-    ///
-    /// The supplied matrix is already an inverse covariance; this method never inverts it again.
-    /// A symmetric eigensolve expresses it as `U * diag(eigenvalues) * U.transpose()`.
-    /// The stored transform uses `U * diag(sqrt(eigenvalues))`, so its Euclidean norm gives the quadratic-form distance.
-    /// Positive eigenvalues are not removed using the estimated-covariance rank threshold.
-    /// Unrepresentable scaling or nonzero transform products return numerical errors, instead of false zero distances.
-    pub fn new_with_policy(
-        metric: DistanceMetric,
-        dimension: usize,
-        policy: DegenerateDistancePolicy,
-    ) -> Result<Self> {
-        if policy != DegenerateDistancePolicy::Pseudoinverse {
-            return Self::new(metric, dimension);
-        }
-        let DistanceMetric::Mahalanobis { inverse_covariance } = &metric else {
-            return Self::new(metric, dimension);
-        };
-        if inverse_covariance.dim() != (dimension, dimension)
-            || inverse_covariance.iter().any(|value| !value.is_finite())
-        {
-            return Err(DesignOptError::InvalidInput(
-                "inverse covariance must be finite and dimension-matching".into(),
-            ));
-        }
-        for row in 0..dimension {
-            for column in 0..row {
-                let a = inverse_covariance[(row, column)];
-                let b = inverse_covariance[(column, row)];
-                if (a - b).abs() > 1e-12 * a.abs().max(b.abs()) {
-                    return Err(DesignOptError::InvalidInput(
-                        "inverse covariance must be symmetric".into(),
-                    ));
-                }
-            }
-        }
-        let scale = inverse_covariance
-            .iter()
-            .map(|value| value.abs())
-            .fold(0.0, f64::max);
-        if scale != 0.0
-            && inverse_covariance
-                .iter()
-                .any(|value| *value != 0.0 && *value / scale == 0.0)
-        {
-            return Err(DesignOptError::Numerical(
-                "supplied inverse covariance loses a nonzero entry during eigensolve scaling"
-                    .into(),
-            ));
-        }
-        let (eigenvalues, eigenvectors) = symmetric_eigen(inverse_covariance, true)?;
-        if eigenvalues.iter().any(|value| *value < 0.0) {
-            return Err(DesignOptError::InvalidInput(
-                "supplied inverse covariance must be positive semidefinite under the pseudoinverse policy".into(),
-            ));
-        }
-        let mut transform = Array2::<f64>::zeros((dimension, dimension));
-        for direction in 0..dimension {
-            let root = eigenvalues[direction].sqrt();
-            for row in 0..dimension {
-                let component = eigenvectors[(row, direction)];
-                let value = component * root;
-                if !value.is_finite() || (value == 0.0 && component != 0.0 && root != 0.0) {
-                    return Err(DesignOptError::Numerical(
-                        "supplied inverse covariance has an unrepresentable transform product"
-                            .into(),
-                    ));
-                }
-                transform[(row, direction)] = value;
-            }
-        }
-        Ok(Self {
-            dimension,
-            metric,
-            transform: Some(transform),
-        })
-    }
-
-    /// Estimate and prepare a fixed statistical distance from finite sample-major population rows.
-    ///
-    /// At least one coordinate is required. Zero or one row gives zero, singular statistics.
     /// Variance and covariance use the unbiased `row_count - 1` divisor.
-    /// Apply any coordinate normalization before this call. Reuse the returned metric for every later comparison.
-    /// `Error` rejects singular estimates. `Euclidean` selects an explicit fallback.
-    /// `Pseudoinverse` supports singular Mahalanobis covariance, but cannot repair zero coordinate variances.
-    /// Supplied parameters remain authoritative through `new` or the explicit `new_with_policy` constructor.
+    /// Fewer than two rows give zero estimates. Positive-dimensional singular estimates return input errors.
+    /// Zero-coordinate populations give empty parameters and zero distances, including populations without rows.
+    /// Apply coordinate normalization first. Reuse the returned geometry for every later comparison.
+    /// Standardized Euclidean distance requires positive finite coordinate variances.
+    /// Mahalanobis covariance and its inverse must pass the same matrix checks as supplied parameters in `new`.
+    /// Invalid statistics never replace the chosen metric. Select Euclidean distance explicitly if required.
     ///
-    /// A symmetric Jacobi eigensolver resolves covariance directions without an external linear algebra runtime.
-    /// Relative rank tolerance is `EPSILON * dimension`. Pseudoinverse truncation also applies a `1e-15` floor.
-    /// Discarded covariance directions contribute zero distance, so a pseudoinverse defines a seminorm.
-    /// The effective metric and its owned parameters are available through `metric()`.
-    /// Nonconvergent eigensolves and unrepresentable inverse parameters return numerical errors.
+    /// Centered, scaled differences avoid unnecessary loss when coordinates have a large common offset.
+    /// A symmetric Jacobi eigensolver preserves the existing conditioned covariance transform.
+    /// Relative-diagonal refinement resolves correlations inside weak, accepted covariance blocks.
+    /// Each positive eigenvalue contributes its ordinary reciprocal. No direction is discarded.
+    /// The transform's Euclidean norm gives the covariance quadratic-form distance.
+    /// Unrepresentable statistics or inverse parameters return numerical errors.
     pub fn from_population(
         samples: ArrayView2<'_, f64>,
         metric: StatisticalDistance,
-        policy: DegenerateDistancePolicy,
     ) -> Result<Self> {
         let dimension = samples.ncols();
-        if dimension == 0 || samples.iter().any(|value| !value.is_finite()) {
-            return Err(DesignOptError::InvalidInput("statistical distance preparation requires finite rows with at least one coordinate".into()));
+        if samples.iter().any(|value| !value.is_finite()) {
+            return Err(DesignOptError::InvalidInput(
+                "statistical distance preparation requires finite population rows".into(),
+            ));
         }
-        let covariance = match pooled_covariance(
+        let covariance = pooled_covariance(
             samples,
             metric == StatisticalDistance::StandardizedEuclidean,
-        ) {
-            Ok(matrix) => matrix,
-            Err(_) if policy == DegenerateDistancePolicy::Euclidean => {
-                return Self::new(DistanceMetric::Euclidean, dimension);
-            }
-            Err(error) => return Err(error),
-        };
+        )?;
         if metric == StatisticalDistance::StandardizedEuclidean {
             let variance = covariance.diag().to_owned();
             if variance.iter().any(|value| *value <= 0.0) {
-                return singular_metric(
-                    dimension,
-                    policy,
-                    "pooled coordinate variance is singular",
-                );
+                return Err(DesignOptError::InvalidInput(
+                    "standardized Euclidean distance has a singular pooled variance; choose an explicit metric such as Euclidean".into(),
+                ));
             }
             return Self::new(
                 DistanceMetric::StandardizedEuclidean { variance },
                 dimension,
             );
         }
-        let (eigenvalues, eigenvectors) = symmetric_eigen(&covariance, false)?;
-        let largest = eigenvalues.iter().copied().fold(0.0, f64::max);
-        let relative = f64::EPSILON * dimension as f64;
-        let rank_threshold = largest * relative;
-        if eigenvalues.iter().any(|value| *value < -rank_threshold) {
-            return Err(DesignOptError::Numerical(
-                "pooled covariance has a negative resolved eigenvalue".into(),
-            ));
-        }
-        let singular = largest == 0.0 || eigenvalues.iter().any(|value| *value <= rank_threshold);
-        if singular && policy != DegenerateDistancePolicy::Pseudoinverse {
-            return singular_metric(dimension, policy, "pooled covariance is singular");
-        }
-        let threshold = if policy == DegenerateDistancePolicy::Pseudoinverse {
-            largest * relative.max(1e-15)
-        } else {
-            0.0
-        };
+        mahalanobis_factor(&covariance, dimension, "pooled covariance")?;
+        let (eigenvalues, eigenvectors) = symmetric_eigen(&covariance)?;
         let mut transform = Array2::<f64>::zeros((dimension, dimension));
         let mut inverse_covariance = Array2::<f64>::zeros((dimension, dimension));
         for direction in 0..dimension {
             let eigenvalue = eigenvalues[direction];
-            if eigenvalue <= threshold {
-                continue;
+            if eigenvalue <= 0.0 {
+                return Err(DesignOptError::Numerical(
+                    "positive-definite pooled covariance has an unresolved nonpositive eigenvalue"
+                        .into(),
+                ));
             }
             let inverse = 1.0 / eigenvalue;
             if !inverse.is_finite() {
@@ -212,6 +98,7 @@ impl PreparedDistanceMetric {
                 "pooled inverse covariance reconstruction is not finite".into(),
             ));
         }
+        mahalanobis_factor(&inverse_covariance, dimension, "pooled inverse covariance")?;
         Ok(Self {
             dimension,
             metric: DistanceMetric::Mahalanobis { inverse_covariance },
@@ -219,24 +106,76 @@ impl PreparedDistanceMetric {
         })
     }
 
-    /// Return the effective metric and owned parameters used by every prepared comparison.
-    /// An explicitly selected fallback appears as `DistanceMetric::Euclidean`.
+    /// Return the chosen metric and its owned supplied or pooled parameters.
     pub fn metric(&self) -> &DistanceMetric {
         &self.metric
     }
 }
 
-/// Return an explicitly permitted Euclidean fallback, or an input error naming the singular estimate.
-fn singular_metric(
+/// Validate a dimension-matching Mahalanobis matrix and return its lower Cholesky factor.
+/// Finite matrices use one global symmetry tolerance: `100 * spacing(max(abs(matrix)))`.
+/// Cholesky requires positive definiteness. Reciprocal 1-norm condition must exceed `100 * EPSILON`.
+/// Empty matrices return an empty factor. `name` identifies the supplied or pooled matrix in input errors.
+/// Condition calculations scale all entries together; this preserves condition while extending the finite norm range.
+/// Lower-upper factorization with row pivoting inverts the full matrix, including tolerated asymmetry.
+/// The unscaled Cholesky arithmetic remains unchanged for the stored distance transform.
+pub(super) fn mahalanobis_factor(
+    matrix: &Array2<f64>,
     dimension: usize,
-    policy: DegenerateDistancePolicy,
-    message: &str,
-) -> Result<PreparedDistanceMetric> {
-    if policy == DegenerateDistancePolicy::Euclidean {
-        PreparedDistanceMetric::new(DistanceMetric::Euclidean, dimension)
-    } else {
-        Err(DesignOptError::InvalidInput(message.into()))
+    name: &str,
+) -> Result<Array2<f64>> {
+    if matrix.dim() != (dimension, dimension) || matrix.iter().any(|value| !value.is_finite()) {
+        return Err(DesignOptError::InvalidInput(format!(
+            "{name} must be finite and dimension-matching",
+        )));
     }
+    if dimension == 0 {
+        return Ok(Array2::zeros((0, 0)));
+    }
+    let scale = matrix.iter().map(|value| value.abs()).fold(0.0, f64::max);
+    let tolerance = 100.0 * (scale.next_up() - scale);
+    for row in 0..dimension {
+        for column in 0..row {
+            if (matrix[(row, column)] - matrix[(column, row)]).abs() > tolerance {
+                return Err(DesignOptError::InvalidInput(format!(
+                    "{name} must be symmetric"
+                )));
+            }
+        }
+    }
+    let factor = cholesky_factor(matrix).map_err(|error| match error {
+        DesignOptError::InvalidInput(_) => DesignOptError::InvalidInput(format!(
+            "{name} must be positive definite with a finite Cholesky factorization; choose an explicit metric such as Euclidean",
+        )),
+        other => other,
+    })?;
+    let scaled = DMatrix::from_fn(dimension, dimension, |row, column| {
+        matrix[(row, column)] / scale
+    });
+    let norm = matrix_one_norm(&scaled);
+    let inverse = scaled
+        .lu()
+        .try_inverse()
+        .ok_or_else(|| DesignOptError::InvalidInput(format!("{name} is ill-conditioned")))?;
+    let reciprocal_condition = (1.0 / norm) / matrix_one_norm(&inverse);
+    if !reciprocal_condition.is_finite() || reciprocal_condition <= 100.0 * f64::EPSILON {
+        return Err(DesignOptError::InvalidInput(format!(
+            "{name} is ill-conditioned; reciprocal 1-norm condition must exceed 100 * EPSILON",
+        )));
+    }
+    Ok(factor)
+}
+
+/// Return the largest absolute column sum of a nonempty matrix, or infinity for nonfinite inverse entries.
+/// This induced 1-norm defines the matrix condition number together with the inverse matrix's norm.
+fn matrix_one_norm(matrix: &DMatrix<f64>) -> f64 {
+    if matrix.iter().any(|value| !value.is_finite()) {
+        return f64::INFINITY;
+    }
+    matrix
+        .column_iter()
+        .map(|column| column.iter().map(|value| value.abs()).sum::<f64>())
+        .fold(0.0, f64::max)
 }
 
 /// Estimate finite symmetric covariance with the unbiased divisor, using centered scaled coordinate differences.
@@ -303,14 +242,13 @@ fn pooled_covariance(samples: ArrayView2<'_, f64>, diagonal_only: bool) -> Resul
     Ok(covariance)
 }
 
-/// Resolve a finite symmetric matrix into real eigenvalues and orthonormal eigenvector columns.
+/// Resolve finite symmetric covariance into eigenvalues and orthonormal eigenvector columns.
 /// Cyclic Jacobi rotations remove off-diagonal entries. A finite sweep cap diagnoses nonconvergence.
-/// `preserve_nonzero` diagnoses eigenvalue rescaling underflow for authoritative supplied parameters.
-/// Estimated covariance permits unresolved directions because its explicit rank policy discards them later.
-fn symmetric_eigen(
-    matrix: &Array2<f64>,
-    preserve_nonzero: bool,
-) -> Result<(Array1<f64>, Array2<f64>)> {
+/// Input covariance already passed positive-definite and condition checks. No estimated direction is truncated.
+/// Original global-tolerance sweeps run first. Relative-diagonal refinement then resolves small covariance blocks.
+/// Its threshold scales with both diagonal roots, so a small global residual cannot erase a meaningful local correlation.
+/// Unrepresentable eigenvalue rescaling returns a numerical error.
+fn symmetric_eigen(matrix: &Array2<f64>) -> Result<(Array1<f64>, Array2<f64>)> {
     let dimension = matrix.nrows();
     let scale = matrix.iter().map(|value| value.abs()).fold(0.0, f64::max);
     let mut vectors = Array2::<f64>::eye(dimension);
@@ -319,23 +257,34 @@ fn symmetric_eigen(
     }
     let mut work = matrix.mapv(|value| value / scale);
     let tolerance = f64::EPSILON * dimension as f64;
+    let mut refine_weak_directions = false;
     for _ in 0..64 {
-        let mut largest: f64 = 0.0;
+        let mut resolved = true;
         for first in 0..dimension {
             for second in first + 1..dimension {
-                largest = largest.max(work[(first, second)].abs());
+                let threshold = if refine_weak_directions {
+                    tolerance
+                        * work[(first, first)].abs().sqrt()
+                        * work[(second, second)].abs().sqrt()
+                } else {
+                    tolerance
+                };
+                resolved &= work[(first, second)].abs() <= threshold;
             }
         }
-        if largest <= tolerance {
+        if resolved && !refine_weak_directions {
+            refine_weak_directions = true;
+            continue;
+        }
+        if resolved {
             let values = work.diag().mapv(|value| value * scale);
-            if preserve_nonzero
-                && values
-                    .iter()
-                    .zip(work.diag())
-                    .any(|(value, raw)| *value == 0.0 && *raw != 0.0)
+            if values
+                .iter()
+                .zip(work.diag())
+                .any(|(value, raw)| *value == 0.0 && *raw != 0.0)
             {
                 return Err(DesignOptError::Numerical(
-                    "supplied inverse covariance eigenvalue underflowed during rescaling".into(),
+                    "pooled covariance eigenvalue underflowed during rescaling".into(),
                 ));
             }
             if values.iter().any(|value| !value.is_finite()) {
@@ -346,7 +295,14 @@ fn symmetric_eigen(
         for first in 0..dimension {
             for second in first + 1..dimension {
                 let off = work[(first, second)];
-                if off.abs() <= tolerance {
+                let threshold = if refine_weak_directions {
+                    tolerance
+                        * work[(first, first)].abs().sqrt()
+                        * work[(second, second)].abs().sqrt()
+                } else {
+                    tolerance
+                };
+                if off.abs() <= threshold {
                     continue;
                 }
                 let delta = (work[(second, second)] - work[(first, first)]) * 0.5;

@@ -116,9 +116,9 @@ fn fixed_variables_and_requirement_conversion_compose_with_diagnostics() {
     assert!(adapter.map(array![[1.0]].view()).is_err());
 }
 
-/// Worst-case ranking multiplies every active deficit by its weight without changing labels.
+/// Worst-case ranking weights violations and divides satisfying margins without changing labels.
 #[test]
-fn worst_case_ranking_weights_multiply_all_active_deficits() {
+fn worst_case_ranking_weights_violations_and_satisfying_margins_separately() {
     let policy = DeficitScoringPolicy {
         good: GoodScorePolicy::WorstCase,
         bad: BadScorePolicy::WorstCase,
@@ -135,7 +135,7 @@ fn worst_case_ranking_weights_multiply_all_active_deficits() {
     )
     .unwrap();
     assert_eq!(labels, array![true, false, true]);
-    assert_eq!(scores, array![-1.0, 6.0, -1.0]);
+    assert_eq!(scores, array![-0.25, 6.0, -1.0]);
     let (_, scores) =
         score_deficits_with_policy(array![[f64::MAX, f64::MAX]].view(), None, &policy).unwrap();
     assert_eq!(scores, array![f64::MAX]);

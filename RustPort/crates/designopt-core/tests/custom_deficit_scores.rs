@@ -1,6 +1,9 @@
 //! User scores rank rows independently of requirement labels and explicit model rejection.
 
-use designopt_core::{DeficitScoringPolicy, score_deficits_with_callbacks};
+use designopt_core::{
+    BadScorePolicy, DeficitScoringPolicy, GoodScorePolicy, score_deficits_with_callbacks,
+    score_deficits_with_policy,
+};
 use ndarray::{Array1, ArrayView1, ArrayView2, array};
 
 /// Custom score signs do not redefine labels, and explicit rejection bypasses callbacks.
@@ -47,4 +50,26 @@ fn custom_scores_preserve_labels_and_receive_the_documented_row_groups() {
         )
         .is_err()
     );
+}
+
+/// Heavier requirements move satisfying margins and positive violations toward more restrictive worst-case scores.
+#[test]
+fn worst_case_weights_divide_satisfying_margins_and_multiply_violations() {
+    let (labels, scores) = score_deficits_with_policy(
+        array![
+            [-0.5, -1.0],
+            [3.0, -1.0],
+            [f64::NEG_INFINITY, f64::NEG_INFINITY],
+            [0.0, -1.0]
+        ]
+        .view(),
+        Some(array![2.0, 1.0].view()),
+        &DeficitScoringPolicy {
+            good: GoodScorePolicy::WorstCase,
+            bad: BadScorePolicy::WorstCase,
+        },
+    )
+    .unwrap();
+    assert_eq!(labels, array![true, false, true, true]);
+    assert_eq!(scores, array![-0.25, 6.0, -1.0, 0.0]);
 }

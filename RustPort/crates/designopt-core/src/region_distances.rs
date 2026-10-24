@@ -8,8 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::distance::{DecisionDistances, DistanceWorkspace};
 use crate::{
-    DegenerateDistancePolicy, DesignBox, DesignOptError, DistanceMetric, PreparedDistanceMetric,
-    Result, StatisticalDistance,
+    DesignBox, DesignOptError, DistanceMetric, PreparedDistanceMetric, Result, StatisticalDistance,
 };
 
 /// Source of the distance parameters used throughout one region operation.
@@ -28,22 +27,20 @@ impl Default for DistanceMetricSource {
     }
 }
 
-/// Fixed distance preparation and an explicit response to degenerate statistical geometry.
+/// Fixed distance preparation that rejects invalid statistics without changing the chosen metric.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RegionDistanceOptions {
     /// Supplied or pooled metric parameters. Defaults to supplied Euclidean distance.
     pub metric: DistanceMetricSource,
-    /// Error by default. Euclidean fallback applies only to estimates; pseudoinverse also permits supplied semidefinite inverse covariance.
-    pub degenerate_distance_policy: DegenerateDistancePolicy,
 }
 
 /// Prepare fixed checked distance parameters from a finite sample-major participating population.
 ///
 /// Supplied variance and inverse covariance remain authoritative. Pooled parameters use all rows with the unbiased divisor.
 /// Apply coordinate normalization before this call, then reuse the returned metric for every comparison.
-/// Return an effective Euclidean metric only when the explicit estimate fallback selects it.
-/// A pseudoinverse can give zero distance between distinct points in discarded covariance directions.
-/// Pooled statistical metrics require at least one coordinate, following their checked native constructor.
+/// Mahalanobis matrices must be finite, dimension-matching, positive definite, symmetric, and well-conditioned.
+/// Symmetry uses `100 * spacing(max(abs(matrix)))`. Reciprocal 1-norm condition must exceed `100 * EPSILON`.
+/// Singular estimates return input errors. Zero-coordinate statistical geometry has empty parameters and zero distance.
 /// Invalid supplied settings return input errors. Unrepresentable arithmetic keeps the checked metric's numerical errors.
 pub fn prepare_distance_metric(
     population: ArrayView2<'_, f64>,
@@ -51,16 +48,12 @@ pub fn prepare_distance_metric(
 ) -> Result<PreparedDistanceMetric> {
     validate_points(population)?;
     match &options.metric {
-        DistanceMetricSource::Supplied(metric) => PreparedDistanceMetric::new_with_policy(
-            metric.clone(),
-            population.ncols(),
-            options.degenerate_distance_policy,
-        ),
-        DistanceMetricSource::Pooled(metric) => PreparedDistanceMetric::from_population(
-            population,
-            *metric,
-            options.degenerate_distance_policy,
-        ),
+        DistanceMetricSource::Supplied(metric) => {
+            PreparedDistanceMetric::new(metric.clone(), population.ncols())
+        }
+        DistanceMetricSource::Pooled(metric) => {
+            PreparedDistanceMetric::from_population(population, *metric)
+        }
     }
 }
 

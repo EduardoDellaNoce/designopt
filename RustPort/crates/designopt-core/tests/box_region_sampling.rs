@@ -37,6 +37,7 @@ fn latin_region_batches_keep_full_counts_and_separate_candidate_evidence() {
         &BoxRegionSamplingOptions {
             max_iterations: 3,
             retain_history: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -93,6 +94,7 @@ fn box_region_budgets_and_empty_targets_preserve_truthful_signals() {
         &BoxRegionSamplingOptions {
             max_iterations: 2,
             retain_history: true,
+            ..Default::default()
         },
     )
     .unwrap();

@@ -180,3 +180,123 @@ fn predictive_domain_and_callback_failures_never_select_silent_defaults() {
         matches!(failed.response(array![[0.0]].view()), Err(DesignOptError::Numerical(message)) if message == "callback evidence")
     );
 }
+
+/// Trusted ranges screen before prediction, keep inclusive endpoints, and use an empty query to learn all-skipped output width.
+#[test]
+fn trusted_ranges_skip_unsupported_predictions_and_retain_model_specific_masks() {
+    let queries = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = queries.clone();
+    let mut mapping = SurrogateMapping::new()
+        .with_default_feasibility(Some(array![7.0]))
+        .with_performance_trusted_range(Some(array![[0.0], [1.0]]))
+        .unwrap()
+        .with_performance_model(move |points: ArrayView2<'_, f64>| {
+            assert!(points.iter().all(|value| (0.0..=1.0).contains(value)));
+            seen.borrow_mut().push(points.to_owned());
+            Ok(MappingPrediction {
+                values: points.to_owned() * 2.0,
+                output: Audit {
+                    count: points.nrows(),
+                },
+            })
+        });
+    let result = mapping
+        .response(array![[0.0], [0.5], [1.0], [5.0]].view())
+        .unwrap();
+    assert_eq!(
+        result.performance().unwrap(),
+        &array![[0.0], [1.0], [2.0], [f64::INFINITY]]
+    );
+    let evidence = result.metadata().unwrap();
+    assert_eq!(evidence.performance_output.as_ref().unwrap().count, 3);
+    assert_eq!(
+        evidence.performance_prediction_skipped.as_ref().unwrap(),
+        &array![false, false, false, true]
+    );
+    assert!(evidence.physical_feasibility_prediction_skipped.is_none());
+    assert_eq!(queries.borrow()[0], array![[0.0], [0.5], [1.0]]);
+    mapping = mapping
+        .with_performance_trusted_range(Some(array![[f64::INFINITY], [f64::NEG_INFINITY]]))
+        .unwrap();
+    let empty = mapping.response(array![[0.5]].view()).unwrap();
+    assert_eq!(queries.borrow()[1].dim(), (0, 1));
+    assert_eq!(empty.performance().unwrap(), &array![[f64::INFINITY]]);
+    assert!(empty.metadata().unwrap().performance_output.is_none());
+    assert_eq!(
+        empty
+            .metadata()
+            .unwrap()
+            .performance_prediction_skipped
+            .as_ref()
+            .unwrap(),
+        &array![true]
+    );
+    assert!(
+        SurrogateMapping::new()
+            .with_performance_trusted_range(Some(array![[f64::NAN], [1.0]]))
+            .is_err()
+    );
+    let mut defaults = SurrogateMapping::new()
+        .with_default_performance(Some(array![4.0]))
+        .with_performance_trusted_range(Some(array![[f64::INFINITY], [f64::NEG_INFINITY]]))
+        .unwrap();
+    let result = defaults.response(array![[0.5]].view()).unwrap();
+    assert_eq!(result.performance().unwrap(), &array![[4.0]]);
+    assert!(
+        result
+            .metadata()
+            .unwrap()
+            .performance_prediction_skipped
+            .is_none()
+    );
+}
+
+/// Independent ranges keep each model's rows separate and propagate an admitted predictor's failure.
+#[test]
+fn trusted_model_groups_keep_independent_ranges_and_admitted_errors() {
+    let mut mapping = SurrogateMapping::new()
+        .with_performance_model(|rows: ArrayView2<'_, f64>| {
+            Ok(MappingPrediction::from_values(rows.to_owned()))
+        })
+        .with_feasibility_model(|rows: ArrayView2<'_, f64>| {
+            Ok(MappingPrediction::from_values(rows.to_owned() * 3.0))
+        })
+        .with_performance_trusted_range(Some(array![[0.0], [1.0]]))
+        .unwrap()
+        .with_feasibility_trusted_range(Some(array![[4.0], [6.0]]))
+        .unwrap();
+    let result = mapping.response(array![[0.5], [5.0]].view()).unwrap();
+    assert_eq!(
+        result.performance().unwrap(),
+        &array![[0.5], [f64::INFINITY]]
+    );
+    assert_eq!(
+        result.physical_feasibility().unwrap(),
+        &array![[f64::INFINITY], [15.0]]
+    );
+    let metadata = result.metadata().unwrap();
+    assert_eq!(
+        metadata.performance_prediction_skipped.as_ref().unwrap(),
+        &array![false, true]
+    );
+    assert_eq!(
+        metadata
+            .physical_feasibility_prediction_skipped
+            .as_ref()
+            .unwrap(),
+        &array![true, false]
+    );
+    let mut failure = SurrogateMapping::new()
+        .with_performance_model(
+            |_: ArrayView2<'_, f64>| -> designopt_core::Result<MappingPrediction<()>> {
+                Err(DesignOptError::Evaluation(
+                    "admitted prediction failed".into(),
+                ))
+            },
+        )
+        .with_performance_trusted_range(Some(array![[0.0], [1.0]]))
+        .unwrap();
+    assert!(
+        matches!(failure.response(array![[0.5]].view()), Err(DesignOptError::Evaluation(message)) if message == "admitted prediction failed")
+    );
+}

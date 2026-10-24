@@ -111,13 +111,13 @@ pub struct RegionLineSearchResult {
 /// None returns only box-boundary steps without predicate calls. Zero directions have maximum step zero.
 /// Return source endpoint arrays, actual callback work, per-ray stop reasons, and optional complete evidence.
 ///
-/// Bracketing starts at the box step divided by `2^max_iterations` and doubles toward the box.
+/// Bracketing starts at the box step divided by `2^min(max_iterations,52)` and doubles toward the box.
 /// Linear probing advances by box step divided by `max_iterations`. None probes the box boundary directly.
 /// A detected change brackets two observed states; bisection narrows their step interval.
 /// Names describe agreement with the initial state, which can be true or false.
 /// Geometric bracket interpretation requires a deterministic predicate; the trace itself records only observed states.
 /// Multiple crossings or narrow intervals can be missed. An undetected transition does not prove constant membership.
-/// Bracketing requires at most 1023 iterations and a representable positive first probe for every nonzero ray.
+/// At most 52 initial halvings avoid unresolvable probes when the iteration budget is large.
 /// Unrepresentable finite step calculations return numerical errors before those points reach the predicate.
 pub fn region_limit_line_search(
     mut criterion: Option<&mut BoxRegionCriterion<'_>>,
@@ -136,9 +136,6 @@ pub fn region_limit_line_search(
         || options
             .tolerance
             .is_some_and(|value| !value.is_finite() || value <= 0.0)
-        || (criterion.is_some()
-            && options.first_search == RaySearchStrategy::Bracketing
-            && options.max_iterations > 1023)
     {
         return Err(DesignOptError::InvalidInput("line search requires matching in-box finite rays, positive iteration limits, and a positive finite optional tolerance".into()));
     }
@@ -170,7 +167,9 @@ pub fn region_limit_line_search(
         });
     }
     let mut upper = maximum.mapv(|value| match options.first_search {
-        RaySearchStrategy::Bracketing => value / 2.0_f64.powi(options.max_iterations as i32),
+        RaySearchStrategy::Bracketing => {
+            value * 2.0_f64.powi(-(options.max_iterations.min(52) as i32))
+        }
         RaySearchStrategy::Linear => value / options.max_iterations as f64,
         RaySearchStrategy::None => value,
     });
@@ -188,7 +187,6 @@ pub fn region_limit_line_search(
         criterion: criterion.take().expect("predicate presence checked"),
         initial,
         directions,
-        bounds: design_space,
         retain_history: options.retain_history,
         calls: 0,
         rows: 0,
@@ -261,6 +259,12 @@ pub fn region_limit_line_search(
         let mut middle = lower.clone();
         for &row in &boundary {
             middle[row] = lower[row] + (upper[row] - lower[row]) * 0.5;
+        }
+        if boundary
+            .iter()
+            .all(|&row| middle[row] == lower[row] || middle[row] == upper[row])
+        {
+            break;
         }
         let states = evaluator.evaluate(&boundary, &middle, RegionLineSearchPhase::Refinement)?;
         for (&row, state) in boundary.iter().zip(states) {
@@ -335,7 +339,6 @@ struct LineSearchEvaluator<'borrow, 'callback, 'data> {
     criterion: &'borrow mut BoxRegionCriterion<'callback>,
     initial: ArrayView2<'data, f64>,
     directions: ArrayView2<'data, f64>,
-    bounds: &'data DesignBox,
     retain_history: bool,
     calls: usize,
     rows: usize,
@@ -361,19 +364,13 @@ impl LineSearchEvaluator<'_, '_, '_> {
         for (local, &ray) in indices.iter().enumerate() {
             for column in 0..self.initial.ncols() {
                 let value =
-                    steps[ray].mul_add(self.directions[(ray, column)], self.initial[(ray, column)]);
-                let clipped = value.clamp(self.bounds.lower()[column], self.bounds.upper()[column]);
-                if !value.is_finite()
-                    || (value - clipped).abs()
-                        > 16.0
-                            * f64::EPSILON
-                            * value.abs().max(clipped.abs()).max(f64::MIN_POSITIVE)
-                {
+                    self.initial[(ray, column)] + steps[ray] * self.directions[(ray, column)];
+                if !value.is_finite() {
                     return Err(DesignOptError::Numerical(
-                        "a bounded ray point cannot be represented inside its box".into(),
+                        "a ray point is not finite; rescale the coordinates".into(),
                     ));
                 }
-                points[(local, column)] = clipped;
+                points[(local, column)] = value;
             }
         }
         let states = (self.criterion)(points.view())?;
@@ -416,12 +413,6 @@ fn box_ray_limit(
     if direction.iter().all(|value| *value == 0.0) {
         return Ok(0.0);
     }
-    if (0..origin.len()).any(|column| {
-        (direction[column] > 0.0 && origin[column] == bounds.upper()[column])
-            || (direction[column] < 0.0 && origin[column] == bounds.lower()[column])
-    }) {
-        return Ok(0.0);
-    }
     let mut maximum = f64::INFINITY;
     for column in 0..origin.len() {
         if direction[column] == 0.0 {
@@ -437,16 +428,12 @@ fn box_ray_limit(
         } else {
             origin[column] - boundary
         };
-        let step = if difference.is_finite() {
-            difference / direction[column].abs()
-        } else {
-            (boundary / direction[column] - origin[column] / direction[column]).abs()
-        };
-        if step == 0.0 && boundary != origin[column] {
+        if !difference.is_finite() {
             return Err(DesignOptError::Numerical(
-                "a positive box-boundary ray step underflowed".into(),
+                "a distance to a box face is not finite; rescale the coordinates".into(),
             ));
         }
+        let step = difference / direction[column].abs();
         maximum = maximum.min(step);
     }
     if !maximum.is_finite() || maximum < 0.0 {

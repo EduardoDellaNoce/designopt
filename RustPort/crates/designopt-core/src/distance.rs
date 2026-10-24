@@ -10,7 +10,7 @@ use crate::{DesignOptError, Result};
 
 #[path = "distance_statistics.rs"]
 mod statistics;
-pub use statistics::{DegenerateDistancePolicy, StatisticalDistance};
+pub use statistics::StatisticalDistance;
 
 #[path = "distance_matrices.rs"]
 mod matrices;
@@ -35,7 +35,7 @@ pub enum DistanceMetric {
     /// Euclidean distance after dividing each coordinate by its positive standard deviation.
     StandardizedEuclidean { variance: Array1<f64> },
     /// Correlation-aware distance from a supplied symmetric inverse covariance matrix.
-    /// The strict constructor requires positive definiteness; an explicit pseudoinverse policy permits semidefiniteness.
+    /// The matrix must be positive definite and have reciprocal 1-norm condition above `100 * EPSILON`.
     Mahalanobis { inverse_covariance: Array2<f64> },
     /// One minus the cosine between vectors. A zero vector is undefined.
     Cosine,
@@ -55,9 +55,13 @@ pub struct PreparedDistanceMetric {
 impl PreparedDistanceMetric {
     /// Validate a metric for a fixed coordinate count and prepare any matrix factorization.
     /// Variance vectors must match the dimension and contain positive finite values.
-    /// Mahalanobis inverse covariance must be finite, symmetric within relative tolerance `1e-12`, and positive definite.
+    /// Mahalanobis inverse covariance must be finite, dimension-matching, positive definite, and well-conditioned.
+    /// Symmetry uses the global absolute tolerance `100 * spacing(max(abs(matrix)))`.
+    /// Reciprocal 1-norm condition must exceed `100 * EPSILON`. Empty coordinate geometry is valid.
     /// A Cholesky factor expresses that matrix as `L * L.transpose()` for a triangular `L`.
-    /// Singular covariance is an explicit configuration error. No hidden Euclidean fallback or pseudoinverse is applied.
+    /// Accepted roundoff asymmetry keeps the existing lower-triangle interpretation for this factor.
+    /// The returned metric keeps the chosen geometry. Invalid statistics return an input error.
+    /// Condition checks use a scaled matrix to avoid unnecessary overflow in matrix norms and inversion.
     pub fn new(metric: DistanceMetric, dimension: usize) -> Result<Self> {
         let cholesky = match &metric {
             DistanceMetric::Minkowski { power } if !power.is_finite() || *power <= 0.0 => {
@@ -76,25 +80,11 @@ impl PreparedDistanceMetric {
                 ));
             }
             DistanceMetric::Mahalanobis { inverse_covariance } => {
-                if inverse_covariance.dim() != (dimension, dimension)
-                    || inverse_covariance.iter().any(|value| !value.is_finite())
-                {
-                    return Err(DesignOptError::InvalidInput(
-                        "inverse covariance must be finite and dimension-matching".into(),
-                    ));
-                }
-                for row in 0..dimension {
-                    for column in 0..row {
-                        let a = inverse_covariance[(row, column)];
-                        let b = inverse_covariance[(column, row)];
-                        if (a - b).abs() > 1e-12 * a.abs().max(b.abs()) {
-                            return Err(DesignOptError::InvalidInput(
-                                "inverse covariance must be symmetric".into(),
-                            ));
-                        }
-                    }
-                }
-                Some(cholesky_factor(inverse_covariance)?)
+                Some(statistics::mahalanobis_factor(
+                    inverse_covariance,
+                    dimension,
+                    "inverse covariance",
+                )?)
             }
             _ => None,
         };

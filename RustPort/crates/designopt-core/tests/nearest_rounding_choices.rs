@@ -57,7 +57,6 @@ fn opposite_label_choices_keep_scalar_winners_near_rounding_ties() {
                 labels.view(),
                 &RegionDistanceOptions {
                     metric: DistanceMetricSource::Supplied(metric.clone()),
-                    ..Default::default()
                 },
                 limit,
             )
@@ -145,7 +144,6 @@ fn opposite_label_choices_keep_scalar_winners_at_admitted_scale_endpoints() {
             labels.view(),
             &RegionDistanceOptions {
                 metric: DistanceMetricSource::Supplied(metric.clone()),
-                ..Default::default()
             },
             limit,
         )

@@ -48,6 +48,8 @@ pub struct HitAndRunOptions {
     pub burn_in_steps: usize,
     /// Positive number of transitions between returned sample rows.
     pub thinning_steps: usize,
+    /// Optional hard chain-transition budget. Preflight burn-in plus count times thinning before predicate work.
+    pub max_steps: Option<usize>,
     /// Final-state or distance-based selection from each thinning group.
     pub thinning_criterion: HitAndRunThinning,
     /// Probability of a local shell move, from zero through one.
@@ -95,6 +97,7 @@ impl Default for HitAndRunOptions {
             initial_line_scan_grid_points: 100,
             burn_in_steps: 100,
             thinning_steps: 10,
+            max_steps: None,
             thinning_criterion: HitAndRunThinning::MaxDistance,
             ball_walk_probability: 0.2,
             ball_walk_initial_radius_factor: 0.1,
@@ -221,6 +224,18 @@ where
     F: for<'a> FnMut(ArrayView2<'a, f64>) -> Result<Array1<bool>>,
 {
     validate_options(bounds, count, options)?;
+    let required_steps = count
+        .checked_mul(options.thinning_steps)
+        .and_then(|steps| steps.checked_add(options.burn_in_steps))
+        .ok_or_else(|| {
+            DesignOptError::InvalidInput("hit-and-run chain step count overflowed".into())
+        })?;
+    if count > 0 && options.max_steps.is_some_and(|cap| required_steps > cap) {
+        return Err(DesignOptError::InvalidInput(format!(
+            "step limit exceeded: burn-in and thinning need {required_steps} chain steps, more than max_steps={}",
+            options.max_steps.unwrap()
+        )));
+    }
     let metric =
         PreparedDistanceMetric::new(options.thinning_distance_metric.clone(), bounds.dimension())?;
     let started = Instant::now();

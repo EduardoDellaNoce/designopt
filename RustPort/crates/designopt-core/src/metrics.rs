@@ -63,7 +63,8 @@ impl ClassificationCounts {
     /// Calculate accuracy, precision, recall, specificity, F1, error rates, balanced accuracy, and Matthews correlation.
     /// Every metric with a zero denominator is unavailable and returns NaN, following Python.
     /// Balanced accuracy is unavailable when either class recall is unavailable.
-    /// Ordinary finite count sums are supported. Unrepresentable sums or correlation products return numerical errors.
+    /// Ordinary finite count sums are supported. Unrepresentable count sums return numerical errors.
+    /// Matthews correlation uses count proportions. Scaling cancels without forming products of large counts.
     pub fn metrics(&self) -> Result<ClassificationMetrics> {
         let tp = self.true_positive;
         let tn = self.true_negative;
@@ -81,10 +82,22 @@ impl ClassificationCounts {
         } else {
             f64::NAN
         };
-        let denominator =
-            (tp + fp).sqrt() * (tp + fn_count).sqrt() * (tn + fp).sqrt() * (tn + fn_count).sqrt();
-        let matthews_correlation =
-            ratio(tp * tn - fp * fn_count, denominator, "Matthews correlation")?;
+        let total = tp + tn + fp + fn_count;
+        let matthews_correlation = if total == 0.0 {
+            f64::NAN
+        } else {
+            let (p_tp, p_tn, p_fp, p_fn) = (tp / total, tn / total, fp / total, fn_count / total);
+            // Each proportion is in [0,1]. Take each square root before multiplying the marginal sums.
+            let denominator = (p_tp + p_fp).sqrt()
+                * (p_tp + p_fn).sqrt()
+                * (p_tn + p_fp).sqrt()
+                * (p_tn + p_fn).sqrt();
+            ratio(
+                p_tp * p_tn - p_fp * p_fn,
+                denominator,
+                "Matthews correlation",
+            )?
+        };
         Ok(ClassificationMetrics {
             accuracy,
             precision,

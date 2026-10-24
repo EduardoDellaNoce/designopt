@@ -92,3 +92,32 @@ fn fixed_supports_replace_free_nodes_before_setup_data_expansion() {
         .is_err()
     );
 }
+
+/// An equal-endpoint location interval has one distinct midpoint and accepts only one requested free node.
+#[test]
+fn equal_endpoint_domains_accept_one_node_and_reject_coincident_node_grids() {
+    let setup = ContinuousVariableMapping::from_design_spaces(
+        (),
+        array![[2.0], [2.0]].view(),
+        array![[0.0], [1.0]].view(),
+        array![0.4].view(),
+        &Default::default(),
+    )
+    .unwrap();
+    let curves = setup.mapping.build_functions(array![[0.6]].view()).unwrap();
+    assert_eq!(curves[0][0].locations(), &array![2.0]);
+    assert_eq!(curves[0][0].evaluate_at(2.0).unwrap(), 0.6);
+    assert!(
+        ContinuousVariableMapping::from_design_spaces(
+            (),
+            array![[2.0], [2.0]].view(),
+            array![[0.0], [1.0]].view(),
+            array![0.4].view(),
+            &ContinuousMappingOptions {
+                number_of_free_interpolation_nodes: vec![2],
+                ..Default::default()
+            },
+        )
+        .is_err()
+    );
+}

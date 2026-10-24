@@ -59,3 +59,16 @@ fn supplied_nonzero_weight_sums_are_retained_and_invalid_blocks_fail() {
         .is_err()
     );
 }
+
+/// A positive subnormal step remains usable when its stored weighted response scales with it.
+#[test]
+fn subnormal_steps_reconstruct_finite_stored_gradients() {
+    let result = gradient_from_function_values(
+        array![[-1e-310], [1e-310]].view(),
+        false,
+        array![-0.5, 0.5].view(),
+        array![[1e-310]].view(),
+    )
+    .unwrap();
+    assert!((result[[0, 0, 0]] - 1.0).abs() < 1e-12);
+}

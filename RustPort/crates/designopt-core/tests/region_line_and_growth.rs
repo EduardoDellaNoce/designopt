@@ -70,9 +70,9 @@ fn vectorized_ray_strategies_retain_endpoint_states_and_actual_callback_work() {
     }
 }
 
-/// Geometric overflow recovery and explicit iteration or precision stops never imply unrequested convergence.
+/// Nonfinite face differences fail explicitly. Iteration and precision stops retain their distinct signals.
 #[test]
-fn ray_limits_report_work_caps_and_preserve_finite_steps_across_overflowing_widths() {
+fn ray_limits_report_work_caps_and_reject_nonfinite_face_differences() {
     let huge = DesignBox::new(array![-1e308], array![1e308]).unwrap();
     let box_only = region_limit_line_search(
         None,
@@ -80,10 +80,8 @@ fn ray_limits_report_work_caps_and_preserve_finite_steps_across_overflowing_widt
         array![[1e308]].view(),
         &huge,
         &Default::default(),
-    )
-    .unwrap();
-    assert_eq!(box_only.maximum_step, array![2.0]);
-    assert_eq!(box_only.criterion_calls, 0);
+    );
+    assert!(matches!(box_only, Err(DesignOptError::Numerical(_))));
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
     let mut criterion = |points: ArrayView2<'_, f64>| {
         Ok(Array1::from_iter(

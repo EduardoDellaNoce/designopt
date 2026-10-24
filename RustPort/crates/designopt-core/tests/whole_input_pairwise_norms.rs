@@ -158,7 +158,6 @@ fn squared_norm_rounding_does_not_change_boundary_path_or_maximin_ties() {
     assert!(numeric[(0, 2)] < numeric[(0, 1)]);
     let distance = RegionDistanceOptions {
         metric: DistanceMetricSource::Supplied(DistanceMetric::SquaredEuclidean),
-        ..Default::default()
     };
     let boundary = closest_points_with_different_labels(
         points.view(),

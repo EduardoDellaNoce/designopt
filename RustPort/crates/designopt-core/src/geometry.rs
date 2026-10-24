@@ -9,6 +9,18 @@ use serde::Serialize;
 use crate::{DesignBox, DesignOptError, Result};
 
 impl DesignBox {
+    /// Return the finite box measure, including compensated wide and thin side lengths.
+    /// Fixed coordinates return zero. Final overflow returns a numerical error; final underflow returns zero.
+    pub fn measure(&self) -> Result<f64> {
+        let value = box_measure(self, 1.0, None, None)?;
+        if !value.is_finite() {
+            return Err(DesignOptError::Numerical(
+                "box measure exceeds the float64 range".into(),
+            ));
+        }
+        Ok(value)
+    }
+
     /// Map finite unit-coordinate rows in `[0, 1]` to finite physical box coordinates.
     /// Return the same matrix shape. Unit zero and one give exact bounds. Fixed coordinates stay exact.
     /// Convex interpolation avoids forming overflowing opposite-sign widths.
@@ -93,6 +105,141 @@ impl DesignBox {
         bounds.row_mut(1).assign(self.upper());
         bounds
     }
+}
+
+/// Return `factor * product((width / reference_width).powf(weight))` for finite box bounds.
+///
+/// `factor` must be finite and nonnegative. Positive finite weights broadcast from one entry or match the dimension.
+/// An omitted reference uses physical widths. A reference must match the dimension and have positive widths.
+/// Validate every option before returning zero for a fixed coordinate or zero factor.
+/// Binary fractions stay in range while integer exponents accumulate separately. Compensating widths therefore remain usable.
+/// Return positive infinity only for final overflow, and zero for final underflow. Weighted exponent overflow is an error.
+pub fn box_measure(
+    bounds: &DesignBox,
+    factor: f64,
+    weights: Option<ArrayView1<'_, f64>>,
+    reference: Option<&DesignBox>,
+) -> Result<f64> {
+    if !factor.is_finite()
+        || factor < 0.0
+        || weights.is_some_and(|values| {
+            (values.len() != 1 && values.len() != bounds.dimension())
+                || values
+                    .iter()
+                    .any(|value| !value.is_finite() || *value <= 0.0)
+        })
+        || reference.is_some_and(|other| {
+            other.dimension() != bounds.dimension()
+                || other
+                    .lower()
+                    .iter()
+                    .zip(other.upper())
+                    .any(|(low, high)| low >= high)
+        })
+    {
+        return Err(DesignOptError::InvalidInput("box measure needs a nonnegative finite factor, positive finite weights, and positive matching reference widths".into()));
+    }
+    if factor == 0.0
+        || bounds
+            .lower()
+            .iter()
+            .zip(bounds.upper())
+            .any(|(low, high)| low == high)
+    {
+        return Ok(0.0);
+    }
+    let (mut fraction, initial_exponent) = binary_fraction(factor);
+    let mut exponent_terms = vec![initial_exponent as f64];
+    for coordinate in 0..bounds.dimension() {
+        let (mut width_fraction, mut width_exponent) =
+            binary_width(bounds.lower()[coordinate], bounds.upper()[coordinate]);
+        if let Some(other) = reference {
+            let (reference_fraction, reference_exponent) =
+                binary_width(other.lower()[coordinate], other.upper()[coordinate]);
+            let (ratio, correction) = binary_fraction(width_fraction / reference_fraction);
+            width_fraction = ratio;
+            width_exponent += correction - reference_exponent;
+        }
+        let weight = weights.map_or(1.0, |values| {
+            values[if values.len() == 1 { 0 } else { coordinate }]
+        });
+        if weight == 1.0 {
+            exponent_terms.push(width_exponent as f64);
+        } else {
+            let exponent = weight * (width_fraction.log2() + width_exponent as f64);
+            if !exponent.is_finite() {
+                return Err(DesignOptError::InvalidInput(
+                    "a weighted side-length exponent exceeds the float64 range".into(),
+                ));
+            }
+            exponent_terms.push(exponent.floor());
+            width_fraction = (exponent - exponent.floor()).exp2();
+        }
+        let (product, correction) = binary_fraction(fraction * width_fraction);
+        fraction = product;
+        exponent_terms.push(correction as f64);
+    }
+    // Scaling the integer terms first permits enormous opposite exponents to cancel without overflow.
+    // Error-free two-sum updates retain small integer corrections next to those large terms.
+    let scale = 2.0_f64.powi(-1023);
+    let mut expansion: Vec<f64> = Vec::new();
+    for term in exponent_terms {
+        let mut carry = term * scale;
+        let mut next = Vec::with_capacity(expansion.len() + 1);
+        for partial in expansion {
+            let total = carry + partial;
+            let virtual_partial = total - carry;
+            let error = (carry - (total - virtual_partial)) + (partial - virtual_partial);
+            if error != 0.0 {
+                next.push(error);
+            }
+            carry = total;
+        }
+        next.push(carry);
+        expansion = next;
+    }
+    let scaled_exponent: f64 = expansion.iter().sum();
+    if scaled_exponent > 1024.0 * scale {
+        return Ok(f64::INFINITY);
+    }
+    if scaled_exponent < -1075.0 * scale {
+        return Ok(0.0);
+    }
+    let exponent = (scaled_exponent * 2.0_f64.powi(1023)) as i32;
+    let value = if exponent > 1023 {
+        (fraction * 2.0_f64.powi(1023)) * 2.0
+    } else if exponent < -1022 {
+        (fraction * 2.0_f64.powi(exponent + 1074)) * f64::from_bits(1)
+    } else {
+        fraction * 2.0_f64.powi(exponent)
+    };
+    Ok(value)
+}
+
+/// Split a positive finite number into a fraction in `[0.5,1)` and an integer binary exponent.
+fn binary_fraction(value: f64) -> (f64, i32) {
+    if value < f64::MIN_POSITIVE {
+        let (fraction, exponent) = binary_fraction(value * 2.0_f64.powi(54));
+        return (fraction, exponent - 54);
+    }
+    let bits = value.to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as i32 - 1022;
+    (
+        f64::from_bits((bits & ((1_u64 << 52) - 1)) | (1022_u64 << 52)),
+        exponent,
+    )
+}
+
+/// Split a positive endpoint difference without forming an overflowing opposite-sign width.
+fn binary_width(lower: f64, upper: f64) -> (f64, i32) {
+    let width = upper - lower;
+    if width.is_finite() {
+        return binary_fraction(width);
+    }
+    let scale = lower.abs().max(upper.abs());
+    let (scale_fraction, scale_exponent) = binary_fraction(scale);
+    let (fraction, exponent) = binary_fraction((upper / scale - lower / scale) * scale_fraction);
+    (fraction, exponent + scale_exponent)
 }
 
 /// Return strict and relaxed bounding boxes for a finite nonempty point matrix.

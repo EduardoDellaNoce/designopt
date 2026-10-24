@@ -35,6 +35,8 @@ pub enum BoxSamplingMethod {
 pub struct BoxRegionSamplingOptions {
     /// Positive maximum number of proposal batches. Each batch contains the original target row count.
     pub max_iterations: usize,
+    /// Hard total proposed-row cap, including rejected rows. None leaves this cap disabled.
+    pub max_proposals: Option<usize>,
     /// Retain all proposed rows and their region labels, including unused accepted rows in the last batch.
     pub retain_history: bool,
 }
@@ -43,6 +45,7 @@ impl Default for BoxRegionSamplingOptions {
     fn default() -> Self {
         Self {
             max_iterations: 1000,
+            max_proposals: None,
             retain_history: false,
         }
     }
@@ -61,7 +64,7 @@ pub struct BoxRegionSamplingResult {
 /// Draw uniform or Latin box batches and retain rows accepted by an optional mutable region criterion.
 ///
 /// The finite validated box determines the coordinate width. `count` is the target accepted row count.
-/// Every iteration proposes exactly `count` rows, even when fewer accepted rows remain to be collected.
+/// Each iteration proposes `count` rows, shortened only by the remaining optional proposal budget.
 /// A criterion returns one Boolean per proposed row. None accepts all proposed rows.
 /// Retain accepted rows in proposal order and truncate the last batch to the remaining target.
 /// A zero target validates options, returns an empty design, and makes no random draws or criterion calls.
@@ -89,11 +92,14 @@ pub fn sample_box_region(
     }
     let dimension = bounds.dimension();
     validate_shape(count, dimension)?;
-    let maximum_proposals = count.checked_mul(options.max_iterations).ok_or_else(|| {
-        DesignOptError::InvalidInput(
-            "box-region proposal count exceeds the native count range".into(),
-        )
-    })?;
+    let maximum_proposals = match count.checked_mul(options.max_iterations) {
+        Some(count) => count.min(options.max_proposals.unwrap_or(usize::MAX)),
+        None => options.max_proposals.ok_or_else(|| {
+            DesignOptError::InvalidInput(
+                "box-region proposal count exceeds the native count range".into(),
+            )
+        })?,
+    };
     if options.retain_history {
         validate_shape(maximum_proposals, dimension)?;
     }
@@ -113,10 +119,19 @@ pub fn sample_box_region(
     let mut proposals = 0;
     let mut batches = 0;
     while accepted_rows < count && batches < options.max_iterations {
+        let batch_count = count.min(
+            options
+                .max_proposals
+                .map_or(usize::MAX, |cap| cap.saturating_sub(proposals)),
+        );
+        if batch_count == 0 {
+            break;
+        }
         let batch = match method {
-            BoxSamplingMethod::Uniform => sample_box(bounds, count, rng)?,
+            BoxSamplingMethod::Uniform => sample_box(bounds, batch_count, rng)?,
             BoxSamplingMethod::LatinHypercube(settings) => {
-                let result = sample_latin_hypercube_with_options(bounds, count, rng, settings)?;
+                let result =
+                    sample_latin_hypercube_with_options(bounds, batch_count, rng, settings)?;
                 if let Some(evidence) = &mut latin_batches {
                     let samples = result.samples.clone();
                     evidence.push(result);
@@ -128,14 +143,14 @@ pub fn sample_box_region(
         };
         let labels = match &mut criterion {
             Some(callback) => callback(batch.view())?,
-            None => Array1::from_elem(count, true),
+            None => Array1::from_elem(batch_count, true),
         };
-        if labels.len() != count {
+        if labels.len() != batch_count {
             return Err(DesignOptError::Evaluation(
                 "box-region criterion must return one Boolean per proposed row".into(),
             ));
         }
-        proposals += count;
+        proposals += batch_count;
         batches += 1;
         for (row, label) in batch.rows().into_iter().zip(&labels) {
             if *label && accepted_rows < count {
