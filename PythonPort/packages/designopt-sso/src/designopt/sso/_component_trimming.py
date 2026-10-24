@@ -1083,6 +1083,8 @@ def _component_trim_pass(
     from the search. They can keep cuts that the detailed check would remove as redundant by at
     least its margin (default 1e-6). Such cuts exclude no point, so the trial copy has the same
     membership and ranks a proposal like a fully checked copy.
+    Built-in box trial copies keep the box of the full refit but skip its evidence record, so they
+    rank a proposal exactly.
     Unavailable proposals retain safe work and prevent a completion certificate.
     Candidate counters remain available when detailed cut history is disabled.
     """

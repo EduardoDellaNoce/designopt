@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from time import perf_counter
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core import DesignEvaluation, DesignEvaluator
 from designopt.core.arrays import BoolArray, FloatArray
@@ -188,7 +189,7 @@ def box_measure_volume(
     box: Box,
     fraction_useful: float = 1.0,
     *,
-    weight: object = 1.0,
+    weight: float | ArrayLike = 1.0,
     reference_box: Box | None = None,
 ) -> float:
     """Return the usefulness-weighted generalized volume of a box.
@@ -237,13 +238,12 @@ def box_measure_volume(
     about 1e-15 relative to the plain power.
     """
 
-    weights = np.broadcast_to(np.asarray(weight, dtype=float), box.lengths.shape)
-    if np.any(~np.isfinite(weights)) or np.any(weights <= 0):
-        raise ValueError("weight must be positive and finite")
     if not np.isfinite(fraction_useful) or not 0 <= fraction_useful <= 1:
         raise ValueError("fraction_useful must lie in [0, 1]")
+    # box_measure validates the weights and the reference box. Box trimming calls this
+    # measure once per candidate cut, so the weights are not validated twice.
     return box_measure(
-        box, factor=float(fraction_useful), weights=weights, reference_box=reference_box
+        box, factor=float(fraction_useful), weights=weight, reference_box=reference_box
     )
 
 

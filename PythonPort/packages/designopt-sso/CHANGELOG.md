@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Performance: box-region evidence merges restrict prior inside evidence with the fitted box alone, through the new
+  private `_fitted_membership` of box and hull regions. Before, the merge built a complete preliminary region, with its
+  evidence record and face-support rows, and classified the prior rows with violation scores. Hull regions keep the
+  complete fit. A box trial copy, `apply_trimming(..., trial=True)`, now holds the fitted box with `definition=None`:
+  its membership and measure equal the full refit, and component trimming still applies the selected proposal in
+  full. `box_measure_volume` leaves the weight validation to `box_measure`, which already performs it, so box
+  trimming validates the weights of each candidate cut once. Both box shortcuts apply only to the built-in class;
+  subclasses keep the complete fit and their own `classify`. Regions, evidence, and results do not change. A weight
+  that does not broadcast now raises the `box_measure` message. A far prior row whose unused violation score is not
+  finite, such as `1e300` for a fitted box of width `1e-300`, no longer raises `ValueError` in the merge; membership
+  needs no score. In 4-D benchmarks, component trimming and the
+  component workflow ran about 1.8 times faster, and box SSO about 1.2 times faster.
 - Performance: `BoundingBoxRegion.fit` tests the face projections and the domain containment with inclusive coordinate
   comparisons only. Before, it called `Box.classify`, which also computes normalized
   violation scores that the fit discarded. The nearest face rows come from a linear minimum instead of a stable sort;

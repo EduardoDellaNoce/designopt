@@ -187,6 +187,8 @@ def _merge_labeled_evidence(
     -----
     A mixed-label fit supplies a geometric restriction on prior inside evidence.
     Labels alone do not establish membership between the sampled points.
+    The region's ``_fitted_membership`` performs this fit and test. A built-in box region fits
+    only its box; hull regions and box subclasses fit a complete region and classify with it.
     """
     points = _points(samples, region.bounds.dimension)
     labels = (
@@ -197,8 +199,7 @@ def _merge_labeled_evidence(
     if region.definition is not None:
         prior_labels = region.definition.is_inside.copy()
         if np.any(labels) and np.any(~labels):
-            fresh = region.generated(points, labels)
-            prior_labels &= fresh.classify(region.definition.samples).is_inside
+            prior_labels &= region._fitted_membership(points, labels, region.definition.samples)
         points = np.vstack((region.definition.samples, points))
         labels = np.r_[prior_labels, labels]
     if points.shape[0]:
@@ -1049,8 +1050,10 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
         -----
         Each representation interprets its own descriptions. Box and hull regions refit labels.
         Planar and corner regions add cuts and recompute geometric membership.
-        Of the built-in regions, only planar regions have a cheaper trial form: they skip the
-        detailed redundancy check.
+        Of the built-in regions, planar and box regions have a cheaper trial form. Planar
+        regions skip the detailed redundancy check. Box regions keep the fitted box but skip the
+        evidence record, so their trial membership and measure are exact. Box subclasses return the
+        full result.
         Unavailable geometry raises an error instead of producing a false empty result.
         """
         ...

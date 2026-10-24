@@ -11,7 +11,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -32,6 +32,41 @@ from .base import (
 )
 from .planar import planar_trimming_candidates
 from .trimming import PlanarTrimmingOptions
+
+
+def _fitted_box(bounds: Box, points: FloatArray, labels: BoolArray) -> Box:
+    """Return the tight box of the inside rows, clipped to the design domain.
+
+    Parameters
+    ----------
+    bounds : Box
+        Design domain of the region.
+    points : FloatArray
+        Finite sample matrix with one column per domain coordinate.
+    labels : BoolArray
+        Aligned inside labels.
+
+    Returns
+    -------
+    Box
+        Box of the coordinate extrema of the inside rows, clipped to ``bounds``.
+
+    Raises
+    ------
+    ValueError
+        An inside row lies outside ``bounds``, or no row is inside.
+    """
+    # Inclusive membership alone decides containment; violation scores are not needed.
+    in_bounds = np.all((points >= bounds.lower) & (points <= bounds.upper), axis=1)
+    if np.any(labels & ~in_bounds):
+        raise ValueError("inside definition samples must lie inside candidate-region bounds")
+    selected = points[labels]
+    if selected.size == 0:
+        raise ValueError("at least one definition sample must be inside")
+    return Box(
+        np.maximum(np.min(selected, axis=0), bounds.lower),
+        np.minimum(np.max(selected, axis=0), bounds.upper),
+    )
 
 
 def _face_shape_rows(samples: FloatArray, box: Box) -> BoolArray:
@@ -267,17 +302,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         labels = _binary_labels(is_inside, points.shape[0])
         if labels.shape != (points.shape[0],):
             raise ValueError("is_inside must have one entry per sample")
-        # Inclusive membership alone decides containment; violation scores are not needed.
-        in_bounds = np.all((points >= bounds.lower) & (points <= bounds.upper), axis=1)
-        if np.any(labels & ~in_bounds):
-            raise ValueError("inside definition samples must lie inside candidate-region bounds")
-        selected = points[labels]
-        if selected.size == 0:
-            raise ValueError("at least one definition sample must be inside")
-        box = Box(
-            np.maximum(np.min(selected, axis=0), bounds.lower),
-            np.minimum(np.max(selected, axis=0), bounds.upper),
-        )
+        box = _fitted_box(bounds, points, labels)
         shape = _face_shape_rows(points, box)
         return cls(
             bounds,
@@ -348,6 +373,39 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         del trimming_information
         points, labels = _merge_labeled_evidence(self, samples, is_inside)
         return self.generated(points, labels)
+
+    def _fitted_membership(
+        self, samples: FloatArray, is_inside: BoolArray, queries: FloatArray
+    ) -> BoolArray:
+        """Return which query rows lie in the box fitted to labeled samples.
+
+        The evidence merge uses this test to restrict prior inside evidence. The built-in class
+        builds only the box of :meth:`fit`, not the region and its evidence record. A subclass
+        can override :meth:`generated` or :meth:`classify`, so it fits and classifies in full.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Validated finite rows with one column per domain coordinate.
+        is_inside : BoolArray
+            Aligned inside labels with at least one true entry.
+        queries : FloatArray
+            Validated finite rows to test.
+
+        Returns
+        -------
+        BoolArray
+            Inclusive membership of each query row in the fitted box.
+
+        Raises
+        ------
+        ValueError
+            An inside row lies outside the domain, as in :meth:`fit`.
+        """
+        if type(self) is not BoundingBoxRegion:
+            return self.generated(samples, is_inside).classify(queries).is_inside
+        box = _fitted_box(self.bounds, samples, is_inside)
+        return np.all((queries >= box.lower) & (queries <= box.upper), axis=1)
 
     def classify(self, samples: ArrayLike) -> RegionClassification:
         """Classify points against the fitted box, inclusively.
@@ -434,8 +492,11 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         information : sequence of object
             Accepted but unused proposal descriptions. The supplied labels determine the refit.
         trial : bool, default=False
-            Accepted for the :class:`TrimmableCandidateRegion` contract. A box fit has no
-            cheaper trial form, so the result does not depend on it.
+            If true, return a copy that only ranks this proposal. For the built-in class it
+            holds the same fitted box, so its membership and measure equal those of the full
+            result. It skips the evidence record and its face-support rows, so its
+            ``definition`` is ``None``. A subclass can override the fit, so it returns the
+            full result.
 
         Returns
         -------
@@ -452,6 +513,8 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         Plane proposals select sample removals. Their equations are not stored in a box region.
         Coordinate extrema of the merged inside evidence define the returned box.
         A mixed-label update also restricts prior inside evidence through the new fitted box.
+        Component trimming ranks each proposal on a trial copy and then applies the selected
+        proposal in full, so the retained region always carries its complete evidence.
         """
         seed = (
             self.generated(self.box.as_array())
@@ -461,6 +524,8 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         points, labels = _merge_labeled_evidence(seed, samples, is_inside)
         if not np.any(labels):
             raise TrimmingGeometryUnavailableError("box trimming needs inside sample evidence")
+        if trial and type(self) is BoundingBoxRegion:
+            return replace(self, box=_fitted_box(self.bounds, points, labels), definition=None)
         return self.generated(points, labels)
 
     def expanded(self, growth_rate: float) -> BoundingBoxRegion:

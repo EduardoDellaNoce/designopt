@@ -273,7 +273,7 @@ Component SSO also requires the `TrimmableCandidateRegion` methods `initialize_f
 `propose_trimming(samples, remove_index, is_keep)` returns a Boolean removal mask with one row per sample and one column per proposal.
 Each column has an opaque description. The optimizer applies each proposal to a trial copy with `apply_trimming(samples, is_inside, descriptions, trial=True)` and ranks the copies.
 It then applies the selected proposal again with `trial=False`.
-A trial copy can skip work that changes membership at most within the region's own tolerance. Planar regions skip their detailed redundancy check; the other built-in regions ignore `trial`.
+A trial copy can skip work that changes membership at most within the region's own tolerance. Planar regions skip their detailed redundancy check. Built-in box regions keep the fitted box but skip the evidence record and its face-support rows, so a box trial copy has `definition=None`; box subclasses return the full result. Hull and corner regions ignore `trial`.
 A custom region implements these methods to choose its own geometry.
 Component SSO checks these capabilities before any evaluator work.
 
@@ -471,6 +471,7 @@ A ranking that reads a measure builds the trial copy of that proposal.
 Let a component have d variables and m cuts.
 A planar trial copy skips the detailed redundancy check, so it can keep cuts that the check would remove as redundant by at least its margin.
 Such cuts exclude no point, so the trial copy has the same membership and ranks the proposal like a fully checked copy.
+A box trial copy has the box of the full refit, so its membership and measure are exact.
 Each planar trial copy solves 2d bounded linear programs for its proposal box.
 The selected cut is applied with the detailed check that `check_redundancy_cadence` schedules.
 The default `check_redundancy_cadence=1` runs that check at every update that adds cuts. A larger cadence saves linear programs, but stale redundant cuts then move during growth and can change later iterations.

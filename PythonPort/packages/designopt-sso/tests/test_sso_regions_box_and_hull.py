@@ -178,6 +178,23 @@ def test_box_apply_restricts_old_evidence_and_new_labels_override_duplicates() -
     assert original.measure == pytest.approx(1.0)
 
 
+def test_box_trial_copy_ranks_like_the_full_refit_without_evidence() -> None:
+    """A box trial copy has the full refit's box, membership, and measure, but no evidence."""
+    bounds = Box(np.array([0.0]), np.array([1.0]))
+    original = BoundingBoxRegion.fit(bounds, [[0.0], [0.5], [1.0]], [True, True, True])
+    arguments = ([[0.2], [0.8], [1.0]], [True, True, False], ())
+    full = original.apply_trimming(*arguments)
+    trial = original.apply_trimming(*arguments, trial=True)
+    assert trial.box == full.box
+    assert trial.measure == full.measure
+    queries = [[0.0], [0.2], [0.5], [0.8], [1.0]]
+    np.testing.assert_array_equal(
+        trial.classify(queries).is_inside, full.classify(queries).is_inside
+    )
+    assert trial.definition is None
+    assert full.definition is not None
+
+
 def test_box_outside_only_update_retains_other_history() -> None:
     """An outside-only label update removes its duplicate while preserving other rows."""
     bounds = Box(np.array([0.0]), np.array([1.0]))
