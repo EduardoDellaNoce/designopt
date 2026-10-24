@@ -69,7 +69,7 @@ class NativeExtensionBehavior(unittest.TestCase):
         self.assertFalse(np.any(history["accepted"]))
         labels, scores = score_deficits([[-0.5, -1.0], [3.0, 4.0]], [2.0, 1.0], good_policy="worst_case", bad_policy="worst_case")
         np.testing.assert_array_equal(labels, [True, False])
-        np.testing.assert_array_equal(scores, [-1.0, 6.0])
+        np.testing.assert_array_equal(scores, [-0.25, 6.0])
 
     def test_pattern_search_reports_geometric_mesh_convergence(self) -> None:
         """A smooth scalar permits polling convergence without a gradient certificate."""

@@ -433,6 +433,20 @@ fn surrogate_metadata<P, F>(
         "physical_feasibility_output",
         record.physical_feasibility_output.as_ref().map(feasibility),
     )?;
+    result.set_item(
+        "performance_prediction_skipped",
+        record
+            .performance_prediction_skipped
+            .as_ref()
+            .map(|values| values.to_owned().into_pyarray(py)),
+    )?;
+    result.set_item(
+        "physical_feasibility_prediction_skipped",
+        record
+            .physical_feasibility_prediction_skipped
+            .as_ref()
+            .map(|values| values.to_owned().into_pyarray(py)),
+    )?;
     Ok(result.into_any().unbind())
 }
 
@@ -443,7 +457,7 @@ enum SurrogateInner {
     Both(SurrogateMapping<'static, Py<PyAny>, Py<PyAny>>),
 }
 
-/// Compose native finite prediction/default channels while retaining explicit opaque per-model output records.
+/// Compose trusted native prediction/default channels and retain per-model outputs and skipped-design masks.
 #[pyclass(name = "SurrogateMapping", unsendable, module = "designopt_rust")]
 struct PySurrogateMapping {
     inner: SurrogateInner,
@@ -453,15 +467,19 @@ struct PySurrogateMapping {
 #[pymethods]
 impl PySurrogateMapping {
     /// Store optional native/callback models or strict predictor callbacks, with independent optional repeated finite default rows.
-    /// A present predictor overrides its default. Empty defaults leave groups unavailable. Predicted means must be finite and row-aligned.
+    /// A present predictor overrides its default. Empty defaults leave groups unavailable. Admitted predicted means must be finite.
+    /// Each optional two-row trusted range screens designs before prediction. Skipped measure rows receive positive infinity.
     #[new]
-    #[pyo3(signature=(*, performance_model=None, feasibility_model=None, default_performance=None, default_feasibility=None))]
+    #[pyo3(signature=(*, performance_model=None, feasibility_model=None, default_performance=None, default_feasibility=None, performance_trusted_range=None, feasibility_trusted_range=None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         performance_model: Option<Py<PyAny>>,
         feasibility_model: Option<Py<PyAny>>,
         default_performance: Option<RealArray1>,
         default_feasibility: Option<RealArray1>,
+        performance_trusted_range: Option<RealArray2>,
+        feasibility_trusted_range: Option<RealArray2>,
     ) -> PyResult<Self> {
         let errors = Rc::new(RefCell::new(None));
         let performance = performance_model
@@ -472,7 +490,11 @@ impl PySurrogateMapping {
             .transpose()?;
         let native = SurrogateMapping::new()
             .with_default_performance(default_performance.map(|value| value.0))
-            .with_default_feasibility(default_feasibility.map(|value| value.0));
+            .with_default_feasibility(default_feasibility.map(|value| value.0))
+            .with_performance_trusted_range(performance_trusted_range.map(|value| value.0))
+            .map_err(native_error)?
+            .with_feasibility_trusted_range(feasibility_trusted_range.map(|value| value.0))
+            .map_err(native_error)?;
         let inner = match (performance, feasibility) {
             (None, None) => SurrogateInner::Neither(native),
             (Some(performance), None) => {

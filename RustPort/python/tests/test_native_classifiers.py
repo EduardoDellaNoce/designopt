@@ -19,7 +19,7 @@ class NativeClassifierBehavior(unittest.TestCase):
 
     def test_rich_classifier_workflow_retains_physical_infinity_and_native_retry_evidence(self) -> None:
         """A one-class fit gains the other label after a native duplicate retry, with complete pre-update snapshots."""
-        from designopt_rust import DesignBox, LearningEvaluation, ResponseLimits, WorkflowClassifier, train_classifier_workflow
+        from designopt_rust import ClassificationPredicate, DesignBox, LearningEvaluation, ResponseLimits, WorkflowClassifier, train_classifier_workflow
         from designopt_rust.contracts import LearningFitStage
 
         initial = LearningEvaluation[str](np.full((3, 1), np.inf), np.empty((3, 0)), "initial")
@@ -48,26 +48,27 @@ class NativeClassifierBehavior(unittest.TestCase):
             """Copy the actual fitted classifier and known labels into an independent complete checkpoint."""
             data, labels = current.training_data, current.labels
             assert data is not None and labels is not None
-            return WorkflowClassifier.from_fitted(current.classifier, data["samples"], labels)
+            assert current.predicate is not None
+            return WorkflowClassifier.from_fitted(current.classifier, data["samples"], labels, current.predicate)
 
         result = train_classifier_workflow(Classifier("svm", options={"standardize": False}), evaluate,
                                            DesignBox([-1.0], [1.0]), ResponseLimits([-np.inf], [0.0]),
                                            initialization="observations", initial_designs=[[-0.1], [0.0], [0.1]],
                                            initial_evaluation=initial, options={"run": {"iterations": 1}, "snapshot": {"mode": "full_models"}},
-                                           strategy_options={"candidate_count": 3, "duplicate_retry_multiplier": 2}, sampler=sampler,
+                                           strategy_options={"candidate_count": 3}, sampler=sampler,
                                            callbacks={"fitter": fitter, "model_snapshotter": snapshot})
-        self.assertEqual(counts, [3, 6])
+        self.assertEqual(counts, [3, 30])
         self.assertEqual(stages, ["initial", "replace"])
         learning = result["learning"]
         self.assertEqual(learning["model_fits"], 2)
         self.assertEqual(learning["evaluated_rows"], 1)
         history = learning["history"]
         assert history is not None
-        evidence = history[0]["acquisition_state"]
+        evidence = history[0]["strategy_diagnostics"]
         self.assertTrue(evidence["used_retry"])
         self.assertEqual(evidence["candidate_pools"], 2)
-        self.assertEqual(evidence["proposed_rows"], 9)
-        self.assertEqual(evidence["predictor_rows"], 6)
+        self.assertEqual(evidence["proposed_rows"], 33)
+        self.assertEqual(evidence["predictor_rows"], 33)
         checkpoint = history[0]["snapshot"]
         assert checkpoint is not None and checkpoint["model"] is not None
         np.testing.assert_array_equal(checkpoint["model"].labels, [False, False, False])
@@ -84,11 +85,11 @@ class NativeClassifierBehavior(unittest.TestCase):
 
     def test_rich_classifier_resume_costs_no_initial_work_and_preserves_callback_errors(self) -> None:
         """Explicit historical labels support narrowed domains, and native sampler failures keep Python identity."""
-        from designopt_rust import DesignBox, LearningEvaluation, ResponseLimits, WorkflowClassifier, train_classifier_workflow
+        from designopt_rust import ClassificationPredicate, DesignBox, LearningEvaluation, ResponseLimits, WorkflowClassifier, train_classifier_workflow
 
         classifier = Classifier("logistic")
         classifier.fit([[-2.0], [-1.0], [1.0], [2.0]], [False, False, True, True])
-        template = WorkflowClassifier.from_fitted(classifier, [[-2.0], [-1.0], [1.0], [2.0]], [False, False, True, True])
+        template = WorkflowClassifier.from_fitted(classifier, [[-2.0], [-1.0], [1.0], [2.0]], [False, False, True, True], ClassificationPredicate("performance", ResponseLimits([-np.inf], [0.0])))
 
         def evaluate(rows: FloatArray) -> LearningEvaluation[str]:
             """Return finite physical responses only if a new physical design is selected."""

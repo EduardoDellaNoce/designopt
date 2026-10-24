@@ -1,10 +1,45 @@
 # Python interface changes
 
+## dev-del alignment
+
+- Remove the degenerate-distance policy from prepared, region, boundary, and compensation distance options.
+  Reject singular or ill-conditioned geometry without replacing the selected metric.
+
 ## Performance continuation
 
 - Use the faster native matrix and surrogate routes. Preserve public options, callback order, winning distance bits, and deterministic tie rules within the documented numerical assumptions.
 
-## Unreleased continuation
+## Unreleased
+
+- Keep X-Ray evaluator and factory metadata parameters usable in evaluated runtime annotations.
+  Expose concrete numerical defaults through native Ackley, Branin, and candidate-slice signatures.
+
+### Shared guide migration
+
+- Refresh bounds, fitted stencils, callback counts, optional result evidence, current model/learning defaults,
+  typed family option payloads, candidate slices, and schema-3 X-Ray input/metadata contracts.
+- Separate raw geometry measures from finite DesignBox.measure results and document final geometry/family decisions.
+
+### Numerical interfaces and evidence
+
+- Expose fitted per-sample stencil layouts, independent surrogate trusted ranges, and complete membership metrics.
+  Remove scalar-only layout getters and retired distance-policy fields without aliases.
+- Add PointBounds, coordinate derivative controls, damped BFGS records, per-channel stencil admission and total-row counts,
+  solver_status, and optional final feasibility through applicable native adapters.
+- Document objective-then-constraint endpoint admission, late residual denial, corrected infeasible convergence statuses,
+  MMA probe/selection domains, recovery restarts, and accepted final residual witnesses.
+  Require accepted-witness and fresh feasibility together as an explicit conservative stateful-callback extension from the target.
+- Replace GP variance/bound controls with per-output standard-deviation, family-selection, and optimizer records.
+  Bind hierarchical stepwise terms, random-feature regression, explicit regression factories, and predicate-aware classifier resume.
+- Document strict GP likelihood decrease, full-step/last-gradient decisions, response-unit variance checks, mean-only family scoring,
+  observed-start reuse, truthful zero likelihood counts, and the disabled amplitude-aware extension.
+  Retain optional compensation feasibility, solver stop/time evidence, and membership_tolerance geometry status in shared schemas.
+- Remove obsolete learning caps/state updaters and expose productive updates, independent snapshots,
+  dimension-derived regional counts, explicit classifier counts, and actual internal-fit diagnostics.
+- Expose SSO stop facts, optional geometry/measure evidence, family verification, and resolved batch limits.
+- Use schema-3 X-Ray sessions, dtype-preserving numeric channels, independent input limits, and candidate-region slices.
+
+Shared exports, schemas, and native execution require coordinated qualification. These notes describe source changes.
 
 - Keep native wrapper storage compact and simplify internal conversions while preserving public callbacks and diagnostics.
 - Declare existing generic class-subscription methods and expose actual defaults in public native function signatures.

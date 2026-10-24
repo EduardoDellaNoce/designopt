@@ -1,13 +1,11 @@
 //! Bind native local gradient methods without conflating progress stops and stationarity.
 
-use super::{
-    PyDesignBox, RealArray1, RealArray2, callback_failure, counts_to_python, native_error,
-};
+use super::{RealArray1, RealArray2, callback_failure, counts_to_python, native_error};
 use designopt_core::{DesignOptError, Result};
 use designopt_point::gradient_methods::{
     GradientCallbacks, GradientIteration, GradientMethod, GradientOptimizationResult, LocalOptions,
-    ModifiedNewtonOptions, conjugate_gradient, conjugate_gradient_with_line_search,
-    modified_newton, modified_newton_with_line_search, quasi_newton, quasi_newton_with_line_search,
+    conjugate_gradient, conjugate_gradient_with_line_search, modified_newton,
+    modified_newton_with_line_search, quasi_newton, quasi_newton_with_line_search,
     steepest_descent, steepest_descent_with_line_search,
 };
 use designopt_point::line_search::{
@@ -45,8 +43,8 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
                         options.sectioning_relative_tolerance =
                             super::scalars::checked_extract(&value)?
                     }
-                    "evaluate_final_step" => {
-                        options.evaluate_final_step = super::scalars::checked_extract(&value)?
+                    "initial_step" => {
+                        options.initial_step = super::scalars::checked_extract(&value)?
                     }
                     "initial_step_relative_factor" => {
                         options.initial_step_relative_factor =
@@ -73,6 +71,9 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
                 let name: String = key.extract()?;
                 match name.as_str() {
                     "kind" => {}
+                    "initial_step" => {
+                        options.initial_step = super::scalars::checked_extract(&value)?
+                    }
                     "max_iterations" => {
                         options.max_iterations = super::scalars::checked_extract(&value)?
                     }
@@ -120,8 +121,18 @@ fn local_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LocalOption
                 "gradient_tolerance" => {
                     options.gradient_tolerance = super::scalars::checked_extract(&value)?
                 }
-                "gradient_step" => options.gradient_step = super::scalars::checked_extract(&value)?,
-                "hessian_step" => options.hessian_step = super::scalars::checked_extract(&value)?,
+                "gradient_step" => {
+                    options.gradient_step =
+                        super::optimization_utilities::coordinate_control(&value, "gradient_step")?
+                }
+                "hessian_step" => {
+                    options.hessian_step =
+                        super::optimization_utilities::coordinate_control(&value, "hessian_step")?
+                }
+                "typical_x" => {
+                    options.typical_x =
+                        super::optimization_utilities::coordinate_control(&value, "typical_x")?
+                }
                 "curvature_tolerance" => {
                     options.curvature_tolerance = super::scalars::checked_extract(&value)?
                 }
@@ -222,6 +233,7 @@ fn iteration_to_python<'py>(
     item.set_item("step_accepted", record.step_accepted)?;
     item.set_item("descent_fallback", record.descent_fallback)?;
     item.set_item("conjugacy_coefficient", record.conjugacy_coefficient)?;
+    item.set_item("effective_coefficient", record.effective_coefficient)?;
     item.set_item("restarted", record.restarted)?;
     item.set_item(
         "inverse_hessian",
@@ -239,12 +251,7 @@ fn iteration_to_python<'py>(
     )?;
     item.set_item("curvature", record.curvature)?;
     item.set_item("update_applied", record.update_applied)?;
-    item.set_item("reset_to_identity", record.reset_to_identity)?;
-    item.set_item("used_gradient_fallback", record.used_gradient_fallback)?;
-    item.set_item(
-        "hessian_positive_definite",
-        record.hessian_positive_definite,
-    )?;
+    item.set_item("hessian_shift", record.hessian_shift)?;
     item.set_item("projected_gradient_norm", record.projected_gradient_norm)?;
     item.set_item("counts", counts_to_python(py, &record.counts)?)?;
     item.set_item("elapsed_seconds", record.elapsed_seconds)?;
@@ -271,6 +278,7 @@ fn result_to_python<'py>(
     item.set_item("initial_point", result.initial_point.into_pyarray(py))?;
     item.set_item("initial_objective_value", result.initial_objective_value)?;
     item.set_item("status", result.status.as_str())?;
+    item.set_item("solver_status", result.solver_status.as_str())?;
     item.set_item("success", result.success)?;
     item.set_item("feasible", result.feasible)?;
     item.set_item("message", result.message)?;
@@ -286,14 +294,14 @@ fn result_to_python<'py>(
     Ok(item)
 }
 
-/// Run one explicitly selected native local gradient method on a finite box.
+/// Run one explicitly selected native local gradient method inside PointBounds or DesignBox.
 ///
 /// Method selects steepest_descent, conjugate_gradient, quasi_newton, or
 /// modified_newton. Scalar, gradient, and optional Hessian callbacks receive owned
 /// points. Derivatives return finite matching arrays directly, or generators
 /// yielding bounded points and receiving actual counted scalar observations.
 /// The generator returns its derivative array. Conjugacy receives owned current
-/// and previous gradients. Convergence
+/// and previous projected gradients. Convergence
 /// receives previous scalar, current scalar, and iteration; True requests a
 /// stationarity check. Progress receives an owned iteration and True requests a
 /// stop. Original callback exceptions propagate unchanged. Options retain native
@@ -303,8 +311,8 @@ fn result_to_python<'py>(
 /// a selection dictionary, or yield owned probe vectors from a generator. Each
 /// yield receives a counted objective scalar through send. Return a dictionary
 /// with step_size, converged, and optional iterations. Native code independently
-/// evaluates the selected endpoint, even when custom convergence is false.
-#[pyfunction(signature = (method, objective, initial_point, bounds, *, options=None, gradient=None, hessian=None, convergence=None, progress=None, conjugacy_coefficient=None, check_positive_definite=true, gradient_fallback=true, line_search=None))]
+/// rejects a false converged flag and reuses the last matching accepted observation.
+#[pyfunction(signature = (method, objective, initial_point, bounds, *, options=None, gradient=None, hessian=None, convergence=None, progress=None, conjugacy_coefficient=None, line_search=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python keyword callbacks expose each distinct native mathematical control."
@@ -314,15 +322,13 @@ fn optimize_gradient<'py>(
     method: &str,
     objective: Bound<'py, PyAny>,
     initial_point: RealArray1,
-    bounds: &PyDesignBox,
+    bounds: &Bound<'py, PyAny>,
     options: Option<&Bound<'py, PyDict>>,
     gradient: Option<Bound<'py, PyAny>>,
     hessian: Option<Bound<'py, PyAny>>,
     convergence: Option<Bound<'py, PyAny>>,
     progress: Option<Bound<'py, PyAny>>,
     conjugacy_coefficient: Option<Bound<'py, PyAny>>,
-    #[pyo3(from_py_with = super::scalars::checked_extract)] check_positive_definite: bool,
-    #[pyo3(from_py_with = super::scalars::checked_extract)] gradient_fallback: bool,
     line_search: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let selected = match method {
@@ -347,6 +353,7 @@ fn optimize_gradient<'py>(
         ));
     }
     let settings = local_options(options)?;
+    let bounds = super::extract_point_bounds(bounds)?;
     let errors = RefCell::new(None);
     let mut scalar = |point: ArrayView1<'_, f64>| {
         if errors.borrow().is_some() {
@@ -371,7 +378,7 @@ fn optimize_gradient<'py>(
                     .expect("gradient adapter is used only when supplied"),
                 objective,
                 point,
-                &bounds.inner,
+                &bounds,
                 &errors,
             )?;
             match value.extract::<RealArray1>() {
@@ -389,7 +396,7 @@ fn optimize_gradient<'py>(
                     .expect("Hessian adapter is used only when supplied"),
                 objective,
                 point,
-                &bounds.inner,
+                &bounds,
                 &errors,
             )?;
             match value.extract::<RealArray2>() {
@@ -473,7 +480,7 @@ fn optimize_gradient<'py>(
             point,
             direction,
             maximum_step,
-            &bounds.inner,
+            &bounds,
             &errors,
         )
     };
@@ -482,7 +489,7 @@ fn optimize_gradient<'py>(
             GradientMethod::SteepestDescent => steepest_descent_with_line_search(
                 &mut scalar,
                 initial_point.as_array(),
-                &bounds.inner,
+                &bounds,
                 &settings,
                 callbacks,
                 &mut custom_line,
@@ -490,7 +497,7 @@ fn optimize_gradient<'py>(
             GradientMethod::ConjugateGradient => conjugate_gradient_with_line_search(
                 &mut scalar,
                 initial_point.as_array(),
-                &bounds.inner,
+                &bounds,
                 &settings,
                 callbacks,
                 if conjugacy_coefficient.is_some() {
@@ -503,7 +510,7 @@ fn optimize_gradient<'py>(
             GradientMethod::QuasiNewton => quasi_newton_with_line_search(
                 &mut scalar,
                 initial_point.as_array(),
-                &bounds.inner,
+                &bounds,
                 &settings,
                 callbacks,
                 &mut custom_line,
@@ -511,12 +518,8 @@ fn optimize_gradient<'py>(
             GradientMethod::ModifiedNewton => modified_newton_with_line_search(
                 &mut scalar,
                 initial_point.as_array(),
-                &bounds.inner,
-                &ModifiedNewtonOptions {
-                    local: settings,
-                    check_positive_definite,
-                    gradient_fallback,
-                },
+                &bounds,
+                &settings,
                 callbacks,
                 if hessian.is_some() {
                     Some(&mut second_derivative as &mut dyn Hessian)
@@ -531,14 +534,14 @@ fn optimize_gradient<'py>(
             GradientMethod::SteepestDescent => steepest_descent(
                 &mut scalar,
                 initial_point.as_array(),
-                &bounds.inner,
+                &bounds,
                 &settings,
                 callbacks,
             ),
             GradientMethod::ConjugateGradient => conjugate_gradient(
                 &mut scalar,
                 initial_point.as_array(),
-                &bounds.inner,
+                &bounds,
                 &settings,
                 callbacks,
                 if conjugacy_coefficient.is_some() {
@@ -550,19 +553,15 @@ fn optimize_gradient<'py>(
             GradientMethod::QuasiNewton => quasi_newton(
                 &mut scalar,
                 initial_point.as_array(),
-                &bounds.inner,
+                &bounds,
                 &settings,
                 callbacks,
             ),
             GradientMethod::ModifiedNewton => modified_newton(
                 &mut scalar,
                 initial_point.as_array(),
-                &bounds.inner,
-                &ModifiedNewtonOptions {
-                    local: settings,
-                    check_positive_definite,
-                    gradient_fallback,
-                },
+                &bounds,
+                &settings,
                 callbacks,
                 if hessian.is_some() {
                     Some(&mut second_derivative as &mut dyn Hessian)

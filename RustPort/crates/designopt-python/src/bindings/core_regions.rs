@@ -1,8 +1,6 @@
 //! Copy region-helper inputs and retain native distance, ray, and growth evidence.
 
-use super::distance::{
-    PyPreparedDistance, degeneracy_policy, metric_from_python, metric_to_python,
-};
+use super::distance::{PyPreparedDistance, metric_from_python, metric_to_python};
 use super::dynamic_regions::finish;
 use super::regions::{PyCandidateRegion, to_python};
 use super::scalars::checked_extract;
@@ -38,12 +36,21 @@ fn metric_source(value: &Bound<'_, PyDict>) -> PyResult<DistanceMetricSource> {
             &parameters,
         ))?)),
         "pooled" => {
+            let name: String = parameters
+                .get_item("metric")?
+                .ok_or_else(|| PyValueError::new_err("pooled metric requires metric"))?
+                .extract()?;
+            if name != "standardized_euclidean" && parameters.contains("variance")? {
+                parameters.del_item("variance")?;
+            }
+            if name != "mahalanobis" && parameters.contains("inverse_covariance")? {
+                parameters.del_item("inverse_covariance")?;
+            }
             if parameters.len() != 1 || !parameters.contains("metric")? {
                 return Err(PyValueError::new_err(
                     "pooled metrics require only source and metric; supplied parameters remain authoritative",
                 ));
             }
-            let name: String = parameters.get_item("metric")?.unwrap().extract()?;
             Ok(DistanceMetricSource::Pooled(match name.as_str() {
                 "standardized_euclidean" => StatisticalDistance::StandardizedEuclidean,
                 "mahalanobis" => StatisticalDistance::Mahalanobis,
@@ -60,17 +67,13 @@ fn metric_source(value: &Bound<'_, PyDict>) -> PyResult<DistanceMetricSource> {
     }
 }
 
-/// Keep metric preparation fixed for one operation, with explicit degeneracy handling.
+/// Parse fixed metric preparation for one operation. Unknown and retired policy keys return input errors.
 fn distance_options(value: Option<&Bound<'_, PyDict>>) -> PyResult<RegionDistanceOptions> {
     let mut options = RegionDistanceOptions::default();
     if let Some(value) = value {
         for (key, item) in value {
             match key.extract::<String>()?.as_str() {
                 "metric" => options.metric = metric_source(item.cast::<PyDict>()?)?,
-                "degenerate_policy" => {
-                    options.degenerate_distance_policy =
-                        degeneracy_policy(&item.extract::<String>()?)?;
-                }
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown region distance option: {name}"
@@ -80,6 +83,84 @@ fn distance_options(value: Option<&Bound<'_, PyDict>>) -> PyResult<RegionDistanc
         }
     }
     Ok(options)
+}
+
+/// Validate metric metadata and option keys without reading statistical array values.
+/// Known supplied metrics may omit their statistic here because a single class never uses geometry.
+/// Unknown or retired keys, unsupported names, and contradictory pooled declarations remain input errors.
+fn boundary_metric_schema(value: &Bound<'_, PyDict>) -> PyResult<()> {
+    for (key, _) in value {
+        match key.extract::<String>()?.as_str() {
+            "source" | "metric" | "power" | "variance" | "inverse_covariance" => {}
+            name => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown distance option: {name}"
+                )));
+            }
+        }
+    }
+    let source = value
+        .get_item("source")?
+        .map(|value| value.extract::<String>())
+        .transpose()?
+        .unwrap_or_else(|| "supplied".into());
+    let metric = value
+        .get_item("metric")?
+        .map(|value| value.extract::<String>())
+        .transpose()?;
+    match source.as_str() {
+        "supplied" => match metric.as_deref().unwrap_or("euclidean") {
+            "euclidean"
+            | "squared_euclidean"
+            | "manhattan"
+            | "chebyshev"
+            | "cosine"
+            | "correlation"
+            | "minkowski"
+            | "standardized_euclidean"
+            | "mahalanobis" => Ok(()),
+            _ => Err(PyValueError::new_err("unsupported native distance metric")),
+        },
+        "pooled" => {
+            let metric =
+                metric.ok_or_else(|| PyValueError::new_err("pooled metric requires metric"))?;
+            if !matches!(metric.as_str(), "standardized_euclidean" | "mahalanobis") {
+                return Err(PyValueError::new_err(
+                    "pooled metric must be standardized_euclidean or mahalanobis",
+                ));
+            }
+            if value.contains("power")?
+                || (metric == "standardized_euclidean" && value.contains("variance")?)
+                || (metric == "mahalanobis" && value.contains("inverse_covariance")?)
+            {
+                return Err(PyValueError::new_err(
+                    "pooled metrics require only source and metric; supplied parameters remain authoritative",
+                ));
+            }
+            Ok(())
+        }
+        _ => Err(PyValueError::new_err(
+            "metric source must be supplied or pooled",
+        )),
+    }
+}
+
+/// Validate boundary distance schema before native input preflight without converting variance or inverse covariance.
+/// Statistical values are converted only when both classes require distance geometry.
+fn boundary_distance_schema(value: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+    if let Some(value) = value {
+        for (key, item) in value {
+            match key.extract::<String>()?.as_str() {
+                "metric" => boundary_metric_schema(item.cast::<PyDict>()?)?,
+                name => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown region distance option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Parse normalization separately from the fixed supplied or pooled metric.
@@ -158,6 +239,7 @@ fn py_prepare_distance(
 }
 
 /// Select nearest opposite-label rows using one fixed metric and a positive optional matrix-entry cap.
+/// Validate native inputs before converting statistical arrays. Single-class results contain no metric or distance work.
 #[pyfunction(
     name = "closest_points_with_different_labels",
     signature=(samples,labels,*,distance=None,maximum_pairwise_distances=Some(1_000_000)),
@@ -170,40 +252,49 @@ fn py_closest<'py>(
     distance: Option<&Bound<'_, PyDict>>,
     #[pyo3(from_py_with=checked_extract)] maximum_pairwise_distances: Option<usize>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    boundary_distance_schema(distance)?;
+    let distance_required = designopt_core::validate_boundary_inputs(
+        samples.as_array(),
+        labels.0.view(),
+        maximum_pairwise_distances,
+    )
+    .map_err(native_error)?;
+    let distance = if distance_required {
+        distance_options(distance)?
+    } else {
+        RegionDistanceOptions::default()
+    };
     let result = designopt_core::closest_points_with_different_labels(
         samples.as_array(),
         labels.0.view(),
-        &distance_options(distance)?,
+        &distance,
         maximum_pairwise_distances,
     )
     .map_err(native_error)?;
     boundary_record(py, &result)
 }
 
-/// Combine native nearest-opposite-label masks; the default five metrics can reject degenerate statistics.
+/// Combine native nearest-opposite-label masks after schema checks and native input preflight.
+/// Single-class inputs skip all statistical array conversion. An empty metric list performs no block-limit-dependent work.
 #[pyfunction(name="boundary_samples",signature=(samples,labels,*,options=None))]
 fn py_boundary<'py>(
     py: Python<'py>,
     samples: RealArray2,
     labels: BooleanArray1,
-    options: Option<&Bound<'_, PyDict>>,
+    options: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let mut parsed = BoundarySelectionOptions::default();
+    let mut metric_sources: Option<Vec<Bound<'py, PyDict>>> = None;
     if let Some(options) = options {
         for (key, value) in options {
             match key.extract::<String>()?.as_str() {
                 "metrics" => {
-                    parsed.metrics = value
-                        .try_iter()?
-                        .map(|item| {
-                            let item = item?;
-                            metric_source(item.cast::<PyDict>()?)
-                        })
-                        .collect::<PyResult<_>>()?;
-                }
-                "degenerate_policy" => {
-                    parsed.degenerate_distance_policy =
-                        degeneracy_policy(&value.extract::<String>()?)?
+                    metric_sources = Some(
+                        value
+                            .try_iter()?
+                            .map(|item| Ok(item?.cast_into::<PyDict>()?))
+                            .collect::<PyResult<_>>()?,
+                    );
                 }
                 "maximum_pairwise_distances" => {
                     parsed.maximum_pairwise_distances = checked_extract(&value)?
@@ -215,6 +306,26 @@ fn py_boundary<'py>(
                 }
             }
         }
+    }
+    if let Some(sources) = &metric_sources {
+        for source in sources {
+            boundary_metric_schema(source)?;
+        }
+    }
+    let block_limit = if metric_sources.as_ref().is_some_and(Vec::is_empty) {
+        None
+    } else {
+        parsed.maximum_pairwise_distances
+    };
+    let distance_required =
+        designopt_core::validate_boundary_inputs(samples.as_array(), labels.0.view(), block_limit)
+            .map_err(native_error)?;
+    if distance_required {
+        if let Some(sources) = metric_sources {
+            parsed.metrics = sources.iter().map(metric_source).collect::<PyResult<_>>()?;
+        }
+    } else {
+        parsed.metrics.clear();
     }
     let result = designopt_core::boundary_samples(samples.as_array(), labels.0.view(), &parsed)
         .map_err(native_error)?;
@@ -265,32 +376,6 @@ fn py_sort<'py>(
         &output,
         result.effective_metric.as_ref(),
         result.normalization.as_ref(),
-    )?;
-    Ok(output)
-}
-
-/// Grow finite in-box rows about the positive centroid using native L1 moves and fixed-metric relabeling.
-#[pyfunction(name="grow_positive_label_region",signature=(samples,labels,bounds,growth_rate,*,distance=None))]
-fn py_grow<'py>(
-    py: Python<'py>,
-    samples: RealArray2,
-    labels: BooleanArray1,
-    bounds: &PyDesignBox,
-    #[pyo3(from_py_with=checked_extract)] growth_rate: f64,
-    distance: Option<&Bound<'_, PyDict>>,
-) -> PyResult<Bound<'py, PyDict>> {
-    let result = designopt_core::grow_positive_label_region(
-        samples.as_array(),
-        labels.0.view(),
-        &bounds.inner,
-        growth_rate,
-        &distance_options(distance)?,
-    )
-    .map_err(native_error)?;
-    let output = record(py, &result)?;
-    output.set_item(
-        "effective_metric",
-        metric_to_python(py, &result.effective_metric)?,
     )?;
     Ok(output)
 }
@@ -386,7 +471,6 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_boundary, module)?)?;
     module.add_function(wrap_pyfunction!(py_select, module)?)?;
     module.add_function(wrap_pyfunction!(py_sort, module)?)?;
-    module.add_function(wrap_pyfunction!(py_grow, module)?)?;
     module.add_function(wrap_pyfunction!(py_line, module)?)?;
     Ok(())
 }

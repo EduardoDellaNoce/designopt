@@ -3,10 +3,9 @@
 use super::acquisition::PyResponseLimits;
 use super::bayesian_learning::{require_callable, with_workflow_callbacks, workflow_callbacks};
 use super::callback_surrogate::{BindingModel, ModelTemplate};
-use super::core_evaluation::callback_array;
 use super::learning_workflow::{
     PlainStrategy, callback_result, iteration_with_state, require_none, strategy_options,
-    workflow_options, workflow_with_state,
+    workflow_with_state,
 };
 use super::mapping::PyMappingResponse;
 use super::scalars::checked_extract;
@@ -29,7 +28,7 @@ use rand_chacha::ChaCha8Rng;
 use std::cell::RefCell;
 
 type Metadata = Py<PyAny>;
-type State = Option<ArrayD<f64>>;
+type State = ();
 
 /// Reborrow each supplied collaborator for one mapping call, so its enriched trace shares only that local callback scope.
 /// Reborrowing preserves absent hooks and avoids moving a longer-lived invariant callback container into the trace's lifetime.
@@ -229,11 +228,8 @@ pub(super) fn initialization<M>(
 }
 
 /// Copy an optional numeric acquisition state; None states remain unavailable.
-fn state_result(py: Python<'_>, state: &State) -> PyResult<Py<PyAny>> {
-    Ok(state
-        .as_ref()
-        .map(|value| value.to_owned().into_pyarray(py).into_any().unbind())
-        .unwrap_or_else(|| py.None()))
+fn state_result(py: Python<'_>, _state: &State) -> PyResult<Py<PyAny>> {
+    Ok(py.None())
 }
 
 /// Copy one physical batch associated with a requested round, without inventing an evaluation for an empty round.
@@ -263,6 +259,14 @@ pub(super) fn mapping_result<'py, M, A>(
     ) -> PyResult<Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let result = PyDict::new(py);
+    result.set_item(
+        "predicate",
+        record.predicate.as_ref().map(|value| {
+            super::classifier_learning::PyClassificationPredicate {
+                inner: value.clone(),
+            }
+        }),
+    )?;
     result.set_item("learning", learning(record.learning)?)?;
     result.set_item(
         "initial_evaluation",
@@ -306,11 +310,11 @@ pub(super) fn mapping_result<'py, M, A>(
     Ok(result)
 }
 
-/// Learn finite selected responses while native orchestration retains complete optional physical channels and opaque metadata.
-/// Physical channels may contain signed infinity. A selected regression target must be finite and have positive width.
+/// Learn selected responses without NaN while native orchestration retains complete optional physical channels and opaque metadata.
+/// Physical channels and selected responses may contain signed infinity. The model filters rejected regression rows.
 /// Missing historical channels remain unavailable in complete aggregates; metadata retains identity and numerical arrays are copied.
 #[pyfunction]
-#[pyo3(signature=(model, evaluate, bounds, *, response="performance", selector=None, initialization="sample", initial_designs=None, initial_evaluation=None, initial_region=None, strategy="uncertainty", limits=None, options=None, strategy_options=None, callbacks=None, limit_selector=None, exploration_selector=None, trace=None, acquisition_updater=None, seed=0))]
+#[pyo3(signature=(model, evaluate, bounds, *, response="performance", selector=None, initialization="sample", initial_designs=None, initial_evaluation=None, initial_region=None, strategy="uncertainty", limits=None, options=None, strategy_options=None, callbacks=None, limit_selector=None, exploration_selector=None, trace=None, seed=0))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep physical channels, response selection, lifecycle controls, and collaborators explicit."
@@ -334,15 +338,10 @@ fn train_mapping_workflow<'py>(
     limit_selector: Option<&PyScheduledSelector>,
     exploration_selector: Option<&PyScheduledSelector>,
     trace: Option<Py<PyAny>>,
-    acquisition_updater: Option<Py<PyAny>>,
     #[pyo3(from_py_with=checked_extract)] seed: u64,
 ) -> PyResult<Bound<'py, PyDict>> {
     require_callable(evaluate.bind(py), "evaluate")?;
-    for (name, callback) in [
-        ("selector", &selector),
-        ("trace", &trace),
-        ("acquisition_updater", &acquisition_updater),
-    ] {
+    for (name, callback) in [("selector", &selector), ("trace", &trace)] {
         if let Some(callback) = callback {
             require_callable(callback.bind(py), name)?;
         }
@@ -353,7 +352,14 @@ fn train_mapping_workflow<'py>(
             "selector owns response selection; omit response when supplying selector",
         ));
     }
-    let options = workflow_options(options)?;
+    let options = super::learning_workflow::workflow_options_from(
+        if strategy == "scheduled_top_down" {
+            designopt_surrogate::LearningWorkflowOptions::top_down()
+        } else {
+            designopt_surrogate::LearningWorkflowOptions::default()
+        },
+        options,
+    )?;
     let settings = self::strategy_options(strategy, strategy_options)?;
     let callbacks = workflow_callbacks(callbacks)?;
     if initialization != "sample" && callbacks.initial_sampler.is_some() {
@@ -361,10 +367,8 @@ fn train_mapping_workflow<'py>(
             "initial_sampler requires initialization=sample",
         ));
     }
-    if strategy != "scheduled_top_down" && (limits.is_some() || acquisition_updater.is_some()) {
-        return Err(PyValueError::new_err(
-            "limits and acquisition_updater require scheduled_top_down",
-        ));
+    if strategy != "scheduled_top_down" && limits.is_some() {
+        return Err(PyValueError::new_err("limits require scheduled_top_down"));
     }
     if strategy != "scheduled_top_down"
         && (limit_selector.is_some() || exploration_selector.is_some())
@@ -385,36 +389,16 @@ fn train_mapping_workflow<'py>(
     let mut limit_adapter = limit_selector.map(|selector| selector.adapter(errors.clone()));
     let mut exploration_adapter =
         exploration_selector.map(|selector| selector.adapter(errors.clone()));
-    let mut updater = |state: &State, iteration: usize| {
-        callback_result(
-            &errors,
-            Python::attach(|py| {
-                let value = acquisition_updater
-                    .as_ref()
-                    .expect("installed updater")
-                    .call1(py, (state_result(py, state)?, iteration))?;
-                if value.is_none(py) {
-                    Ok(None)
-                } else {
-                    callback_array(value.bind(py)).map(Some)
-                }
-            }),
-        )
-    };
     let mut selected: Box<dyn LearningWorkflowStrategy<RoundState = State> + '_> =
         if strategy == "scheduled_top_down" {
             let limits = limits
                 .ok_or_else(|| PyValueError::new_err("scheduled_top_down requires limits"))?;
-            let mut scheduler =
-                ScheduledTopDownStrategy::new(limits.inner.clone(), settings.acquisition_state);
+            let mut scheduler = ScheduledTopDownStrategy::new(limits.inner.clone());
             scheduler.candidate_count = settings.candidate_count;
             scheduler.retain_candidates = settings.retain_candidates;
             scheduler.individual_limit_cadence = settings.individual_limit_cadence;
             scheduler.exploration_cadence = settings.exploration_cadence;
             scheduler.exploration_factor = settings.exploration_factor;
-            if acquisition_updater.is_some() {
-                scheduler.acquisition_updater = Some(&mut updater);
-            }
             if let Some(selector) = limit_adapter.as_mut() {
                 scheduler.limit_selector = Some(selector);
             }
@@ -430,7 +414,7 @@ fn train_mapping_workflow<'py>(
                     } else {
                         ExplorationMode::Uncertainty
                     },
-                    candidate_count: settings.candidate_count,
+                    candidate_count: settings.candidate_count.unwrap_or(1000),
                     retain_candidates: settings.retain_candidates,
                     region: settings.region,
                 },
@@ -481,27 +465,33 @@ fn train_mapping_workflow<'py>(
         };
     let evaluator = |rows: ArrayView2<'_, f64>| self::evaluate(&evaluate, &errors, rows);
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let record = with_workflow_callbacks(&callbacks, errors.clone(), &state_result, |callbacks| {
-        let callbacks = MappingLearningCallbacks {
-            learning: scoped_callbacks(callbacks),
-            trace_sink: if trace.is_some() {
-                Some(&mut enriched_trace)
-            } else {
-                None
-            },
-        };
-        designopt_surrogate::train_mapping_workflow(
-            || Ok(model.inner.clone()),
-            evaluator,
-            &bounds.inner,
-            initial,
-            selected.as_mut(),
-            &options,
-            callbacks,
-            selected_responses,
-            &mut rng,
-        )
-    })?;
+    let record = with_workflow_callbacks(
+        &callbacks,
+        &options.snapshot,
+        errors.clone(),
+        &state_result,
+        |callbacks| {
+            let callbacks = MappingLearningCallbacks {
+                learning: scoped_callbacks(callbacks),
+                trace_sink: if trace.is_some() {
+                    Some(&mut enriched_trace)
+                } else {
+                    None
+                },
+            };
+            designopt_surrogate::train_mapping_workflow(
+                || Ok(model.inner.clone()),
+                evaluator,
+                &bounds.inner,
+                initial,
+                selected.as_mut(),
+                &options,
+                callbacks,
+                selected_responses,
+                &mut rng,
+            )
+        },
+    )?;
     mapping_result(py, record, |record| {
         workflow_with_state(py, record, errors.clone(), &state_result)
     })

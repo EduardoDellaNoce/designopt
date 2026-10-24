@@ -52,6 +52,19 @@ fn stencil_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<StencilDiffe
                     }
                 }
                 "relative_step" => settings.relative_step = checked_extract(&value)?,
+                "typical_x" | "lower_bound" | "upper_bound" => {
+                    let values = if value.is_none() {
+                        None
+                    } else {
+                        scalar_or_vector(Some(value.extract::<RealArrayDyn>()?), name.as_str())?
+                    };
+                    match name.as_str() {
+                        "typical_x" => settings.typical_x = values,
+                        "lower_bound" => settings.lower_bound = values,
+                        "upper_bound" => settings.upper_bound = values,
+                        _ => unreachable!("matched coordinate option"),
+                    }
+                }
                 "retain_evaluation_trace" => {
                     settings.retain_evaluation_trace = checked_extract(&value)?
                 }
@@ -77,7 +90,7 @@ fn result_to_python<'py>(
 /// A checked finite-difference plan for finite sample rows and distinct integer stencil offsets.
 ///
 /// The native plan shares base evaluations and keeps sample-first evaluation order.
-/// This plan is unbounded. Use differentiate for derivatives restricted to box faces.
+/// Independent optional bounds fit each coordinate's stencil before any model call.
 #[pyclass(name = "StencilDifferentiationPlan", frozen, module = "designopt_rust")]
 struct PyStencilPlan {
     inner: StencilDifferentiationPlan,
@@ -107,7 +120,7 @@ impl PyStencilPlan {
     fn evaluation_points<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.inner.evaluation_points().to_owned().into_pyarray(py)
     }
-    /// Return positive physical steps, shaped base samples by design coordinates.
+    /// Return requested physical steps before bound fitting, shaped samples by coordinates.
     #[getter]
     fn step_sizes<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.inner.step_sizes().to_owned().into_pyarray(py)
@@ -117,37 +130,14 @@ impl PyStencilPlan {
     fn relative_points<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.relative_points().to_owned().into_pyarray(py)
     }
-    /// Return copied active offsets in the native evaluation order.
+    /// Return copied per-sample row layouts and per-coordinate fitted stencil records.
+    /// Each record has global response-row indices. Fixed coordinates remain None.
     #[getter]
-    fn active_relative_points<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
-        self.inner
-            .active_relative_points()
-            .to_owned()
-            .into_pyarray(py)
+    fn sample_layouts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        super::regions::to_python(py, &self.inner.sample_layouts())
+            .map(|value| value.into_bound(py))
     }
-    /// Return first-derivative weights aligned with active offsets.
-    #[getter]
-    fn first_coefficients<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
-        self.inner.first_coefficients().to_owned().into_pyarray(py)
-    }
-    /// Return second-derivative weights, or None for a Jacobian-only plan.
-    #[getter]
-    fn second_coefficients<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray1<f64>>> {
-        self.inner
-            .second_coefficients()
-            .map(|value| value.to_owned().into_pyarray(py))
-    }
-    /// Return whether each evaluation block includes a shared base row.
-    #[getter]
-    fn has_base_point(&self) -> bool {
-        self.inner.has_base_point()
-    }
-    /// Return the number of model rows per base sample.
-    #[getter]
-    fn block_size(&self) -> usize {
-        self.inner.block_size()
-    }
-    /// Return the native two-norm reciprocal moment-system condition estimate.
+    /// Return the smallest applied fitted-stencil reciprocal condition, or one when no stencil is applied.
     #[getter]
     fn reciprocal_condition(&self) -> f64 {
         self.inner.reciprocal_condition()

@@ -100,6 +100,7 @@ fn result_to_python<'py>(
     )?;
     item.set_item("violation", record.violation)?;
     item.set_item("status", record.status.as_str())?;
+    item.set_item("solver_status", record.solver_status.as_str())?;
     item.set_item("success", record.success)?;
     item.set_item("feasible", record.feasible)?;
     item.set_item("message", &record.message)?;
@@ -116,18 +117,20 @@ fn result_to_python<'py>(
     Ok(item)
 }
 
-/// Minimize an original scalar with native feasibility-first coordinate polls and separate residual budgets.
+/// Minimize an original scalar with feasibility-first coordinate polls and one total callback-row budget.
 ///
 /// Objective receives an owned finite point and returns a real scalar; positive
 /// infinity rejects a design. Constraints returns ConstraintResiduals with lengths
-/// defined by tolerance vectors. Options contain existing search controls plus
-/// max_constraint_evaluations. Progress observes copied physical poll evidence
+/// defined by tolerance vectors. Options contain search controls; search.max_evaluations
+/// caps objective plus combined residual callback rows. Progress observes copied physical poll evidence
 /// and returns a Boolean stop. Return retained original values, signed residuals,
 /// exact paired work, rejection count, geometric status, and optional history.
 /// Native comparison prefers physical feasibility and then scalar improvement.
 /// Among infeasible candidates it reduces tolerance-adjusted violation first.
 /// Geometric convergence does not establish stationarity or global optimality.
 /// Returned residuals describe retained observations; no fresh final pair is implied.
+/// Objective admission precedes residual admission. A later denial keeps charged objective rows.
+/// Missing initial residual evidence returns feasible=None. solver_status preserves the loop stop.
 #[pyfunction(name = "pattern_search_with_constraints", signature = (objective, initial_point, bounds, constraints, *, inequality_tolerances=None, equality_tolerances=None, options=None, progress=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -154,9 +157,6 @@ fn py_pattern_search_with_constraints<'py>(
                         Some(value.cast::<PyDict>()?),
                         settings.search,
                     )?
-                }
-                "max_constraint_evaluations" => {
-                    settings.max_constraint_evaluations = super::scalars::checked_extract(&value)?
                 }
                 _ => {
                     return Err(PyValueError::new_err(format!(

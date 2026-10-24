@@ -120,10 +120,11 @@ class ScientificIoAndPlottingBehavior(unittest.TestCase):
         with self.assertRaises(TypeError):
             Scene3d(points=[{"position": [0.0, 0.0, 0.0], "radius": True}])
 
-    def test_supplied_semidefinite_and_pooled_metrics_preserve_effective_parameters(self) -> None:
-        """A supplied null direction can have zero distance and pooled geometry stays fixed."""
-        supplied = PreparedDistanceMetric(2, options={"metric": "mahalanobis", "inverse_covariance": [[1.0, 0.0], [0.0, 0.0]]}, degenerate_policy="pseudoinverse")
-        self.assertEqual(supplied.distance([0.0, 0.0], [0.0, 9.0]), 0.0)
+    def test_statistical_metrics_reject_unresolved_geometry_and_keep_owned_parameters(self) -> None:
+        """Singular or ill-conditioned metrics fail; accepted pooled parameters stay owned."""
+        for smallest in [0.0, np.finfo(np.float64).eps]:
+            with self.assertRaises(ValueError):
+                PreparedDistanceMetric(2, options={"metric": "mahalanobis", "inverse_covariance": [[1.0, 0.0], [0.0, smallest]]})
         pooled = PreparedDistanceMetric.from_population([[0.0, 0.0], [1.0, 2.0], [2.0, 1.0], [3.0, 3.0]])
         parameters = pooled.metric
         assert parameters["metric"] == "mahalanobis"

@@ -15,18 +15,20 @@ from designopt_rust.contracts import FloatArray
 class NativeGeneticOperatorBehavior(unittest.TestCase):
     """Check public genetic outputs without treating variation as an optimization certificate."""
 
-    def test_fitness_and_weighted_pairs_retain_signed_values_distinct_indices_and_seed_replay(self) -> None:
-        """Finite normalized fitness stays scaled; reciprocal zero markers cannot become roulette weights."""
+    def test_fitness_and_weighted_pairs_retain_safe_weights_distinct_indices_and_seed_replay(self) -> None:
+        """Finite fitness remains scaled. Reciprocal fitness requires positive objectives and avoids overflow."""
         np.testing.assert_allclose(normalized_fitness([-1e308, 0.0, 1e308]), [1.0, 0.5, 0.0])
         np.testing.assert_array_equal(normalized_fitness([7.0, 7.0]), [1.0, 1.0])
-        reciprocals = inverse_fitness([-2.0, -0.0, 0.0, 2.0])
-        np.testing.assert_array_equal(reciprocals, [-0.5, -np.inf, np.inf, 0.5])
+        np.testing.assert_allclose(inverse_fitness([1e-310, 2e-310]), [1.0, 0.5])
+        np.testing.assert_array_equal(normalized_fitness([2.0, np.inf, 1.0], exponent=0.0), [1.0, 0.0, 1.0])
+        with self.assertRaises(ValueError):
+            inverse_fitness([-2.0, -0.0, 0.0, 2.0])
         first = roulette_wheel_selection([0.0, 1.0], pairs=8, seed=17)
         self.assertEqual(first, roulette_wheel_selection([0.0, 1.0], pairs=8, seed=17))
         self.assertEqual(first, [(1, 0)] * 8)
         self.assertEqual(len(roulette_wheel_selection([1.0, 2.0, 3.0], seed=9)), 1)
         with self.assertRaises(ValueError):
-            roulette_wheel_selection(reciprocals)
+            roulette_wheel_selection([-1.0, 1.0])
         with self.assertRaises(TypeError):
             roulette_wheel_selection([1.0, 1.0], pairs=True)
         with self.assertRaises(TypeError):

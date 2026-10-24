@@ -58,6 +58,7 @@ mod pattern_constraints;
 mod plotting;
 mod plotting_scene;
 mod point;
+mod point_bounds;
 mod population;
 mod population_domain;
 mod population_extra;
@@ -82,6 +83,8 @@ mod validation_weights;
 mod xray;
 mod xray_jobs;
 mod xray_session;
+
+pub(crate) use point_bounds::{PyPointBounds, extract_point_bounds};
 
 /// Own a real numeric Python array after float64 conversion and dimension checks.
 struct RealArray<D: Dimension>(Array<f64, D>);
@@ -174,10 +177,19 @@ fn counts_to_python<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let dictionary = PyDict::new(py);
     dictionary.set_item("objective", counts.objective)?;
+    dictionary.set_item("objective_batches", counts.objective_batches)?;
     dictionary.set_item("gradient", counts.gradient)?;
     dictionary.set_item("constraints", counts.constraints)?;
+    dictionary.set_item("constraint_batches", counts.constraint_batches)?;
     dictionary.set_item("hessian", counts.hessian)?;
     dictionary.set_item("subproblems", counts.subproblems)?;
+    dictionary.set_item("analytic_gradient", counts.analytic_gradient)?;
+    dictionary.set_item("analytic_hessian", counts.analytic_hessian)?;
+    dictionary.set_item(
+        "analytic_constraint_jacobian",
+        counts.analytic_constraint_jacobian,
+    )?;
+    dictionary.set_item("total", counts.total())?;
     Ok(dictionary)
 }
 
@@ -433,6 +445,7 @@ fn py_score_deficits<'py>(
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyDesignBox>()?;
+    module.add_class::<PyPointBounds>()?;
     module.add_class::<PyDesignEvaluation>()?;
     module.add_function(wrap_pyfunction!(py_sample_box, module)?)?;
     module.add_function(wrap_pyfunction!(py_score_deficits, module)?)?;
@@ -455,7 +468,6 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     model_work::register(module)?;
     measure_helpers::register(module)?;
     family::register(module)?;
-    family_execution::register(module)?;
     batch::register(module)?;
     truss::register(module)?;
     truss_batches::register(module)?;

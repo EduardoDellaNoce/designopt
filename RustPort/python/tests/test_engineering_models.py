@@ -64,7 +64,13 @@ class NativeEngineeringBehavior(unittest.TestCase):
         radial = Surrogate("radial_basis", options={"standardize": False})
         radial.fit([[0.0], [1.0], [2.0]], [[0.0], [1.0], [4.0]])
         np.testing.assert_allclose(radial.predict([[0.0], [1.0], [2.0]]).mean, [[0.0], [1.0], [4.0]], atol=1e-9)
-        gaussian = Surrogate("gaussian_process", options={"optimize_hyperparameters": False, "standardize": False, "noise": 1e-4})
+        gaussian = Surrogate("gaussian_process", options={
+            "kernel_candidates": None, "basis_candidates": None,
+            "optimize_hyperparameters": False, "standardize": False,
+            "noise_standard_deviation": 0.01,
+            # Fixed noise remains subject to its lower bound, including when optimization is disabled.
+            "noise_standard_deviation_lower_bound": 0.01,
+        })
         gaussian.fit([[0.0], [1.0], [2.0]], [[0.0], [1.0], [4.0]])
         response = gaussian.predict([[0.5]])
         latent = gaussian.predict([[0.5]], latent=True)
@@ -74,7 +80,7 @@ class NativeEngineeringBehavior(unittest.TestCase):
         latent_sigma = latent.standard_deviation
         assert response_sigma is not None and latent_sigma is not None
         np.testing.assert_allclose(response_sigma**2 - latent_sigma**2, [[1e-4]], atol=1e-12)
-        self.assertIsNotNone(gaussian.fitted_noise)
+        self.assertIsNotNone(gaussian.fitted_noise_standard_deviation)
         self.assertIsNotNone(gaussian.fitted_length_scales)
         diagnostics = gaussian.diagnostics
         assert diagnostics is not None

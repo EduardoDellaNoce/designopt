@@ -1,6 +1,7 @@
 # Native surrogate Python interfaces
 
-This fragment defines the completed binding contracts for coordinator integration.
+This guide describes current source contracts for coordinator integration.
+Source descriptions do not establish runtime or performance qualification.
 The coordinator owns package exports, contracts, stubs, and shared release notes.
 All methods run native algorithms. No Python numerical algorithm is added.
 All model and callback arrays are owned copies. Models containing callbacks remain on their creating Python thread.
@@ -17,7 +18,8 @@ All initialization retries, candidate scheduling, novelty filtering, physical bu
 The model argument accepts `Surrogate | CallbackSurrogate`.
 
 Initialization selects exactly one route. `sample` draws uniform initial designs or uses the supplied sampler.
-It makes up to three attempts and accepts the first nonempty novel batch, including a partial batch.
+The configurable workflow draws initialization once. An empty distinct result is an input error.
+The older standalone initial-sampling helper retains its separate three-attempt policy.
 An optional initial region must be a closed subset of the proposal box.
 `designs` evaluates supplied in-box designs. `observations` fits supplied finite historical designs and responses.
 `model` reuses the fitted model and its retained data with zero initialization fits or evaluations.
@@ -27,38 +29,45 @@ Initialization rejects extra arrays or regions that its selected route cannot us
 Fresh fits clone the model template and replace its fit using all retained rows.
 Append updates preserve the model's native update behavior and receive only the new batch.
 Configured batching applies `run.batch_size`; all-proposal batching evaluates every novel proposal within the physical budget.
-The native default profile uses fresh fits, configured batching, and metrics-only snapshots.
+The native default profile uses fresh fits, configured batching, and independent full-model snapshots.
+The snapshot defaults are cadence one and final retention.
+Basic fresh fits retain raw refit rows; Bayesian/top-down append routes retain accepted model rows.
 The `top_down` profile uses append updates, all proposals, and retained empty requested rounds.
+It continues after an empty requested round by default. Basic, Bayesian, and classifier profiles stop there.
 Call `learning_workflow_defaults(profile="top_down")` and pass the resulting dictionary to select this profile explicitly.
 
 Snapshots describe the fitted model before each selected round's physical evaluation and update.
-Parameters use copied numeric arrays. Checkpoints and full-model snapshots require an independent fitted model from a callback.
+Parameters use copied numeric arrays. Checkpoints and full models require independent fitted state.
+Bindings provide a default clone/deep-copy route; an explicit snapshot callback can replace that policy.
 Snapshot providers own the copying policy for mutable Python models and captured callback state.
 The binding does not infer a complete checkpoint from training arrays.
 Full-model mode requires cadence one and final retention. Other modes support positive cadence and optional final retention.
-`final_checkpoint` retains the latest selected pre-update checkpoint record.
+Sparse snapshot cadence follows productive update counts and includes update one.
+`final_checkpoint` retains the last productive pre-update checkpoint without rewriting streamed records.
 Disabled history and unavailable checkpoint evidence remain `None`.
 Selected acquisition scores are a list of optional numbers; missing scores remain `None`.
 Prediction counts measure actual request-model calls and rows, separately from physical evaluations and fit calls.
 
 Uncertainty and distance strategies preserve their existing native candidate rules.
 Scheduled top-down learning issues per-output combined limits, upper-first split limits, and interval/exterior exploration requests.
-Its default split cadence is three. Exploration is disabled by default. Each default request draws 1000 candidates.
+Its default split cadence is three. Supplemental exploration is disabled by default.
+Omitted scheduled pool/ray counts use `min(1_000_000, floor(53_687_091/(3*d+8)))` for positive dimension d.
+General plain strategy records and explicit classifier options retain their stated 1,000-row defaults.
 Every request sees the same pre-round model and ledger. Joint novelty and budget filtering happen in the native workflow.
 Default limit acquisition requires predictive uncertainty.
 Mean-only exploration uses native domain-scaled nearest-training distance.
-The numeric acquisition state is copied into each retained round. Its optional updater receives a copied state and one-based iteration.
-Updates run before iterations two onward, after budget checks, including iterations without scheduled requests.
+Immutable `strategy_diagnostics` retains native selection evidence for a round.
+Scheduled top-down has no evolving acquisition-state object, settings payload, or updater callback.
 Skipped schedules produce no round records. Empty requested rounds can be retained independently.
 
 The initial sampler receives a copied two-row box matrix and requested count.
 It returns exactly that count of finite in-box rows. Native novelty filtering can leave a partial batch.
-Native novelty retries remain active.
+Novelty filtering can shorten this one initialization batch; it does not trigger hidden configurable-workflow draws.
 The fitter receives a transactional model copy, copied designs/responses, and an explicit initial/replace/append stage.
 It calls native or callback model methods, leaves a fitted model, and returns `None`.
 Successful fitting commits that model. A failed callback leaves the previous native model state intact.
 Trace callbacks receive copied completed-round records and return `None`.
-Original factory, fit, prediction, sampler, snapshot, state-updater, and trace exceptions retain Python identity and traceback.
+Original factory, fit, prediction, sampler, snapshot, and trace exceptions retain Python identity and traceback.
 Completed physical work and external callback side effects cannot be rolled back.
 No collaborator requires `Send` or `Sync`.
 
@@ -66,78 +75,70 @@ These declarations use existing `LearningRunOptions`, `EffectiveLearningRunOptio
 
 ```python
 class LearningSnapshotOptions(TypedDict, total=False):
-    """Select independent pre-update state retention and a positive one-based cadence."""
-    mode: Literal["metrics_only", "parameters", "checkpoints", "full_models"]
+    mode: Literal['metrics_only', 'parameters', 'checkpoints', 'full_models']
     cadence: int
     retain_final: bool
 
 class EffectiveLearningSnapshotOptions(TypedDict):
-    """Complete native snapshot policy after defaults."""
-    mode: Literal["metrics_only", "parameters", "checkpoints", "full_models"]
+    mode: Literal['metrics_only', 'parameters', 'checkpoints', 'full_models']
     cadence: int
     retain_final: bool
 
 class LearningWorkflowOptions(TypedDict, total=False):
-    """Independent scientific budgets, model lifecycle, proposal batching, and snapshots."""
     run: LearningRunOptions
-    fit_policy: Literal["fresh_fit", "append_update"]
-    batch_policy: Literal["configured_batch", "all_proposals"]
+    fit_policy: Literal['fresh_fit', 'append_update']
+    batch_policy: Literal['configured_batch', 'all_proposals']
     snapshot: LearningSnapshotOptions
     retain_empty_rounds: bool
+    stop_without_progress: bool
+    retain_accepted_training_rows: bool
 
 class EffectiveLearningWorkflowOptions(TypedDict):
-    """Complete native lifecycle controls after default resolution."""
     run: EffectiveLearningRunOptions
-    fit_policy: Literal["fresh_fit", "append_update"]
-    batch_policy: Literal["configured_batch", "all_proposals"]
+    fit_policy: Literal['fresh_fit', 'append_update']
+    batch_policy: Literal['configured_batch', 'all_proposals']
     snapshot: EffectiveLearningSnapshotOptions
     retain_empty_rounds: bool
+    stop_without_progress: bool
+    retain_accepted_training_rows: bool
 
 class LearningWorkflowStrategyOptions(TypedDict, total=False):
-    """Native uncertainty/distance pools or scheduled top-down controls; unrelated keys are rejected."""
-    candidate_count: int
+    candidate_count: int | None
     retain_candidates: bool
     region: PredictedRegion | None
-    individual_limit_cadence: Literal["disabled", "combined_only"] | int
+    individual_limit_cadence: Literal['disabled', 'combined_only'] | int
     exploration_cadence: int | None
     exploration_factor: float
-    acquisition_state: ArrayLike | None
 
 class LearningFitStage(TypedDict):
-    """Native fit operation and one-based active iteration; initialization iteration is None."""
-    operation: Literal["initial", "replace", "append"]
+    operation: Literal['initial', 'replace', 'append']
     iteration: int | None
 
 class LearningPredictionWork(TypedDict):
-    """Actual request prediction calls and evaluated rows."""
     calls: int
     rows: int
 
 class LearningSamplingEvidence(TypedDict):
-    """Complete optional native sampler evidence identified by its generating method."""
-    kind: Literal["two_ray", "regional_pool", "optimal"]
+    kind: Literal['two_ray', 'regional_pool', 'optimal']
     diagnostics: LineSearchSamplingDiagnostics | RegionalSamplingDiagnostics | OptimalSamplingDiagnostics
 
 class LearningWorkflowSelection(TypedDict):
-    """One pre-round native request result with optional aligned membership and sampler evidence."""
     selection: CandidateSelection
     is_in_requested_region: BoolArray | None
     evidence: LearningSamplingEvidence | None
 
 class LearningWorkflowSnapshot(TypedDict):
-    """Independent parameters or fitted model; the unused payload is None."""
-    kind: Literal["parameters", "model"]
+    kind: Literal['parameters', 'model']
     parameters: FloatArray | None
     model: Surrogate | CallbackSurrogate | None
 
 class LearningWorkflowIteration(TypedDict):
-    """One completed requested round with copied pre-update state and cumulative scientific counts."""
     iteration: int
     selections: list[LearningWorkflowSelection]
     designs: FloatArray
     measures: FloatArray
     acquisition: list[float | None]
-    acquisition_state: FloatArray | None
+    strategy_diagnostics: None
     snapshot: LearningWorkflowSnapshot | None
     training_samples_before_update: FloatArray | None
     training_measures_before_update: FloatArray | None
@@ -150,7 +151,6 @@ class LearningWorkflowIteration(TypedDict):
     elapsed_seconds: float
 
 class LearningWorkflowResult(TypedDict):
-    """Final live model, observations, optional pre-update records, and actual native scientific work."""
     model: Surrogate | CallbackSurrogate | None
     design_samples: FloatArray
     measures: FloatArray
@@ -170,36 +170,180 @@ class LearningWorkflowResult(TypedDict):
     elapsed_seconds: float
 
 class LearningWorkflowCallbacks(TypedDict, total=False):
-    """Synchronous owned-array collaborators; snapshot providers must return independent state."""
     initial_sampler: Callable[[FloatArray, int], ArrayLike] | None
     fitter: Callable[[Surrogate | CallbackSurrogate, FloatArray, FloatArray, LearningFitStage], None] | None
     parameter_snapshotter: Callable[[Surrogate | CallbackSurrogate], ArrayLike] | None
     model_snapshotter: Callable[[Surrogate | CallbackSurrogate], Surrogate | CallbackSurrogate] | None
     trace_sink: Callable[[LearningWorkflowIteration], None] | None
-    acquisition_updater: Callable[[FloatArray | None, int], ArrayLike | None] | None
 
-def learning_workflow_defaults(
-    profile: Literal["default", "top_down"] = "default",
-) -> EffectiveLearningWorkflowOptions: ...
-def train_learning_workflow(
-    model: Surrogate | CallbackSurrogate, evaluate: Callable[[FloatArray], ArrayLike], bounds: DesignBox, *,
-    initialization: Literal["sample", "designs", "observations", "model"] = "sample",
-    initial_designs: ArrayLike | None = None, initial_measures: ArrayLike | None = None,
-    initial_region: DesignBox | None = None,
-    strategy: Literal["uncertainty", "distance", "scheduled_top_down"] = "uncertainty",
-    limits: ResponseLimits | None = None,
-    options: LearningWorkflowOptions | EffectiveLearningWorkflowOptions | None = None,
-    strategy_options: LearningWorkflowStrategyOptions | None = None,
-    callbacks: LearningWorkflowCallbacks | None = None,
-    limit_selector: ScheduledSelector | None = None, exploration_selector: ScheduledSelector | None = None,
-    seed: int = 0,
-) -> LearningWorkflowResult: ...
+def learning_workflow_defaults(profile: Literal['default', 'top_down']='default') -> EffectiveLearningWorkflowOptions:
+    ...
+
+def train_learning_workflow(model: Surrogate | CallbackSurrogate, evaluate: Callable[[FloatArray], ArrayLike], bounds: DesignBox, *, initialization: Literal['sample', 'designs', 'observations', 'model']='sample', initial_designs: ArrayLike | None=None, initial_measures: ArrayLike | None=None, initial_region: DesignBox | None=None, strategy: Literal['uncertainty', 'distance', 'scheduled_top_down']='uncertainty', limits: ResponseLimits | None=None, options: LearningWorkflowOptions | EffectiveLearningWorkflowOptions | None=None, strategy_options: LearningWorkflowStrategyOptions | None=None, callbacks: LearningWorkflowCallbacks | None=None, limit_selector: ScheduledSelector | None=None, exploration_selector: ScheduledSelector | None=None, seed: int=0) -> LearningWorkflowResult:
+    ...
 ```
 
 Shared release-note addition: expose native learning initialization, fit and batch policies, pre-update snapshots, fallible trace hooks,
 and per-output scheduled top-down requests. Preserve missing scores, actual prediction counts, original callback errors, and copied arrays.
 
 ## Surrogate family additions
+
+### Model defaults, loss functions, and actual work
+
+Gaussian outputs are independent. Defaults compare five kernels and four trends with five modulo folds.
+The per-output selection limit is 256 fits, with a final fit reserved.
+Set either candidate axis to `None` to fix that family.
+Design standardization uses sample deviations; responses remain in original units.
+Empty lengths resolve from design sample spread with floor `1e-3`.
+Unset signal/noise deviations use `max(1e-3, std(y)/sqrt(2))`.
+The noise lower bound is `max(1e-3, 0.01*std(y))`.
+Quadratic trends add pure squares without interactions.
+Defaults use one optimizer start, seed zero, 1,000 iterations, and `1e-6` step tolerance.
+A complete fallback defaults to squared-exponential/constant, data starts, and enabled optimization.
+Fallback validates before primary work and does not repeat selection or recurse.
+Per-output selected and fitted provenance distinguish recovery from the selected family.
+`with_gaussian_selection_loss` can replace original-unit selection MSE using original-order single-output predictions.
+
+Random-feature regression approximates a Gaussian kernel with epsilon-insensitive loss.
+It normalizes relative positive row weights, unlike squared-loss kernel ridge's absolute weight/regularization scale.
+Default feature count is the next power of two at or above `32*d`, capped at 32,768.
+Regularization defaults to `1/active_rows`; epsilon uses active Hazen interquartile range/13.49, or 0.1 for zero spread.
+Defaults use 1,000 iterations, tolerance `1e-4`, seed zero, and no retained history.
+A finite iteration-limited model remains available with explicit nonconvergence.
+
+`regression_factory` selects tree, ensemble, random-feature kernel, or neural-network settings independently per output.
+Automatic defaults use 50 trials and five balanced contiguous folds, then one final refit.
+The first lowest equal-fold original-unit unweighted MSE wins.
+Default work is `outputs*(50*5+1)` internal estimator fits.
+`search="none"` performs one fit per output with explicit estimator settings.
+Ordered `candidates` supply complete settings for the chosen family and cannot combine with `search="none"`.
+Candidate errors abort replacement and preserve prior state.
+Native estimators and ChaCha streams differ from scikit-learn and NumPy.
+
+Polynomial `maximum_feature_bytes` defaults to 536,870,912.
+The estimate `8*((2*rows+3*d+2)*(terms-1)+rows)` is checked before enumeration, fit, or prediction allocation.
+Generalized linear weights admit Frobenius roundoff asymmetry and fit the symmetric part.
+Custom nonlinear responses require initial parameters at construction.
+Cascade-forward omission uses zero L2; explicit penalties and feed-forward defaults stay authoritative.
+
+```python
+GaussianOptimizationParameter: TypeAlias = Literal['all', 'auto', 'none', 'off', 'length_scale', 'kernel_scale', 'signal', 'noise', 'sigma', 'shape']
+
+GaussianOptimizationControl: TypeAlias = bool | GaussianOptimizationParameter | Sequence[GaussianOptimizationParameter]
+
+class GaussianFallbackOptions(TypedDict, total=False):
+    kernel: GaussianKernel
+    basis: GaussianBasis
+    length_scales: ArrayLike | None
+    signal_standard_deviation: float | None
+    noise_standard_deviation: float | None
+    noise_standard_deviation_lower_bound: float | None
+    rational_quadratic_alpha: float
+    optimize_hyperparameters: GaussianOptimizationControl
+    optimize_length_scales: bool
+    optimize_signal: bool
+    optimize_noise: bool
+    optimize_shape: bool
+    optimizer_starts: int
+
+class GaussianFamilyScore(TypedDict):
+    kernel: GaussianComponentProvenance
+    basis: GaussianComponentProvenance
+    loss: float
+    failure: str | None
+
+class GaussianOutputFitDiagnostics(TypedDict):
+    selected_kernel: GaussianComponentProvenance
+    selected_basis: GaussianComponentProvenance
+    fitted_provenance: GaussianProcessProvenance
+    model_selection_scores: list[GaussianFamilyScore]
+    model_selection_fit_count: int
+    used_fallback: bool
+    primary_failure: str | None
+    primary_failure_kind: Literal['numerical', 'convergence'] | None
+    primary_search_termination: GaussianHyperparameterTermination | None
+    primary_likelihood_evaluations: int | None
+    primary_covariance_optimizer: GaussianCovarianceOptimizerDiagnostics | None
+    search_termination: GaussianHyperparameterTermination
+    likelihood_evaluations: int
+    negative_log_marginal_likelihood: float
+    hyperparameters_at_bounds: bool
+    objective_history: list[float] | None
+    covariance_optimizer: GaussianCovarianceOptimizerDiagnostics | None
+    basis_coefficients: FloatArray
+    basis_rank: int
+    response_sample_standard_deviation: float
+    elapsed_seconds: float
+
+class RandomFeatureKernelOptions(TypedDict, total=False):
+    kernel_scale: float
+    n_components: int | None
+    regularization: float | None
+    epsilon: float | None
+    maximum_iterations: int
+    tolerance: float
+    seed: int
+    retain_history: bool
+
+class RandomFeatureOutputDiagnostics(TypedDict):
+    regularization: float
+    epsilon: float
+    offset: float
+    termination: Literal['OptimalityTolerance', 'IterationLimit']
+    converged: bool
+    iterations: int
+    coordinate_updates: int
+    maximum_optimality_residual: float
+    objective: float
+    objective_history: list[float] | None
+
+class RandomFeatureKernelDiagnostics(TypedDict):
+    kind: Literal['random_feature_kernel']
+    accepted_rows: int
+    discarded_rows: int
+    positive_weight_rows: int
+    n_components: int
+    center: FloatArray
+    scale: FloatArray
+    outputs: list[RandomFeatureOutputDiagnostics]
+    elapsed_seconds: float
+
+RegressionFactoryEstimatorOptions: TypeAlias = RegressionTreeOptions | EnsembleTreeOptions | RandomFeatureKernelOptions | NeuralNetworkOptions
+
+class RegressionFactoryOptions(TypedDict, total=False):
+    family: Literal['regression_tree', 'ensemble_tree', 'random_feature_kernel', 'neural_network']
+    search: Literal['auto', 'none']
+    estimator_options: RegressionFactoryEstimatorOptions
+    candidates: Sequence[RegressionFactoryEstimatorOptions]
+    trials: int
+    folds: int
+    seed: int
+    retain_history: bool
+
+RegressionFactoryParameters: TypeAlias = RegressionFactoryTreeEvidence | RegressionFactoryEnsembleEvidence | RegressionFactoryKernelEvidence | RegressionFactoryNetworkEvidence
+
+class RegressionFactoryTrial(TypedDict):
+    parameters: RegressionFactoryParameters
+    mean_squared_error: float
+
+class RegressionFactoryOutputDiagnostics(TypedDict):
+    selected_index: int
+    selected_parameters: RegressionFactoryParameters
+    selected_mean_squared_error: float | None
+    candidate_count: int
+    validation_fits: int
+    final_fits: int
+    validation_prediction_rows: int
+    trials: list[RegressionFactoryTrial] | None
+
+class RegressionFactoryDiagnostics(TypedDict):
+    kind: Literal['regression_factory']
+    accepted_rows: int
+    discarded_rows: int
+    model_fits: int
+    outputs: list[RegressionFactoryOutputDiagnostics]
+    elapsed_seconds: float
+```
 
 ### Scheduled regional selector replacements
 
@@ -212,8 +356,8 @@ Both selectors receive the same original pre-round counted native request, targe
 The native scheduler preserves combined/split/exterior request order and joint novelty handling.
 
 Random configurations retain native regional growth, distance ranking, and tolerance-cutoff fallbacks.
-They use 1000 candidates unless supplied.
-Two-ray configurations require an explicit ray count and preserve the native bracketing default.
+Omitted random candidate and two-ray counts use the dimension rule above.
+Positive explicit counts remain authoritative. Two-ray selection preserves native bracketing.
 Optimal configurations use native ten-start controls and explicit nonconvergence policy.
 Each algorithm returns its complete existing sampler evidence inside the workflow selection record.
 All predictor calls and rows remain actual native request counts.
@@ -229,17 +373,13 @@ Unrelated algorithm controls are rejected, including counts or callbacks that th
 
 ```python
 class ScheduledSelector:
-    """Owned native regional selector configuration; callback state stays on its creating thread."""
-    def __init__(
-        self, method: Literal["random", "line_search", "optimal"] = "random", *,
-        candidate_count: int | None = None, ray_count: int | None = None,
-        options: RegionalPoolOptions | LineSearchSamplingOptions | OptimalSamplingOptions | None = None,
-        sampler: DesignBoxSampler | None = None,
-        start_selector: RayStartSelector | None = None, direction_sampler: RayDirectionSampler | None = None,
-        acquisition: SamplingAcquisition | None = None, optimizer: SamplingOptimizer | None = None,
-    ) -> None: ...
+
+    def __new__(cls, method: Literal['random', 'line_search', 'optimal']='random', *, candidate_count: int | None=None, ray_count: int | None=None, options: RegionalPoolOptions | LineSearchSamplingOptions | OptimalSamplingOptions | None=None, sampler: DesignBoxSampler | None=None, start_selector: RayStartSelector | None=None, direction_sampler: RayDirectionSampler | None=None, acquisition: SamplingAcquisition | None=None, optimizer: SamplingOptimizer | None=None) -> ScheduledSelector:
+        ...
+
     @property
-    def method(self) -> Literal["random", "line_search", "optimal"]: ...
+    def method(self) -> Literal['random', 'line_search', 'optimal']:
+        ...
 ```
 
 The two actual workflow declarations elsewhere in this guide include these new optional keywords.
@@ -284,15 +424,15 @@ Factories and adapters stay on the creating Python thread and require no univers
 EstimatorT = TypeVar("EstimatorT")
 
 EstimatorFactory: TypeAlias = Callable[[], EstimatorT]
+
 EstimatorFitAdapter: TypeAlias = Callable[[EstimatorT, FloatArray, FloatArray, FloatArray | None], None]
-EstimatorPredictionAdapter: TypeAlias = Callable[[EstimatorT, FloatArray, bool], Prediction]
+
+EstimatorPredictionAdapter: TypeAlias = 'Callable[[EstimatorT, FloatArray, bool], Prediction]'
+
 EstimatorGeneralizedFitAdapter: TypeAlias = Callable[[EstimatorT, FloatArray, FloatArray, FloatArray], None]
 
-def estimator_surrogate(
-    factory: EstimatorFactory[EstimatorT], *, fit: EstimatorFitAdapter[EstimatorT],
-    predict: EstimatorPredictionAdapter[EstimatorT], n_predictors: int | None = None,
-    generalized_fit: EstimatorGeneralizedFitAdapter[EstimatorT] | None = None,
-) -> CallbackSurrogate: ...
+def estimator_surrogate(factory: EstimatorFactory[EstimatorT], *, fit: EstimatorFitAdapter[EstimatorT], predict: EstimatorPredictionAdapter[EstimatorT], n_predictors: int | None=None, generalized_fit: EstimatorGeneralizedFitAdapter[EstimatorT] | None=None) -> CallbackSurrogate:
+    ...
 ```
 
 `EstimatorT` is an unconstrained `TypeVar`, so typed estimator-specific adapters retain their own concrete model type.
@@ -300,6 +440,25 @@ Shared release-note addition: expose explicit arbitrary Python estimator adapter
 selection, and learning, with copied numerical arrays, fresh-fit ownership checks, and original Python exceptions.
 
 ### Classifier physical learning lifecycle
+
+```python
+class ClassificationPredicate:
+
+    def __new__(cls, response: Literal['performance', 'physical_feasibility'], limits: ResponseLimits) -> ClassificationPredicate:
+        ...
+
+    def matches(self, other: ClassificationPredicate) -> bool:
+        ...
+
+    @property
+    def response(self) -> Literal['performance', 'physical_feasibility']:
+        ...
+
+    @property
+    def limits(self) -> ResponseLimits:
+        ...
+```
+
 
 The complete `classifier_learning` module exposes `WorkflowClassifier` and `train_classifier_workflow`.
 `WorkflowClassifier` retains a native classifier beside its accepted finite designs and exact Boolean labels.
@@ -310,7 +469,9 @@ The `.classifier` getter returns a copied concrete classifier with its own fit d
 
 Construct an unfitted retained-label adapter from a `Classifier` configuration.
 Use `WorkflowClassifier.from_fitted` with actual Boolean labels to resume an existing classifier without refitting.
-Historical designs may lie outside narrowed proposal bounds. The caller owns their consistency with the fitted classifier.
+Historical designs may lie outside narrowed proposal bounds.
+`from_fitted` also requires the original `ClassificationPredicate`, which retains response choice and normalized limits.
+Resume validates predicate agreement before any new work.
 Fitter callbacks receive the explicit retained-label adapter and exact zero/one target matrix.
 They call `.fit` or `.update`, leave a fitted state, and return `None`.
 Full-model providers return an independently fitted `WorkflowClassifier`, including its labels and native classifier state.
@@ -319,7 +480,12 @@ The native workflow classifies the selected complete physical channel against in
 Signed-infinite physical responses remain in the mapping result. Only finite Boolean-label targets enter fitting.
 The native support-vector family can begin with one observed label and later fit both classes.
 Boundary selection uses the smallest absolute signed margin among novel candidates.
-Its source default draws 1000 candidates and retries once at tenfold size only when the first pool has no novel row.
+SVM defaults use 50 stratified trials, equal class priors, fold-local weighted scaling, and search seed zero.
+Fixed C/gamma requires `hyperparameter_trials=None`; applicable search fits `min(5,n)*50+1` internal estimators.
+Minority classes with fewer than two observations bypass search. Each represented class needs positive weight.
+Classifier candidate count remains explicitly 1,000 by default.
+For count C and dimension d, one retry uses `max(C, min(10*C, 2_000_000, floor(67_108_864/(3*d+8))))`.
+Prediction counts include complete original/retry pools, including known rows. Novelty filtering precedes ranking.
 All requested-count samplers return exactly the requested finite in-box rows.
 Retained diagnostics count actual proposal pools, proposed/novel rows, and classifier queries.
 All shared initialization, fit/batch policy, snapshots, enriched/base traces, and physical-channel history contracts apply.
@@ -327,29 +493,47 @@ No generic model `Clone`, `Send`, or `Sync` restriction is added. The binding co
 
 ```python
 class WorkflowClassifier:
-    """Native classifier plus exact retained labels; decision predictions have no standard deviation."""
-    def __init__(self, classifier: Classifier) -> None: ...
+
+    def __new__(cls, classifier: Classifier) -> WorkflowClassifier:
+        ...
+
     @staticmethod
-    def from_fitted(classifier: Classifier, samples: ArrayLike, labels: ArrayLike) -> WorkflowClassifier: ...
-    def fit(self, samples: ArrayLike, measures: ArrayLike, *, weights: ArrayLike | None = None) -> None: ...
-    def update(self, samples: ArrayLike, measures: ArrayLike, *, combined_weights: ArrayLike | None = None) -> None: ...
-    def predict(self, samples: ArrayLike) -> Prediction: ...
-    def classify(self, samples: ArrayLike) -> ClassificationPrediction: ...
+    def from_fitted(classifier: Classifier, samples: ArrayLike, labels: ArrayLike, predicate: ClassificationPredicate) -> WorkflowClassifier:
+        ...
+
+    def fit(self, samples: ArrayLike, measures: ArrayLike, *, weights: ArrayLike | None=None) -> None:
+        ...
+
+    def update(self, samples: ArrayLike, measures: ArrayLike, *, combined_weights: ArrayLike | None=None) -> None:
+        ...
+
+    def predict(self, samples: ArrayLike) -> Prediction:
+        ...
+
+    def classify(self, samples: ArrayLike) -> ClassificationPrediction:
+        ...
+
     @property
-    def classifier(self) -> Classifier: ...
+    def classifier(self) -> Classifier:
+        ...
+
     @property
-    def labels(self) -> BoolArray | None: ...
+    def labels(self) -> BoolArray | None:
+        ...
+
     @property
-    def training_data(self) -> TrainingData | None: ...
+    def training_data(self) -> TrainingData | None:
+        ...
+
+    @property
+    def predicate(self) -> ClassificationPredicate | None:
+        ...
 
 class ClassifierBoundaryOptions(TypedDict, total=False):
-    """Native novel candidate pools and one retry, with source defaults 1000 and tenfold."""
     candidate_count: int
-    duplicate_retry_multiplier: int
     retain_candidates: bool
 
 class ClassifierBoundaryDiagnostics(TypedDict):
-    """Actual native pool and prediction work with optional signed-margin evidence."""
     candidate_pools: int
     proposed_rows: int
     novel_rows: int
@@ -360,21 +544,20 @@ class ClassifierBoundaryDiagnostics(TypedDict):
     proposals: FloatArray | None
     candidates: FloatArray | None
     signed_decisions: FloatArray | None
+    proposal_decisions: FloatArray | None
 
 class ClassifierWorkflowSnapshot(TypedDict):
-    """Independent parameters or a complete retained-label classifier checkpoint."""
-    kind: Literal["parameters", "model"]
+    kind: Literal['parameters', 'model']
     parameters: FloatArray | None
     model: WorkflowClassifier | None
 
 class ClassifierWorkflowIteration(TypedDict):
-    """One native requested round; measures contain exact zero/one labels."""
     iteration: int
     selections: list[LearningWorkflowSelection]
     designs: FloatArray
     measures: FloatArray
     acquisition: list[float | None]
-    acquisition_state: ClassifierBoundaryDiagnostics
+    strategy_diagnostics: ClassifierBoundaryDiagnostics
     snapshot: ClassifierWorkflowSnapshot | None
     training_samples_before_update: FloatArray | None
     training_measures_before_update: FloatArray | None
@@ -387,7 +570,6 @@ class ClassifierWorkflowIteration(TypedDict):
     elapsed_seconds: float
 
 class ClassifierWorkflowResult(TypedDict):
-    """Final live classifier, exact label observations, native history, and scientific counts."""
     model: WorkflowClassifier | None
     design_samples: FloatArray
     measures: FloatArray
@@ -407,42 +589,31 @@ class ClassifierWorkflowResult(TypedDict):
     elapsed_seconds: float
 
 class ClassifierMappingLearningEvent(TypedDict, Generic[MetadataT]):
-    """Classifier round plus its optional complete physical evaluation."""
     round: ClassifierWorkflowIteration
     evaluation: LearningEvaluation[MetadataT] | None
 
 class ClassifierMappingLearningResult(TypedDict, Generic[MetadataT]):
-    """Native classifier learning plus complete optional physical channel history."""
     learning: ClassifierWorkflowResult
     initial_evaluation: LearningEvaluation[MetadataT] | None
     performance: FloatArray | None
     physical_feasibility: FloatArray | None
     evaluation_history: list[MappingLearningEvaluationRecord[MetadataT]] | None
     final_checkpoint_evaluation: MappingLearningEvaluationRecord[MetadataT] | None
+    predicate: ClassificationPredicate | None
 
 class ClassifierWorkflowCallbacks(TypedDict, total=False):
-    """Copied retained-label classifier lifecycle collaborators and independent checkpoint providers."""
     initial_sampler: Callable[[FloatArray, int], ArrayLike] | None
     fitter: Callable[[WorkflowClassifier, FloatArray, FloatArray, LearningFitStage], None] | None
     parameter_snapshotter: Callable[[WorkflowClassifier], ArrayLike] | None
     model_snapshotter: Callable[[WorkflowClassifier], WorkflowClassifier] | None
     trace_sink: Callable[[ClassifierWorkflowIteration], None] | None
 
-def train_classifier_workflow(
-    model: Classifier | WorkflowClassifier, evaluate: Callable[[FloatArray], LearningEvaluation[MetadataT]], bounds: DesignBox, limits: ResponseLimits, *,
-    response: Literal["performance", "physical_feasibility"] = "performance",
-    initialization: Literal["sample", "designs", "observations", "model"] = "sample",
-    initial_designs: ArrayLike | None = None, initial_evaluation: LearningEvaluation[MetadataT] | None = None,
-    initial_region: DesignBox | None = None,
-    options: LearningWorkflowOptions | EffectiveLearningWorkflowOptions | None = None,
-    strategy_options: ClassifierBoundaryOptions | None = None,
-    callbacks: ClassifierWorkflowCallbacks | None = None, sampler: DesignBoxSampler | None = None,
-    trace: Callable[[ClassifierMappingLearningEvent[MetadataT]], None] | None = None, seed: int = 0,
-) -> ClassifierMappingLearningResult[MetadataT]: ...
+def train_classifier_workflow(model: Classifier | WorkflowClassifier, evaluate: Callable[[FloatArray], LearningEvaluation[MetadataT]], bounds: DesignBox, limits: ResponseLimits, *, response: Literal['performance', 'physical_feasibility']='performance', initialization: Literal['sample', 'designs', 'observations', 'model']='sample', initial_designs: ArrayLike | None=None, initial_evaluation: LearningEvaluation[MetadataT] | None=None, initial_region: DesignBox | None=None, options: LearningWorkflowOptions | EffectiveLearningWorkflowOptions | None=None, strategy_options: ClassifierBoundaryOptions | None=None, callbacks: ClassifierWorkflowCallbacks | None=None, sampler: DesignBoxSampler | None=None, trace: Callable[[ClassifierMappingLearningEvent[MetadataT]], None] | None=None, seed: int=0) -> ClassifierMappingLearningResult[MetadataT]:
+    ...
 ```
 
 Shared release-note addition: expose native classifier physical learning with retained Boolean labels,
-one-class bootstrap, complete lifecycle snapshots/traces, native tenfold duplicate retry, and signed-margin diagnostics.
+one-class bootstrap, complete lifecycle snapshots/traces, bounded duplicate retry, and signed-margin diagnostics.
 
 ### Mapping-aware physical learning
 
@@ -451,9 +622,10 @@ It runs the native mapping-aware lifecycle with ordinary or scheduled top-down s
 The evaluator returns explicit optional performance and physical-feasibility channels, plus opaque metadata.
 Physical channels accept signed infinity and reject NaN. Each present group must match the evaluated row count.
 `None` means unavailable. A present zero-column matrix stays present.
-The selected regression response must be finite and have positive width.
+The selected regression response must have positive stable width and contain no NaN.
+Signed-infinite physical observations remain retained; regression fitting selects finite paired rows.
 Select a named channel or supply an explicit selector receiving a copied `LearningEvaluation`.
-The native runner checks selected target dimensions, finiteness, and stable width.
+The native runner checks selected target dimensions, non-NaN values, and stable width.
 
 All numerical arrays crossing callbacks or getters are owned copies.
 Metadata retains its original Python object identity. No serialization or universal thread-safety requirement is imposed.
@@ -467,66 +639,61 @@ An additional enriched `trace` receives the original round evidence beside its c
 The enriched trace runs before the base trace, including when retained history is disabled.
 Empty requested rounds have no fabricated physical evaluation.
 Final checkpoints retain their corresponding optional physical evaluation independently of history.
-An explicit numeric `acquisition_updater` supports scheduled top-down state updates.
-Factory, fit, prediction, selector, sampler, snapshot, updater, and trace exceptions preserve their Python identity and traceback.
+Strategy evidence remains immutable in `strategy_diagnostics`.
+Factory, fit, prediction, selector, sampler, snapshot, and trace exceptions preserve Python identity and traceback.
 
 ```python
 class LearningEvaluation(Generic[MetadataT]):
-    """Owned optional physical channels and opaque metadata; signed infinity is accepted, NaN is rejected."""
-    def __init__(self, performance: ArrayLike | None = None, physical_feasibility: ArrayLike | None = None, metadata: MetadataT | None = None) -> None: ...
+
+    @classmethod
+    def __class_getitem__(cls, _metadata_type: type[MetadataT]) -> type[LearningEvaluation[MetadataT]]:
+        ...
+
+    def __new__(cls, performance: ArrayLike | None=None, physical_feasibility: ArrayLike | None=None, metadata: MetadataT | None=None) -> LearningEvaluation[MetadataT]:
+        ...
+
     @staticmethod
-    def from_response(response: MappingResponse, metadata: MetadataT | None = None) -> LearningEvaluation[MetadataT]: ...
+    def from_response(response: MappingResponse, metadata: MetadataT | None=None) -> LearningEvaluation[MetadataT]:
+        ...
+
     @property
-    def performance(self) -> FloatArray | None: ...
+    def performance(self) -> FloatArray | None:
+        ...
+
     @property
-    def physical_feasibility(self) -> FloatArray | None: ...
+    def physical_feasibility(self) -> FloatArray | None:
+        ...
+
     @property
-    def metadata(self) -> MetadataT | None: ...
+    def metadata(self) -> MetadataT | None:
+        ...
 
 class MappingLearningEvaluationRecord(TypedDict, Generic[MetadataT]):
-    """Optional physical evaluation aligned to one requested round."""
     iteration: int
     evaluation: LearningEvaluation[MetadataT] | None
 
 class MappingLearningEvent(TypedDict, Generic[MetadataT]):
-    """Copied native round and its complete physical evaluation, before base trace delivery."""
     round: LearningWorkflowIteration
     evaluation: LearningEvaluation[MetadataT] | None
 
 class MappingLearningResult(TypedDict, Generic[MetadataT]):
-    """Finite selected-response learning plus complete optional physical channels and metadata history."""
     learning: LearningWorkflowResult
     initial_evaluation: LearningEvaluation[MetadataT] | None
     performance: FloatArray | None
     physical_feasibility: FloatArray | None
     evaluation_history: list[MappingLearningEvaluationRecord[MetadataT]] | None
     final_checkpoint_evaluation: MappingLearningEvaluationRecord[MetadataT] | None
+    predicate: ClassificationPredicate | None
 
 class MappingLearningCallbacks(TypedDict, total=False):
-    """Shared model lifecycle callbacks; enriched traces and scheduled updaters have separate named arguments."""
     initial_sampler: Callable[[FloatArray, int], ArrayLike] | None
     fitter: Callable[[Surrogate | CallbackSurrogate, FloatArray, FloatArray, LearningFitStage], None] | None
     parameter_snapshotter: Callable[[Surrogate | CallbackSurrogate], ArrayLike] | None
     model_snapshotter: Callable[[Surrogate | CallbackSurrogate], Surrogate | CallbackSurrogate] | None
     trace_sink: Callable[[LearningWorkflowIteration], None] | None
 
-def train_mapping_workflow(
-    model: Surrogate | CallbackSurrogate, evaluate: Callable[[FloatArray], LearningEvaluation[MetadataT]], bounds: DesignBox, *,
-    response: Literal["performance", "physical_feasibility"] = "performance",
-    selector: Callable[[LearningEvaluation[MetadataT]], ArrayLike] | None = None,
-    initialization: Literal["sample", "designs", "observations", "model"] = "sample",
-    initial_designs: ArrayLike | None = None, initial_evaluation: LearningEvaluation[MetadataT] | None = None,
-    initial_region: DesignBox | None = None,
-    strategy: Literal["uncertainty", "distance", "scheduled_top_down"] = "uncertainty",
-    limits: ResponseLimits | None = None,
-    options: LearningWorkflowOptions | EffectiveLearningWorkflowOptions | None = None,
-    strategy_options: LearningWorkflowStrategyOptions | None = None,
-    callbacks: MappingLearningCallbacks | None = None,
-    limit_selector: ScheduledSelector | None = None, exploration_selector: ScheduledSelector | None = None,
-    trace: Callable[[MappingLearningEvent[MetadataT]], None] | None = None,
-    acquisition_updater: Callable[[FloatArray | None, int], ArrayLike | None] | None = None,
-    seed: int = 0,
-) -> MappingLearningResult[MetadataT]: ...
+def train_mapping_workflow(model: Surrogate | CallbackSurrogate, evaluate: Callable[[FloatArray], LearningEvaluation[MetadataT]], bounds: DesignBox, *, response: Literal['performance', 'physical_feasibility']='performance', selector: Callable[[LearningEvaluation[MetadataT]], ArrayLike] | None=None, initialization: Literal['sample', 'designs', 'observations', 'model']='sample', initial_designs: ArrayLike | None=None, initial_evaluation: LearningEvaluation[MetadataT] | None=None, initial_region: DesignBox | None=None, strategy: Literal['uncertainty', 'distance', 'scheduled_top_down']='uncertainty', limits: ResponseLimits | None=None, options: LearningWorkflowOptions | EffectiveLearningWorkflowOptions | None=None, strategy_options: LearningWorkflowStrategyOptions | None=None, callbacks: MappingLearningCallbacks | None=None, limit_selector: ScheduledSelector | None=None, exploration_selector: ScheduledSelector | None=None, trace: Callable[[MappingLearningEvent[MetadataT]], None] | None=None, seed: int=0) -> MappingLearningResult[MetadataT]:
+    ...
 ```
 
 `MetadataT` is the existing opaque metadata `TypeVar`. These classes support runtime subscription.
@@ -561,21 +728,18 @@ All lifecycle hooks remain available, including independent model snapshots and 
 
 ```python
 class BayesianWorkflowOptions(TypedDict, total=False):
-    """Per-output starts and native bounded optimizer controls, separate from physical budgets."""
     starts_per_output: int
     optimizer: AcquisitionOptimizerOptions
-    nonconvergence: Literal["use_candidate", "error"]
+    nonconvergence: Literal['use_candidate', 'error']
     retain_diagnostics: bool
 
 class EffectiveBayesianWorkflowOptions(TypedDict):
-    """Resolved native Bayesian strategy controls."""
     starts_per_output: int
     optimizer: EffectiveAcquisitionOptimizerOptions
-    nonconvergence: Literal["use_candidate", "error"]
+    nonconvergence: Literal['use_candidate', 'error']
     retain_diagnostics: bool
 
 class BayesianOptimizationReport(TypedDict, total=False):
-    """One refined row per start; optional values describe reported evidence only."""
     designs: Required[ArrayLike]
     objective: ArrayLike | None
     converged: bool | None
@@ -585,7 +749,6 @@ class BayesianOptimizationReport(TypedDict, total=False):
     trials: list[SamplingOptimizationReport] | None
 
 class BayesianOptimizationBatch(TypedDict):
-    """Owned native optimizer report; objective values are negative acquisition values."""
     designs: FloatArray
     objective: FloatArray | None
     converged: bool | None
@@ -595,7 +758,6 @@ class BayesianOptimizationBatch(TypedDict):
     trials: list[SamplingOptimizationTrial] | None
 
 class BayesianOutputSelection(TypedDict):
-    """Recomputed per-output selection, optional retained arrays, and actual collaborator calls."""
     output: int
     effective_options: EffectiveBayesianWorkflowOptions
     starts: FloatArray | None
@@ -608,13 +770,12 @@ class BayesianOutputSelection(TypedDict):
     elapsed_seconds: float
 
 class BayesianWorkflowIteration(TypedDict):
-    """One native requested round with per-output Bayesian state and pre-update snapshots."""
     iteration: int
     selections: list[LearningWorkflowSelection]
     designs: FloatArray
     measures: FloatArray
     acquisition: list[float | None]
-    acquisition_state: list[BayesianOutputSelection]
+    strategy_diagnostics: list[BayesianOutputSelection]
     snapshot: LearningWorkflowSnapshot | None
     training_samples_before_update: FloatArray | None
     training_measures_before_update: FloatArray | None
@@ -627,7 +788,6 @@ class BayesianWorkflowIteration(TypedDict):
     elapsed_seconds: float
 
 class BayesianWorkflowResult(TypedDict):
-    """Native final model, accepted observations, Bayesian rounds, and actual scientific work."""
     model: Surrogate | CallbackSurrogate | None
     design_samples: FloatArray
     measures: FloatArray
@@ -647,30 +807,19 @@ class BayesianWorkflowResult(TypedDict):
     elapsed_seconds: float
 
 class BayesianWorkflowCallbacks(TypedDict, total=False):
-    """Copied lifecycle collaborators; complete model snapshots require an independent fitted model."""
     initial_sampler: Callable[[FloatArray, int], ArrayLike] | None
     fitter: Callable[[Surrogate | CallbackSurrogate, FloatArray, FloatArray, LearningFitStage], None] | None
     parameter_snapshotter: Callable[[Surrogate | CallbackSurrogate], ArrayLike] | None
     model_snapshotter: Callable[[Surrogate | CallbackSurrogate], Surrogate | CallbackSurrogate] | None
     trace_sink: Callable[[BayesianWorkflowIteration], None] | None
 
-BayesianBatchOptimizer: TypeAlias = Callable[
-    [FloatArray, DesignBox, EffectiveAcquisitionOptimizerOptions],
-    BayesianOptimizationReport | Generator[ArrayLike, FloatArray, BayesianOptimizationReport],
-]
+BayesianBatchOptimizer: TypeAlias = 'Callable[[FloatArray, DesignBox, EffectiveAcquisitionOptimizerOptions], BayesianOptimizationReport | Generator[ArrayLike, FloatArray, BayesianOptimizationReport]]'
 
-def grown_initial_sampling_region(bounds: DesignBox, initial_region: DesignBox | None = None, growth: float = 0.1) -> DesignBox: ...
+def grown_initial_sampling_region(bounds: DesignBox, initial_region: DesignBox | None=None, growth: float=0.1) -> DesignBox:
+    ...
 
-def train_bayesian_workflow(
-    model: Surrogate | CallbackSurrogate, evaluate: Callable[[FloatArray], ArrayLike], bounds: DesignBox, *,
-    initialization: Literal["sample", "designs", "observations", "model"] = "sample",
-    initial_designs: ArrayLike | None = None, initial_measures: ArrayLike | None = None,
-    initial_region: DesignBox | None = None, initial_region_growth: float | None = None,
-    options: LearningWorkflowOptions | EffectiveLearningWorkflowOptions | None = None,
-    strategy_options: BayesianWorkflowOptions | None = None,
-    callbacks: BayesianWorkflowCallbacks | None = None,
-    sampler: DesignBoxSampler | None = None, optimizer: BayesianBatchOptimizer | None = None, seed: int = 0,
-) -> BayesianWorkflowResult: ...
+def train_bayesian_workflow(model: Surrogate | CallbackSurrogate, evaluate: Callable[[FloatArray], ArrayLike], bounds: DesignBox, *, initialization: Literal['sample', 'designs', 'observations', 'model']='sample', initial_designs: ArrayLike | None=None, initial_measures: ArrayLike | None=None, initial_region: DesignBox | None=None, initial_region_growth: float | None=None, options: LearningWorkflowOptions | EffectiveLearningWorkflowOptions | None=None, strategy_options: BayesianWorkflowOptions | None=None, callbacks: BayesianWorkflowCallbacks | None=None, sampler: DesignBoxSampler | None=None, optimizer: BayesianBatchOptimizer | None=None, seed: int=0) -> BayesianWorkflowResult:
+    ...
 ```
 
 Shared release-note addition: expose per-output Bayesian learning with native ten-start search, replaceable full-batch optimizers,
@@ -678,25 +827,40 @@ grown initialization regions, all lifecycle hooks, and separate actual and repor
 
 ### Safe custom Gaussian covariance optimizers
 
+```python
+class GaussianCovarianceGradientQuery(TypedDict, total=False):
+    parameters: Required[ArrayLike]
+    gradient: bool
+
+class GaussianCovarianceGradientEvaluation(TypedDict):
+    value: float
+    gradient: FloatArray | None
+```
+
+
 The complete new `gaussian_optimizer` binding module exposes `with_gaussian_covariance_optimizer`.
 It returns a cloned Gaussian surrogate configuration and preserves the previous successful fit.
-A supplied optimizer configures future covariance fitting. `optimizer=None` restores native multistart pattern search.
+A supplied optimizer configures future covariance fitting. `optimizer=None` restores native multistart BFGS.
 The callback runs only when `optimize_hyperparameters` is enabled.
 Custom provider state remains shared under native cloning. Callback code and captured state are not serialized.
 
 The provider receives copied controls for one native multistart problem.
-Coordinates contain natural logarithms of enabled positive length scales and optional noise variance.
-Bounds have one row per enabled coordinate and two columns, lower then upper.
+Unconstrained natural-log coordinates represent enabled length, rational-quadratic shape, signal, and noise-offset controls.
+Noise equals its original-unit lower bound plus the exponential offset.
+The provider problem has no log-bound array.
 The callback returns a strict solution dictionary or a generator that returns that dictionary.
-A generator yields one real parameter vector at a time and receives the native negative log marginal likelihood scalar.
+A generator can yield a log-parameter vector for a scalar likelihood, or a gradient query dictionary.
+Gradient queries return a likelihood and optional analytic gradient.
+Built-in covariance supports analytic gradients; custom covariance uses numerical optimizer gradients.
 This synchronous protocol keeps the borrowed native objective on its Rust stack frame.
 No native objective object or borrowed callback escapes to Python.
 
-The native driver checks parameter dimensions and finite bounds, counts actual objective queries, and recomputes accepted candidate likelihoods.
+The native driver checks finite parameter dimensions, counts actual queries, and recomputes accepted likelihood candidates.
 Numerical covariance rejection may produce positive infinity from an objective query.
 Provider-reported objectives must be finite when supplied.
-Converged solutions require valid parameter vectors. Nonconverged solutions may omit parameters.
-Ordinary provider nonconvergence follows the configured explicit fit-failure policy.
+Converged finite candidates can win. `line_search_stopped` requires independently verified strict improvement over its start.
+Other nonconverged candidates cannot win. Missing reports remain unavailable.
+Configured fit-failure policy controls complete reduced-family recovery.
 Original optimizer or covariance exceptions propagate directly and preserve their Python instance and traceback.
 Failed fits preserve the prior successful model. External provider side effects cannot be rolled back.
 
@@ -704,28 +868,55 @@ Every real scalar and reported integer count uses the shared strict helpers.
 Boolean and complex scalar reports are rejected. Missing reported work remains `None`.
 Actual optimizer/objective calls and validated candidates remain separate from provider-reported work.
 Every trial retains its initial parameters, original report, actual objective calls, recomputed objective, and numerical rejection evidence.
-Optional `GaussianProcessFitDiagnostics.covariance_optimizer` retains successful primary or explicit fallback provider evidence.
+Each `GaussianProcessFitDiagnostics.outputs` record retains its own primary and fitted optimizer evidence.
 Configured and fitted provenance include `covariance_optimizer`; optional fitted provenance remains `None` before fitting.
+
+The profiled covariance model uses `C = K + sigma_noise^2 I` and its Cholesky factor `C = L L^T`.
+The trend matrix `H` and response `y` are whitened by `L^-1` before a minimum-norm least-squares solve.
+With fitted trend `beta`, let `r = y-H beta` and `alpha = C^-1 r`.
+The negative log likelihood is `0.5*r^T C^-1 r + sum(log(diag(L))) + 0.5*n*log(2*pi)`.
+Its covariance derivative is `0.5*trace((C^-1-alpha alpha^T)*dC/dtheta)` where the profiled model is differentiable.
+Dependent trend columns retain a minimum-norm fit and numerical rank evidence. Rank changes can affect smoothness.
+
+`maximum_search_iterations` is a positive per-start limit, default 1,000. Providers receive that same requested limit.
+`search_step_tolerance` is positive and finite, default `1e-6`.
+It bounds the absolute maximum-coordinate likelihood gradient in log parameters.
+It also bounds an accepted full-step norm by `tolerance*(1+norm(current_log_parameters))`.
+Native BFGS requires strict likelihood decrease and the Armijo inequality.
+Backtracked displacement alone cannot establish convergence. The final accepted iterate still receives a gradient check.
+A stalled search can request up to 60 trial likelihood calls per iteration.
+Uncached representable trials factor covariance and solve the profiled trend. Their runtime cost is unmeasured.
+
+An observed start likelihood is reused for the independent improvement comparison without duplicate start history.
+An undecodable returned vector counts candidate validation without adding a likelihood evaluation.
+If the provider requested no likelihood, its primary likelihood count remains zero.
+Its failure kind is convergence failure; a valid covariance setting with failed factorization remains a numerical failure.
+Primary and recovery work remain separate within each output record.
+
+Scalar posterior variance uses `prior-projection`, with tolerance `256*EPSILON*max(abs(prior),abs(projection))`.
+Both terms use squared response units. There is no absolute unit floor.
+Accepted roundoff-sized negative variance clamps to zero; larger negative or nonfinite variance raises an error.
+This subtraction allowance does not certify an ill-conditioned covariance solve.
+Family selection needs finite conditional means and does not calculate unused posterior variances.
+Public uncertainty prediction still checks variance and can fail when the conditional mean alone is valid.
 
 ```python
 class GaussianLogCoordinate(TypedDict):
-    """Meaning of one native logarithmic covariance parameter; noise has coordinate None."""
-    kind: Literal["length_scale", "noise_variance"]
+    kind: Literal['length_scale', 'rational_quadratic_shape', 'signal_standard_deviation', 'noise_standard_deviation_offset']
     coordinate: int | None
 
 class GaussianCovarianceProblem(TypedDict):
-    """Copied controls for one native bounded negative-log-likelihood start."""
     initial: FloatArray
-    log_bounds: FloatArray
     coordinates: list[GaussianLogCoordinate]
+    noise_standard_deviation_lower_bound: float
+    analytic_gradient: bool
     start_index: int
     start_count: int
     maximum_iterations: int
     step_tolerance: float
 
 class GaussianCovarianceSolution(TypedDict, total=False):
-    """Explicit provider completion and optional reported evidence; the native driver validates candidates independently."""
-    status: Required[Literal["converged", "nonconverged"]]
+    status: Required[Literal['converged', 'line_search_stopped', 'nonconverged']]
     log_parameters: ArrayLike | None
     reported_objective: float | None
     reported_objective_calls: int | None
@@ -733,8 +924,7 @@ class GaussianCovarianceSolution(TypedDict, total=False):
     message: str | None
 
 class EffectiveGaussianCovarianceSolution(TypedDict):
-    """Complete provider report after missing optional evidence becomes None."""
-    status: Literal["converged", "nonconverged"]
+    status: Literal['converged', 'line_search_stopped', 'nonconverged']
     log_parameters: FloatArray | None
     reported_objective: float | None
     reported_objective_calls: int | None
@@ -742,39 +932,34 @@ class EffectiveGaussianCovarianceSolution(TypedDict):
     message: str | None
 
 class GaussianCovarianceOptimizerTrial(TypedDict):
-    """One actual provider invocation and independently recomputed candidate evidence."""
     start_index: int
     initial_log_parameters: FloatArray
     solution: EffectiveGaussianCovarianceSolution
     actual_objective_calls: int
+    actual_gradient_calls: int
+    accepted: bool
     recomputed_objective: float | None
     numerical_rejection: str | None
 
 class GaussianCovarianceOptimizerDiagnostics(TypedDict):
-    """Actual native custom-provider work, reports, bounds, and accepted start."""
     name: str
     coordinates: list[GaussianLogCoordinate]
-    log_bounds: FloatArray
     trials: list[GaussianCovarianceOptimizerTrial]
     accepted_start: int | None
     actual_optimizer_calls: int
     actual_objective_calls: int
+    actual_gradient_calls: int
     validated_candidates: int
 
 class GaussianCallbackOptimizerProvenance(TypedDict):
-    """Native serde callback identity without serializing provider code or captured state."""
     NativeCallback: GaussianNativeCallbackName
 
-GaussianCovarianceOptimizerProvenance: TypeAlias = Literal["Fixed", "NativePatternSearch"] | GaussianCallbackOptimizerProvenance
-GaussianCovarianceOptimizer: TypeAlias = Callable[
-    [GaussianCovarianceProblem],
-    GaussianCovarianceSolution | Generator[ArrayLike, float, GaussianCovarianceSolution],
-]
+GaussianCovarianceOptimizerProvenance: TypeAlias = Literal['Fixed', 'NativeBfgs'] | GaussianCallbackOptimizerProvenance
 
-def with_gaussian_covariance_optimizer(
-    model: Surrogate, optimizer: GaussianCovarianceOptimizer | None = None, *, name: str = "python_covariance_optimizer",
-) -> Surrogate: ...
+GaussianCovarianceOptimizer: TypeAlias = Callable[[GaussianCovarianceProblem], GaussianCovarianceSolution | Generator[ArrayLike | GaussianCovarianceGradientQuery, float | GaussianCovarianceGradientEvaluation, GaussianCovarianceSolution]]
 
+def with_gaussian_covariance_optimizer(model: Surrogate, optimizer: GaussianCovarianceOptimizer | None=None, *, name: str='python_covariance_optimizer') -> Surrogate:
+    ...
 ```
 
 Shared release-note addition: expose safe custom Gaussian covariance optimizers with native controlled likelihood queries,
@@ -804,50 +989,55 @@ Result fields and the selected model class match the existing `ModelSelectionRes
 
 ```python
 class ValidationSplit(TypedDict):
-    """Literal zero-based accepted-row training and held-out indices for one fit."""
     training_indices: Sequence[int]
     validation_indices: Sequence[int]
 
 class ValidationPlan:
-    """Immutable native held-out coverage and literal non-complement training sets."""
-    def __new__(cls, observation_count: int, folds: Sequence[ValidationSplit]) -> ValidationPlan: ...
+
+    def __new__(cls, observation_count: int, folds: Sequence[ValidationSplit]) -> ValidationPlan:
+        ...
+
     @property
-    def observation_count(self) -> int: ...
+    def observation_count(self) -> int:
+        ...
+
     @property
-    def folds(self) -> list[ValidationSplit]: ...
+    def folds(self) -> list[ValidationSplit]:
+        ...
 
 ModelSelectionLoss: TypeAlias = Callable[[FloatArray, FloatArray], float]
 
-def select_model_with_policy(
-    candidates: Sequence[tuple[str, Surrogate | CallbackSurrogate]], samples: ArrayLike, measures: ArrayLike, *,
-    options: ModelSelectionOptions | None = None, plan: ValidationPlan | None = None,
-    loss: ModelSelectionLoss | None = None,
-) -> ModelSelectionResult: ...
+def select_model_with_policy(candidates: Sequence[tuple[str, Surrogate | CallbackSurrogate]], samples: ArrayLike, measures: ArrayLike, *, options: ModelSelectionOptions | None=None, plan: ValidationPlan | None=None, loss: ModelSelectionLoss | None=None) -> ModelSelectionResult:
+    ...
 ```
 
 Shared release-note addition: expose explicit native held-out validation plans and custom original-unit scalar model-selection loss.
 Preserve literal training sets, accepted-row prediction alignment, exact attempted fit counts, and original callback errors.
 
-`Surrogate.kind` accepts these eleven families. Cascade-forward networks use `neural_network` with `connections="cascade_forward"`.
+`Surrogate.kind` accepts the families listed by the current `SurrogateKind` alias below.
+Cascade-forward uses `neural_network` with `connections="cascade_forward"` and omitted L2 defaults to zero.
 All existing `Surrogate` methods remain available. `fit` and `update` return None.
 Finite paired training rows are retained. A failed fit preserves the prior successful native state.
 Only Gaussian processes provide predictive standard deviations. Other families return None.
 Tree ensemble spread is not a predictive uncertainty estimate.
 The native neural optimizer and random generator do not reproduce scikit-learn optimization or random choices.
 Support-vector regression uses native pairwise objective improvement, not the Karush-Kuhn-Tucker (KKT) tolerance used by LIBSVM.
-Stepwise selection compares held-out R-squared and refits each selected feature set on all accepted rows.
-Selection budgets can stop before the requested feature count. Diagnostics identify that stop.
+Stepwise selection uses hierarchical weighted partial F-tests on raw coordinate terms.
+Defaults are `p_enter=0.05`, `p_remove=0.10`, and upper model `interactions`.
+Interactions require their main effects. Positive-weight rows and numerical rank determine degrees of freedom.
+Selected terms, names, coefficients, fit counts, and optional p-value history replace removed feature-count/CV interfaces.
 
 ```python
-SurrogateKind: TypeAlias = Literal[
-    "linear", "polynomial", "gaussian_process", "radial_basis", "kernel_ridge",
-    "support_vector_regression", "regression_tree", "ensemble_tree", "neural_network",
-    "nonlinear", "stepwise_linear",
-]
-RegressionKernel: TypeAlias = Literal["linear", "radial_basis", "polynomial", "sigmoid"]
+SurrogateKind: TypeAlias = Literal['linear', 'polynomial', 'gaussian_process', 'radial_basis', 'kernel_ridge', 'support_vector_regression', 'regression_tree', 'ensemble_tree', 'neural_network', 'nonlinear', 'stepwise_linear', 'random_feature_kernel', 'regression_factory']
+
+RegressionKernel: TypeAlias = Literal['linear', 'radial_basis', 'polynomial', 'sigmoid']
+
 GaussianCovariance: TypeAlias = Callable[[FloatArray, FloatArray, FloatArray], ArrayLike]
+
 GaussianTrend: TypeAlias = Callable[[FloatArray], ArrayLike]
+
 NonlinearResponse: TypeAlias = Callable[[FloatArray, FloatArray], ArrayLike]
+
 NonlinearJacobian: TypeAlias = Callable[[FloatArray, FloatArray], ArrayLike]
 
 class KernelRidgeOptions(TypedDict, total=False):
@@ -887,8 +1077,8 @@ class EnsembleTreeOptions(TypedDict, total=False):
 
 class NeuralNetworkOptions(TypedDict, total=False):
     hidden_layer_sizes: list[int]
-    activation: Literal["tanh", "logistic", "relu", "identity"]
-    connections: Literal["feed_forward", "cascade_forward"]
+    activation: Literal['tanh', 'logistic', 'relu', 'identity']
+    connections: Literal['feed_forward', 'cascade_forward']
     standardize_inputs: bool
     standardize_outputs: bool
     l2_regularization: float
@@ -912,37 +1102,27 @@ class NonlinearOptions(TypedDict, total=False):
     loss_tolerance: float
     initial_damping: float
     difference_step: float
-    fit_failure_action: Literal["error", "fallback"]
+    fit_failure_action: Literal['error', 'fallback']
     retain_history: bool
 
 class StepwiseLinearOptions(TypedDict, total=False):
-    number_features: Literal["auto"] | int | float
-    direction: Literal["forward", "backward"]
-    tolerance: float | None
-    folds: int
-    shuffle: bool
-    seed: int
-    standardize: bool
-    maximum_iterations: int
-    maximum_model_fits: int
+    p_enter: float
+    p_remove: float
+    upper: Literal['linear', 'interactions']
     retain_history: bool
 
-SurrogateOptions: TypeAlias = (
-    LinearSurrogateOptions | PolynomialSurrogateOptions | GaussianProcessOptions | RadialBasisOptions |
-    KernelRidgeOptions | SupportVectorRegressionOptions | RegressionTreeOptions | EnsembleTreeOptions |
-    NeuralNetworkOptions | NonlinearOptions | StepwiseLinearOptions
-)
+SurrogateOptions: TypeAlias = 'LinearSurrogateOptions | PolynomialSurrogateOptions | GaussianProcessOptions | RadialBasisOptions | KernelRidgeOptions | SupportVectorRegressionOptions | RegressionTreeOptions | EnsembleTreeOptions | NeuralNetworkOptions | NonlinearOptions | StepwiseLinearOptions | RandomFeatureKernelOptions | RegressionFactoryOptions'
 
 class KernelRidgeFitDiagnostics(TypedDict):
-    kind: Literal["kernel_ridge"]
+    kind: Literal['kernel_ridge']
     numerical_rank: int
 
 class TreeFitDiagnostics(TypedDict):
-    kind: Literal["regression_tree"]
+    kind: Literal['regression_tree']
     node_counts: list[int]
 
 class EnsembleFitDiagnostics(TypedDict):
-    kind: Literal["ensemble_tree"]
+    kind: Literal['ensemble_tree']
     trees_per_output: int
 
 class SupportVectorOutputDiagnostics(TypedDict):
@@ -955,7 +1135,7 @@ class SupportVectorOutputDiagnostics(TypedDict):
     improvement_history: list[float] | None
 
 class SupportVectorFitDiagnostics(TypedDict):
-    kind: Literal["support_vector_regression"]
+    kind: Literal['support_vector_regression']
     outputs: list[SupportVectorOutputDiagnostics]
 
 class NeuralTrainingStep(TypedDict):
@@ -965,9 +1145,9 @@ class NeuralTrainingStep(TypedDict):
     step_length: float
 
 class NeuralFitDiagnostics(TypedDict):
-    kind: Literal["neural_network"]
+    kind: Literal['neural_network']
     converged: bool
-    termination: Literal["GradientTolerance", "LossTolerance", "IterationLimit"]
+    termination: Literal['GradientTolerance', 'LossTolerance', 'IterationLimit']
     iterations: int
     objective_evaluations: int
     loss: float
@@ -979,48 +1159,43 @@ class NeuralFitDiagnostics(TypedDict):
 class NonlinearOutputDiagnostics(TypedDict):
     used_fallback: bool
     primary_failure: str | None
-    termination: Literal["GradientTolerance", "StepTolerance", "LossTolerance", "LinearFallback"]
+    termination: Literal['GradientTolerance', 'StepTolerance', 'LossTolerance', 'LinearFallback']
     iterations: int
     response_evaluations: int
     squared_error: float
     objective_history: list[float] | None
 
 class NonlinearFitDiagnostics(TypedDict):
-    kind: Literal["nonlinear"]
+    kind: Literal['nonlinear']
     outputs: list[NonlinearOutputDiagnostics]
     elapsed_seconds: float | None
 
 class StepwiseTrial(TypedDict):
-    iteration: int
-    changed_feature: int
-    selected_features: list[int]
-    mean_validation_r_squared: float | None
-    numerical_failure: str | None
-    accepted: bool
+    action: Literal['Add', 'Remove']
+    term: list[int]
+    p_value: float
 
 class StepwiseOutputDiagnostics(TypedDict):
-    selected_features: list[int]
-    termination: Literal["AllFeaturesRequested", "TargetReached", "ScoreTolerance", "IterationLimit", "FitBudget", "NoValidCandidates"]
+    selected_terms: list[list[int]]
+    termination: Literal['NoSignificantChange']
     accepted_moves: int
-    candidate_evaluations: int
-    numerical_failures: int
-    selected_validation_r_squared: float | None
+    least_squares_fits: int
+    rank: int
+    squared_error: float
     history: list[StepwiseTrial] | None
 
 class StepwiseFitDiagnostics(TypedDict):
-    kind: Literal["stepwise_linear"]
+    kind: Literal['stepwise_linear']
     accepted_rows: int
     discarded_rows: int
-    fold_fits: int
-    final_fits: int
-    validation_prediction_rows: int
+    least_squares_fits: int
     outputs: list[StepwiseOutputDiagnostics]
     elapsed_seconds: float
 
 class GaussianNativeCallbackName(TypedDict):
     name: str
 
-GaussianComponentProvenance: TypeAlias = dict[str, str | GaussianNativeCallbackName]
+GaussianComponentProvenance: TypeAlias = GaussianBuiltinCovarianceProvenance | GaussianBuiltinTrendProvenance | GaussianCallbackComponentProvenance
 
 class GaussianProcessProvenance(TypedDict):
     covariance: GaussianComponentProvenance
@@ -1030,40 +1205,95 @@ class GaussianProcessProvenance(TypedDict):
 
 class GaussianProvenance(TypedDict):
     configured: GaussianProcessProvenance
-    fitted: GaussianProcessProvenance | None
+    fitted: list[GaussianProcessProvenance] | None
 
-GaussianHyperparameterTermination: TypeAlias = Literal[
-    "fixed", "step_tolerance", "iteration_limit", "numerical_failure",
-    "optimizer_converged", "optimizer_nonconvergence",
-]
+GaussianHyperparameterTermination: TypeAlias = Literal['fixed', 'step_tolerance', 'iteration_limit', 'numerical_failure', 'optimizer_converged', 'optimizer_nonconvergence']
 
 class GaussianProcessFitDiagnostics(TypedDict):
-    """Native Gaussian fit evidence; absent primary recovery and optimizer evidence stay None."""
-    kind: Literal["gaussian_process"]
+    kind: Literal['gaussian_process']
     accepted_rows: int
     discarded_rows: int
-    used_fallback: bool
-    primary_failure: str | None
-    primary_search_termination: GaussianHyperparameterTermination | None
-    primary_likelihood_evaluations: int | None
-    search_termination: GaussianHyperparameterTermination
-    likelihood_evaluations: int
-    negative_log_marginal_likelihood: float
-    hyperparameters_at_bounds: bool
-    objective_history: list[float] | None
-    covariance_optimizer: GaussianCovarianceOptimizerDiagnostics | None
+    outputs: list[GaussianOutputFitDiagnostics]
     elapsed_seconds: float
 
 # Extend SurrogateFitDiagnostics with every new family above.
 
 class Surrogate:
-    def __init__(self, kind: SurrogateKind = "linear", *, options: SurrogateOptions | None = None,
-                 covariance: GaussianCovariance | None = None, trend: GaussianTrend | None = None,
-                 response: NonlinearResponse | None = None, jacobian: NonlinearJacobian | None = None) -> None: ...
+
+    def __new__(cls, kind: SurrogateKind='linear', *, options: SurrogateOptions | None=None, covariance: GaussianCovariance | None=None, trend: GaussianTrend | None=None, response: NonlinearResponse | None=None, jacobian: NonlinearJacobian | None=None) -> Surrogate:
+        ...
+
     @property
-    def selected_features(self) -> list[list[int]] | None: ...
+    def kind(self) -> SurrogateKind:
+        ...
+
+    def fit(self, samples: ArrayLike, measures: ArrayLike, *, weights: ArrayLike | None=None) -> None:
+        ...
+
+    def update(self, samples: ArrayLike, measures: ArrayLike, *, combined_weights: ArrayLike | None=None) -> None:
+        ...
+
+    def predict(self, samples: ArrayLike, *, latent: bool=False, outputs: Sequence[int] | None=None) -> Prediction:
+        ...
+
+    def fit_generalized(self, samples: ArrayLike, measures: ArrayLike, weight_matrix: ArrayLike) -> None:
+        ...
+
     @property
-    def provenance(self) -> GaussianProvenance | None: ...
+    def training_data(self) -> TrainingData | None:
+        ...
+
+    @property
+    def coefficients(self) -> FloatArray | None:
+        ...
+
+    @property
+    def exponents(self) -> NDArray[np.uint32] | None:
+        ...
+
+    @property
+    def fitted_length_scales(self) -> FloatArray | None:
+        ...
+
+    @property
+    def fitted_signal_standard_deviation(self) -> list[float | None] | None:
+        ...
+
+    @property
+    def fitted_noise_standard_deviation(self) -> FloatArray | None:
+        ...
+
+    @property
+    def fitted_noise_standard_deviation_lower_bound(self) -> FloatArray | None:
+        ...
+
+    @property
+    def fitted_rational_quadratic_alpha(self) -> list[float | None] | None:
+        ...
+
+    @property
+    def fitted_log_marginal_likelihood(self) -> FloatArray | None:
+        ...
+
+    @property
+    def diagnostics(self) -> SurrogateFitDiagnostics | None:
+        ...
+
+    @property
+    def selected_terms(self) -> list[list[list[int]]] | None:
+        ...
+
+    @property
+    def term_names(self) -> list[list[str]] | None:
+        ...
+
+    @property
+    def term_coefficients(self) -> list[FloatArray] | None:
+        ...
+
+    @property
+    def provenance(self) -> GaussianProvenance | None:
+        ...
 ```
 
 Gaussian covariance callbacks receive left/right sample-major matrices and a length-scale vector.
@@ -1071,13 +1301,14 @@ They return a finite matrix with shape `(left_rows, right_rows)`.
 Trend callbacks receive a sample-major matrix and return finite basis columns with the same row count.
 They must keep the same basis width during fit and prediction. Zero basis columns express zero trend.
 Coordinates use native fitted standardization when standardization is enabled.
-Native least squares fits trend coefficients before covariance conditioning. Their uncertainty is excluded.
+Every covariance candidate profiles trend coefficients through whitened minimum-norm least squares.
+Trend-coefficient uncertainty remains excluded from predictive deviations.
 Custom covariance self-diagonals determine prior variance, including nonstationary priors.
 Configured callbacks have names `python_covariance` and `python_trend` in provenance.
 For example, covariance provenance is `{"NativeCallback": {"name": "python_covariance"}}`.
 Built-in components use `{"BuiltinCovariance": "SquaredExponential"}` and `{"BuiltinTrend": "Constant"}`.
 Callback serialization is unavailable. Fitted provenance remains None before a successful fit.
-Native fallback can replace a custom covariance. Fitted provenance reports the actual fitted component.
+Complete reduced-family recovery can replace covariance and trend. Fitted provenance reports actual fitted components.
 Callback exceptions are evaluation failures. They do not trigger numerical fallback.
 Nonlinear callbacks receive parameters first and sample-major designs second.
 Responses return one finite value per row. Jacobians return `(rows, parameter_count)`.
@@ -1089,15 +1320,15 @@ Response limits use one lower and upper endpoint per output.
 NaN endpoints disable that bound. Signed infinities retain native limit restrictions.
 Predictions require finite means and nonnegative finite aligned deviations.
 Acquisition functions require available deviations and never substitute zeros for missing uncertainty.
-Gaussian misclassification probability assumes independent Gaussian response outputs.
-Inside mean predictions use the probability that any output leaves its inclusive interval.
-Outside mean predictions use the probability that every output enters its interval.
-Zero-deviation outputs remain deterministic, including on inclusive boundaries.
+`gaussian_misclassification_acquisition` is a response-unit margin, not a probability.
+Its general exploration factor defaults to zero; optimal limit and scheduled selectors default to 0.5.
+The retired Gaussian misclassification-probability function has no alias.
 All acquisition scores are maximized, including confidence bounds for minimized responses.
 Numerical coordinate-search completion establishes local termination, not global optimality.
 
 ```python
-OptimizationDirection: TypeAlias = Literal["minimize", "maximize"]
+OptimizationDirection: TypeAlias = Literal['minimize', 'maximize']
+
 BatchAcquisition: TypeAlias = Callable[[FloatArray], ArrayLike]
 
 class AcquisitionOptimizerOptions(TypedDict, total=False):
@@ -1110,7 +1341,7 @@ class AcquisitionOptimizationResult(TypedDict):
     designs: FloatArray
     acquisition: FloatArray
     converged: bool
-    terminations: list[Literal["step_tolerance", "iteration_limit", "fixed_domain"]]
+    terminations: list[Literal['step_tolerance', 'iteration_limit', 'fixed_domain']]
     predictor_rows: int
     optimizer_iterations: int
     objective_history: list[list[float]] | None
@@ -1124,27 +1355,48 @@ class CandidateSelection(TypedDict):
     used_region_fallback: bool | None
 
 class ResponseLimits:
-    def __init__(self, lower: ArrayLike, upper: ArrayLike) -> None: ...
-    @property
-    def lower(self) -> FloatArray: ...
-    @property
-    def upper(self) -> FloatArray: ...
 
-def classify_designs(measures: ArrayLike, limits: ResponseLimits) -> BoolArray: ...
-def gaussian_misclassification_acquisition(prediction: Prediction, limits: ResponseLimits, exploration_factor: float = 1.0) -> FloatArray: ...
-def gaussian_misclassification_probability(prediction: Prediction, limits: ResponseLimits) -> FloatArray: ...
-def expected_improvement(prediction: Prediction, output: int, best: float, *, exploration: float = 0.0, direction: OptimizationDirection = "minimize") -> FloatArray: ...
-def probability_of_improvement(prediction: Prediction, output: int, best: float, *, exploration: float = 0.0, direction: OptimizationDirection = "minimize") -> FloatArray: ...
-def confidence_bound(prediction: Prediction, output: int, *, factor: float = 1.0, direction: OptimizationDirection = "minimize") -> FloatArray: ...
-def maximum_uncertainty(prediction: Prediction) -> FloatArray: ...
-def optimize_acquisition(acquisition: BatchAcquisition, bounds: DesignBox, starts: ArrayLike, *, options: AcquisitionOptimizerOptions | None = None) -> AcquisitionOptimizationResult: ...
+    def __new__(cls, lower: ArrayLike, upper: ArrayLike) -> ResponseLimits:
+        ...
+
+    @property
+    def lower(self) -> FloatArray:
+        ...
+
+    @property
+    def upper(self) -> FloatArray:
+        ...
+
+def classify_designs(measures: ArrayLike, limits: ResponseLimits) -> BoolArray:
+    ...
+
+def gaussian_misclassification_acquisition(prediction: Prediction, limits: ResponseLimits, exploration_factor: float=0.0) -> FloatArray:
+    ...
+
+def expected_improvement(prediction: Prediction, output: int, best: float, *, exploration: float=0.0, direction: OptimizationDirection='minimize') -> FloatArray:
+    ...
+
+def probability_of_improvement(prediction: Prediction, output: int, best: float, *, exploration: float=0.0, direction: OptimizationDirection='minimize') -> FloatArray:
+    ...
+
+def confidence_bound(prediction: Prediction, output: int, *, factor: float=1.0, direction: OptimizationDirection='minimize') -> FloatArray:
+    ...
+
+def maximum_uncertainty(prediction: Prediction) -> FloatArray:
+    ...
+
+def optimize_acquisition(acquisition: BatchAcquisition, bounds: DesignBox, starts: ArrayLike, *, options: AcquisitionOptimizerOptions | None=None) -> AcquisitionOptimizationResult:
+    ...
 ```
 
 ## Metrics, cross-validation, and model selection
 
 Metrics return one value per response column. Undefined ratios remain NaN.
 Unavailable logarithmic metrics remain NaN. `invalid_log_outputs` identifies their columns.
-Percentage errors can be infinite near zero truth values. Arithmetic range failures raise an error.
+Percentage errors can be infinite near zero truth values.
+Scaled reductions can retain representable roots/relative weights when raw sums overflow.
+Mean squared error can be positive infinity; R-squared and explained variance can be negative infinity.
+Undefined metrics remain NaN.
 Cross-validation removes invalid paired rows once. It aligns group labels and weights with that mask.
 Fold indices refer to accepted rows. `accepted_rows` maps accepted rows to the raw inputs.
 Every candidate factory clones its native template before each fit.
@@ -1219,13 +1471,24 @@ class ModelSelectionResult(TypedDict):
     elapsed_seconds: float
 
 class SelectedSurrogate:
-    def predict(self, samples: ArrayLike, *, latent: bool = False, outputs: list[int] | None = None) -> Prediction: ...
-    def fit(self, samples: ArrayLike, measures: ArrayLike, *, weights: ArrayLike | None = None) -> None: ...
-    def update(self, samples: ArrayLike, measures: ArrayLike, *, combined_weights: ArrayLike | None = None) -> None: ...
 
-def regression_metrics(truth: ArrayLike, predicted: ArrayLike, *, weights: ArrayLike | None = None, n_predictors: int | None = None) -> RegressionMetrics: ...
-def cross_validate(model: Surrogate | CallbackSurrogate, samples: ArrayLike, measures: ArrayLike, *, options: CrossValidationOptions | None = None) -> CrossValidationResult: ...
-def select_model(candidates: Sequence[tuple[str, Surrogate | CallbackSurrogate]], samples: ArrayLike, measures: ArrayLike, *, options: ModelSelectionOptions | None = None) -> ModelSelectionResult: ...
+    def predict(self, samples: ArrayLike, *, latent: bool=False, outputs: list[int] | None=None) -> Prediction:
+        ...
+
+    def fit(self, samples: ArrayLike, measures: ArrayLike, *, weights: ArrayLike | None=None) -> None:
+        ...
+
+    def update(self, samples: ArrayLike, measures: ArrayLike, *, combined_weights: ArrayLike | None=None) -> None:
+        ...
+
+def regression_metrics(truth: ArrayLike, predicted: ArrayLike, *, weights: ArrayLike | None=None, n_predictors: int | None=None) -> RegressionMetrics:
+    ...
+
+def cross_validate(model: Surrogate | CallbackSurrogate, samples: ArrayLike, measures: ArrayLike, *, options: CrossValidationOptions | None=None) -> CrossValidationResult:
+    ...
+
+def select_model(candidates: Sequence[tuple[str, Surrogate | CallbackSurrogate]], samples: ArrayLike, measures: ArrayLike, *, options: ModelSelectionOptions | None=None) -> ModelSelectionResult:
+    ...
 ```
 
 ## Native sequential learning
@@ -1248,19 +1511,19 @@ No callback receives a borrowed native array. Returned arrays are copied before 
 
 ```python
 ResponseEvaluator: TypeAlias = Callable[[FloatArray], ArrayLike]
-LearningAcquisition: TypeAlias = Callable[[Prediction, FloatArray], ArrayLike]
-LearningStrategy: TypeAlias = Literal["uncertainty", "distance", "limit", "top_down", "bayesian_uncertainty", "custom"]
-LearningStopReason: TypeAlias = Literal["iterations_completed", "evaluation_budget", "fit_budget", "no_novel_designs", "no_finite_training_data"]
+
+LearningAcquisition: TypeAlias = 'Callable[[Prediction, FloatArray], ArrayLike]'
+
+LearningStrategy: TypeAlias = Literal['uncertainty', 'distance', 'limit', 'top_down', 'bayesian_uncertainty', 'custom']
+
+LearningStopReason: TypeAlias = Literal['iterations_completed', 'evaluation_budget', 'no_novel_designs']
 
 class LearningRunOptions(TypedDict, total=False):
     iterations: int
     initial_evaluations: int
     batch_size: int
     max_evaluations: int | None
-    maximum_model_fits: int | None
-    maximum_no_progress_rounds: int
     allow_repeated_evaluations: bool
-    initial_evaluation_ledger: ArrayLike | None
     retain_history: bool
     retain_training_snapshots: bool
 
@@ -1283,7 +1546,6 @@ class ActiveLearningOptions(LearningRunOptions, total=False):
 
 class ClassifierActiveLearningOptions(LearningRunOptions, total=False):
     candidate_count: int
-    duplicate_retry_multiplier: int
     retain_candidates: bool
 
 class EffectiveLearningRunOptions(TypedDict):
@@ -1291,16 +1553,12 @@ class EffectiveLearningRunOptions(TypedDict):
     initial_evaluations: int
     batch_size: int
     max_evaluations: int | None
-    maximum_model_fits: int | None
-    maximum_no_progress_rounds: int
     allow_repeated_evaluations: bool
-    initial_evaluation_ledger: FloatArray | None
     retain_history: bool
     retain_training_snapshots: bool
 
 class EffectiveClassifierLearningOptions(EffectiveLearningRunOptions):
     candidate_count: int
-    duplicate_retry_multiplier: int
     retain_candidates: bool
 
 class LearningIteration(TypedDict):
@@ -1325,6 +1583,7 @@ class ActiveLearningResult(TypedDict):
     stop_reason: LearningStopReason
     effective_options: EffectiveLearningRunOptions
     elapsed_seconds: float
+    proposal_rounds: int
 
 class ClassifierLearningIteration(TypedDict):
     iteration: int
@@ -1358,14 +1617,18 @@ class ClassifierActiveLearningResult(TypedDict):
     stop_reason: LearningStopReason
     effective_options: EffectiveClassifierLearningOptions
     elapsed_seconds: float
+    predicate: ClassificationPredicate
 
-def train_active(model: Surrogate | CallbackSurrogate, evaluate: ResponseEvaluator, bounds: DesignBox, *, initial_designs: ArrayLike | None = None, initial_measures: ArrayLike | None = None, strategy: LearningStrategy = "uncertainty", limits: ResponseLimits | None = None, options: ActiveLearningOptions | None = None, seed: int = 0, acquisition: LearningAcquisition | None = None) -> ActiveLearningResult: ...
-def train_classifier_active(classifier: Classifier, evaluate: ResponseEvaluator, bounds: DesignBox, limits: ResponseLimits, *, initial_designs: ArrayLike | None = None, initial_measures: ArrayLike | None = None, options: ClassifierActiveLearningOptions | None = None, seed: int = 0) -> ClassifierActiveLearningResult: ...
+def train_active(model: Surrogate | CallbackSurrogate, evaluate: ResponseEvaluator, bounds: DesignBox, *, initial_designs: ArrayLike | None=None, initial_measures: ArrayLike | None=None, strategy: LearningStrategy='uncertainty', limits: ResponseLimits | None=None, options: ActiveLearningOptions | None=None, seed: int=0, acquisition: LearningAcquisition | None=None) -> ActiveLearningResult:
+    ...
+
+def train_classifier_active(classifier: Classifier, evaluate: ResponseEvaluator, bounds: DesignBox, limits: ResponseLimits, *, initial_designs: ArrayLike | None=None, initial_measures: ArrayLike | None=None, options: ClassifierActiveLearningOptions | None=None, seed: int=0) -> ClassifierActiveLearningResult:
+    ...
 ```
 
 ## Shared release-note fragment
 
-- Add native Python interfaces for kernel ridge, support-vector regression, trees, forests, neural networks, nonlinear regression, and stepwise feature selection.
+- Expose native regression families, hierarchical stepwise terms, random-feature kernel loss, and explicit regression factories.
 - Add custom Gaussian covariance/trend and nonlinear response/Jacobian callbacks with owned arrays and preserved Python exceptions.
 - Add native acquisition scoring and bounded acquisition optimization with exact termination and work evidence.
 - Add weighted regression metrics, held-out cross-validation, heterogeneous model selection, and native active response/classifier learning.
@@ -1373,7 +1636,7 @@ def train_classifier_active(classifier: Classifier, evaluate: ResponseEvaluator,
 - Add an explicit CallbackSurrogate factory adapter for native validation, selection, learning, and sampling consumers.
 - Preserve unavailable uncertainty, missing model evidence, optional histories, native budgets, and prior successful fits.
 
-These additions establish supported surfaces. They do not establish complete PythonPort feature parity.
+These declarations describe supported source surfaces. Coherent runtime qualification remains separate.
 
 
 ## Finite-sample uncertainty validation
@@ -1381,10 +1644,11 @@ These additions establish supported surfaces. They do not establish complete Pyt
 `threshold=None` means no checked error was observed. It is not a zero-error guarantee.
 Uncertainty-score search samples candidate scores, then evaluates a budgeted subset across score ranks.
 Unchecked evaluated scores remain NaN. Unchecked labels remain None.
+Rank endpoints round half away from zero. Region-width validation precedes model work; results retain the sampling box.
 Conversion and scoring options reuse the public native deficit policies.
 
 ```python
-UncertaintyValidationStatus: TypeAlias = Literal["observed_errors", "no_errors_observed"]
+UncertaintyValidationStatus: TypeAlias = Literal['observed_errors', 'no_errors_observed']
 
 class FrozenConversionPolicy(TypedDict):
     lower_limit: FloatArray | None
@@ -1439,9 +1703,13 @@ class UncertaintyScoreSearchResult(TypedDict):
     tested_absolute_score_range: tuple[float, float]
     history: list[UncertaintyValidationIteration] | None
     frozen_conversion_policy: FrozenConversionPolicy
+    sampling_box: DesignBox
 
-def validate_uncertainty_threshold(model: Surrogate | CallbackSurrogate, samples: ArrayLike, observed: ArrayLike, *, conversion: DeficitConversionOptions | None = None, scoring: DeficitScoringOptions | None = None) -> UncertaintyThresholdResult: ...
-def find_uncertainty_score(model: Surrogate | CallbackSurrogate, evaluate: ResponseEvaluator, bounds: DesignBox, *, conversion: DeficitConversionOptions | None = None, scoring: DeficitScoringOptions | None = None, options: UncertaintyScoreSearchOptions | None = None, seed: int = 0) -> UncertaintyScoreSearchResult: ...
+def validate_uncertainty_threshold(model: Surrogate | CallbackSurrogate, samples: ArrayLike, observed: ArrayLike, *, conversion: DeficitConversionOptions | None=None, scoring: DeficitScoringOptions | None=None) -> UncertaintyThresholdResult:
+    ...
+
+def find_uncertainty_score(model: Surrogate | CallbackSurrogate, evaluate: ResponseEvaluator, bounds: DesignBox, *, conversion: DeficitConversionOptions | None=None, scoring: DeficitScoringOptions | None=None, options: UncertaintyScoreSearchOptions | None=None, seed: int=0) -> UncertaintyScoreSearchResult:
+    ...
 ```
 
 ## Native regional pool and two-ray sampling
@@ -1459,11 +1727,13 @@ Random pool growth uses the observed regional box, clipped to the full design do
 
 ```python
 RayStartSelector: TypeAlias = Callable[[int, int], Sequence[int]]
+
 RayDirectionSampler: TypeAlias = Callable[[int, int], ArrayLike]
-DesignBoxSampler: TypeAlias = Callable[[DesignBox, int], ArrayLike]
+
+DesignBoxSampler: TypeAlias = 'Callable[[DesignBox, int], ArrayLike]'
 
 class SamplingDistanceOptions(TypedDict, total=False):
-    metric: Literal["euclidean", "squared_euclidean", "manhattan", "chebyshev", "cosine", "correlation", "minkowski", "standardized_euclidean", "mahalanobis"]
+    metric: Literal['euclidean', 'squared_euclidean', 'manhattan', 'chebyshev', 'cosine', 'correlation', 'minkowski', 'standardized_euclidean', 'mahalanobis']
     power: float
     variance: ArrayLike
     inverse_covariance: ArrayLike
@@ -1471,7 +1741,7 @@ class SamplingDistanceOptions(TypedDict, total=False):
 class LineSearchSamplingOptions(TypedDict, total=False):
     vector_norm: float
     maximum_line_search_iterations: int
-    first_search: Literal["bracketing", "linear", "none"]
+    first_search: Literal['bracketing', 'linear', 'none']
     step_tolerance: float | None
     sample_starts_with_replacement: bool
     direction_bounds: tuple[float, float]
@@ -1495,7 +1765,7 @@ class SamplingTarget(TypedDict):
     upper: float | None
 
 class SamplingRayIteration(TypedDict):
-    phase: Literal["Initial", "Probe", "Refinement"]
+    phase: Literal['Initial', 'Probe', 'Refinement']
     ray_indices: list[int]
     steps: FloatArray
     designs: FloatArray
@@ -1506,7 +1776,7 @@ class SamplingRayResult(TypedDict):
     same_state_steps: FloatArray
     changed_state_steps: list[float | None]
     box_boundary_steps: FloatArray
-    termination: list[Literal["NoSampledChange", "RefinementLimit", "StepTolerance", "FloatingPointResolution"]]
+    termination: list[Literal['NoSampledChange', 'RefinementLimit', 'StepTolerance', 'FloatingPointResolution']]
     history: list[SamplingRayIteration] | None
 
 class TwoRaySamplingEvidence(TypedDict):
@@ -1547,7 +1817,7 @@ class EffectiveRegionalPoolOptions(TypedDict):
 
 class RegionalSamplingDiagnostics(TypedDict):
     target: SamplingTarget
-    mode: Literal["Limit", "Exploration"]
+    mode: Literal['Limit', 'Exploration']
     effective_options: EffectiveRegionalPoolOptions
     sampling_region: DesignBox
     proposed_candidates: int
@@ -1571,13 +1841,17 @@ class RegionalSamplingResult(TypedDict):
     is_in_requested_region: BoolArray | None
     diagnostics: RegionalSamplingDiagnostics
 
-def sample_limit_line_search(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, ray_count: int, *, lower: float | None = None, upper: float | None = None, evaluation_ledger: ArrayLike | None = None, allow_repeated_evaluations: bool = False, requested_count: int = 1, options: LineSearchSamplingOptions | None = None, seed: int = 0, start_selector: RayStartSelector | None = None, direction_sampler: RayDirectionSampler | None = None) -> LineSearchSamplingResult: ...
+def sample_limit_line_search(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, ray_count: int | None=None, *, lower: float | None=None, upper: float | None=None, evaluation_ledger: ArrayLike | None=None, allow_repeated_evaluations: bool=False, requested_count: int=1, options: LineSearchSamplingOptions | None=None, seed: int=0, start_selector: RayStartSelector | None=None, direction_sampler: RayDirectionSampler | None=None) -> LineSearchSamplingResult:
+    ...
 
-def sample_exploration_line_search(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, ray_count: int, *, lower: float | None = None, upper: float | None = None, evaluation_ledger: ArrayLike | None = None, allow_repeated_evaluations: bool = False, requested_count: int = 1, options: LineSearchSamplingOptions | None = None, seed: int = 0, start_selector: RayStartSelector | None = None, direction_sampler: RayDirectionSampler | None = None) -> LineSearchSamplingResult: ...
+def sample_exploration_line_search(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, ray_count: int | None=None, *, lower: float | None=None, upper: float | None=None, evaluation_ledger: ArrayLike | None=None, allow_repeated_evaluations: bool=False, requested_count: int=1, options: LineSearchSamplingOptions | None=None, seed: int=0, start_selector: RayStartSelector | None=None, direction_sampler: RayDirectionSampler | None=None) -> LineSearchSamplingResult:
+    ...
 
-def sample_limit_random(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, candidate_count: int, *, lower: float | None = None, upper: float | None = None, evaluation_ledger: ArrayLike | None = None, allow_repeated_evaluations: bool = False, requested_count: int = 1, options: RegionalPoolOptions | None = None, seed: int = 0, sampler: DesignBoxSampler | None = None) -> RegionalSamplingResult: ...
+def sample_limit_random(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, candidate_count: int | None=None, *, lower: float | None=None, upper: float | None=None, evaluation_ledger: ArrayLike | None=None, allow_repeated_evaluations: bool=False, requested_count: int=1, options: RegionalPoolOptions | None=None, seed: int=0, sampler: DesignBoxSampler | None=None) -> RegionalSamplingResult:
+    ...
 
-def sample_exploration_random(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, candidate_count: int, *, lower: float | None = None, upper: float | None = None, evaluation_ledger: ArrayLike | None = None, allow_repeated_evaluations: bool = False, requested_count: int = 1, options: RegionalPoolOptions | None = None, seed: int = 0, sampler: DesignBoxSampler | None = None) -> RegionalSamplingResult: ...
+def sample_exploration_random(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, candidate_count: int | None=None, *, lower: float | None=None, upper: float | None=None, evaluation_ledger: ArrayLike | None=None, allow_repeated_evaluations: bool=False, requested_count: int=1, options: RegionalPoolOptions | None=None, seed: int=0, sampler: DesignBoxSampler | None=None) -> RegionalSamplingResult:
+    ...
 ```
 
 
@@ -1589,9 +1863,9 @@ Each result retains every trial report, even when novelty filtering rejects its 
 A refinement that duplicates a known design can fall back to its novel start. The native algorithm recomputes its gain.
 `combined_converged=None` and missing reported counts remain unknown.
 `CandidateSelection.optimizer_result` remains None. The separate diagnostics preserve unknown custom optimizer evidence correctly.
-Optimal exploration uses a closed interval or closed one-sided region.
-Two absent bounds define an empty optimal-exploration region and can produce an explicit fallback.
-This differs from strict one-sided regional pool and two-ray exploration. The distinction follows the native/source contracts.
+Optimization uses closed constraints. Final classification rechecks strict one-sided regional membership.
+A boundary-only endpoint can therefore require an explicit fallback.
+Two absent exploration limits are rejected before optimizer work.
 
 Sampler callbacks receive a copied DesignBox and requested count.
 Acquisition callbacks receive an owned selected-output latent Prediction, copied ResponseLimits, and exploration factor.
@@ -1608,7 +1882,7 @@ class OptimalSamplingOptions(TypedDict, total=False):
     trial_count: int
     exploration_factor: float
     optimizer: AcquisitionOptimizerOptions
-    nonconvergence: Literal["use_candidate", "error"]
+    nonconvergence: Literal['use_candidate', 'error']
     retain_candidates: bool
 
 class EffectiveAcquisitionOptimizerOptions(TypedDict):
@@ -1621,7 +1895,7 @@ class EffectiveOptimalSamplingOptions(TypedDict):
     trial_count: int
     exploration_factor: float
     optimizer: EffectiveAcquisitionOptimizerOptions
-    nonconvergence: Literal["use_candidate", "error"]
+    nonconvergence: Literal['use_candidate', 'error']
     retain_candidates: bool
 
 class SamplingOptimizationIteration(TypedDict):
@@ -1652,18 +1926,16 @@ class SamplingOptimizationTrial(TypedDict):
     history: list[SamplingOptimizationIteration] | None
 
 class SamplingOptimizationQuery(TypedDict):
-    kind: Literal["acquisition", "constraint"]
+    kind: Literal['acquisition', 'constraint']
     samples: ArrayLike
 
-SamplingAcquisition: TypeAlias = Callable[[Prediction, ResponseLimits, float], ArrayLike]
-SamplingOptimizer: TypeAlias = Callable[
-    [FloatArray, DesignBox, EffectiveAcquisitionOptimizerOptions],
-    SamplingOptimizationReport | Generator[SamplingOptimizationQuery, FloatArray, SamplingOptimizationReport],
-]
+SamplingAcquisition: TypeAlias = 'Callable[[Prediction, ResponseLimits, float], ArrayLike]'
+
+SamplingOptimizer: TypeAlias = 'Callable[[FloatArray, DesignBox, EffectiveAcquisitionOptimizerOptions], SamplingOptimizationReport | Generator[SamplingOptimizationQuery, FloatArray, SamplingOptimizationReport]]'
 
 class OptimalSamplingDiagnostics(TypedDict):
     target: SamplingTarget
-    mode: Literal["Limit", "Exploration"]
+    mode: Literal['Limit', 'Exploration']
     effective_options: EffectiveOptimalSamplingOptions
     predictor_calls: int
     predictor_rows: int
@@ -1689,8 +1961,11 @@ class OptimalSamplingResult(TypedDict):
     is_in_requested_region: BoolArray | None
     diagnostics: OptimalSamplingDiagnostics
 
-def sample_limit_optimal_acquisition(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, *, lower: float | None = None, upper: float | None = None, evaluation_ledger: ArrayLike | None = None, allow_repeated_evaluations: bool = False, requested_count: int = 1, options: OptimalSamplingOptions | None = None, seed: int = 0, sampler: DesignBoxSampler | None = None, acquisition: SamplingAcquisition | None = None, optimizer: SamplingOptimizer | None = None) -> OptimalSamplingResult: ...
-def sample_exploration_optimal_acquisition(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, *, lower: float | None = None, upper: float | None = None, evaluation_ledger: ArrayLike | None = None, allow_repeated_evaluations: bool = False, requested_count: int = 1, options: OptimalSamplingOptions | None = None, seed: int = 0, sampler: DesignBoxSampler | None = None, acquisition: SamplingAcquisition | None = None, optimizer: SamplingOptimizer | None = None) -> OptimalSamplingResult: ...
+def sample_limit_optimal_acquisition(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, *, lower: float | None=None, upper: float | None=None, evaluation_ledger: ArrayLike | None=None, allow_repeated_evaluations: bool=False, requested_count: int=1, options: OptimalSamplingOptions | None=None, seed: int=0, sampler: DesignBoxSampler | None=None, acquisition: SamplingAcquisition | None=None, optimizer: SamplingOptimizer | None=None) -> OptimalSamplingResult:
+    ...
+
+def sample_exploration_optimal_acquisition(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, *, lower: float | None=None, upper: float | None=None, evaluation_ledger: ArrayLike | None=None, allow_repeated_evaluations: bool=False, requested_count: int=1, options: OptimalSamplingOptions | None=None, seed: int=0, sampler: DesignBoxSampler | None=None, acquisition: SamplingAcquisition | None=None, optimizer: SamplingOptimizer | None=None) -> OptimalSamplingResult:
+    ...
 ```
 
 `Required` comes from `typing`. `Generator` comes from `collections.abc`.
@@ -1726,24 +2001,41 @@ See [Independent validation weights](VALIDATION_WEIGHT_INTERFACES.md) for copied
 
 ```python
 class SurrogateCallback(Protocol):
-    def fit(self, samples: FloatArray, measures: FloatArray, *, weights: FloatArray | None = None) -> None: ...
-    def predict(self, samples: FloatArray, *, latent: bool = False) -> Prediction: ...
+
+    def fit(self, samples: FloatArray, measures: FloatArray, *, weights: FloatArray | None=None) -> None:
+        ...
+
+    def predict(self, samples: FloatArray, *, latent: bool=False) -> Prediction:
+        ...
 
 SurrogateCallbackFactory: TypeAlias = Callable[[], SurrogateCallback]
-SurrogateTemplate: TypeAlias = Surrogate | CallbackSurrogate
+
+SurrogateTemplate: TypeAlias = 'Surrogate | CallbackSurrogate'
+
 CallbackModelT = TypeVar("CallbackModelT", bound="SurrogateCallback")
 GeneralizedSurrogateFit: TypeAlias = Callable[[CallbackModelT, FloatArray, FloatArray, FloatArray], None]
 
 class CallbackSurrogate:
-    def __init__(self, factory: Callable[[], CallbackModelT], *, n_predictors: int | None = None,
-                 generalized_fit: GeneralizedSurrogateFit[CallbackModelT] | None = None) -> None: ...
-    def fit(self, samples: ArrayLike, measures: ArrayLike, *, weights: ArrayLike | None = None) -> None: ...
-    def update(self, samples: ArrayLike, measures: ArrayLike, *, combined_weights: ArrayLike | None = None) -> None: ...
-    def predict(self, samples: ArrayLike, *, latent: bool = False, outputs: list[int] | None = None) -> Prediction: ...
+
+    def __new__(cls, factory: Callable[[], CallbackModelT], *, n_predictors: int | None=None, generalized_fit: GeneralizedSurrogateFit[CallbackModelT] | None=None) -> CallbackSurrogate:
+        ...
+
+    def fit(self, samples: ArrayLike, measures: ArrayLike, *, weights: ArrayLike | None=None) -> None:
+        ...
+
+    def update(self, samples: ArrayLike, measures: ArrayLike, *, combined_weights: ArrayLike | None=None) -> None:
+        ...
+
+    def predict(self, samples: ArrayLike, *, latent: bool=False, outputs: list[int] | None=None) -> Prediction:
+        ...
+
     @property
-    def training_data(self) -> TrainingData | None: ...
+    def training_data(self) -> TrainingData | None:
+        ...
+
     @property
-    def n_predictors(self) -> int | None: ...
+    def n_predictors(self) -> int | None:
+        ...
 ```
 
 `Protocol` comes from `typing`. Put callback-only imports under TYPE_CHECKING as appropriate.
@@ -1752,7 +2044,7 @@ All completed surrogate consumers now accept `Surrogate | CallbackSurrogate`:
 `cross_validate`, named `select_model` candidates, `train_active`, both uncertainty-validation functions, and all six regional samplers.
 Cross-validation fold/all-data models and response-learning models retain their matching concrete Python class.
 `select_model` retains the existing heterogeneous `SelectedSurrogate` result class, including callback exception state.
-There is no `callback` SurrogateKind. Native family names and defaults stay unchanged.
+There is no `callback` SurrogateKind. The adapter uses an explicit class beside named native families.
 
 Shared release-note addition: protect callback models across template clones and reserve candidates before Python fitting work.
 Reject accepted or in-flight underlying estimator reuse before its second provider call.
@@ -1766,8 +2058,9 @@ Ordinary radial fitting bounds its rounded matrix against the ideal positive-sem
 The original-system rank and residual budgets remain required. Uncertain fits use the original stable system.
 This guarded route assumes ordinary-library relative errors within eight machine epsilons in its bounded domain.
 Built-in Gaussian fitting reuses symmetric stable kernel work and its existing coefficient solve.
-Custom covariance calls, optimization settings, and success-only commitment remain unchanged.
+Guarded numerical routes retain the selected optimizer controls and success-only fit commitment.
 The shared support-vector kernel remains unchanged.
-Larger built-in squared-exponential Gaussian queries can use covariance panels and blocked forward solves.
+Unit-signal built-in squared-exponential Gaussian queries can use covariance panels and blocked forward solves.
+Nonunit signal amplitudes retain the checked scalar prediction route. The amplitude-aware prediction extension is disabled.
 Scalar queries, custom callbacks, and sensitive uncertainty calculations retain the original predictor.
 These routes permit validated floating-point rounding differences. They preserve model options, objectives, and explicit error signals.

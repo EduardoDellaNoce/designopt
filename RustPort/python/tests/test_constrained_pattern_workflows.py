@@ -41,8 +41,8 @@ class NativeConstrainedPatternBehavior(unittest.TestCase):
         self.assertLessEqual(result["final_constraints"].inequality[0], 0.0)
         self.assertTrue(all(record["n_poll_evaluations"] == len(record["poll_evaluations"]) for record in result["history"]))
 
-    def test_rejection_and_zero_residual_budget_do_not_create_finite_or_absent_evidence(self) -> None:
-        """Positive infinity stays raw rejection; either zero cap prevents the complete callback pair."""
+    def test_rejection_and_zero_total_budget_do_not_create_finite_or_absent_evidence(self) -> None:
+        """Positive infinity stays raw rejection; a zero total cap prevents all callback work."""
         result = pattern_search_with_constraints(
             lambda point: float("inf") if point[0] < 0.2 else float((point[0] - 0.25) ** 2),
             [0.0], DesignBox([0.0], [1.0]),
@@ -56,21 +56,51 @@ class NativeConstrainedPatternBehavior(unittest.TestCase):
         self.assertEqual(result["final_constraints"].inequality[1], -np.inf)
 
         def unexpected_scalar(point: FloatArray) -> float:
-            """Fail if either exhausted cap admits any objective work."""
-            self.fail("zero residual budget must block the complete physical pair")
+            """Fail if an exhausted total cap admits any objective work."""
+            self.fail("zero total budget must block the complete physical pair")
 
         def unexpected_residuals(point: FloatArray) -> ConstraintResiduals:
-            """Fail if the zero residual cap admits any residual work."""
-            self.fail("zero residual budget must block residual work")
+            """Fail if the zero total cap admits any residual work."""
+            self.fail("zero total budget must block residual work")
 
         empty = pattern_search_with_constraints(unexpected_scalar, [0.0], DesignBox([0.0], [1.0]),
-            unexpected_residuals, inequality_tolerances=[0.0], options={"max_constraint_evaluations": 0})
+            unexpected_residuals, inequality_tolerances=[0.0], options={"search": {"max_evaluations": 0}})
         self.assertEqual(empty["counts"]["objective"], 0)
         self.assertEqual(empty["counts"]["constraints"], 0)
         self.assertIsNone(empty["objective_value"])
         self.assertIsNone(empty["initial_constraints"])
         self.assertIsNone(empty["final_constraints"])
-        self.assertFalse(empty["success"] or empty["feasible"])
+        self.assertFalse(empty["success"])
+        self.assertIsNone(empty["feasible"])
+        self.assertEqual(empty["solver_status"], "max_evaluations")
+        with self.assertRaises(ValueError):
+            pattern_search_with_constraints(unexpected_scalar, [0.0], DesignBox([0.0], [1.0]),
+                unexpected_residuals, inequality_tolerances=[0.0],
+                options={"max_constraint_evaluations": 0})  # type: ignore[arg-type]
+
+
+    def test_late_constraint_denial_preserves_charged_objectives_and_accepted_witness(self) -> None:
+        """The third objective row remains charged; the unavailable third residual cannot replace accepted evidence."""
+        residual_calls = 0
+
+        def residuals(point: FloatArray) -> ConstraintResiduals:
+            """Accept initialization, then reject the next fully observed trial."""
+            nonlocal residual_calls
+            residual_calls += 1
+            return ConstraintResiduals([-1.0 if residual_calls == 1 else 1.0])
+
+        result = pattern_search_with_constraints(lambda point: float(point[0] ** 2),
+            [0.0], DesignBox([-1.0], [1.0]), residuals, inequality_tolerances=[0.0],
+            options={"search": {"max_evaluations": 5, "complete_poll": True}})
+        self.assertEqual(result["counts"]["objective"], 3)
+        self.assertEqual(result["counts"]["constraints"], 2)
+        self.assertEqual(result["counts"]["objective_batches"], 3)
+        self.assertEqual(result["counts"]["constraint_batches"], 2)
+        self.assertEqual(result["status"], "max_evaluations")
+        self.assertTrue(result["feasible"])
+        self.assertFalse(result["success"])
+        assert result["final_constraints"] is not None
+        np.testing.assert_array_equal(result["final_constraints"].inequality, [-1.0])
 
 
 if __name__ == "__main__":

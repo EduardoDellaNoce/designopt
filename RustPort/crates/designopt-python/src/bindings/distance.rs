@@ -3,39 +3,43 @@
 use super::scalars::checked_extract;
 use super::{RealArray1, RealArray2, native_error};
 use designopt_core::{
-    DegenerateDistancePolicy, DistanceMetric, PreparedDistanceMetric, StatisticalDistance,
-    pairwise_distances,
+    DistanceMetric, PreparedDistanceMetric, StatisticalDistance, pairwise_distances,
 };
 use numpy::{IntoPyArray, PyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-/// Parse the canonical flat metric dictionary; supplied parameters belong only to their selected metric family.
+/// Parse canonical metric settings and ignore unused variance or inverse covariance without conversion.
+/// Relevant parameters retain their real-array domains. Unknown keys, including retired policy keys, return errors.
 pub(super) fn metric_from_python(options: Option<&Bound<'_, PyDict>>) -> PyResult<DistanceMetric> {
     let mut metric = "euclidean".to_owned();
     let mut power = None;
     let mut variance = None;
     let mut inverse_covariance = None;
     if let Some(options) = options {
+        if let Some(value) = options.get_item("metric")? {
+            metric = value.extract()?;
+        }
         for (key, value) in options {
             match key.extract::<String>()?.as_str() {
-                "metric" => metric = value.extract()?,
+                "metric" => {}
                 "power" => power = checked_extract(&value)?,
-                "variance" => {
+                "variance" if metric == "standardized_euclidean" => {
                     variance = if value.is_none() {
                         None
                     } else {
                         Some(value.extract::<RealArray1>()?.0)
                     }
                 }
-                "inverse_covariance" => {
+                "inverse_covariance" if metric == "mahalanobis" => {
                     inverse_covariance = if value.is_none() {
                         None
                     } else {
                         Some(value.extract::<RealArray2>()?.0)
                     }
                 }
+                "variance" | "inverse_covariance" => {}
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown distance option: {name}"
@@ -44,10 +48,7 @@ pub(super) fn metric_from_python(options: Option<&Bound<'_, PyDict>>) -> PyResul
             }
         }
     }
-    if (power.is_some() && metric != "minkowski")
-        || (variance.is_some() && metric != "standardized_euclidean")
-        || (inverse_covariance.is_some() && metric != "mahalanobis")
-    {
+    if power.is_some() && metric != "minkowski" {
         return Err(PyValueError::new_err(
             "metric parameters must belong to the selected metric",
         ));
@@ -73,18 +74,6 @@ pub(super) fn metric_from_python(options: Option<&Bound<'_, PyDict>>) -> PyResul
         _ => return Err(PyValueError::new_err("unsupported native distance metric")),
     })
 }
-/// Parse the explicit policy for singular estimates and supplied semidefinite Mahalanobis geometry.
-pub(super) fn degeneracy_policy(value: &str) -> PyResult<DegenerateDistancePolicy> {
-    match value {
-        "error" => Ok(DegenerateDistancePolicy::Error),
-        "euclidean" => Ok(DegenerateDistancePolicy::Euclidean),
-        "pseudoinverse" => Ok(DegenerateDistancePolicy::Pseudoinverse),
-        _ => Err(PyValueError::new_err(
-            "degenerate_policy must be error, euclidean, or pseudoinverse",
-        )),
-    }
-}
-
 /// Copy effective native metric parameters into the canonical flat Python dictionary.
 pub(super) fn metric_to_python<'py>(
     py: Python<'py>,
@@ -127,29 +116,20 @@ pub(super) struct PyPreparedDistance {
 impl PyPreparedDistance {
     /// Prepare supplied parameters for a strict integer coordinate dimension; no statistics are inferred here.
     #[new]
-    #[pyo3(signature=(dimension,*,options=None,degenerate_policy="error"))]
+    #[pyo3(signature=(dimension,*,options=None))]
     fn new(
         #[pyo3(from_py_with=checked_extract)] dimension: usize,
         options: Option<&Bound<'_, PyDict>>,
-        degenerate_policy: &str,
     ) -> PyResult<Self> {
         Ok(Self {
-            inner: PreparedDistanceMetric::new_with_policy(
-                metric_from_python(options)?,
-                dimension,
-                degeneracy_policy(degenerate_policy)?,
-            )
-            .map_err(native_error)?,
+            inner: PreparedDistanceMetric::new(metric_from_python(options)?, dimension)
+                .map_err(native_error)?,
         })
     }
-    /// Estimate unbiased pooled variance/covariance once from finite sample rows with explicit degeneracy handling.
+    /// Estimate fixed unbiased statistics from finite sample rows; singular or ill-conditioned statistics raise.
     #[staticmethod]
-    #[pyo3(signature=(samples,*,metric="mahalanobis",degenerate_policy="error"))]
-    fn from_population(
-        samples: RealArray2,
-        metric: &str,
-        degenerate_policy: &str,
-    ) -> PyResult<Self> {
+    #[pyo3(signature=(samples,*,metric="mahalanobis"))]
+    fn from_population(samples: RealArray2, metric: &str) -> PyResult<Self> {
         let metric = match metric {
             "mahalanobis" => StatisticalDistance::Mahalanobis,
             "standardized_euclidean" => StatisticalDistance::StandardizedEuclidean,
@@ -160,12 +140,8 @@ impl PyPreparedDistance {
             }
         };
         Ok(Self {
-            inner: PreparedDistanceMetric::from_population(
-                samples.as_array(),
-                metric,
-                degeneracy_policy(degenerate_policy)?,
-            )
-            .map_err(native_error)?,
+            inner: PreparedDistanceMetric::from_population(samples.as_array(), metric)
+                .map_err(native_error)?,
         })
     }
     /// Return the checked coordinate width, including zero-coordinate geometry when the native metric permits it.
@@ -173,13 +149,13 @@ impl PyPreparedDistance {
     fn dimension(&self) -> usize {
         self.inner.dimension()
     }
-    /// Return effective copied parameters, including an explicitly selected native Euclidean fallback.
+    /// Return copied parameters for the chosen supplied or pooled metric.
     #[getter]
     fn metric<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         metric_to_python(py, self.inner.metric())
     }
 
-    /// Compare finite equal-width sample matrices using stored geometry; pseudoinverse null directions can have zero distance.
+    /// Compare finite equal-width sample matrices using the stored geometry and return finite nonnegative distances.
     fn pairwise<'py>(
         &self,
         py: Python<'py>,

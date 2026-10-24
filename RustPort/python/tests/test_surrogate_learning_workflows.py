@@ -26,6 +26,83 @@ FloatArray = NDArray[np.float64]
 class SurrogateLearningWorkflows(unittest.TestCase):
     """Use small native workflows with literal physical budgets and known analytical responses."""
 
+    def test_default_full_checkpoint_copies_mutable_callback_model_state(self) -> None:
+        """A default pre-update checkpoint owns its callback state after the original fitted object changes."""
+        from designopt_rust import train_learning_workflow
+
+        class MutableModel:
+            """Retain a mutable response shift to expose shared Python model state."""
+
+            def __init__(self) -> None:
+                """Create one mutable finite shift and remember the factory instance."""
+                self.shift: FloatArray = np.zeros(1)
+                created.append(self)
+
+            def fit(self, samples: FloatArray, measures: FloatArray, *, weights: FloatArray | None = None) -> None:
+                """Accept paired finite fixture rows without changing the analytic identity response."""
+
+            def predict(self, samples: FloatArray, *, latent: bool = False) -> Prediction:
+                """Return the coordinate response plus this instance's mutable shift."""
+                return Prediction(samples + self.shift[0])
+
+        created: list[MutableModel] = []
+        model = CallbackSurrogate(MutableModel)
+        model.fit([[0.0], [1.0]], [[0.0], [1.0]])
+        original = created[-1]
+
+        def evaluate(samples: FloatArray) -> FloatArray:
+            """Return one scalar physical response per queried design."""
+            return samples.copy()
+
+        result = train_learning_workflow(model, evaluate, DesignBox([0.0], [1.0]), initialization="model",
+                                        strategy="distance", options={"run": {"iterations": 1}},
+                                        strategy_options={"candidate_count": 3})
+        checkpoint = result["final_checkpoint"]
+        assert checkpoint is not None and checkpoint["snapshot"] is not None
+        saved = checkpoint["snapshot"]["model"]
+        assert saved is not None
+        original.shift[0] = 100.0
+        np.testing.assert_allclose(saved.predict([[0.25]]).mean, [[0.25]], atol=1e-12)
+        retained = saved.training_data
+        assert retained is not None
+        np.testing.assert_array_equal(retained["samples"], [[0.0], [1.0]])
+
+    def test_default_checkpoint_preserves_original_deepcopy_exception(self) -> None:
+        """A failed callback deepcopy propagates the original exception before a physical update."""
+        from designopt_rust import train_learning_workflow
+
+        failure = LookupError("original default checkpoint deepcopy failure")
+
+        class UncopyableModel:
+            """Provide finite predictions and reject an independent state copy."""
+
+            def fit(self, samples: FloatArray, measures: FloatArray, *, weights: FloatArray | None = None) -> None:
+                """Accept the finite fixture observations."""
+
+            def predict(self, samples: FloatArray, *, latent: bool = False) -> Prediction:
+                """Return the finite coordinate response."""
+                return Prediction(samples.copy())
+
+            def __deepcopy__(self, memo: dict[int, UncopyableModel]) -> UncopyableModel:
+                """Raise the stored exception when the default full snapshot requests a copy."""
+                raise failure
+
+        model = CallbackSurrogate(UncopyableModel)
+        model.fit([[0.0], [1.0]], [[0.0], [1.0]])
+        evaluations: list[int] = []
+
+        def evaluate(samples: FloatArray) -> FloatArray:
+            """Record any physical work so the assertion detects incorrect snapshot ordering."""
+            evaluations.append(len(samples))
+            return samples.copy()
+
+        with self.assertRaises(LookupError) as raised:
+            train_learning_workflow(model, evaluate, DesignBox([0.0], [1.0]), initialization="model",
+                                     strategy="distance", options={"run": {"iterations": 1}},
+                                     strategy_options={"candidate_count": 3})
+        self.assertIs(raised.exception, failure)
+        self.assertEqual(evaluations, [])
+
     def test_scheduled_native_selectors_retain_sampler_evidence_and_actual_request_counts(self) -> None:
         """Random, ray, and optimal replacements preserve native request accounting and complete regional evidence."""
         from designopt_rust import ScheduledSelector, train_learning_workflow
@@ -42,7 +119,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
             ("optimal", ScheduledSelector("optimal", options={"trial_count": 2, "retain_candidates": True}, optimizer=optimizer)),
         )
         model = Surrogate("gaussian_process", options={"basis": "zero", "standardize": False,
-                                                       "optimize_hyperparameters": False})
+                                                       "optimize_hyperparameters": False, "kernel_candidates": None, "basis_candidates": None})
         model.fit([[-1.0], [0.0], [1.0]], [[-1.0], [0.0], [1.0]])
 
         def evaluate(rows: FloatArray) -> FloatArray:
@@ -79,7 +156,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
             """Raise the original sampler error through the counted native request."""
             raise failure
 
-        model = Surrogate("gaussian_process", options={"optimize_hyperparameters": False})
+        model = Surrogate("gaussian_process", options={"optimize_hyperparameters": False, "kernel_candidates": None, "basis_candidates": None})
         model.fit([[0.0], [1.0]], [[0.0], [1.0]])
         before = model.predict([[0.5]]).mean
 
@@ -230,8 +307,8 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         self.assertEqual(result["prediction_work"], {"calls": 4, "rows": 8})
         history = result["history"]
         assert history is not None
-        self.assertEqual(len(history[0]["acquisition_state"]), 2)
-        for output in history[0]["acquisition_state"]:
+        self.assertEqual(len(history[0]["strategy_diagnostics"]), 2)
+        for output in history[0]["strategy_diagnostics"]:
             report = output["optimization"]
             assert report is not None
             self.assertIsNone(report["converged"])
@@ -247,7 +324,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         from designopt_rust.contracts import BayesianOptimizationReport
 
         failure = LookupError("original Bayesian batch optimizer failure")
-        model = Surrogate("gaussian_process", options={"optimize_hyperparameters": False})
+        model = Surrogate("gaussian_process", options={"optimize_hyperparameters": False, "kernel_candidates": None, "basis_candidates": None})
         model.fit([[0.0], [1.0]], [[0.0], [1.0]])
         before = model.predict([[0.5]]).mean
 
@@ -324,8 +401,8 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         self.assertEqual(len(original["samples"]), 2)
         self.assertEqual(evaluations[0], 1)
 
-    def test_workflow_custom_initialization_keeps_three_retries_and_typed_fit_stages(self) -> None:
-        """Custom initialization retries novel rows natively and gives the fitter copied initial/append stage data."""
+    def test_workflow_initialization_draws_once_and_keeps_typed_fit_stages(self) -> None:
+        """Custom initialization draws once and gives the fitter copied initial-stage data."""
         from designopt_rust import train_learning_workflow
         from designopt_rust.contracts import LearningFitStage
 
@@ -334,10 +411,10 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         retained: list[FloatArray] = []
 
         def sampler(bounds: FloatArray, count: int) -> FloatArray:
-            """Return full repeated-coordinate batches; novelty filtering leaves one new row on the third attempt."""
+            """Return one repeated-coordinate batch; novelty filtering keeps its single distinct row."""
             calls.append(count)
             bounds[:] = 99.0
-            result = np.full((count, 1), 0.0 if len(calls) < 3 else 0.5)
+            result = np.full((count, 1), 0.0)
             retained.append(result)
             return result
 
@@ -365,57 +442,44 @@ class SurrogateLearningWorkflows(unittest.TestCase):
 
         result = train_learning_workflow(CallbackSurrogate(ConstantModel), evaluate, DesignBox([0.0], [1.0]),
                                         strategy="distance", options={"run": {"iterations": 0,
-                                        "initial_evaluations": 2, "initial_evaluation_ledger": [[0.0]]}},
+                                        "initial_evaluations": 2}},
                                         callbacks={"initial_sampler": sampler, "fitter": fitter})
-        self.assertEqual(calls, [2, 2, 2])
-        self.assertEqual(result["initial_sampling_calls"], 3)
-        self.assertEqual(result["initial_proposed_rows"], 6)
+        self.assertEqual(calls, [2])
+        self.assertEqual(result["initial_sampling_calls"], 1)
+        self.assertEqual(result["initial_proposed_rows"], 2)
         self.assertEqual(result["evaluated_rows"], 1)
         self.assertEqual(stages, [{"operation": "initial", "iteration": None}])
         retained[-1][:] = -99.0
-        np.testing.assert_array_equal(result["design_samples"], [[0.5]])
+        np.testing.assert_array_equal(result["design_samples"], [[0.0]])
         fitted = result["model"]
         self.assertIsInstance(fitted, CallbackSurrogate)
         assert fitted is not None
         np.testing.assert_array_equal(fitted.predict([[0.1]]).mean, [[2.0]])
 
-    def test_scheduled_workflow_updates_state_across_skipped_iterations_and_counts_predictions(self) -> None:
-        """Mean-only exploration uses native distance fallback; state updates occur even before unscheduled iterations."""
+    def test_scheduled_workflow_skips_unscheduled_iterations_and_keeps_route_settings(self) -> None:
+        """Mean-only exploration uses one route-owned pool on its scheduled round."""
         from designopt_rust import train_learning_workflow
 
         model = Surrogate()
         model.fit([[0.0], [1.0]], [[0.0], [1.0]])
-        updates: list[int] = []
-        initial_state = np.array([0.0])
-
-        def updater(state: FloatArray | None, iteration: int) -> FloatArray:
-            """Return copied numeric acquisition state and mutate only the supplied state copy."""
-            updates.append(iteration)
-            assert state is not None
-            state[:] = -99.0
-            return np.array([float(iteration)])
 
         def evaluate(rows: FloatArray) -> FloatArray:
-            """Return the scalar identity response."""
+            """Return the scalar identity response for each proposed design."""
             return rows.copy()
 
         result = train_learning_workflow(model, evaluate, DesignBox([0.0], [1.0]), initialization="model",
                                         strategy="scheduled_top_down", limits=ResponseLimits([-np.inf], [np.inf]),
-                                        options={"run": {"iterations": 3}, "fit_policy": "append_update"},
+                                        options={"run": {"iterations": 3}},
                                         strategy_options={"individual_limit_cadence": "disabled", "exploration_cadence": 2,
-                                                          "candidate_count": 5, "acquisition_state": initial_state},
-                                        callbacks={"acquisition_updater": updater}, seed=4)
-        self.assertEqual(updates, [2, 3])
+                                                          "candidate_count": 5}, seed=4)
         self.assertEqual(result["proposal_rounds"], 1)
         self.assertEqual(result["completed_rounds"], 1)
         self.assertEqual(result["prediction_work"], {"calls": 1, "rows": 5})
         history = result["history"]
         assert history is not None
         self.assertEqual([record["iteration"] for record in history], [2])
-        np.testing.assert_array_equal(history[0]["acquisition_state"], [2.0])
-        np.testing.assert_array_equal(initial_state, [0.0])
-        self.assertIsNone(history[0]["selections"][0]["evidence"])
-        self.assertIsNone(result["final_checkpoint"])
+        self.assertIsNone(history[0]["strategy_diagnostics"])
+        self.assertIsNotNone(result["final_checkpoint"])
 
     def test_workflow_trace_failure_preserves_original_exception_and_template_state(self) -> None:
         """A fallible trace preserves Python error identity after real evaluation while the caller's template stays usable."""
@@ -497,19 +561,15 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         self.assertEqual(len(history), 2)
         self.assertIsNotNone(history[0]["training_samples_before_update"])
 
-    def test_empty_native_model_and_disabled_history_remain_unavailable(self) -> None:
-        """An initial zero fit budget produces no model, no physical work, and no history."""
+    def test_zero_initial_evaluation_budget_raises_before_physical_work(self) -> None:
+        """A new model requires at least one evaluation; a removed fit-budget option cannot silently disable fitting."""
         def evaluate(samples: FloatArray) -> FloatArray:
-            """Reject unexpected physical work when the native fit budget is zero."""
-            raise AssertionError("the zero fit budget must prevent evaluation")
+            """Reject physical work when initialization has no evaluation allowance."""
+            raise AssertionError("zero initialization allowance must prevent evaluation")
 
-        result = train_active(Surrogate(), evaluate, DesignBox([0.0], [1.0]), strategy="distance",
-                              options={"maximum_model_fits": 0, "retain_history": False})
-        self.assertIsNone(result["model"])
-        self.assertIsNone(result["history"])
-        self.assertEqual(result["stop_reason"], "fit_budget")
-        self.assertEqual(result["evaluated_rows"], 0)
-        self.assertEqual(result["model_fits"], 0)
+        with self.assertRaises(ValueError):
+            train_active(Surrogate(), evaluate, DesignBox([0.0], [1.0]), strategy="distance",
+                         options={"max_evaluations": 0, "retain_history": False})
 
     def test_learning_evaluator_and_acquisition_preserve_original_python_errors(self) -> None:
         """Each native callback boundary returns its original exception instance instead of a replacement runtime error."""
@@ -612,7 +672,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
 
     def test_custom_optimal_sampler_queries_native_functions_without_fabricated_convergence(self) -> None:
         """A safely scoped optimizer generator requests native gains and constraints while leaving unavailable reported metadata as None."""
-        model = Surrogate("gaussian_process", options={"optimize_hyperparameters": False})
+        model = Surrogate("gaussian_process", options={"optimize_hyperparameters": False, "kernel_candidates": None, "basis_candidates": None})
         model.fit([[0.0], [1.0]], [[0.0], [1.0]])
 
         def sampler(bounds: DesignBox, count: int) -> FloatArray:

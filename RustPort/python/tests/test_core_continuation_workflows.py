@@ -37,8 +37,11 @@ class CoreContinuationBehavior(unittest.TestCase):
         recovered = plan.from_function_values(plan.evaluation_points ** 2)
         np.testing.assert_array_equal(recovered["jacobian"], results[0]["jacobian"])
         first = StencilDifferentiationPlan([[2.0]], options={"step_size": 0.1})
+        layout = first.sample_layouts[0]
+        coordinate = layout["coordinates"][0]
+        assert coordinate is not None
         np.testing.assert_allclose(gradient_from_function_values(first.evaluation_points ** 2,
-            first.has_base_point, first.first_coefficients, first.step_sizes), [[[4.0]]])
+            layout["base_row"] is not None, coordinate["first_coefficients"], first.step_sizes), [[[4.0]]])
         error = LookupError("grouped callback")
 
         def failing(samples: FloatArray) -> Sequence[ArrayLike]:
@@ -48,6 +51,22 @@ class CoreContinuationBehavior(unittest.TestCase):
         with self.assertRaises(LookupError) as caught:
             plan.evaluate(failing)
         self.assertIs(caught.exception, error)
+
+    def test_bounded_layouts_and_tiny_steps_keep_real_probe_work(self) -> None:
+        """Bounds change each sample's row layout; tiny squared steps keep finite curvature."""
+        plan = StencilDifferentiationPlan([[0.0], [0.5]], options={
+            "step_size": 0.125, "lower_bound": 0.0, "upper_bound": 1.0,
+        })
+        self.assertEqual([layout["size"] for layout in plan.sample_layouts], [3, 2])
+        self.assertEqual([layout["offset"] for layout in plan.sample_layouts], [0, 3])
+        self.assertEqual([layout["base_row"] for layout in plan.sample_layouts], [0, None])
+        np.testing.assert_allclose(plan.from_function_values(plan.evaluation_points ** 2)["jacobian"], [[[0.0]], [[1.0]]], atol=1e-12)
+        tiny = StencilDifferentiationPlan([[0.0]], order="hessian", options={"step_size": 1e-160})
+        values = 1e-300 * (tiny.evaluation_points / 1e-160) ** 2
+        tiny_hessian = tiny.from_function_values(values)["hessian"]
+        assert tiny_hessian is not None
+        np.testing.assert_allclose(tiny_hessian, [[[[2e20]]]], rtol=1e-12)
+        np.testing.assert_allclose(signal_derivative([0.0, 1e-300, 4e-300], 1e-160, order=2)["values"], 2e20, rtol=1e-12)
 
     def test_filter_chunks_and_signal_derivatives_preserve_native_rules(self) -> None:
         """Saved state reproduces one-pass filtering and an affine slope remains constant."""

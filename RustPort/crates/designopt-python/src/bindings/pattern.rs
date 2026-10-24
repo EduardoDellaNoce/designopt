@@ -132,6 +132,7 @@ pub(super) fn result_to_python<'py>(
     )?;
     dictionary.set_item("initial_objective_value", result.initial_objective_value)?;
     dictionary.set_item("status", result.status.as_str())?;
+    dictionary.set_item("solver_status", result.solver_status.as_str())?;
     dictionary.set_item("success", result.success)?;
     dictionary.set_item("feasible", result.feasible)?;
     dictionary.set_item("message", &result.message)?;
@@ -157,6 +158,8 @@ pub(super) fn result_to_python<'py>(
 /// the mesh to tolerance. It does not certify gradient stationarity or global
 /// optimality. Complete polling can cost more and follow a different path than
 /// the default first-improvement policy.
+/// max_evaluations caps actual objective plus nonlinear-constraint rows. A denied
+/// initial observation returns feasible=None. solver_status preserves algorithm termination.
 #[pyfunction(name = "pattern_search", signature = (objective, initial_point, bounds, *, options=None, progress=None))]
 fn py_pattern_search<'py>(
     py: Python<'py>,

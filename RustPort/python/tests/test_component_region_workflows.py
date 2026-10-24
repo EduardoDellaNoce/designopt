@@ -47,7 +47,8 @@ class ComponentRegionBehavior(unittest.TestCase):
         planar = CandidateRegion.planar(domain, [(anchor, [1.0, 0.0], [1.0, 1.0])])
         anchor[:] = 99.0
         np.testing.assert_array_equal(planar.contains([[0.5, 0.9], [0.4, 0.9]]), [True, False])
-        corner = CandidateRegion.corner_removal(domain, [([0.5, 0.5], [True, True])])
+        # The exact area belongs to the explicitly initialized unit envelope.
+        corner = CandidateRegion.corner_removal(domain, [([0.5, 0.5], [True, True])], candidate=domain)
         np.testing.assert_array_equal(corner.contains([[0.5, 0.8], [0.8, 0.8]]), [True, False])
         estimate = estimate_region_measure(corner)
         self.assertEqual(estimate["value"], 0.75)
@@ -370,11 +371,26 @@ class DynamicRegionBehavior(unittest.TestCase):
         with self.assertRaises(RuntimeError) as caught:
             estimate_region_measure(region)
         self.assertEqual(getattr(caught.exception, "geometry_status"), "capability_unavailable")
-        with self.assertRaises(ValueError):
-            find_common_design([region])
+        # Family witnesses must satisfy declared bounds even when analytical membership is unrestricted.
+        common = find_common_design([region], options={
+            "known_designs": [[-2.0], [0.4]], "check_score_optimization": False,
+        })
+        self.assertEqual(common["outcome"], "feasible")
+        design = common["design"]
+        self.assertIsNotNone(design)
+        assert design is not None
+        np.testing.assert_array_equal(design, [0.4])
+        self.assertTrue(region.bounds.contains([design])[0])
+        self.assertTrue(region.contains([design])[0])
         unrestricted = analytical_region(DesignBox([0.0], [1.0]), consider_sampling_box=False)
         grouped = group_regions([unrestricted], method="random", options={"number_samples": 2}, seed=3)
-        self.assertEqual(grouped["bounds"], [None])
+        # Group bounds enforce the declared domain; they do not certify total proposal support.
+        self.assertEqual(len(grouped["bounds"]), 1)
+        group_bounds = grouped["bounds"][0]
+        self.assertIsNotNone(group_bounds)
+        assert group_bounds is not None
+        np.testing.assert_array_equal(group_bounds.lower, [0.0])
+        np.testing.assert_array_equal(group_bounds.upper, [1.0])
         self.assertIs(grouped["proposal_support_complete"], False)
 
     def test_direct_sampler_retains_actual_work_and_rejects_boolean_integer_reports(self) -> None:
@@ -534,7 +550,9 @@ class ComponentStrategyBehavior(unittest.TestCase):
     def test_missing_lazy_geometry_cannot_be_promoted_by_a_favorable_python_rank(self) -> None:
         """Unavailable measure replies preserve their native status and never admit an unqualified trial."""
         domain = DesignBox([0.0], [1.0])
-        regions = [CandidateRegion.planar(domain, []), CandidateRegion.planar(domain, [])]
+        # Keep the original cap for lazy observation, with both envelopes already defined.
+        regions = [CandidateRegion.planar(domain, [], candidate=domain),
+                   CandidateRegion.planar(domain, [], candidate=domain)]
         replies: list[ComponentMeasureReply] = []
 
         def unavailable(diagnostic: ComponentCutDiagnostic) -> Generator[ComponentCutMeasureQuery, ComponentMeasureReply, ArrayLike]:
@@ -608,7 +626,8 @@ class ComponentStrategyBehavior(unittest.TestCase):
     def test_membership_admissions_keep_unknown_failed_measure_completion_separate(self) -> None:
         """A failed exact measure retains reserved fallback rows; a successful exact measure releases them."""
         domain = DesignBox([0.0], [1.0])
-        region = CandidateRegion.corner_removal(domain, [([0.75], [True])])
+        # The unit envelope defines measure 0.75; the two evidence rows do not change it.
+        region = CandidateRegion.corner_removal(domain, [([0.75], [True])], candidate=domain)
         for cell_cap in (None, 0):
             with self.subTest(maximum_cells=cell_cap):
                 options: ComponentTrimmingOptions = {"passes": "single", "order": "low_to_high",
@@ -642,7 +661,8 @@ class ComponentStrategyBehavior(unittest.TestCase):
     def test_whole_generator_delegates_original_evidence_and_preserves_unknown_external_work(self) -> None:
         """Editing request copies cannot replace native labels; omitted external evidence remains unknown."""
         domain = DesignBox([0.0], [1.0])
-        regions = [CandidateRegion.planar(domain, [])]
+        # The opaque [0,0.5] output is contained in this explicit unit envelope.
+        regions = [CandidateRegion.planar(domain, [], candidate=domain)]
         layout = ComponentLayout([[0]], 1)
         samples = np.array([[0.25], [0.75], [1.0]])
 
@@ -742,7 +762,7 @@ class ComponentStrategyBehavior(unittest.TestCase):
                 [[0.25], [0.75]], [True, False], [True, True], [-1.0, 1.0], trimmer=invalid_count)
 
     def test_repeated_builtin_delegation_cannot_replace_original_caps_with_copied_controls(self) -> None:
-        """Changing copied controls and returning an earlier complete reply cannot override observed native work limits."""
+        """Copied controls cannot override native work limits. Measure rows share the public membership cap."""
         domain = DesignBox([0.0], [1.0])
         region = CandidateRegion.planar(domain, [])
 
@@ -754,7 +774,6 @@ class ComponentStrategyBehavior(unittest.TestCase):
             self.assertIs(first["work"]["search_complete"], True)
             controls["options"]["maximum_passes"] = None
             controls["options"]["maximum_candidates"] = None
-            controls["options"]["measure"]["maximum_evaluations"] = None
             controls["options"]["geometry_work"]["maximum_cells"] = None
             controls["limits"]["maximum_geometry_queries"] = None
             controls["limits"]["maximum_membership_evaluations"] = None
@@ -765,8 +784,9 @@ class ComponentStrategyBehavior(unittest.TestCase):
         outcome = trim_components_with_strategies([region], ComponentLayout([[0]], 1),
             [[0.0], [0.25], [1.0]], [True, True, False], [True, True, True], [-1.0, -1.0, 1.0],
             trimmer=repeat, options={"passes": "single", "order": "low_to_high", "maximum_passes": 1,
-                "measure": {"number_samples": 32, "maximum_evaluations": 64},
-                "geometry_work": {"maximum_cells": 1000}})
+                "measure": {"number_samples": 32},
+                "geometry_work": {"maximum_cells": 1000}},
+            limits={"maximum_membership_evaluations": 64})
         selected = outcome["trimming"]
         assert selected is not None
         self.assertEqual(selected["status"], "work_limit")

@@ -2,8 +2,8 @@
 
 use super::xray::{
     InputBinder, PyXRayDomain, PyXRayEvaluation, XRayErrors, callback_error, metadata_to_python,
-    new_errors, progress_to_python, projection_result_to_python, resource_limits, take_error,
-    xray_error,
+    new_errors, progress_to_python, projection_result_to_python, resource_limits,
+    session_input_limits, take_error, xray_error,
 };
 use super::{PyDesignBox, PyDesignEvaluation, RealArray2};
 use designopt_xray::{
@@ -16,7 +16,7 @@ use ndarray::ArrayView2;
 use numpy::IntoPyArray;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple, PyType};
 use rand::RngCore;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -435,6 +435,15 @@ pub(super) struct PyCheckedXRayResult {
 
 #[pymethods]
 impl PyCheckedXRayResult {
+    /// Support type-only metadata parameterization while retaining one native runtime class.
+    #[classmethod]
+    fn __class_getitem__(
+        class: &Bound<'_, PyType>,
+        _metadata_type: &Bound<'_, PyAny>,
+    ) -> Py<PyAny> {
+        class.clone().into_any().unbind()
+    }
+
     /// Identify the actual native operation represented by this complete candidate.
     #[getter]
     fn kind(&self) -> &'static str {
@@ -506,17 +515,7 @@ fn optimization_to_python<'py>(
     item.set_item("n_iterations", result.n_iterations)?;
     item.set_item(
         "termination_reason",
-        match result.termination_reason {
-            designopt_sso::SsoTerminationReason::IterationLimit => "iteration_limit",
-            designopt_sso::SsoTerminationReason::EvaluationLimit => "evaluation_limit",
-            designopt_sso::SsoTerminationReason::Converged => "converged",
-            designopt_sso::SsoTerminationReason::NotRun => "not_run",
-            designopt_sso::SsoTerminationReason::WorkLimit => "work_limit",
-            designopt_sso::SsoTerminationReason::InvalidConsolidationSample => {
-                "invalid_consolidation_sample"
-            }
-            designopt_sso::SsoTerminationReason::Stopped => "stopped",
-        },
+        super::regions::to_python(py, &result.termination_reason)?,
     )?;
     item.set_item("final_measure", result.final_measure)?;
     item.set_item("elapsed_seconds", result.elapsed_seconds)?;
@@ -706,6 +705,15 @@ impl PyXRaySession {
 
 #[pymethods]
 impl PyXRaySession {
+    /// Support type-only metadata parameterization while retaining one native runtime class.
+    #[classmethod]
+    fn __class_getitem__(
+        class: &Bound<'_, PyType>,
+        _metadata_type: &Bound<'_, PyAny>,
+    ) -> Py<PyAny> {
+        class.clone().into_any().unbind()
+    }
+
     /// Copy a checked domain and optionally bind Python evaluator/sampler objects with explicit configuration protocols.
     #[new]
     #[pyo3(signature = (domain, evaluator=None, *, sampler=None, protocol_version="python-configuration-v1"))]
@@ -882,6 +890,7 @@ impl PyXRaySession {
                 session.protocol_version.clone(),
             )
         };
+        domain.config().plan_workload().map_err(xray_error)?;
         let (control, maximum) = control_for(&domain, control, maximum_seconds)?;
         let errors = new_errors();
         let (domain, evaluator, sampler) = prepare_sync(
@@ -1080,19 +1089,37 @@ impl PyXRaySession {
 
     /// Restore bounded native versioned session bytes with no executable model and no fabricated detailed optimization arrays.
     #[staticmethod]
-    #[pyo3(signature = (data, *, limits=None))]
-    fn from_session_json(data: &[u8], limits: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+    #[pyo3(signature = (data, *, limits=None, input_limits=None))]
+    fn from_session_json(
+        data: &[u8],
+        limits: Option<&Bound<'_, PyDict>>,
+        input_limits: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
         Ok(Self::restored(
-            XRaySession::from_session_json(data, &resource_limits(limits)?).map_err(xray_error)?,
+            XRaySession::from_session_json(
+                data,
+                &resource_limits(limits)?,
+                &session_input_limits(input_limits)?,
+            )
+            .map_err(xray_error)?,
         ))
     }
 
     /// Read and validate a bounded native session file; changed caller resource limits retain historical producing inputs.
     #[staticmethod]
-    #[pyo3(signature = (path, *, limits=None))]
-    fn read_session(path: PathBuf, limits: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+    #[pyo3(signature = (path, *, limits=None, input_limits=None))]
+    fn read_session(
+        path: PathBuf,
+        limits: Option<&Bound<'_, PyDict>>,
+        input_limits: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
         Ok(Self::restored(
-            XRaySession::read_session(path, &resource_limits(limits)?).map_err(xray_error)?,
+            XRaySession::read_session(
+                path,
+                &resource_limits(limits)?,
+                &session_input_limits(input_limits)?,
+            )
+            .map_err(xray_error)?,
         ))
     }
 
@@ -1260,8 +1287,11 @@ fn py_read_diagnostics(
     limits: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<super::scientific_io::PyRunArchive> {
     Ok(super::scientific_io::PyRunArchive {
-        inner: designopt_xray::read_diagnostic_archive(path, &resource_limits(limits)?)
-            .map_err(xray_error)?,
+        inner: designopt_xray::read_diagnostic_archive(
+            path,
+            &super::scientific_io::archive_limits(limits)?,
+        )
+        .map_err(xray_error)?,
     })
 }
 

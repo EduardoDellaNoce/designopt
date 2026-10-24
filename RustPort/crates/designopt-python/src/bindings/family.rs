@@ -2,18 +2,18 @@
 
 use super::components::region_values;
 use super::dynamic_regions::finish_native;
-use super::family_execution::{PyFamilySearchCache, PythonOptimizer, prepared_assignments};
+use super::family_execution::{PythonOptimizer, prepared_assignments};
 use super::regions::to_python;
 use super::scalars::checked_extract;
-use super::{PyDesignBox, RealArray1, callback_failure, native_error};
+use super::{PyDesignBox, RealArray1, RealArray2, callback_failure, native_error};
 use designopt_core::{DesignBox, Result};
 use designopt_regions::CandidateRegion;
 use designopt_sso::family::*;
-use ndarray::ArrayView1;
+use ndarray::{Array1, Array2, ArrayView1};
 use numpy::IntoPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyDict, PyList, PyTuple};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::cell::RefCell;
@@ -78,10 +78,8 @@ impl PyAssignmentIterator {
 fn assignment_order(name: &str) -> PyResult<AssignmentOrder> {
     match name {
         "by_groups" => Ok(AssignmentOrder::ByGroups),
-        "restricted_growth" => Ok(AssignmentOrder::RestrictedGrowth),
-        _ => Err(PyValueError::new_err(
-            "order must be by_groups or restricted_growth",
-        )),
+        "rgs" => Ok(AssignmentOrder::RestrictedGrowth),
+        _ => Err(PyValueError::new_err("order must be by_groups or rgs")),
     }
 }
 
@@ -102,20 +100,17 @@ fn iter_assignment_schemes(
     })
 }
 
-/// Collect all canonical partitions after native Bell-count and optional storage-cap checks.
-#[pyfunction(signature = (n_variants, *, order="by_groups", maximum_schemes=None))]
+/// Collect all canonical partitions without an item-count cap. Use the lazy iterator for a prefix.
+#[pyfunction(signature = (n_variants, *, order="by_groups"))]
 fn assignment_schemes(
     #[pyo3(from_py_with = checked_extract)] n_variants: usize,
     order: &str,
-    #[pyo3(from_py_with = checked_extract)] maximum_schemes: Option<usize>,
 ) -> PyResult<Vec<PyAssignmentScheme>> {
-    Ok(
-        all_assignment_schemes(n_variants, assignment_order(order)?, maximum_schemes)
-            .map_err(native_error)?
-            .into_iter()
-            .map(|inner| PyAssignmentScheme { inner })
-            .collect(),
-    )
+    Ok(all_assignment_schemes(n_variants, assignment_order(order)?)
+        .map_err(native_error)?
+        .into_iter()
+        .map(|inner| PyAssignmentScheme { inner })
+        .collect())
 }
 
 /// Copy finite immutable boxes from a Python sequence into native input geometry.
@@ -192,50 +187,20 @@ fn py_group_boxes<'py>(
     Ok(output)
 }
 
-/// Evaluate a user constraint on an owned local design and copy inequality and equality residual arrays.
-fn constraint_value(
-    py: Python<'_>,
-    callback: &Bound<'_, PyAny>,
-    errors: &RefCell<Option<PyErr>>,
-    design: ArrayView1<'_, f64>,
-) -> Result<FamilyConstraints> {
-    let value = callback
-        .call1((design.to_owned().into_pyarray(py),))
-        .and_then(|value| {
-            let (inequalities, equalities): (RealArray1, RealArray1) = value.extract()?;
-            Ok(FamilyConstraints {
-                inequalities: inequalities.0.to_vec(),
-                equalities: equalities.0.to_vec(),
-            })
-        });
-    match value {
-        Ok(value) => Ok(value),
-        Err(error) => callback_failure(errors, error),
-    }
-}
-
-/// Call a strict Boolean cancellation predicate; retain its original exception and stop native work after failure.
-fn cancellation_value(callback: &Bound<'_, PyAny>, errors: &RefCell<Option<PyErr>>) -> bool {
-    match callback
-        .call0()
-        .and_then(|value| checked_extract::<bool>(&value))
-    {
-        Ok(stop) => stop,
-        Err(error) => {
-            let _: Result<()> = callback_failure(errors, error);
-            true
-        }
-    }
-}
-
 /// Parse ContinuousSearchOptions overrides with strict controls and unchanged omitted native defaults.
 fn continuous_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<ContinuousSearchOptions> {
-    let mut options = ContinuousSearchOptions::default();
+    let mut options = ContinuousSearchOptions {
+        method: ContinuousSearchMethod::SequentialQuadraticProgramming,
+        ..Default::default()
+    };
     if let Some(dictionary) = dictionary {
         for (key, value) in dictionary {
             match key.extract::<String>()?.as_str() {
                 "method" => {
                     options.method = match value.extract::<String>()?.as_str() {
+                        "sequential_quadratic_programming" => {
+                            ContinuousSearchMethod::SequentialQuadraticProgramming
+                        }
                         "differential_evolution" => ContinuousSearchMethod::DifferentialEvolution,
                         "coordinate_poll" => ContinuousSearchMethod::CoordinatePoll,
                         _ => return Err(PyValueError::new_err("invalid continuous search method")),
@@ -276,11 +241,30 @@ fn common_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CommonDesi
                         .map(|value| Ok(value?.extract::<RealArray1>()?.0))
                         .collect::<PyResult<Vec<_>>>()?
                 }
+                "initial_design" => {
+                    options.initial_design = if value.is_none() {
+                        None
+                    } else {
+                        Some(value.extract::<RealArray1>()?.0)
+                    }
+                }
+                "stop_when_existing_feasible" => {
+                    options.stop_when_existing_feasible = checked_extract(&value)?
+                }
+                "check_score_optimization" => {
+                    options.check_score_optimization = checked_extract(&value)?
+                }
+                "existing_sample_ranking" => options.existing_sample_ranking = ranking(&value)?,
+                "score_function"
+                | "membership_residual_function"
+                | "membership_residual_options"
+                | "score_optimizer"
+                | "score_optimizer_options" => {}
                 "check_existing_samples" => {
                     options.check_existing_samples = checked_extract(&value)?
                 }
                 "use_variant_score" => options.use_variant_score = checked_extract(&value)?,
-                "equality_tolerance" => options.equality_tolerance = checked_extract(&value)?,
+                "feasibility_tolerance" => options.feasibility_tolerance = checked_extract(&value)?,
                 "maximum_classification_cells" => {
                     options.maximum_classification_cells = checked_extract(&value)?
                 }
@@ -302,11 +286,12 @@ fn grouping_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Grouping
     if let Some(dictionary) = dictionary {
         for (key, value) in dictionary {
             match key.extract::<String>()?.as_str() {
-                "maximum_pattern_checks" => {
-                    options.maximum_pattern_checks = checked_extract(&value)?
+                "evaluation_budget" => options.evaluation_budget = checked_extract(&value)?,
+                "auto_repeat_search_maximum_variants" => {
+                    options.auto_repeat_search_maximum_variants = checked_extract(&value)?
                 }
-                "maximum_common_design_searches" => {
-                    options.maximum_common_design_searches = checked_extract(&value)?
+                "auto_depth_level_maximum_variants" => {
+                    options.auto_depth_level_maximum_variants = checked_extract(&value)?
                 }
                 "maximum_classification_cells" => {
                     options.maximum_classification_cells = checked_extract(&value)?
@@ -333,6 +318,8 @@ fn random_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<RandomGrou
                 "maximum_sampling_attempts" => {
                     options.maximum_sampling_attempts = checked_extract(&value)?
                 }
+                "sample_ranking" => options.sample_ranking = ranking(&value)?,
+                "feasibility_tolerance" => options.feasibility_tolerance = checked_extract(&value)?,
                 "work" => options.work = grouping_options(Some(value.cast::<PyDict>()?))?,
                 name => {
                     return Err(PyValueError::new_err(format!(
@@ -393,7 +380,7 @@ fn family_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<FamilyOpti
                         ))?)
                     }
                 }
-                "maximum_assignments" => options.maximum_assignments = checked_extract(&value)?,
+                "evaluation_budget" => options.evaluation_budget = checked_extract(&value)?,
                 "maximum_objective_evaluations" => {
                     options.maximum_objective_evaluations = checked_extract(&value)?
                 }
@@ -406,8 +393,8 @@ fn family_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<FamilyOpti
                 "common_design" => {
                     options.common_design = common_options(Some(value.cast::<PyDict>()?))?
                 }
-                "inequality_tolerance" => options.inequality_tolerance = checked_extract(&value)?,
-                "equality_tolerance" => options.equality_tolerance = checked_extract(&value)?,
+                "feasibility_tolerance" => options.feasibility_tolerance = checked_extract(&value)?,
+                "use_variant_score" => options.use_variant_score = checked_extract(&value)?,
                 "retain_candidates" => options.retain_candidates = checked_extract(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!(
@@ -420,7 +407,200 @@ fn family_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<FamilyOpti
     Ok(options)
 }
 
-/// Preserve every native common-design signal and expose optional certified outer bounds as immutable geometry.
+/// Parse the two documented ranking names without historical aliases.
+fn ranking(value: &Bound<'_, PyAny>) -> PyResult<SampleRanking> {
+    match value.extract::<String>()?.as_str() {
+        "worst-case" => Ok(SampleRanking::WorstCase),
+        "cumulative" => Ok(SampleRanking::Cumulative),
+        _ => Err(PyValueError::new_err(
+            "ranking must be worst-case or cumulative",
+        )),
+    }
+}
+
+/// Read a configured callback or options dictionary, treating Python None as unavailable.
+fn setting<'py>(
+    dictionary: Option<&Bound<'py, PyDict>>,
+    name: &str,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    Ok(dictionary
+        .map(|dictionary| dictionary.get_item(name))
+        .transpose()?
+        .flatten()
+        .filter(|value| !value.is_none()))
+}
+
+/// Flatten a real scalar or residual array without accepting complex values or Boolean scalars.
+fn flat_residuals(value: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
+    Ok(value
+        .extract::<super::RealArray<ndarray::IxDyn>>()?
+        .0
+        .iter()
+        .copied()
+        .collect())
+}
+
+/// Copy inequality-only physical residuals. Equalities belong to the complete-family callback.
+fn constraint_value(
+    py: Python<'_>,
+    callback: &Bound<'_, PyAny>,
+    keywords: Option<&Bound<'_, PyDict>>,
+    errors: &RefCell<Option<PyErr>>,
+    point: ArrayView1<'_, f64>,
+) -> Result<Vec<f64>> {
+    let result = callback
+        .call((point.to_owned().into_pyarray(py),), keywords)
+        .and_then(|value| {
+            if value.is_instance_of::<PyTuple>() {
+                return Err(pyo3::exceptions::PyTypeError::new_err(
+                    "constraint must return inequalities; return equalities from family_constraint",
+                ));
+            }
+            flat_residuals(&value)
+        });
+    result.map_err(|error| {
+        let _ = callback_failure::<()>(errors, error);
+        designopt_core::DesignOptError::Evaluation("Python physical constraint failed".into())
+    })
+}
+
+/// Flatten each complete-family channel separately. Equalities retain their raw signed values.
+fn family_constraint_value(
+    py: Python<'_>,
+    callback: &Bound<'_, PyAny>,
+    keywords: Option<&Bound<'_, PyDict>>,
+    errors: &RefCell<Option<PyErr>>,
+    point: ArrayView1<'_, f64>,
+    assignment: &AssignmentScheme,
+) -> Result<FamilyConstraints> {
+    let result = callback
+        .call(
+            (
+                point.to_owned().into_pyarray(py),
+                PyAssignmentScheme {
+                    inner: assignment.clone(),
+                },
+            ),
+            keywords,
+        )
+        .and_then(|value| {
+            if value.is_instance_of::<PyTuple>() {
+                let tuple = value.cast::<PyTuple>()?;
+                if tuple.len() != 2 {
+                    return Err(PyValueError::new_err(
+                        "family constraint tuple requires inequality and equality channels",
+                    ));
+                }
+                Ok(FamilyConstraints {
+                    inequalities: flat_residuals(&tuple.get_item(0)?)?,
+                    equalities: flat_residuals(&tuple.get_item(1)?)?,
+                })
+            } else {
+                Ok(FamilyConstraints {
+                    inequalities: flat_residuals(&value)?,
+                    equalities: Vec::new(),
+                })
+            }
+        });
+    match result {
+        Ok(value) => Ok(value),
+        Err(error) => callback_failure(errors, error),
+    }
+}
+
+/// Preserve a Python cancellation error and stop before the next numerical request.
+fn cancellation_value(callback: &Bound<'_, PyAny>, errors: &RefCell<Option<PyErr>>) -> bool {
+    match callback
+        .call0()
+        .and_then(|value| checked_extract::<bool>(&value))
+    {
+        Ok(stopped) => stopped,
+        Err(error) => {
+            let _ = callback_failure::<()>(errors, error);
+            true
+        }
+    }
+}
+
+/// Copy the exact selected Python region objects for a subset callback.
+fn selected_objects<'py>(
+    py: Python<'py>,
+    selected: &[&dyn CandidateRegion],
+    all: &[&dyn CandidateRegion],
+    objects: &[Bound<'py, PyAny>],
+) -> PyResult<Bound<'py, PyList>> {
+    let output = PyList::empty(py);
+    for region in selected {
+        let index = all
+            .iter()
+            .position(|candidate| std::ptr::eq(*candidate, *region))
+            .ok_or_else(|| PyValueError::new_err("subset callback received an unknown region"))?;
+        output.append(&objects[index])?;
+    }
+    Ok(output)
+}
+
+/// Copy a configured finder answer. Native code independently verifies every claimed witness.
+fn finder_value(
+    py: Python<'_>,
+    callback: &Bound<'_, PyAny>,
+    selected: &[&dyn CandidateRegion],
+    all: &[&dyn CandidateRegion],
+    objects: &[Bound<'_, PyAny>],
+    errors: &RefCell<Option<PyErr>>,
+) -> Result<CommonDesignResult> {
+    let answer = (|| -> PyResult<CommonDesignResult> {
+        let value = callback.call1((selected_objects(py, selected, all, objects)?,))?;
+        let dictionary = value.cast::<PyDict>()?;
+        let outcome = match dictionary
+            .get_item("outcome")?
+            .ok_or_else(|| PyValueError::new_err("finder answer requires outcome"))?
+            .extract::<String>()?
+            .as_str()
+        {
+            "feasible" => SearchOutcome::Feasible,
+            "certified_infeasible" => SearchOutcome::CertifiedInfeasible,
+            "search_miss" => SearchOutcome::SearchMiss,
+            _ => return Err(PyValueError::new_err("invalid finder outcome")),
+        };
+        let design = setting(Some(dictionary), "design")?
+            .map(|value| value.extract::<RealArray1>().map(|array| array.0))
+            .transpose()?;
+        let score = setting(Some(dictionary), "score")?
+            .map(|value| checked_extract::<f64>(&value))
+            .transpose()?;
+        let evaluations = setting(Some(dictionary), "evaluations")?
+            .map(|value| checked_extract::<usize>(&value))
+            .transpose()?
+            .unwrap_or(0);
+        Ok(CommonDesignResult {
+            outcome,
+            design,
+            score,
+            bounds: None,
+            termination: FamilyTermination::Complete,
+            diagnostics: FamilyDiagnostics {
+                scored_rows: evaluations,
+                ..Default::default()
+            },
+            search: None,
+            adapter_output: None,
+            evidence: None,
+            reason: "configured-finder".into(),
+            certificate: if outcome == SearchOutcome::CertifiedInfeasible {
+                Some("configured-finder-certificate".into())
+            } else {
+                None
+            },
+        })
+    })();
+    match answer {
+        Ok(value) => Ok(value),
+        Err(error) => callback_failure(errors, error),
+    }
+}
+
+/// Copy common-design evidence and expose immutable native bounds.
 fn common_to_python<'py>(
     py: Python<'py>,
     value: &CommonDesignResult,
@@ -435,7 +615,22 @@ fn common_to_python<'py>(
     Ok(output)
 }
 
-/// Preserve verified group witnesses, unresolved variants, actual native work, and optional common-design histories.
+/// Copy conclusive subset answers without exposing mutable memo state.
+fn subsets_to_python<'py>(
+    py: Python<'py>,
+    values: &[SubsetResult],
+) -> PyResult<Bound<'py, PyList>> {
+    let output = PyList::empty(py);
+    for value in values {
+        let item = PyDict::new(py);
+        item.set_item("members", &value.members)?;
+        item.set_item("result", common_to_python(py, &value.result)?)?;
+        output.append(item)?;
+    }
+    Ok(output)
+}
+
+/// Copy canonical group labels, witnesses, completion, and subset evidence together.
 fn grouping_to_python<'py>(
     py: Python<'py>,
     value: &GroupingResult,
@@ -447,100 +642,154 @@ fn grouping_to_python<'py>(
             inner: value.assignment.clone(),
         },
     )?;
+    output.set_item("complete", value.complete())?;
     output.set_item(
         "bounds",
         value
             .bounds
             .iter()
-            .map(|inner| {
-                inner.as_ref().map(|inner| PyDesignBox {
+            .map(|bounds| {
+                bounds.as_ref().map(|inner| PyDesignBox {
                     inner: inner.clone(),
                 })
             })
             .collect::<Vec<_>>(),
     )?;
+    output.set_item(
+        "subset_results",
+        subsets_to_python(py, &value.subset_results)?,
+    )?;
     let history = value
         .history
         .as_ref()
-        .map(|values| -> PyResult<_> {
-            let history = PyList::empty(py);
-            for value in values {
-                history.append(common_to_python(py, value)?)?;
+        .map(|records| -> PyResult<_> {
+            let output = PyList::empty(py);
+            for record in records {
+                output.append(common_to_python(py, record)?)?;
             }
-            Ok(history)
+            Ok(output)
         })
         .transpose()?;
     output.set_item("history", history)?;
     Ok(output)
 }
 
-/// Seek a verified design inside every region and optional user constraints through native bounded search.
-/// Search misses remain unresolved. Only certified empty outer-box intersections establish infeasibility.
-#[pyfunction(name = "find_common_design", signature = (regions, *, options=None, seed=0, constraint=None, cancellation=None, optimizer=None))]
+/// Find a shared design with authoritative membership, one tolerance, and independent final verification.
+#[pyfunction(name = "find_common_design", signature = (regions, *, options=None, seed=0, constraint=None, constraint_options=None, cancellation=None, optimizer=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep independent Python keyword controls explicit."
+)]
 fn py_find_common_design<'py>(
     py: Python<'py>,
     regions: &Bound<'py, PyAny>,
     options: Option<&Bound<'py, PyDict>>,
     #[pyo3(from_py_with = checked_extract)] seed: u64,
     constraint: Option<Bound<'py, PyAny>>,
+    constraint_options: Option<&Bound<'py, PyDict>>,
     cancellation: Option<Bound<'py, PyAny>>,
     optimizer: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let owned_regions = region_values(regions)?;
-    let regions: Vec<&dyn CandidateRegion> = owned_regions
+    let owned = region_values(regions)?;
+    let refs = owned
         .iter()
-        .map(|value| value as &dyn CandidateRegion)
-        .collect();
+        .map(|region| region as &dyn CandidateRegion)
+        .collect::<Vec<_>>();
+    let objects = regions.try_iter()?.collect::<PyResult<Vec<_>>>()?;
     let errors = RefCell::new(None);
-    let mut optimizer = optimizer.map(|callback| PythonOptimizer {
-        py,
-        callback,
-        errors: &errors,
-    });
-    let mut constraints = |point: ArrayView1<'_, f64>| {
+    let score_callback = setting(options, "score_function")?;
+    let guidance_callback = setting(options, "membership_residual_function")?;
+    let guidance_options = setting(options, "membership_residual_options")?
+        .map(|value| value.cast_into::<PyDict>())
+        .transpose()?;
+    let optimizer_options = setting(options, "score_optimizer_options")?
+        .map(|value| value.cast_into::<PyDict>())
+        .transpose()?;
+    let mut optimizer = optimizer
+        .or(setting(options, "score_optimizer")?)
+        .map(|callback| PythonOptimizer {
+            py,
+            callback,
+            errors: &errors,
+            callback_options: optimizer_options,
+        });
+    let mut physical = |point: ArrayView1<'_, f64>| {
         constraint_value(
             py,
-            constraint.as_ref().expect("supplied constraint"),
+            constraint.as_ref().expect("physical callback exists"),
+            constraint_options,
             &errors,
             point,
         )
     };
-    let mut cancel = || {
-        cancellation_value(
-            cancellation.as_ref().expect("supplied cancellation"),
-            &errors,
-        )
+    let mut score = |points: ndarray::ArrayView2<'_, f64>| match score_callback
+        .as_ref()
+        .expect("score callback exists")
+        .call1((points.to_owned().into_pyarray(py),))
+        .and_then(|value| flat_residuals(&value))
+    {
+        Ok(values) => Ok(Array1::from_vec(values)),
+        Err(error) => callback_failure(&errors, error),
     };
-    let result = find_common_design_with_optimizer(
-        &regions,
-        &common_options(options)?,
-        &mut ChaCha8Rng::seed_from_u64(seed),
-        if constraint.is_some() {
-            Some(&mut constraints)
-        } else {
-            None
-        },
-        if cancellation.is_some() {
-            Some(&mut cancel)
-        } else {
-            None
-        },
-        optimizer
+    let mut guidance = |point: ArrayView1<'_, f64>, selected: &[&dyn CandidateRegion]| {
+        let result = (|| -> PyResult<Vec<f64>> {
+            let selected = selected_objects(py, selected, &refs, &objects)?;
+            let value = guidance_callback
+                .as_ref()
+                .expect("guidance callback exists")
+                .call(
+                    (
+                        point
+                            .insert_axis(ndarray::Axis(0))
+                            .to_owned()
+                            .into_pyarray(py),
+                        selected,
+                    ),
+                    guidance_options.as_ref(),
+                )?;
+            flat_residuals(&value)
+        })();
+        match result {
+            Ok(values) => Ok(values),
+            Err(error) => callback_failure(&errors, error),
+        }
+    };
+    let mut cancel =
+        || cancellation_value(cancellation.as_ref().expect("cancellation exists"), &errors);
+    let mut execution = CommonDesignExecution {
+        constraint: constraint
+            .as_ref()
+            .map(|_| &mut physical as &mut VariantConstraint<'_>),
+        score: score_callback
+            .as_ref()
+            .map(|_| &mut score as &mut CommonScore<'_>),
+        membership_residual: guidance_callback
+            .as_ref()
+            .map(|_| &mut guidance as &mut MembershipResidual<'_>),
+        optimizer: optimizer
             .as_mut()
             .map(|value| value as &mut dyn FamilyContinuousOptimizer),
+    };
+    let result = find_common_design_with_execution(
+        &refs,
+        &common_options(options)?,
+        &mut ChaCha8Rng::seed_from_u64(seed),
+        &mut execution,
+        cancellation
+            .as_ref()
+            .map(|_| &mut cancel as &mut dyn FnMut() -> bool),
     );
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
     }
-    common_to_python(py, &finish_native(result, &owned_regions)?)
+    common_to_python(py, &finish_native(result, &owned)?)
 }
 
-/// Group native regions through explicit score, clique, or random witness-search methods.
-/// Exhaustive subset scoring remains the default. Cheaper methods can return more groups or unresolved variants.
-#[pyfunction(signature = (regions, *, method="exhaustive", common_options=None, options=None, seed=0, constraint=None, cancellation=None))]
+/// Group regions with clique search or physically filtered random coverage. Removed score-grouping policies are not accepted.
+#[pyfunction(signature = (regions, *, method="clique_auto", common_options=None, options=None, seed=0, constraint=None, constraint_options=None, cancellation=None, finder=None, sampler=None))]
 #[allow(
     clippy::too_many_arguments,
-    reason = "Independent search, work, and user callback policies remain explicit."
+    reason = "Keep independent Python keyword controls explicit."
 )]
 fn group_regions<'py>(
     py: Python<'py>,
@@ -550,98 +799,182 @@ fn group_regions<'py>(
     options: Option<&Bound<'py, PyDict>>,
     #[pyo3(from_py_with = checked_extract)] seed: u64,
     constraint: Option<Bound<'py, PyAny>>,
+    constraint_options: Option<&Bound<'py, PyDict>>,
     cancellation: Option<Bound<'py, PyAny>>,
+    finder: Option<Bound<'py, PyAny>>,
+    sampler: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    if method == "random" && common_options.is_some() {
-        return Err(PyValueError::new_err(
-            "native random grouping uses sampling options, not common-design search options",
-        ));
-    }
-    let owned_regions = region_values(regions)?;
-    let regions: Vec<&dyn CandidateRegion> = owned_regions
+    let owned = region_values(regions)?;
+    let refs = owned
         .iter()
-        .map(|value| value as &dyn CandidateRegion)
-        .collect();
+        .map(|region| region as &dyn CandidateRegion)
+        .collect::<Vec<_>>();
+    let objects = regions.try_iter()?.collect::<PyResult<Vec<_>>>()?;
     let errors = RefCell::new(None);
-    let mut constraints = |point: ArrayView1<'_, f64>| {
+    let mut physical = |point: ArrayView1<'_, f64>| {
         constraint_value(
             py,
-            constraint.as_ref().expect("supplied constraint"),
+            constraint.as_ref().expect("physical callback exists"),
+            constraint_options,
             &errors,
             point,
         )
     };
-    let mut cancel = || {
-        cancellation_value(
-            cancellation.as_ref().expect("supplied cancellation"),
+    let mut cancel =
+        || cancellation_value(cancellation.as_ref().expect("cancellation exists"), &errors);
+    let mut configured_finder = |selected: &[&dyn CandidateRegion]| {
+        finder_value(
+            py,
+            finder.as_ref().expect("finder exists"),
+            selected,
+            &refs,
+            &objects,
             &errors,
         )
     };
-    let constraint = if constraint.is_some() {
-        Some(&mut constraints as &mut FamilyConstraint<'_>)
-    } else {
-        None
+    let score_callback = setting(common_options, "score_function")?;
+    let guidance_callback = setting(common_options, "membership_residual_function")?;
+    let guidance_options = setting(common_options, "membership_residual_options")?
+        .map(|value| value.cast_into::<PyDict>())
+        .transpose()?;
+    let optimizer_options = setting(common_options, "score_optimizer_options")?
+        .map(|value| value.cast_into::<PyDict>())
+        .transpose()?;
+    let mut optimizer =
+        setting(common_options, "score_optimizer")?.map(|callback| PythonOptimizer {
+            py,
+            callback,
+            errors: &errors,
+            callback_options: optimizer_options,
+        });
+    let mut score = |points: ndarray::ArrayView2<'_, f64>| match score_callback
+        .as_ref()
+        .expect("score exists")
+        .call1((points.to_owned().into_pyarray(py),))
+        .and_then(|value| flat_residuals(&value))
+    {
+        Ok(values) => Ok(Array1::from_vec(values)),
+        Err(error) => callback_failure(&errors, error),
     };
-    let cancellation = if cancellation.is_some() {
-        Some(&mut cancel as &mut dyn FnMut() -> bool)
-    } else {
-        None
+    let mut guidance = |point: ArrayView1<'_, f64>, selected: &[&dyn CandidateRegion]| {
+        let result = selected_objects(py, selected, &refs, &objects)
+            .and_then(|selected| {
+                guidance_callback.as_ref().expect("guidance exists").call(
+                    (
+                        point
+                            .insert_axis(ndarray::Axis(0))
+                            .to_owned()
+                            .into_pyarray(py),
+                        selected,
+                    ),
+                    guidance_options.as_ref(),
+                )
+            })
+            .and_then(|value| flat_residuals(&value));
+        match result {
+            Ok(values) => Ok(values),
+            Err(error) => callback_failure(&errors, error),
+        }
     };
-    let common = self::common_options(common_options)?;
-    let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let result = match method {
-        "exhaustive" | "worst_incompatible_removal" => score_compatible_groups(
-            &regions,
-            if method == "exhaustive" {
-                ScoreGroupingMethod::Exhaustive
-            } else {
-                ScoreGroupingMethod::WorstIncompatibleRemoval
-            },
-            &common,
-            &grouping_options(options)?,
-            &mut rng,
-            constraint,
-            cancellation,
-        ),
-        "clique_auto"
-        | "clique_repeat_search"
-        | "clique_depth_level"
-        | "clique_pure_backtracking" => clique_compatible_groups(
-            &regions,
-            match method {
-                "clique_auto" => CliqueSelectionMethod::Auto,
-                "clique_repeat_search" => CliqueSelectionMethod::RepeatSearch,
-                "clique_depth_level" => CliqueSelectionMethod::DepthLevel,
-                _ => CliqueSelectionMethod::PureBacktracking,
-            },
-            &common,
-            &grouping_options(options)?,
-            &mut rng,
-            constraint,
-            cancellation,
-        ),
-        "random" => {
-            if constraint.is_some() {
+    let mut custom_sampler = |bounds: &DesignBox, count: usize, rng: &mut dyn rand::RngCore| {
+        let result = (|| -> PyResult<Array2<f64>> {
+            let value = sampler.as_ref().expect("sampler exists").call1((
+                bounds.lower().to_owned().into_pyarray(py),
+                bounds.upper().to_owned().into_pyarray(py),
+                count,
+                rng.next_u64(),
+            ))?;
+            let samples = value.extract::<RealArray2>()?.0;
+            if samples.dim() != (count, bounds.dimension()) {
                 return Err(PyValueError::new_err(
-                    "native random grouping does not accept user constraints",
+                    "sampler must return number_samples rows of the requested width",
                 ));
             }
-            random_compatible_groups(&regions, &random_options(options)?, &mut rng, cancellation)
+            Ok(samples)
+        })();
+        match result {
+            Ok(values) => Ok(values),
+            Err(error) => callback_failure(&errors, error),
         }
-        _ => return Err(PyValueError::new_err("unsupported native grouping method")),
+    };
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let result = if method == "random" {
+        if common_options.is_some() || finder.is_some() {
+            return Err(PyValueError::new_err(
+                "random grouping accepts physical/ranking/sampler controls, not common-design controls",
+            ));
+        }
+        random_compatible_groups(
+            &refs,
+            &random_options(options)?,
+            &mut rng,
+            &mut RandomGroupingExecution {
+                constraint: constraint
+                    .as_ref()
+                    .map(|_| &mut physical as &mut VariantConstraint<'_>),
+                sampler: sampler
+                    .as_ref()
+                    .map(|_| &mut custom_sampler as &mut GroupingSampler<'_>),
+            },
+            cancellation
+                .as_ref()
+                .map(|_| &mut cancel as &mut dyn FnMut() -> bool),
+        )
+    } else {
+        if sampler.is_some() {
+            return Err(PyValueError::new_err(
+                "sampler applies only to random grouping",
+            ));
+        }
+        let method = match method {
+            "clique_auto" => CliqueSelectionMethod::Auto,
+            "clique_repeat_search" => CliqueSelectionMethod::RepeatSearch,
+            "clique_depth_level" => CliqueSelectionMethod::DepthLevel,
+            "clique_pure_backtracking" => CliqueSelectionMethod::PureBacktracking,
+            _ => return Err(PyValueError::new_err("unsupported grouping method")),
+        };
+        let mut execution = GroupingExecution {
+            common: CommonDesignExecution {
+                constraint: constraint
+                    .as_ref()
+                    .map(|_| &mut physical as &mut VariantConstraint<'_>),
+                score: score_callback
+                    .as_ref()
+                    .map(|_| &mut score as &mut CommonScore<'_>),
+                membership_residual: guidance_callback
+                    .as_ref()
+                    .map(|_| &mut guidance as &mut MembershipResidual<'_>),
+                optimizer: optimizer
+                    .as_mut()
+                    .map(|value| value as &mut dyn FamilyContinuousOptimizer),
+            },
+            finder: finder
+                .as_ref()
+                .map(|_| &mut configured_finder as &mut CommonDesignFinder<'_>),
+        };
+        clique_compatible_groups(
+            &refs,
+            method,
+            &self::common_options(common_options)?,
+            &grouping_options(options)?,
+            &mut rng,
+            &mut execution,
+            cancellation
+                .as_ref()
+                .map(|_| &mut cancel as &mut dyn FnMut() -> bool),
+        )
     };
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
     }
-    grouping_to_python(py, &finish_native(result, &owned_regions)?)
+    grouping_to_python(py, &finish_native(result, &owned)?)
 }
 
-/// Test requested Boolean sharing patterns with native witness searches and explicit unresolved outcomes.
-/// Omitted patterns enumerate all nonempty subsets lazily. Work caps retain only tested entries.
-#[pyfunction(name = "validate_component_commonality", signature = (regions, patterns=None, *, common_options=None, options=None, seed=0, constraint=None, cancellation=None))]
+/// Validate cardinality-frontier commonality patterns and expose unresolved/next-row evidence.
+#[pyfunction(name = "validate_component_commonality", signature = (regions, patterns=None, *, common_options=None, options=None, seed=0, constraint=None, constraint_options=None, cancellation=None, finder=None))]
 #[allow(
     clippy::too_many_arguments,
-    reason = "Pattern, witness, work, and user callback controls have distinct contracts."
+    reason = "Keep independent Python keyword controls explicit."
 )]
 fn py_component_commonality<'py>(
     py: Python<'py>,
@@ -651,54 +984,125 @@ fn py_component_commonality<'py>(
     options: Option<&Bound<'py, PyDict>>,
     #[pyo3(from_py_with = checked_extract)] seed: u64,
     constraint: Option<Bound<'py, PyAny>>,
+    constraint_options: Option<&Bound<'py, PyDict>>,
     cancellation: Option<Bound<'py, PyAny>>,
+    finder: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let owned_regions = region_values(regions)?;
-    let regions: Vec<&dyn CandidateRegion> = owned_regions
+    let owned = region_values(regions)?;
+    let refs = owned
         .iter()
-        .map(|value| value as &dyn CandidateRegion)
-        .collect();
+        .map(|region| region as &dyn CandidateRegion)
+        .collect::<Vec<_>>();
+    let objects = regions.try_iter()?.collect::<PyResult<Vec<_>>>()?;
     let errors = RefCell::new(None);
-    let mut constraints = |point: ArrayView1<'_, f64>| {
+    let mut physical = |point: ArrayView1<'_, f64>| {
         constraint_value(
             py,
-            constraint.as_ref().expect("supplied constraint"),
+            constraint.as_ref().expect("constraint exists"),
+            constraint_options,
             &errors,
             point,
         )
     };
-    let mut cancel = || {
-        cancellation_value(
-            cancellation.as_ref().expect("supplied cancellation"),
+    let mut cancel =
+        || cancellation_value(cancellation.as_ref().expect("cancellation exists"), &errors);
+    let mut configured_finder = |selected: &[&dyn CandidateRegion]| {
+        finder_value(
+            py,
+            finder.as_ref().expect("finder exists"),
+            selected,
+            &refs,
+            &objects,
             &errors,
         )
     };
+    let score_callback = setting(common_options, "score_function")?;
+    let mut score = |points: ndarray::ArrayView2<'_, f64>| match score_callback
+        .as_ref()
+        .expect("score exists")
+        .call1((points.to_owned().into_pyarray(py),))
+        .and_then(|value| flat_residuals(&value))
+    {
+        Ok(values) => Ok(Array1::from_vec(values)),
+        Err(error) => callback_failure(&errors, error),
+    };
+    let optimizer_options = setting(common_options, "score_optimizer_options")?
+        .map(|value| value.cast_into::<PyDict>())
+        .transpose()?;
+    let mut optimizer =
+        setting(common_options, "score_optimizer")?.map(|callback| PythonOptimizer {
+            py,
+            callback,
+            errors: &errors,
+            callback_options: optimizer_options,
+        });
+    let guidance_callback = setting(common_options, "membership_residual_function")?;
+    let guidance_options = setting(common_options, "membership_residual_options")?
+        .map(|value| value.cast_into::<PyDict>())
+        .transpose()?;
+    let mut guidance = |point: ArrayView1<'_, f64>, selected: &[&dyn CandidateRegion]| {
+        let result = selected_objects(py, selected, &refs, &objects)
+            .and_then(|selected| {
+                guidance_callback.as_ref().expect("guidance exists").call(
+                    (
+                        point
+                            .insert_axis(ndarray::Axis(0))
+                            .to_owned()
+                            .into_pyarray(py),
+                        selected,
+                    ),
+                    guidance_options.as_ref(),
+                )
+            })
+            .and_then(|value| flat_residuals(&value));
+        match result {
+            Ok(values) => Ok(values),
+            Err(error) => callback_failure(&errors, error),
+        }
+    };
+    let mut execution = GroupingExecution {
+        common: CommonDesignExecution {
+            constraint: constraint
+                .as_ref()
+                .map(|_| &mut physical as &mut VariantConstraint<'_>),
+            score: score_callback
+                .as_ref()
+                .map(|_| &mut score as &mut CommonScore<'_>),
+            membership_residual: guidance_callback
+                .as_ref()
+                .map(|_| &mut guidance as &mut MembershipResidual<'_>),
+            optimizer: optimizer
+                .as_mut()
+                .map(|value| value as &mut dyn FamilyContinuousOptimizer),
+        },
+        finder: finder
+            .as_ref()
+            .map(|_| &mut configured_finder as &mut CommonDesignFinder<'_>),
+    };
     let result = validate_component_commonality(
-        &regions,
+        &refs,
         patterns.as_deref(),
         &self::common_options(common_options)?,
         &grouping_options(options)?,
         &mut ChaCha8Rng::seed_from_u64(seed),
-        if constraint.is_some() {
-            Some(&mut constraints)
-        } else {
-            None
-        },
-        if cancellation.is_some() {
-            Some(&mut cancel)
-        } else {
-            None
-        },
+        &mut execution,
+        cancellation
+            .as_ref()
+            .map(|_| &mut cancel as &mut dyn FnMut() -> bool),
     );
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
     }
-    let value = finish_native(result, &owned_regions)?;
-    let output = to_python(py, &value)?
+    let result = finish_native(result, &owned)?;
+    let output = to_python(py, &result)?
         .into_bound(py)
         .cast_into::<PyDict>()?;
+    output.set_item(
+        "subset_results",
+        subsets_to_python(py, &result.subset_results)?,
+    )?;
     let entries = PyList::empty(py);
-    for entry in &value.entries {
+    for entry in &result.entries {
         let item = PyDict::new(py);
         item.set_item("pattern", &entry.pattern)?;
         item.set_item("evidence", common_to_python(py, &entry.evidence)?)?;
@@ -708,7 +1112,7 @@ fn py_component_commonality<'py>(
     Ok(output)
 }
 
-/// Copy one processed family assignment with immutable bounds and a verified design or an explicit unresolved outcome.
+/// Copy a qualified assignment and its immutable geometry/evidence.
 fn candidate_to_python<'py>(
     py: Python<'py>,
     value: &FamilyOptimizationCandidate,
@@ -729,17 +1133,12 @@ fn candidate_to_python<'py>(
     Ok(output)
 }
 
-/// Optimize native family assignments and bounded shared designs using verified model-free region geometry.
-/// Supply exactly one of boxes or regions. Cost receives owned canonical group blocks and an immutable assignment.
-/// Exhaustive assignment traversal and differential evolution remain defaults. Genetic search is explicit and can miss better sharing.
-/// Return the best verified incumbent, native work counts, optional candidates, and truthful traversal/termination signals.
-/// Optional generator optimizers and prepared inputs still use native membership, constraint, and work checks.
-/// Persistent caches require a nonblank caller revision identifying opaque callback state; hits reuse earlier heuristic answers.
-/// Complete geometry revisions are separate optional caller assertions. None never substitutes a metadata-based proof.
-#[pyfunction(name = "optimize_product_family", signature = (cost, *, boxes=None, coordinates=None, regions=None, assignments=None, options=None, seed=0, constraint=None, cancellation=None, prepared_assignments=None, optimizer=None, common_optimizer=None, cache=None, problem_revision="", complete_geometry_revision=None))]
+/// Optimize packed family costs with separate group inequalities and whole-family residuals.
+/// High-level defaults use native local constrained solves. Global search remains explicit.
+#[pyfunction(name = "optimize_product_family", signature = (cost, *, boxes=None, coordinates=None, regions=None, assignments=None, options=None, seed=0, constraint=None, constraint_options=None, family_constraint=None, family_constraint_options=None, cancellation=None, prepared_assignments=None, optimizer=None, optimizer_options=None, common_optimizer=None, finder=None))]
 #[allow(
     clippy::too_many_arguments,
-    reason = "Geometry alternatives, algorithms, budgets, and callbacks remain explicit Python keywords."
+    reason = "Keep independent Python keyword controls explicit."
 )]
 fn py_optimize_family<'py>(
     py: Python<'py>,
@@ -751,13 +1150,15 @@ fn py_optimize_family<'py>(
     options: Option<&Bound<'py, PyDict>>,
     #[pyo3(from_py_with = checked_extract)] seed: u64,
     constraint: Option<Bound<'py, PyAny>>,
+    constraint_options: Option<&Bound<'py, PyDict>>,
+    family_constraint: Option<Bound<'py, PyAny>>,
+    family_constraint_options: Option<&Bound<'py, PyDict>>,
     cancellation: Option<Bound<'py, PyAny>>,
     prepared_assignments: Option<&Bound<'py, PyAny>>,
     optimizer: Option<Bound<'py, PyAny>>,
+    optimizer_options: Option<&Bound<'py, PyDict>>,
     common_optimizer: Option<Bound<'py, PyAny>>,
-    mut cache: Option<PyRefMut<'py, PyFamilySearchCache>>,
-    problem_revision: &str,
-    #[pyo3(from_py_with = checked_extract)] complete_geometry_revision: Option<String>,
+    finder: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     if boxes.is_some() == regions.is_some() {
         return Err(PyValueError::new_err(
@@ -768,54 +1169,58 @@ fn py_optimize_family<'py>(
         return Err(PyValueError::new_err("coordinates applies only to boxes"));
     }
     let boxes = boxes.map(box_values).transpose()?;
-    let regions = regions.map(region_values).transpose()?;
+    let owned = regions.map(region_values).transpose()?;
     let coordinates = coordinates.unwrap_or_else(|| {
         boxes
             .as_ref()
-            .and_then(|values| values.first())
-            .map_or_else(Vec::new, |value| (0..value.dimension()).collect())
+            .and_then(|boxes| boxes.first())
+            .map_or_else(Vec::new, |bounds| (0..bounds.dimension()).collect())
     });
-    let region_refs: Vec<&dyn CandidateRegion> = regions.as_ref().map_or_else(Vec::new, |values| {
-        values
+    let refs = owned.as_ref().map_or_else(Vec::new, |regions| {
+        regions
             .iter()
-            .map(|value| value as &dyn CandidateRegion)
-            .collect()
+            .map(|region| region as &dyn CandidateRegion)
+            .collect::<Vec<_>>()
     });
+    let objects = regions
+        .map(|regions| regions.try_iter()?.collect::<PyResult<Vec<_>>>())
+        .transpose()?
+        .unwrap_or_default();
     let geometry = if let Some(boxes) = &boxes {
         FamilyGeometry::Boxes {
             boxes,
             coordinates: &coordinates,
         }
     } else {
-        FamilyGeometry::Components {
-            regions: &region_refs,
-        }
+        FamilyGeometry::Components { regions: &refs }
     };
     let assignments = assignments.map(assignment_values).transpose()?;
-    let prepared_assignments = self::prepared_assignments(prepared_assignments)?;
     let errors = RefCell::new(None);
+    let nested = setting(options, "common_design")?
+        .map(|value| value.cast_into::<PyDict>())
+        .transpose()?;
+    let score_callback = setting(nested.as_ref(), "score_function")?;
+    let guidance_callback = setting(nested.as_ref(), "membership_residual_function")?;
+    let guidance_options = setting(nested.as_ref(), "membership_residual_options")?
+        .map(|value| value.cast_into::<PyDict>())
+        .transpose()?;
+    let common_optimizer_options = setting(nested.as_ref(), "score_optimizer_options")?
+        .map(|value| value.cast_into::<PyDict>())
+        .transpose()?;
     let mut optimizer = optimizer.map(|callback| PythonOptimizer {
         py,
         callback,
         errors: &errors,
+        callback_options: optimizer_options.cloned(),
     });
-    let mut common_optimizer = common_optimizer.map(|callback| PythonOptimizer {
-        py,
-        callback,
-        errors: &errors,
-    });
-    let mut execution = FamilyExecution {
-        prepared_assignments,
-        optimizer: optimizer
-            .as_mut()
-            .map(|value| value as &mut dyn FamilyContinuousOptimizer),
-        common_optimizer: common_optimizer
-            .as_mut()
-            .map(|value| value as &mut dyn FamilyContinuousOptimizer),
-        cache: cache.as_mut().map(|value| &mut value.inner),
-        problem_revision: problem_revision.to_owned(),
-        complete_geometry_revision,
-    };
+    let mut common_optimizer = common_optimizer
+        .or(setting(nested.as_ref(), "score_optimizer")?)
+        .map(|callback| PythonOptimizer {
+            py,
+            callback,
+            errors: &errors,
+            callback_options: common_optimizer_options,
+        });
     let mut objective = |point: ArrayView1<'_, f64>, assignment: &AssignmentScheme| match cost
         .call1((
             point.to_owned().into_pyarray(py),
@@ -828,19 +1233,93 @@ fn py_optimize_family<'py>(
         Ok(value) => Ok(value),
         Err(error) => callback_failure(&errors, error),
     };
-    let mut constraints = |point: ArrayView1<'_, f64>| {
+    let mut physical = |point: ArrayView1<'_, f64>| {
         constraint_value(
             py,
-            constraint.as_ref().expect("supplied constraint"),
+            constraint.as_ref().expect("physical constraint exists"),
+            constraint_options,
             &errors,
             point,
         )
     };
-    let mut cancel = || {
-        cancellation_value(
-            cancellation.as_ref().expect("supplied cancellation"),
+    let mut complete = |point: ArrayView1<'_, f64>, assignment: &AssignmentScheme| {
+        family_constraint_value(
+            py,
+            family_constraint
+                .as_ref()
+                .expect("family constraint exists"),
+            family_constraint_options,
+            &errors,
+            point,
+            assignment,
+        )
+    };
+    let mut score = |points: ndarray::ArrayView2<'_, f64>| match score_callback
+        .as_ref()
+        .expect("score exists")
+        .call1((points.to_owned().into_pyarray(py),))
+        .and_then(|value| flat_residuals(&value))
+    {
+        Ok(values) => Ok(Array1::from_vec(values)),
+        Err(error) => callback_failure(&errors, error),
+    };
+    let mut guidance = |point: ArrayView1<'_, f64>, selected: &[&dyn CandidateRegion]| {
+        let result = selected_objects(py, selected, &refs, &objects)
+            .and_then(|selected| {
+                guidance_callback.as_ref().expect("guidance exists").call(
+                    (
+                        point
+                            .insert_axis(ndarray::Axis(0))
+                            .to_owned()
+                            .into_pyarray(py),
+                        selected,
+                    ),
+                    guidance_options.as_ref(),
+                )
+            })
+            .and_then(|value| flat_residuals(&value));
+        match result {
+            Ok(values) => Ok(values),
+            Err(error) => callback_failure(&errors, error),
+        }
+    };
+    let mut configured_finder = |selected: &[&dyn CandidateRegion]| {
+        finder_value(
+            py,
+            finder.as_ref().expect("finder exists"),
+            selected,
+            &refs,
+            &objects,
             &errors,
         )
+    };
+    let mut cancel =
+        || cancellation_value(cancellation.as_ref().expect("cancellation exists"), &errors);
+    let mut execution = FamilyExecution {
+        prepared_assignments: self::prepared_assignments(prepared_assignments)?,
+        optimizer: optimizer
+            .as_mut()
+            .map(|value| value as &mut dyn FamilyContinuousOptimizer),
+        family_constraint: family_constraint
+            .as_ref()
+            .map(|_| &mut complete as &mut CompleteFamilyConstraint<'_>),
+        common: GroupingExecution {
+            common: CommonDesignExecution {
+                constraint: None,
+                score: score_callback
+                    .as_ref()
+                    .map(|_| &mut score as &mut CommonScore<'_>),
+                membership_residual: guidance_callback
+                    .as_ref()
+                    .map(|_| &mut guidance as &mut MembershipResidual<'_>),
+                optimizer: common_optimizer
+                    .as_mut()
+                    .map(|value| value as &mut dyn FamilyContinuousOptimizer),
+            },
+            finder: finder
+                .as_ref()
+                .map(|_| &mut configured_finder as &mut CommonDesignFinder<'_>),
+        },
     };
     let result = optimize_product_family_with_execution(
         geometry,
@@ -848,34 +1327,30 @@ fn py_optimize_family<'py>(
         &family_options(options)?,
         &mut ChaCha8Rng::seed_from_u64(seed),
         &mut objective,
-        if constraint.is_some() {
-            Some(&mut constraints)
-        } else {
-            None
-        },
-        if cancellation.is_some() {
-            Some(&mut cancel)
-        } else {
-            None
-        },
+        constraint
+            .as_ref()
+            .map(|_| &mut physical as &mut VariantConstraint<'_>),
+        cancellation
+            .as_ref()
+            .map(|_| &mut cancel as &mut dyn FnMut() -> bool),
         &mut execution,
     );
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
     }
-    let value = finish_native(result, regions.as_deref().unwrap_or(&[]))?;
-    let output = to_python(py, &value)?
+    let result = finish_native(result, owned.as_deref().unwrap_or(&[]))?;
+    let output = to_python(py, &result)?
         .into_bound(py)
         .cast_into::<PyDict>()?;
     output.set_item(
         "best",
-        value
+        result
             .best
             .as_ref()
             .map(|value| candidate_to_python(py, value))
             .transpose()?,
     )?;
-    let candidates = value
+    let candidates = result
         .candidates
         .as_ref()
         .map(|values| -> PyResult<_> {
@@ -887,15 +1362,55 @@ fn py_optimize_family<'py>(
         })
         .transpose()?;
     output.set_item("candidates", candidates)?;
+    output.set_item(
+        "subset_results",
+        subsets_to_python(py, &result.subset_results)?,
+    )?;
+    let answers = PyList::empty(py);
+    for answer in &result.assignment_results {
+        let item = to_python(py, answer)?
+            .into_bound(py)
+            .cast_into::<PyDict>()?;
+        item.set_item(
+            "assignment",
+            PyAssignmentScheme {
+                inner: answer.assignment.clone(),
+            },
+        )?;
+        answers.append(item)?;
+    }
+    output.set_item("assignment_results", answers)?;
     Ok(output)
 }
 
-/// Register canonical partitions, exact box grouping, general region witness workflows, and family optimization.
+/// Enumerate restricted component assignments under one shared admitted-state budget.
+#[pyfunction(name = "restricted_assignment_schemes", signature = (n_variants, patterns_by_component, *, order="by_groups", evaluation_budget=None))]
+fn py_restricted_assignments(
+    py: Python<'_>,
+    #[pyo3(from_py_with = checked_extract)] n_variants: Vec<usize>,
+    #[pyo3(from_py_with = checked_extract)] patterns_by_component: Vec<Vec<Vec<bool>>>,
+    order: &str,
+    #[pyo3(from_py_with = checked_extract)] evaluation_budget: Option<usize>,
+) -> PyResult<Py<PyAny>> {
+    to_python(
+        py,
+        &restricted_assignment_schemes(
+            &n_variants,
+            &patterns_by_component,
+            assignment_order(order)?,
+            evaluation_budget,
+        )
+        .map_err(native_error)?,
+    )
+}
+
+/// Register maintained family interfaces. Removed persistent-cache and score-grouping interfaces are absent.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyAssignmentScheme>()?;
     module.add_class::<PyAssignmentIterator>()?;
     module.add_function(wrap_pyfunction!(iter_assignment_schemes, module)?)?;
     module.add_function(wrap_pyfunction!(assignment_schemes, module)?)?;
+    module.add_function(wrap_pyfunction!(py_restricted_assignments, module)?)?;
     module.add_function(wrap_pyfunction!(py_group_intervals, module)?)?;
     module.add_function(wrap_pyfunction!(py_group_boxes, module)?)?;
     module.add_function(wrap_pyfunction!(py_find_common_design, module)?)?;

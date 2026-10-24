@@ -1,7 +1,8 @@
 //! Expose native scalar searches and drive custom Python generators through counted native probes.
 
 use super::{RealArray1, callback_failure, native_error};
-use designopt_core::{DesignBox, DesignOptError, Result};
+use designopt_core::{DesignOptError, Result};
+use designopt_point::PointBounds;
 use designopt_point::line_search::{self, LineSearchOptions, LineSearchPhase};
 use designopt_point::{LineSearchIteration, LineSearchResult, Objective};
 use ndarray::ArrayView1;
@@ -34,13 +35,17 @@ fn standalone_options(
 ///
 /// Objective receives an owned float64 vector and returns a finite real scalar.
 /// Starting point and direction have matching nonempty finite dimensions.
-/// Maximum step is finite and nonnegative. Optional starting_value reuses the
+/// Maximum step is nonnegative and can be infinite. Optional bounds keep trials inside the callback domain. Optional starting_value reuses the
 /// supplied finite starting scalar. Options configure bracketing, sectioning,
 /// final interpolation, and history. Return selected and best verified points,
 /// optional selected objective, exact evaluation count, and phase/interval history.
 /// Unimodality permits interval reduction. Multimodal objectives can lose better
-/// regions. Unevaluated final interpolation retains objective_value=None.
-#[pyfunction(signature = (objective, starting_point, direction, maximum_step, *, options=None, starting_value=None))]
+/// regions. The final proposal is evaluated and accepted only when its scalar improves the start.
+#[pyfunction(signature = (objective, starting_point, direction, maximum_step, *, options=None, starting_value=None, bounds=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep independent Python keyword controls explicit."
+)]
 fn golden_section_search<'py>(
     py: Python<'py>,
     objective: Bound<'py, PyAny>,
@@ -49,12 +54,14 @@ fn golden_section_search<'py>(
     #[pyo3(from_py_with = super::scalars::checked_extract)] maximum_step: f64,
     options: Option<&Bound<'py, PyDict>>,
     #[pyo3(from_py_with = super::scalars::checked_extract)] starting_value: Option<f64>,
+    bounds: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let LineSearchOptions::GoldenSection(settings) =
         standalone_options(py, options, "golden_section")?
     else {
         unreachable!("selected golden-section policy")
     };
+    let bounds = bounds.map(super::extract_point_bounds).transpose()?;
     let errors = RefCell::new(None);
     let mut scalar = |point: ArrayView1<'_, f64>| match objective
         .call1((point.to_owned().into_pyarray(py),))
@@ -68,6 +75,7 @@ fn golden_section_search<'py>(
         starting_point.as_array(),
         direction.as_array(),
         maximum_step,
+        bounds.as_ref(),
         &settings,
         starting_value,
     );
@@ -79,12 +87,12 @@ fn golden_section_search<'py>(
 
 /// Shorten a finite nonnegative line step until native Armijo sufficient decrease passes.
 ///
-/// Inputs follow golden_section_search. Gradient supplies one finite derivative
-/// per coordinate. It avoids numerical probes outside a restricted callback domain.
+/// Inputs follow golden_section_search. An optional finite directional derivative
+/// avoids native bound-aware finite-difference probes. The Armijo test accepts equality.
 /// Return selected and best verified endpoints, actual counts, and optional phase
-/// history. Zero step means no tested step passed strict sufficient improvement.
-/// The decrease test uses the rounded displacement and the supplied gradient.
-#[pyfunction(signature = (objective, starting_point, direction, maximum_step, gradient, *, options=None, starting_value=None))]
+/// history. Zero step means no tested step passed the scalar sufficient-decrease inequality.
+/// The decrease test uses the supplied scalar directional derivative and trial multiplier.
+#[pyfunction(signature = (objective, starting_point, direction, maximum_step, *, directional_derivative=None, options=None, starting_value=None, bounds=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Standalone line search exposes independent domain, derivative, and reuse controls."
@@ -95,13 +103,15 @@ fn backtracking_search<'py>(
     starting_point: RealArray1,
     direction: RealArray1,
     #[pyo3(from_py_with = super::scalars::checked_extract)] maximum_step: f64,
-    gradient: RealArray1,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] directional_derivative: Option<f64>,
     options: Option<&Bound<'py, PyDict>>,
     #[pyo3(from_py_with = super::scalars::checked_extract)] starting_value: Option<f64>,
+    bounds: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let LineSearchOptions::Armijo(settings) = standalone_options(py, options, "armijo")? else {
         unreachable!("selected Armijo policy")
     };
+    let bounds = bounds.map(super::extract_point_bounds).transpose()?;
     let errors = RefCell::new(None);
     let mut scalar = |point: ArrayView1<'_, f64>| match objective
         .call1((point.to_owned().into_pyarray(py),))
@@ -115,7 +125,8 @@ fn backtracking_search<'py>(
         starting_point.as_array(),
         direction.as_array(),
         maximum_step,
-        gradient.as_array(),
+        bounds.as_ref(),
+        directional_derivative,
         &settings,
         starting_value,
     );
@@ -229,7 +240,7 @@ pub(super) fn custom_search(
     point: ArrayView1<'_, f64>,
     direction: ArrayView1<'_, f64>,
     maximum_step: f64,
-    bounds: &DesignBox,
+    bounds: &PointBounds,
     errors: &RefCell<Option<PyErr>>,
 ) -> Result<LineSearchResult> {
     let request = match callback.call1((

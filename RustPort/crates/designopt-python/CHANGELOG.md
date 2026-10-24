@@ -1,6 +1,29 @@
 # Native binding changes
 
-## Unreleased continuation
+## dev-del alignment
+
+- Use strict supplied and pooled statistical distances. Remove the degenerate-policy keyword and schema fields.
+
+## Unreleased
+
+### Numerical interfaces and evidence
+
+- Expose fitted per-sample stencil layouts, independent surrogate trusted ranges, and complete membership metrics.
+  Remove scalar-only layout getters and retired distance-policy fields without aliases.
+- Add PointBounds, coordinate derivative controls, damped BFGS records, per-channel stencil admission and total-row counts,
+  solver_status, and optional final feasibility through applicable native adapters.
+- Document separate endpoint channel admission, corrected completed-infeasibility statuses, accepted residual witnesses,
+  MMA probe/selection domains, and recovery restarts after inner limits.
+  Require accepted-witness and fresh feasibility together as an explicit conservative stateful-callback extension from the target.
+- Retain optional compensation feasibility with nominal stop/time evidence and membership_tolerance geometry tags.
+- Replace GP variance/bound controls with per-output standard-deviation, family-selection, and optimizer records.
+  Bind hierarchical stepwise terms, random-feature regression, explicit regression factories, and predicate-aware classifier resume.
+- Remove obsolete learning caps/state updaters and expose productive updates, independent snapshots,
+  dimension-derived regional counts, explicit classifier counts, and actual internal-fit diagnostics.
+- Expose SSO stop facts, optional geometry/measure evidence, family verification, and resolved batch limits.
+- Use schema-3 X-Ray sessions, dtype-preserving numeric channels, independent input limits, and candidate-region slices.
+
+Shared exports, schemas, and native execution require coordinated qualification. These notes describe source changes.
 
 - Reserve live callback-model and estimator identities across template clones and in-flight fits.
   Reject reuse before fitting can change a retained model; release failed and unretained claims through weak ownership.

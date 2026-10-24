@@ -13,7 +13,7 @@ use designopt_xray::{
 };
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyType};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -252,6 +252,15 @@ impl PyXRayEvaluatorRegistry {
 
 #[pymethods]
 impl PyXRayEvaluatorRegistry {
+    /// Support type-only metadata parameterization while retaining one native runtime class.
+    #[classmethod]
+    fn __class_getitem__(
+        class: &Bound<'_, PyType>,
+        _metadata_type: &Bound<'_, PyAny>,
+    ) -> Py<PyAny> {
+        class.clone().into_any().unbind()
+    }
+
     /// Create an empty explicit worker-factory registry; native uniform and Latin-hypercube samplers remain available.
     #[new]
     fn new() -> Self {
@@ -378,6 +387,15 @@ pub(super) struct PyXRayWorker {
 
 #[pymethods]
 impl PyXRayWorker {
+    /// Support type-only metadata parameterization while retaining one native runtime class.
+    #[classmethod]
+    fn __class_getitem__(
+        class: &Bound<'_, PyType>,
+        _metadata_type: &Bound<'_, PyAny>,
+    ) -> Py<PyAny> {
+        class.clone().into_any().unbind()
+    }
+
     /// Create an idle native worker without starting threads or constructing model instances.
     #[new]
     fn new() -> Self {
@@ -411,6 +429,15 @@ impl PyXRayWorker {
             return Err(PyRuntimeError::new_err(
                 "a previous calculation still owns the worker",
             ));
+        }
+        if kind == JobKind::Projections {
+            session
+                .borrow(py)
+                .inner
+                .domain
+                .config()
+                .plan_workload()
+                .map_err(xray_error)?;
         }
         let mut domain = registry.bind(py, &session)?;
         let (evaluator_inputs, sampler_inputs) = {

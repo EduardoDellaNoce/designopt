@@ -13,14 +13,13 @@ import numpy as np
 from numpy.typing import NDArray
 
 from designopt_rust import (
-    AssignmentScheme, CandidateRegion, DesignBox, DesignEvaluation, analytical_region, assignment_schemes,
+    AssignmentScheme, BatchCaseLimits, CaseLimitsWarning, CandidateRegion, DesignBox, DesignEvaluation, assignment_schemes,
     descriptive_statistics, find_common_design, group_intervals, iter_assignment_schemes,
     optimize_product_family, paired_difference_statistics, read_box_batch_cases,
     run_box_batch, write_batch_cases,
 )
 
-from designopt_rust import FamilySearchCache
-from designopt_rust.contracts import BoxBatchCase, BoxSsoOptions, FamilyOptimizationOptions, FamilyOptimizerReport, FamilyOptimizerRequest, FamilyTrial
+from designopt_rust.contracts import BoxBatchCase, BoxSsoOptions, FamilyOptimizerReport, FamilyOptimizerRequest, FamilyTrial
 
 FloatArray = NDArray[np.float64]
 
@@ -33,16 +32,14 @@ def accepted_batch(samples: FloatArray) -> DesignEvaluation:
 class FamilyBatchBehavior(unittest.TestCase):
     """Check native mathematical result signals and retained scientific evidence."""
 
-    def test_lazy_assignments_and_collection_cap_preserve_canonical_partitions(self) -> None:
-        """A lazy prefix does not collect the Bell-sized space; a capped collection raises before allocation."""
+    def test_lazy_and_complete_collectors_preserve_canonical_partitions(self) -> None:
+        """A lazy prefix avoids full collection; an unrestricted collector returns all canonical partitions."""
         prefix = list(islice(iter_assignment_schemes(30), 2))
         self.assertEqual(prefix[0].number_of_groups, 1)
         self.assertEqual(len(prefix[0].groups), 30)
         self.assertEqual(len(assignment_schemes(3)), 5)
         canonical = AssignmentScheme.canonicalize([8, 8, 3])
         self.assertEqual(canonical.groups, [0, 0, 1])
-        with self.assertRaises(ValueError):
-            assignment_schemes(3, maximum_schemes=4)
         with self.assertRaises(TypeError):
             assignment_schemes(cast(int, True))
 
@@ -61,7 +58,7 @@ class FamilyBatchBehavior(unittest.TestCase):
         result = find_common_design([first, second])
         self.assertEqual(result["outcome"], "certified_infeasible")
         self.assertIsNone(result["design"])
-        self.assertIsNone(result["score"])
+        self.assertEqual(result["score"], np.inf)
         self.assertIsNone(result["bounds"])
         self.assertEqual(result["diagnostics"]["scored_rows"], 0)
 
@@ -76,7 +73,7 @@ class FamilyBatchBehavior(unittest.TestCase):
             return float(np.dot(design, design))
 
         result = optimize_product_family(cost, boxes=[DesignBox([0.0], [1.0]), DesignBox([0.5], [1.5])],
-            options={"maximum_assignments": 1, "continuous": {"method": "coordinate_poll", "maximum_iterations": 0}})
+            options={"evaluation_budget": 1, "continuous": {"method": "coordinate_poll", "maximum_iterations": 0}})
         self.assertFalse(result["traversal_complete"])
         self.assertEqual(result["termination"], "assignment_limit")
         best = result["best"]
@@ -112,6 +109,7 @@ class FamilyBatchBehavior(unittest.TestCase):
         for run in result:
             self.assertIsInstance(run["result"]["solution_space"], DesignBox)
             self.assertIsNone(run["result"]["optimization_result"])
+            self.assertEqual(run["result"]["executed_options"]["number_samples"], 3)
             self.assertEqual(run["result"]["metrics"]["evaluated_rows"], 3)
 
     def test_family_callback_failures_keep_original_errors_and_strict_scalar_controls(self) -> None:
@@ -133,7 +131,7 @@ class FamilyBatchBehavior(unittest.TestCase):
 
         constraint_failure = RuntimeError("family constraint marker")
 
-        def broken_constraint(design: FloatArray) -> tuple[FloatArray, FloatArray]:
+        def broken_constraint(design: FloatArray) -> FloatArray:
             """Raise a known exception while native search qualifies one owned design."""
             del design
             raise constraint_failure
@@ -161,6 +159,50 @@ class FamilyBatchBehavior(unittest.TestCase):
             optimize_product_family(boolean_cost, boxes=[bounds])
         with self.assertRaises(TypeError):
             find_common_design([region], cancellation=lambda: cast(bool, 1))
+
+    def test_whole_family_equalities_keep_raw_values_and_use_one_tolerance(self) -> None:
+        """Raw complete-family equalities use an absolute allowance once; group callbacks stay inequality-only."""
+        bounds = DesignBox([0.0], [1.0])
+
+        def channels(point: FloatArray, assignment: AssignmentScheme) -> tuple[FloatArray, FloatArray]:
+            """Return a satisfied inequality and an equality outside the default absolute allowance."""
+            del point, assignment
+            return np.array([[-np.inf]]), np.array([[1.5e-6]])
+
+        result = optimize_product_family(lambda point, sharing: float(point[0] ** 2), boxes=[bounds],
+            family_constraint=channels, options={"continuous": {"maximum_iterations": 0}})
+        self.assertIsNone(result["best"])
+        candidates = result["candidates"]
+        assert candidates is not None
+        check = candidates[0]["evidence"]["candidate"]
+        assert check is not None
+        self.assertEqual(check["rejection_reason"], "nonlinear-equality")
+        self.assertEqual(check["equality"], [1.5e-6])
+        self.assertEqual(check["inequality"], [-np.inf])
+        with self.assertRaises(TypeError):
+            find_common_design([CandidateRegion.box_region(bounds)], constraint=lambda point: ([], []),
+                options={"search": {"maximum_iterations": 0}})
+
+    def test_case_limits_keep_declared_controls_and_record_resolved_metrics_only_options(self) -> None:
+        """Common limits scale all cases and preserve the controls that actually ran without retained full results."""
+        bounds = DesignBox([0.0], [1.0])
+        cases: list[BoxBatchCase] = [
+            {"id": "large", "options": {"number_samples": 80, "exploration_samples": [40, 80],
+                "consolidation_samples": [20], "maximum_exploration_iterations": 4, "maximum_consolidation_iterations": 3}},
+            {"id": "small", "options": {"number_samples": 20,
+                "maximum_exploration_iterations": 4, "maximum_consolidation_iterations": 3}},
+        ]
+        with self.assertWarns(CaseLimitsWarning):
+            runs = run_box_batch(accepted_batch, bounds, bounds, cases, retain_optimization_results=False,
+                case_limits=BatchCaseLimits(sample_count=20, maximum_iterations=0, maximum_function_evaluations=1))
+        self.assertEqual(runs[0]["case"]["options"]["number_samples"], 80)
+        self.assertEqual(runs[0]["result"]["executed_options"]["exploration_samples"], [10, 20])
+        self.assertEqual(runs[1]["result"]["executed_options"]["exploration_samples"], [5])
+        for run in runs:
+            self.assertIsNone(run["result"]["optimization_result"])
+            self.assertEqual(run["result"]["executed_options"]["maximum_function_evaluations"], 1)
+        with self.assertRaises(TypeError):
+            BatchCaseLimits(sample_count=cast(int, True))
 
     def test_batch_preflight_precedes_model_work_and_original_model_errors_survive(self) -> None:
         """Invalid later controls prevent all model calls; valid cases retain the original model exception and traceback."""
@@ -216,128 +258,112 @@ class FamilyBatchBehavior(unittest.TestCase):
 
 
 class FamilyExecutionBehavior(unittest.TestCase):
-    """Check authoritative custom trials, native work stops, and explicit cache reuse."""
+    """Check authoritative proposals, native work stops, and call-local memo answers."""
 
-    def test_prepared_generator_keeps_authoritative_trials_and_closes_on_native_work_stop(self) -> None:
-        """Broader prepared bounds permit rejected trials; copied feedback cannot replace native membership or objective evidence."""
+    def test_prepared_generator_selects_only_start_or_final_proposal(self) -> None:
+        """A better intermediate query stays diagnostic; a finite final proposal is checked independently."""
         region = CandidateRegion.box_region(DesignBox([0.0], [1.0]))
         assignment = AssignmentScheme([0])
-        for cap in (None, 3):
-            with self.subTest(maximum_evaluations=cap):
-                calls: list[FloatArray] = []
-                closed: list[bool] = []
+        calls: list[FloatArray] = []
+        closed: list[bool] = []
 
-                def cost(design: FloatArray, sharing: AssignmentScheme) -> float:
-                    """Count real calls and return a convex squared distance objective."""
-                    del sharing
-                    calls.append(design)
-                    return float((design[0] - 0.75) ** 2)
+        def cost(design: FloatArray, sharing: AssignmentScheme) -> float:
+            """Count actual cost calls and return the squared distance from 0.75."""
+            del sharing
+            calls.append(design)
+            return float((design[0] - 0.75) ** 2)
 
-                def optimizer(request: FamilyOptimizerRequest, seed: int) -> Generator[FloatArray, list[FamilyTrial], FamilyOptimizerReport | None]:
-                    """Request rejected and accepted rows, then return an independently qualified final proposal."""
-                    self.assertIs(type(seed), int)
-                    self.assertGreaterEqual(seed, 0)
-                    self.assertLess(seed, 2 ** 64)
-                    np.testing.assert_array_equal(request["initial_designs"][0], [0.25])
-                    request["initial_designs"][0][:] = 99.0
-                    first = np.array([[1.5]])
-                    try:
-                        trials = yield first
-                        self.assertFalse(trials[0]["feasible"])
-                        self.assertGreater(trials[0]["violation"], 0.0)
-                        trials[0]["design"][:] = 99.0
-                        trials[0]["objective"] = -99.0
-                        trials[0]["feasible"] = True
-                        first[:] = 99.0
-                        accepted = yield np.array([[0.6]])
-                        self.assertTrue(accepted[0]["feasible"])
-                        return {"proposal": [0.55], "reported_iterations": 45, "detail": "Prepared Solver V1"}
-                    finally:
-                        closed.append(True)
+        def optimizer(request: FamilyOptimizerRequest, seed: int) -> Generator[FloatArray, list[FamilyTrial], FamilyOptimizerReport | None]:
+            """Mutate owned request/feedback copies, then return a distinct final proposal."""
+            self.assertIs(type(seed), int)
+            self.assertGreaterEqual(seed, 0)
+            self.assertLess(seed, 2 ** 64)
+            np.testing.assert_array_equal(request["initial_designs"][0], [0.25])
+            request["initial_designs"][0][:] = 99.0
+            first = np.array([[1.5]])
+            try:
+                trials = yield first
+                self.assertFalse(trials[0]["feasible"])
+                self.assertGreater(trials[0]["violation"], 0.0)
+                trials[0]["design"][:] = 99.0
+                trials[0]["objective"] = -99.0
+                trials[0]["feasible"] = True
+                first[:] = 99.0
+                accepted = yield np.array([[0.6]])
+                self.assertTrue(accepted[0]["feasible"])
+                return {"proposal": [0.55], "reported_iterations": 45, "detail": "Prepared Solver V1"}
+            finally:
+                closed.append(True)
 
-                result = optimize_product_family(cost, regions=[region], assignments=[assignment],
-                    prepared_assignments=[{"assignment": assignment, "bounds": DesignBox([-1.0], [2.0]), "initial_design": [0.25]}],
-                    optimizer=optimizer, options={"continuous": {"maximum_evaluations": cap, "retain_history": True},
-                                                   "common_design": {"maximum_classification_cells": 0}})
-                best = result["best"]
-                assert best is not None and best["design"] is not None
-                np.testing.assert_array_equal(best["design"], [0.5 if cap is not None else 0.6])
-                self.assertEqual(len(calls), 3 if cap is not None else 5)
-                self.assertEqual(result["diagnostics"]["objective_evaluations"], len(calls))
-                self.assertEqual(result["diagnostics"]["common_design_searches"], 0)
-                self.assertEqual(closed, [True])
-                continuous = best["continuous"]
-                assert continuous is not None
-                self.assertEqual(continuous["iterations"], 0)
-                self.assertEqual(continuous["evaluations"], len(calls))
-                history = continuous["history"]
-                assert history is not None
-                np.testing.assert_array_equal(history[0]["design"], [0.25])
-                self.assertTrue(any(not trial["feasible"] and trial["design"][0] == 1.5 for trial in history))
-                adapter = best["adapter_output"]
-                assert adapter is not None
-                self.assertEqual(adapter["reported_iterations"], None if cap is not None else 45)
-                self.assertEqual(adapter["detail"], None if cap is not None else "Prepared Solver V1")
-                self.assertEqual(best["termination"], "evaluation_limit" if cap is not None else "complete")
+        result = optimize_product_family(cost, regions=[region], assignments=[assignment],
+            prepared_assignments=[{"assignment": assignment, "bounds": DesignBox([-1.0], [2.0]), "initial_design": [0.25]}],
+            optimizer=optimizer, options={"continuous": {"retain_history": True},
+                                           "common_design": {"maximum_classification_cells": 0}})
+        best = result["best"]
+        assert best is not None and best["design"] is not None
+        np.testing.assert_array_equal(best["design"], [0.55])
+        self.assertEqual(best["evidence"]["source"], "candidate")
+        self.assertEqual(result["diagnostics"]["objective_evaluations"], len(calls))
+        self.assertEqual(result["diagnostics"]["common_design_searches"], 0)
+        self.assertEqual(closed, [True])
+        continuous = best["continuous"]
+        assert continuous is not None and continuous["history"] is not None
+        self.assertTrue(any(not trial["feasible"] and trial["design"][0] == 1.5 for trial in continuous["history"]))
+        adapter = best["adapter_output"]
+        assert adapter is not None
+        self.assertEqual(adapter["reported_iterations"], 45)
+        self.assertEqual(adapter["detail"], "Prepared Solver V1")
 
-    def test_persistent_cache_counts_only_new_work_and_invalidates_changed_revisions(self) -> None:
-        """Reusing a verified answer skips objective work and preserves original solve counts separately."""
+    def test_generator_closes_when_native_request_budget_stops_work(self) -> None:
+        """An exhausted request budget closes the generator and does not fabricate a verified incumbent."""
+        closed: list[bool] = []
+
+        def optimizer(request: FamilyOptimizerRequest, seed: int) -> Generator[FloatArray, list[FamilyTrial], FamilyOptimizerReport | None]:
+            """Request another row after one admitted observation."""
+            del request, seed
+            try:
+                yield np.array([[0.25]])
+                yield np.array([[0.6]])
+                return {"proposal": [0.55]}
+            finally:
+                closed.append(True)
+
+        result = optimize_product_family(lambda point, sharing: float(point[0] ** 2),
+            boxes=[DesignBox([0.0], [1.0])], optimizer=optimizer,
+            options={"continuous": {"maximum_evaluations": 1}})
+        self.assertIsNone(result["best"])
+        candidates = result["candidates"]
+        assert candidates is not None
+        self.assertEqual(candidates[0]["termination"], "evaluation_limit")
+        self.assertEqual(closed, [True])
+
+    def test_duplicate_assignment_answers_are_call_local_and_consume_requested_entry_budget(self) -> None:
+        """Duplicate entries reuse conclusive answers within one call; later calls perform fresh cost work."""
         bounds = DesignBox([0.0], [1.0])
-        cache = FamilySearchCache()
+        shared = AssignmentScheme([0, 0])
+        separate = AssignmentScheme([0, 1])
         calls: list[FloatArray] = []
 
         def cost(design: FloatArray, assignment: AssignmentScheme) -> float:
-            """Record admitted native objective calls with owned design storage."""
+            """Record owned designs and return a finite squared norm."""
             del assignment
             calls.append(design)
-            return float(design[0] ** 2)
+            return float(np.dot(design, design))
 
-        first = optimize_product_family(cost, boxes=[bounds], cache=cache, problem_revision="cost-v1",
-                                        options={"continuous": {"maximum_iterations": 0}})
-        initial_calls = len(calls)
-        self.assertGreater(initial_calls, 0)
-        self.assertGreater(len(cache), 0)
-        second = optimize_product_family(cost, boxes=[bounds], cache=cache, problem_revision="cost-v1",
-                                         options={"continuous": {"maximum_iterations": 0}})
-        self.assertEqual(len(calls), initial_calls)
-        self.assertEqual(second["diagnostics"]["objective_evaluations"], 0)
-        self.assertEqual(second["diagnostics"]["cache_hits"], 1)
-        best = second["best"]
-        assert best is not None
-        old = best["cached_solve_diagnostics"]
-        assert old is not None
-        self.assertEqual(old["objective_evaluations"], first["diagnostics"]["objective_evaluations"])
-        optimize_product_family(cost, boxes=[bounds], cache=cache, problem_revision="cost-v2",
-                                options={"continuous": {"maximum_iterations": 0}})
-        self.assertGreater(len(calls), initial_calls)
-        self.assertEqual(cache.invalidations, 1)
-        cumulative = cache.diagnostics["objective_evaluations"]
-        cache.reset()
-        self.assertEqual(len(cache), 0)
-        self.assertEqual(cache.invalidations, 1)
-        self.assertEqual(cache.diagnostics["objective_evaluations"], cumulative)
-        with self.assertRaises(ValueError):
-            optimize_product_family(cost, boxes=[bounds], cache=cache)
-        with self.assertRaises(ValueError):
-            optimize_product_family(cost, boxes=[bounds], complete_geometry_revision=" ")
-
-        dynamic = analytical_region(bounds)
-        dynamic_cache = FamilySearchCache()
-        options: FamilyOptimizationOptions = {"continuous": {"maximum_iterations": 0},
-                                             "common_design": {"search": {"maximum_iterations": 0}}}
         for _ in range(2):
-            previous_calls = len(calls)
-            uncached = optimize_product_family(cost, regions=[dynamic], cache=dynamic_cache,
-                problem_revision="cost-v1", options=options)
-            self.assertGreater(len(calls), previous_calls)
-            self.assertGreater(uncached["diagnostics"]["objective_evaluations"], 0)
-        optimize_product_family(cost, regions=[dynamic], cache=dynamic_cache, problem_revision="cost-v1",
-            complete_geometry_revision="complete-analytical-box-v1", options=options)
-        previous_calls = len(calls)
-        cached = optimize_product_family(cost, regions=[dynamic], cache=dynamic_cache, problem_revision="cost-v1",
-            complete_geometry_revision="complete-analytical-box-v1", options=options)
-        self.assertEqual(len(calls), previous_calls)
-        self.assertEqual(cached["diagnostics"]["objective_evaluations"], 0)
+            previous = len(calls)
+            result = optimize_product_family(cost, boxes=[bounds, bounds], assignments=[shared, shared, separate],
+                options={"evaluation_budget": 2, "continuous": {"maximum_iterations": 0}})
+            self.assertGreater(len(calls), previous)
+            self.assertEqual(result["processed_assignments"], 2)
+            self.assertEqual(result["diagnostics"]["assignment_evaluations"], 1)
+            self.assertEqual(result["diagnostics"]["cache_hits"], 1)
+            self.assertEqual(result["stop_reason"], "evaluation-budget")
+            self.assertEqual(len(result["assignment_results"]), 1)
+            candidates = result["candidates"]
+            assert candidates is not None
+            self.assertEqual(candidates[1]["diagnostics"]["objective_evaluations"], 0)
+            self.assertIsNotNone(candidates[1]["cached_solve_diagnostics"])
 
     def test_custom_optimizer_errors_and_boolean_report_counts_remain_explicit(self) -> None:
         """Generator failures retain the original callback exception; reported iteration counts reject Boolean coercion."""

@@ -1,20 +1,23 @@
 //! Keep original constrained-model evidence separate from transformed inner objectives.
 
-use super::{PyDesignBox, RealArray1, callback_failure, counts_to_python, native_error};
+use super::{
+    RealArray1, RealArray2, callback_failure, counts_to_python, extract_point_bounds, native_error,
+};
 use designopt_core::{DesignOptError, Result};
 use designopt_point::PatternSearchOptions;
 use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstrainedInnerResult, ConstrainedInnerSolver,
     ConstrainedIteration, ConstrainedOptimizationResult, ConstrainedOptions, ConstraintResiduals,
     ConstraintTolerances, FeasibleStartOptions, MovingAsymptotesOptions, NonlinearConstraints,
-    PenaltyMode, PenaltyOptions, SequentialOptions,
+    PenaltyFunction, PenaltyMode, PenaltyOptions, SequentialOptions, SqpCurvaturePolicy,
+    StationarityOptions,
 };
 use ndarray::{Array1, ArrayView1};
 use numpy::{IntoPyArray, PyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
-use std::cell::RefCell;
+use std::{cell::RefCell, rc::Rc};
 
 /// Physical residual vectors: inequalities satisfy c<=tolerance, equalities satisfy abs(h)<=tolerance.
 ///
@@ -104,9 +107,10 @@ pub(super) fn common_options(
             "inner_solver" | "inner_options" => {}
             "max_iterations" => options.max_iterations = super::scalars::checked_extract(&value)?,
             "max_evaluations" => options.max_evaluations = super::scalars::checked_extract(&value)?,
-            "max_constraint_evaluations" => {
-                options.max_constraint_evaluations = super::scalars::checked_extract(&value)?
+            "objective_tolerance" => {
+                options.objective_tolerance = super::scalars::checked_extract(&value)?
             }
+            "stationarity" => options.stationarity = stationarity_options(value.cast::<PyDict>()?)?,
             "gradient_step" => options.gradient_step = super::scalars::checked_extract(&value)?,
             "stationarity_tolerance" => {
                 options.stationarity_tolerance = super::scalars::checked_extract(&value)?
@@ -127,54 +131,139 @@ pub(super) fn common_options(
     Ok(options)
 }
 
-/// Read one sequential-model control, preserving all omitted native defaults.
+/// Parse the final feasible-direction LP controls without accepting removed backend aliases.
+fn stationarity_options(dictionary: &Bound<'_, PyDict>) -> PyResult<StationarityOptions> {
+    let mut options = StationarityOptions::default();
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        match name.as_str() {
+            "verify" => options.verify = super::scalars::checked_extract(&value)?,
+            "tolerance" => options.tolerance = super::scalars::checked_extract(&value)?,
+            "active_set_tolerance" => {
+                options.active_set_tolerance = super::scalars::checked_extract(&value)?
+            }
+            "radius" => options.radius = super::scalars::checked_extract(&value)?,
+            "simplex_options" => {
+                options.simplex_options =
+                    super::programming::simplex_options(Some(value.cast::<PyDict>()?))?
+            }
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "Unknown stationarity option: {name}"
+                )));
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Read target SLP/SQP controls while preserving independent native coefficient solvers.
 fn sequential_option(
     options: &mut SequentialOptions,
     name: &str,
     value: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
     match name {
-        "move_limit_fraction" => {
-            options.move_limit_fraction = super::scalars::checked_extract(value)?
+        "move_limit" => options.move_limit = super::scalars::checked_extract(value)?,
+        "relative_move_limit" => {
+            options.relative_move_limit = super::scalars::checked_extract(value)?
         }
-        "minimum_move_fraction" => {
-            options.minimum_move_fraction = super::scalars::checked_extract(value)?
+        "move_limit_update" => options.move_limit_update = super::scalars::checked_extract(value)?,
+        "minimum_move_limit" => {
+            options.minimum_move_limit = super::scalars::checked_extract(value)?
         }
-        "maximum_move_fraction" => {
-            options.maximum_move_fraction = super::scalars::checked_extract(value)?
+        "initial_penalty_weight" => {
+            options.initial_penalty_weight = super::scalars::checked_extract(value)?
         }
-        "merit_penalty" => options.merit_penalty = super::scalars::checked_extract(value)?,
-        "line_search_contraction" => {
-            options.line_search_contraction = super::scalars::checked_extract(value)?
+        "optimality_tolerance" => {
+            options.optimality_tolerance = super::scalars::checked_extract(value)?
         }
-        "sufficient_decrease_fraction" => {
-            options.sufficient_decrease_fraction = super::scalars::checked_extract(value)?
+        "simplex_options" => {
+            options.simplex_options =
+                super::programming::simplex_options(Some(value.cast::<PyDict>()?))?
         }
-        "max_line_search_iterations" => {
-            options.max_line_search_iterations = super::scalars::checked_extract(value)?
+        "use_bfgs" => options.use_bfgs = super::scalars::checked_extract(value)?,
+        "curvature_policy" => {
+            options.curvature_policy = match value.extract::<String>()?.as_str() {
+                "diagonal-shift" => SqpCurvaturePolicy::DiagonalShift,
+                "strict" => SqpCurvaturePolicy::Strict,
+                _ => {
+                    return Err(PyValueError::new_err(
+                        "curvature_policy must be diagonal-shift or strict",
+                    ));
+                }
+            }
         }
-        "curvature_tolerance" => {
-            options.curvature_tolerance = super::scalars::checked_extract(value)?
+        "minimum_subproblem_curvature" => {
+            options.minimum_subproblem_curvature = super::scalars::checked_extract(value)?
         }
-        "subproblem_tolerance" => {
-            options.subproblem_tolerance = super::scalars::checked_extract(value)?
+        "normalize_direction" => {
+            options.normalize_direction = super::scalars::checked_extract(value)?
         }
-        "subproblem_max_iterations" => {
-            options.subproblem_max_iterations = super::scalars::checked_extract(value)?
+        "initial_inequality_multipliers" => {
+            options.initial_inequality_multipliers = if value.is_none() {
+                None
+            } else {
+                Some(value.extract::<RealArray1>()?.0)
+            }
         }
-        "retain_subproblem_history" => {
-            options.retain_subproblem_history = super::scalars::checked_extract(value)?
+        "initial_equality_multipliers" => {
+            options.initial_equality_multipliers = if value.is_none() {
+                None
+            } else {
+                Some(value.extract::<RealArray1>()?.0)
+            }
+        }
+        "quadratic_program_options" => {
+            options.quadratic_program_options =
+                super::programming::active_set_options(Some(value.cast::<PyDict>()?))?
+        }
+        "line_search_options" => {
+            for (key, value) in value.cast::<PyDict>()? {
+                let name: String = key.extract()?;
+                match name.as_str() {
+                    "max_iterations" => {
+                        options.line_search_options.max_iterations =
+                            super::scalars::checked_extract(&value)?
+                    }
+                    "sectioning_relative_tolerance" => {
+                        options.line_search_options.sectioning_relative_tolerance =
+                            super::scalars::checked_extract(&value)?
+                    }
+                    "initial_step" => {
+                        options.line_search_options.initial_step =
+                            super::scalars::checked_extract(&value)?
+                    }
+                    "initial_step_relative_factor" => {
+                        options.line_search_options.initial_step_relative_factor =
+                            super::scalars::checked_extract(&value)?
+                    }
+                    "bracketing_update_factor" => {
+                        options.line_search_options.bracketing_update_factor =
+                            super::scalars::checked_extract(&value)?
+                    }
+                    "retain_history" => {
+                        options.line_search_options.retain_history =
+                            super::scalars::checked_extract(&value)?
+                    }
+                    _ => {
+                        return Err(PyValueError::new_err(format!(
+                            "Unknown SQP line-search option: {name}"
+                        )));
+                    }
+                }
+            }
         }
         _ => {
             return Err(PyValueError::new_err(format!(
-                "unknown sequential programming option: {name}"
+                "Unknown sequential option: {name}"
             )));
         }
     }
     Ok(())
 }
 
-/// Read one reciprocal-model control and its native augmented-Lagrangian subproblem settings.
+/// Read reciprocal curvature, artificial-variable, and asymptote controls.
 fn moving_option(
     options: &mut MovingAsymptotesOptions,
     name: &str,
@@ -184,66 +273,98 @@ fn moving_option(
         "initial_asymptote_fraction" => {
             options.initial_asymptote_fraction = super::scalars::checked_extract(value)?
         }
-        "asymptote_contraction" => {
-            options.asymptote_contraction = super::scalars::checked_extract(value)?
-        }
-        "asymptote_expansion" => {
-            options.asymptote_expansion = super::scalars::checked_extract(value)?
+        "asymptote_update" => options.asymptote_update = super::scalars::checked_extract(value)?,
+        "asymptote_relaxation_exponent" => {
+            options.asymptote_relaxation_exponent = super::scalars::checked_extract(value)?
         }
         "move_limit_fraction" => {
             options.move_limit_fraction = super::scalars::checked_extract(value)?
         }
-        "pole_margin_fraction" => {
-            options.pole_margin_fraction = super::scalars::checked_extract(value)?
+        "asymptote_distance_bounds" => {
+            options.asymptote_distance_bounds = super::scalars::checked_extract(value)?
         }
-        "reciprocal_regularization" => {
-            options.reciprocal_regularization = super::scalars::checked_extract(value)?
+        "raa0" => options.raa0 = super::scalars::checked_extract(value)?,
+        "artificial_linear_cost" => {
+            options.artificial_linear_cost = super::scalars::checked_extract(value)?
         }
-        "merit_penalty" => options.merit_penalty = super::scalars::checked_extract(value)?,
-        "max_line_search_iterations" => {
-            options.max_line_search_iterations = super::scalars::checked_extract(value)?
+        "artificial_quadratic_cost" => {
+            options.artificial_quadratic_cost = super::scalars::checked_extract(value)?
         }
-        "subproblem_options" => {
-            for (key, value) in value.cast::<PyDict>()? {
-                let name: String = key.extract()?;
-                match name.as_str() {
-                    "common" => {
-                        options.subproblem_options.common = common_options(
-                            Some(value.cast::<PyDict>()?),
-                            options.subproblem_options.common.clone(),
-                        )?
-                    }
-                    "initial_penalty" => {
-                        options.subproblem_options.initial_penalty =
-                            super::scalars::checked_extract(&value)?
-                    }
-                    "maximum_penalty" => {
-                        options.subproblem_options.maximum_penalty =
-                            super::scalars::checked_extract(&value)?
-                    }
-                    "penalty_growth" => {
-                        options.subproblem_options.penalty_growth =
-                            super::scalars::checked_extract(&value)?
-                    }
-                    "required_progress" => {
-                        options.subproblem_options.required_progress =
-                            super::scalars::checked_extract(&value)?
-                    }
-                    _ => {
-                        return Err(PyValueError::new_err(format!(
-                            "unknown moving-asymptotes subproblem option: {name}"
-                        )));
-                    }
-                }
-            }
+        "subproblem_tolerance" => {
+            options.subproblem_tolerance = super::scalars::checked_extract(value)?
+        }
+        "subproblem_max_iterations" => {
+            options.subproblem_max_iterations = super::scalars::checked_extract(value)?
         }
         _ => {
             return Err(PyValueError::new_err(format!(
-                "unknown moving-asymptotes option: {name}"
+                "Unknown moving-asymptotes option: {name}"
             )));
         }
     }
     Ok(())
+}
+
+/// Own a Python elementwise transform. Each physical design passes one residual row.
+fn penalty_function(
+    value: &Bound<'_, PyAny>,
+    errors: Rc<RefCell<Option<PyErr>>>,
+) -> PyResult<PenaltyFunction> {
+    if !value.is_callable() {
+        return Err(PyValueError::new_err(
+            "Constraint transform must be callable",
+        ));
+    }
+    let function = value.clone().unbind();
+    Ok(PenaltyFunction::new(move |residuals| {
+        Python::attach(|py| {
+            let row = ndarray::Array2::from_shape_vec((1, residuals.len()), residuals.to_vec())
+                .map_err(|e| DesignOptError::InvalidInput(e.to_string()))?;
+            let result = match function
+                .bind(py)
+                .call1((row.into_pyarray(py),))
+                .and_then(|value| value.extract::<RealArray2>())
+            {
+                Ok(value) => value,
+                Err(error) => {
+                    *errors.borrow_mut() = Some(error);
+                    return Err(DesignOptError::Evaluation(
+                        "Python constraint transform failed".into(),
+                    ));
+                }
+            };
+            if result.0.dim() != (1, residuals.len()) {
+                return Err(DesignOptError::Evaluation(
+                    "Constraint transform must retain the residual row shape".into(),
+                ));
+            }
+            Ok(result.0.row(0).to_owned())
+        })
+    }))
+}
+
+/// Copy selected scalar-search evidence and every retained trial.
+fn line_search_to_python<'py>(
+    py: Python<'py>,
+    search: &designopt_point::LineSearchResult,
+) -> PyResult<Bound<'py, PyDict>> {
+    let data = PyDict::new(py);
+    data.set_item("step_size", search.step_size)?;
+    data.set_item("converged", search.converged)?;
+    data.set_item("n_trials", search.n_trials)?;
+    let history = PyList::empty(py);
+    for row in &search.iterations {
+        let entry = PyDict::new(py);
+        entry.set_item("iteration", row.iteration)?;
+        entry.set_item("phase", row.phase.as_str())?;
+        entry.set_item("step_size", row.step_size)?;
+        entry.set_item("point", row.point.clone().into_pyarray(py))?;
+        entry.set_item("objective_value", row.objective_value)?;
+        entry.set_item("working_interval", row.working_interval)?;
+        history.append(entry)?;
+    }
+    data.set_item("iterations", history)?;
+    Ok(data)
 }
 
 /// Copy one constrained outer record, retaining nested native method evidence when available.
@@ -263,6 +384,68 @@ fn iteration_to_python<'py>(
     )?;
     item.set_item("constraint_violation", record.constraint_violation)?;
     item.set_item("stationarity", record.stationarity)?;
+    item.set_item("stationarity_threshold", record.stationarity_threshold)?;
+    item.set_item("duality_gap", record.duality_gap)?;
+    let slp = record
+        .slp
+        .as_ref()
+        .map(|r| -> PyResult<_> {
+            let d = PyDict::new(py);
+            d.set_item("move_limit", r.move_limit)?;
+            d.set_item("penalty_weight", r.penalty_weight)?;
+            d.set_item("merit_value", r.merit_value)?;
+            d.set_item("predicted_merit_reduction", r.predicted_merit_reduction)?;
+            d.set_item("actual_merit_reduction", r.actual_merit_reduction)?;
+            d.set_item("rejected_trials", r.rejected_trials)?;
+            d.set_item("step", r.step.clone().into_pyarray(py))?;
+            Ok(d)
+        })
+        .transpose()?;
+    item.set_item("slp", slp)?;
+    let sqp = record
+        .sqp
+        .as_ref()
+        .map(|r| -> PyResult<_> {
+            let d = PyDict::new(py);
+            d.set_item("starting_point", r.starting_point.clone().into_pyarray(py))?;
+            d.set_item(
+                "search_direction",
+                r.search_direction.clone().into_pyarray(py),
+            )?;
+            d.set_item("step_size", r.step_size)?;
+            d.set_item("curvature_shift", r.curvature_shift)?;
+            d.set_item(
+                "inequality_weights",
+                r.inequality_weights.clone().into_pyarray(py),
+            )?;
+            d.set_item(
+                "equality_weights",
+                r.equality_weights.clone().into_pyarray(py),
+            )?;
+            let update = r
+                .bfgs_update
+                .as_ref()
+                .map(|u| -> PyResult<_> {
+                    let x = PyDict::new(py);
+                    x.set_item("skipped", u.skipped)?;
+                    x.set_item("damping", u.damping)?;
+                    x.set_item("curvature", u.curvature)?;
+                    x.set_item("model_curvature", u.model_curvature)?;
+                    Ok(x)
+                })
+                .transpose()?;
+            d.set_item("bfgs_update", update)?;
+            d.set_item(
+                "line_search",
+                r.line_search
+                    .as_ref()
+                    .map(|search| line_search_to_python(py, search))
+                    .transpose()?,
+            )?;
+            Ok(d)
+        })
+        .transpose()?;
+    item.set_item("sqp", sqp)?;
     item.set_item("complementarity", record.complementarity)?;
     item.set_item(
         "inequality_multipliers",
@@ -314,7 +497,7 @@ fn iteration_to_python<'py>(
         record
             .approximation_result
             .as_ref()
-            .map(|result| result_to_python(py, result))
+            .map(|result| super::constrained_callbacks::mma_result_to_python(py, result))
             .transpose()?,
     )?;
     let moving = record
@@ -373,7 +556,45 @@ pub(super) fn result_to_python<'py>(
             }),
     )?;
     item.set_item("status", result.status.as_str())?;
+    item.set_item("solver_status", result.solver_status.as_str())?;
+    let witness = result
+        .observation_witness
+        .as_ref()
+        .map(|w| -> PyResult<_> {
+            let d = PyDict::new(py);
+            d.set_item("point", w.point.clone().into_pyarray(py))?;
+            d.set_item("objective_value", w.objective_value)?;
+            d.set_item("feasible", w.feasible)?;
+            d.set_item("constraint_violation", w.constraint_violation)?;
+            Ok(d)
+        })
+        .transpose()?;
+    item.set_item("observation_witness", witness)?;
+    item.set_item("initial_objective_value", result.initial_objective_value)?;
+    item.set_item("stationarity_threshold", result.stationarity_threshold)?;
+    item.set_item(
+        "curvature_modification_count",
+        result.curvature_modification_count,
+    )?;
+    item.set_item("maximum_curvature_shift", result.maximum_curvature_shift)?;
+    item.set_item(
+        "subproblem_failure",
+        result
+            .subproblem_failure
+            .as_ref()
+            .map(|r| super::programming::result_to_python(py, r.clone()))
+            .transpose()?,
+    )?;
     item.set_item("success", result.success)?;
+    item.set_item("budget_exhausted", result.budget_exhausted)?;
+    item.set_item(
+        "mma_subproblem_failure",
+        result
+            .mma_subproblem_failure
+            .as_ref()
+            .map(|r| super::constrained_callbacks::mma_result_to_python(py, r))
+            .transpose()?,
+    )?;
     item.set_item("feasible", result.feasible)?;
     item.set_item("final_checked", result.final_checked)?;
     item.set_item("converged", result.converged)?;
@@ -425,18 +646,21 @@ fn optimize_constrained<'py>(
     objective: Bound<'py, PyAny>,
     constraints: Bound<'py, PyAny>,
     initial_point: RealArray1,
-    bounds: &PyDesignBox,
+    bounds: &Bound<'py, PyAny>,
     inequality_tolerances: Option<RealArray1>,
     equality_tolerances: Option<RealArray1>,
     options: Option<&Bound<'py, PyDict>>,
     progress: Option<Bound<'py, PyAny>>,
     callbacks: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let bounds = extract_point_bounds(bounds)?;
+    let errors = Rc::new(RefCell::new(None));
     super::constrained_callbacks::validate_method_callbacks(method, callbacks)?;
     if !matches!(
         method,
         "penalty"
             | "log_barrier"
+            | "inverse_barrier"
             | "augmented_lagrangian"
             | "sequential_linear_programming"
             | "sequential_quadratic_programming"
@@ -460,13 +684,17 @@ fn optimize_constrained<'py>(
             SequentialOptions::default().common
         } else if method == "moving_asymptotes" {
             MovingAsymptotesOptions::default().common
+        } else if method == "augmented_lagrangian" {
+            AugmentedLagrangianOptions::default().common
         } else {
             ConstrainedOptions::default()
         },
     )?;
     let mut penalty = PenaltyOptions {
         common: common.clone(),
-        mode: if method == "log_barrier" {
+        mode: if method == "inverse_barrier" {
+            PenaltyMode::InverseBarrier
+        } else if method == "log_barrier" {
             PenaltyMode::LogBarrier
         } else {
             PenaltyMode::Exterior
@@ -490,14 +718,26 @@ fn optimize_constrained<'py>(
             let name: String = key.extract()?;
             match name.as_str() {
                 "common" => {}
-                "initial_penalty_factor" if matches!(method, "penalty" | "log_barrier") => {
+                "duality_gap_tolerance"
+                    if matches!(method, "penalty" | "log_barrier" | "inverse_barrier") =>
+                {
+                    penalty.duality_gap_tolerance = super::scalars::checked_extract(&value)?
+                }
+                "penalty_function" if method == "penalty" => {
+                    penalty.penalty_function = Some(penalty_function(&value, errors.clone())?)
+                }
+                "barrier_function" if matches!(method, "log_barrier" | "inverse_barrier") => {
+                    penalty.barrier_function = Some(penalty_function(&value, errors.clone())?)
+                }
+                "initial_penalty_factor"
+                    if matches!(method, "penalty" | "log_barrier" | "inverse_barrier") =>
+                {
                     penalty.initial_penalty_factor = super::scalars::checked_extract(&value)?
                 }
-                "factor_reduction" if matches!(method, "penalty" | "log_barrier") => {
+                "factor_reduction"
+                    if matches!(method, "penalty" | "log_barrier" | "inverse_barrier") =>
+                {
                     penalty.factor_reduction = super::scalars::checked_extract(&value)?
-                }
-                "minimum_penalty_factor" if matches!(method, "penalty" | "log_barrier") => {
-                    penalty.minimum_penalty_factor = super::scalars::checked_extract(&value)?
                 }
                 "initial_penalty" if method == "augmented_lagrangian" => {
                     augmented.initial_penalty = super::scalars::checked_extract(&value)?
@@ -536,7 +776,6 @@ fn optimize_constrained<'py>(
             .unwrap_or_else(|| Array1::zeros(0)),
     )
     .map_err(native_error)?;
-    let errors = RefCell::new(None);
     let mut scalar = |point: ArrayView1<'_, f64>| {
         if errors.borrow().is_some() {
             return Err(DesignOptError::Evaluation(
@@ -598,14 +837,14 @@ fn optimize_constrained<'py>(
     let result = super::constrained_callbacks::with_callbacks(
         py,
         callbacks,
-        &bounds.inner,
+        &bounds,
         &errors,
         |callbacks| {
             if method == "augmented_lagrangian" {
                 designopt_point::constrained::augmented_lagrangian_with_callbacks(
                     &mut scalar,
                     initial_point.as_array(),
-                    &bounds.inner,
+                    &bounds,
                     &mut constraints,
                     &augmented,
                     callbacks,
@@ -615,7 +854,7 @@ fn optimize_constrained<'py>(
                 designopt_point::constrained::sequential_linear_programming_with_callbacks(
                     &mut scalar,
                     initial_point.as_array(),
-                    &bounds.inner,
+                    &bounds,
                     &mut constraints,
                     &sequential,
                     callbacks,
@@ -625,7 +864,7 @@ fn optimize_constrained<'py>(
                 designopt_point::constrained::sequential_quadratic_programming_with_callbacks(
                     &mut scalar,
                     initial_point.as_array(),
-                    &bounds.inner,
+                    &bounds,
                     &mut constraints,
                     &sequential,
                     callbacks,
@@ -635,7 +874,7 @@ fn optimize_constrained<'py>(
                 designopt_point::constrained::method_of_moving_asymptotes_with_callbacks(
                     &mut scalar,
                     initial_point.as_array(),
-                    &bounds.inner,
+                    &bounds,
                     &mut constraints,
                     &moving,
                     callbacks,
@@ -645,7 +884,7 @@ fn optimize_constrained<'py>(
                 designopt_point::constrained::penalty_barrier_with_callbacks(
                     &mut scalar,
                     initial_point.as_array(),
-                    &bounds.inner,
+                    &bounds,
                     &mut constraints,
                     &penalty,
                     callbacks,
@@ -679,12 +918,13 @@ fn find_feasible_start<'py>(
     py: Python<'py>,
     constraints: Bound<'py, PyAny>,
     initial_point: RealArray1,
-    bounds: &PyDesignBox,
+    bounds: &Bound<'py, PyAny>,
     inequality_tolerances: Option<RealArray1>,
     equality_tolerances: Option<RealArray1>,
     options: Option<&Bound<'py, PyDict>>,
     callbacks: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let bounds = extract_point_bounds(bounds)?;
     super::constrained_callbacks::validate_method_callbacks("feasible_start", callbacks)?;
     let mut settings = FeasibleStartOptions::default();
     if let Some(dictionary) = options {
@@ -754,12 +994,12 @@ fn find_feasible_start<'py>(
     let result = super::constrained_callbacks::with_callbacks(
         py,
         callbacks,
-        &bounds.inner,
+        &bounds,
         &errors,
         |callbacks| {
             designopt_point::constrained::feasible_start_with_callbacks(
                 initial_point.as_array(),
-                &bounds.inner,
+                &bounds,
                 &mut nonlinear,
                 &settings,
                 callbacks,
@@ -782,6 +1022,7 @@ fn find_feasible_start<'py>(
     item.set_item("feasible", result.feasible)?;
     item.set_item("final_checked", result.final_checked)?;
     item.set_item("status", result.status.as_str())?;
+    item.set_item("solver_status", result.solver_status.as_str())?;
     item.set_item("counts", counts_to_python(py, &result.counts)?)?;
     item.set_item("elapsed_seconds", result.elapsed_seconds)?;
     let inner = PyList::empty(py);

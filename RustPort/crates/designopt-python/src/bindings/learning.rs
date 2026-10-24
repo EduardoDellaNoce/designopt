@@ -33,19 +33,8 @@ pub(super) fn run_option(
         "initial_evaluations" => options.initial_evaluations = checked_extract(value)?,
         "batch_size" => options.batch_size = checked_extract(value)?,
         "max_evaluations" => options.max_evaluations = checked_extract(value)?,
-        "maximum_model_fits" => options.maximum_model_fits = checked_extract(value)?,
-        "maximum_no_progress_rounds" => {
-            options.maximum_no_progress_rounds = checked_extract(value)?
-        }
         "allow_repeated_evaluations" => {
             options.allow_repeated_evaluations = checked_extract(value)?
-        }
-        "initial_evaluation_ledger" => {
-            options.initial_evaluation_ledger = if value.is_none() {
-                None
-            } else {
-                Some(value.extract::<RealArray2>()?.0)
-            }
         }
         "retain_history" => options.retain_history = checked_extract(value)?,
         "retain_training_snapshots" => options.retain_training_snapshots = checked_extract(value)?,
@@ -54,7 +43,7 @@ pub(super) fn run_option(
     Ok(true)
 }
 
-/// Copy effective run controls; an absent ledger remains None, independently of physical work counts.
+/// Copy effective run controls independently of physical work counts and the run's internal evaluation ledger.
 pub(super) fn run_options_result<'py>(
     py: Python<'py>,
     options: &LearningRunOptions,
@@ -64,21 +53,9 @@ pub(super) fn run_options_result<'py>(
     result.set_item("initial_evaluations", options.initial_evaluations)?;
     result.set_item("batch_size", options.batch_size)?;
     result.set_item("max_evaluations", options.max_evaluations)?;
-    result.set_item("maximum_model_fits", options.maximum_model_fits)?;
-    result.set_item(
-        "maximum_no_progress_rounds",
-        options.maximum_no_progress_rounds,
-    )?;
     result.set_item(
         "allow_repeated_evaluations",
         options.allow_repeated_evaluations,
-    )?;
-    result.set_item(
-        "initial_evaluation_ledger",
-        options
-            .initial_evaluation_ledger
-            .as_ref()
-            .map(|value| value.to_owned().into_pyarray(py)),
     )?;
     result.set_item("retain_history", options.retain_history)?;
     result.set_item(
@@ -93,9 +70,7 @@ pub(super) fn stop_reason(value: LearningStopReason) -> &'static str {
     match value {
         LearningStopReason::IterationsCompleted => "iterations_completed",
         LearningStopReason::EvaluationBudget => "evaluation_budget",
-        LearningStopReason::FitBudget => "fit_budget",
         LearningStopReason::NoNovelDesigns => "no_novel_designs",
-        LearningStopReason::NoFiniteTrainingData => "no_finite_training_data",
     }
 }
 
@@ -199,6 +174,7 @@ fn response_result<'py>(
     result.set_item("evaluated_rows", record.evaluated_rows)?;
     result.set_item("model_fits", record.model_fits)?;
     result.set_item("completed_rounds", record.completed_rounds)?;
+    result.set_item("proposal_rounds", record.proposal_rounds)?;
     result.set_item("stop_reason", stop_reason(record.stop_reason))?;
     result.set_item(
         "effective_options",
@@ -418,6 +394,12 @@ fn classifier_result<'py>(
     record: ClassifierActiveLearningResult<NativeClassifier>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let result = PyDict::new(py);
+    result.set_item(
+        "predicate",
+        super::classifier_learning::PyClassificationPredicate {
+            inner: record.predicate.clone(),
+        },
+    )?;
     result.set_item("model", record.model.map(|inner| PyClassifier { inner }))?;
     result.set_item("design_samples", record.design_samples.into_pyarray(py))?;
     result.set_item("measures", record.measures.into_pyarray(py))?;
@@ -489,10 +471,6 @@ fn classifier_result<'py>(
     let options = run_options_result(py, &record.effective_options.run)?;
     options.set_item("candidate_count", record.effective_options.candidate_count)?;
     options.set_item(
-        "duplicate_retry_multiplier",
-        record.effective_options.duplicate_retry_multiplier,
-    )?;
-    options.set_item(
         "retain_candidates",
         record.effective_options.retain_candidates,
     )?;
@@ -529,9 +507,6 @@ fn train_classifier_active<'py>(
             }
             match name.as_str() {
                 "candidate_count" => settings.candidate_count = checked_extract(&value)?,
-                "duplicate_retry_multiplier" => {
-                    settings.duplicate_retry_multiplier = checked_extract(&value)?
-                }
                 "retain_candidates" => settings.retain_candidates = checked_extract(&value)?,
                 _ => {
                     return Err(PyValueError::new_err(format!(

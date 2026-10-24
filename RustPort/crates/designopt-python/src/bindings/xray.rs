@@ -3,14 +3,15 @@
 use super::{PyDesignBox, PyDesignEvaluation, RealArray2, callback_failure, native_error};
 use designopt_sso::RequirementSpace;
 use designopt_xray::{
-    DesignVariable, JobControl, JobProgress, Projection, ProjectionResult, QuantityOfInterest,
-    XRayConfig, XRayDomain, XRayError, XRayEvaluation, XRayResourceLimits, compute_projections,
+    DesignVariable, EvaluatorMetadata, JobControl, JobProgress, NumericChannel, Projection,
+    ProjectionResult, QuantityOfInterest, SessionInputLimits, XRayConfig, XRayDomain, XRayError,
+    XRayEvaluation, XRayResourceLimits, compute_projections,
 };
 use ndarray::ArrayView2;
 use numpy::IntoPyArray;
-use pyo3::exceptions::{PyOSError, PyRuntimeError, PyTimeoutError, PyValueError};
+use pyo3::exceptions::{PyAttributeError, PyOSError, PyRuntimeError, PyTimeoutError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
@@ -110,11 +111,9 @@ impl PyXRayDomain {
         evaluator_version: &str,
     ) -> PyResult<Self> {
         let dimension = design_space.inner.dimension();
-        if dimension != solution_box.inner.dimension()
-            || dimension > XRayResourceLimits::default().maximum_variables
-        {
+        if dimension != solution_box.inner.dimension() {
             return Err(PyValueError::new_err(
-                "X-Ray boxes need matching dimensions within native resource limits",
+                "X-Ray boxes need matching dimensions",
             ));
         }
         let variables = (0..dimension)
@@ -190,7 +189,7 @@ impl PyXRayDomain {
             .map_err(|error| PyValueError::new_err(error.to_string()))
     }
 
-    /// Return preflight row, pair, memory, and output estimates; hard deadlines remain unenforced.
+    /// Return exact admitted projection counts. Oversized stored configurations raise only when this plan is requested.
     #[getter]
     fn work_plan<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         work_plan_to_python(
@@ -206,28 +205,6 @@ pub(super) fn resource_limits(options: Option<&Bound<'_, PyDict>>) -> PyResult<X
     if let Some(options) = options {
         for (key, value) in options {
             match key.extract::<String>()?.as_str() {
-                "maximum_variables" => {
-                    limits.maximum_variables = super::scalars::checked_extract(&value)?
-                }
-                "maximum_quantities" => {
-                    limits.maximum_quantities = super::scalars::checked_extract(&value)?
-                }
-                "maximum_pairs" => limits.maximum_pairs = super::scalars::checked_extract(&value)?,
-                "maximum_samples_per_pair" => {
-                    limits.maximum_samples_per_pair = super::scalars::checked_extract(&value)?
-                }
-                "maximum_total_evaluations" => {
-                    limits.maximum_total_evaluations = super::scalars::checked_extract(&value)?
-                }
-                "maximum_memory_bytes" => {
-                    limits.maximum_memory_bytes = super::scalars::checked_extract(&value)?
-                }
-                "maximum_output_rows" => {
-                    limits.maximum_output_rows = super::scalars::checked_extract(&value)?
-                }
-                "maximum_output_bytes" => {
-                    limits.maximum_output_bytes = super::scalars::checked_extract(&value)?
-                }
                 "maximum_wall_time_seconds" => {
                     limits.maximum_wall_time_seconds = super::scalars::checked_extract(&value)?
                 }
@@ -243,6 +220,273 @@ pub(super) fn resource_limits(options: Option<&Bound<'_, PyDict>>) -> PyResult<X
     Ok(limits)
 }
 
+/// Parse the independent untrusted-session byte policy. It does not affect output or numerical freshness.
+pub(super) fn session_input_limits(
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<SessionInputLimits> {
+    let mut limits = SessionInputLimits::default();
+    if let Some(options) = options {
+        for (name, value) in options {
+            match name.extract::<String>()?.as_str() {
+                "maximum_bytes" => limits.maximum_bytes = super::scalars::checked_extract(&value)?,
+                name => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown session input limit: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    limits.validate().map_err(xray_error)?;
+    Ok(limits)
+}
+
+/// Copy a two-dimensional real numeric channel without changing its dtype or integer precision.
+fn numeric_channel_from_python(value: &Bound<'_, PyAny>, rows: usize) -> PyResult<NumericChannel> {
+    let py = value.py();
+    let array = PyModule::import(py, "numpy")?.call_method1("asarray", (value,))?;
+    let shape: Vec<usize> = array.getattr("shape")?.extract()?;
+    if shape.len() != 2 || shape[0] != rows {
+        return Err(PyValueError::new_err(
+            "numeric channels require a two-dimensional array aligned with evaluator rows",
+        ));
+    }
+    let dtype: String = array.getattr("dtype")?.getattr("str")?.extract()?;
+    NumericChannel::new(0, shape[1], dtype.clone(), Vec::new()).map_err(xray_error)?;
+    let bytes = array
+        .call_method1("tobytes", ("C",))?
+        .cast_into::<PyBytes>()?;
+    NumericChannel::new(rows, shape[1], dtype, bytes.as_bytes().to_vec()).map_err(xray_error)
+}
+
+/// Reconstruct a detached read-only numeric array from exact row-major bytes and its retained dtype.
+fn numeric_channel_to_python<'py>(
+    py: Python<'py>,
+    channel: &NumericChannel,
+) -> PyResult<Bound<'py, PyAny>> {
+    channel.validate().map_err(xray_error)?;
+    let numpy = PyModule::import(py, "numpy")?;
+    let keywords = PyDict::new(py);
+    keywords.set_item("dtype", &channel.dtype)?;
+    let array = numpy
+        .call_method(
+            "frombuffer",
+            (PyBytes::new(py, &channel.bytes),),
+            Some(&keywords),
+        )?
+        .call_method1("reshape", ((channel.rows, channel.columns),))?
+        .call_method0("copy")?;
+    array.call_method1("setflags", (false,))?;
+    Ok(array)
+}
+
+/// Retain complete Python metadata and copy known row-aligned numeric channels before callback buffers can change.
+/// Unknown payload objects remain caller-owned, as in the target one-batch metadata contract.
+fn retained_metadata(
+    metadata: Option<Bound<'_, PyAny>>,
+    channels: &mut std::collections::BTreeMap<String, NumericChannel>,
+    rows: usize,
+    performance_columns: usize,
+    physical_columns: usize,
+) -> PyResult<EvaluatorMetadata> {
+    let Some(metadata) = metadata else {
+        return Ok(EvaluatorMetadata::default());
+    };
+    let py = metadata.py();
+    let is_mapping =
+        metadata.is_instance(&PyModule::import(py, "collections.abc")?.getattr("Mapping")?)?;
+    let mut normalized = if is_mapping {
+        PyModule::import(py, "builtins")?
+            .getattr("dict")?
+            .call1((&metadata,))?
+    } else {
+        metadata.clone()
+    };
+    let dataclasses = PyModule::import(py, "dataclasses")?;
+    let is_dataclass = !metadata.is_instance_of::<PyType>()
+        && dataclasses
+            .call_method1("is_dataclass", (&metadata,))?
+            .extract::<bool>()?;
+    let declared = if is_dataclass {
+        dataclasses
+            .call_method1("fields", (&metadata,))?
+            .try_iter()?
+            .map(|field| field?.getattr("name")?.extract::<String>())
+            .collect::<PyResult<Vec<_>>>()?
+    } else {
+        Vec::new()
+    };
+    let replacements = PyDict::new(py);
+    for name in [
+        "performance_normalization_factor",
+        "physical_feasibility_normalization_factor",
+        "performance_prediction_range_valid",
+        "physical_prediction_range_valid",
+    ] {
+        let value = if is_mapping {
+            normalized.call_method1("get", (name,))?
+        } else {
+            match normalized.getattr(name) {
+                Ok(value) => value,
+                Err(error) if error.is_instance_of::<PyAttributeError>(py) => {
+                    py.None().into_bound(py)
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        if value.is_none() {
+            continue;
+        }
+        let numpy = PyModule::import(py, "numpy")?;
+        let mut array = numpy.call_method1("asarray", (&value,))?;
+        let shape: Vec<usize> = array.getattr("shape")?.extract()?;
+        if name.ends_with("normalization_factor") {
+            let columns = shape
+                .last()
+                .copied()
+                .unwrap_or(if name.starts_with("physical") {
+                    physical_columns
+                } else {
+                    performance_columns
+                });
+            array = numpy.call_method1("broadcast_to", (&array, (rows, columns)))?;
+        } else if shape.len() == 1 {
+            array = array.call_method1("reshape", ((rows, 1),))?;
+        }
+        let channel = numeric_channel_from_python(&array, rows)?;
+        if let Some(explicit) = channels.get(name) {
+            if explicit != &channel {
+                return Err(PyValueError::new_err(
+                    "metadata and explicit numeric channels disagree",
+                ));
+            }
+        } else {
+            channels.insert(name.into(), channel.clone());
+        }
+        if is_mapping {
+            normalized.set_item(name, numeric_channel_to_python(py, &channel)?)?;
+        } else if is_dataclass && declared.iter().any(|field| field == name) {
+            replacements.set_item(name, numeric_channel_to_python(py, &channel)?)?;
+        }
+    }
+    if is_dataclass && !replacements.is_empty() {
+        normalized = dataclasses.call_method("replace", (&metadata,), Some(&replacements))?;
+    }
+    let mut budget = 8192usize;
+    let portable = portable_metadata(&normalized, 0, &mut budget)?;
+    Ok(EvaluatorMetadata {
+        portable,
+        retained_payload_present: true,
+        retained: Some(Arc::new(normalized.unbind())),
+    })
+}
+
+/// Build a bounded portable declaration while preserving the complete language payload separately.
+/// Unsupported objects are tagged by type. No repr, pickle, user serializer, or executable reconstruction is used.
+fn portable_metadata(
+    value: &Bound<'_, PyAny>,
+    depth: usize,
+    budget: &mut usize,
+) -> PyResult<serde_json::Value> {
+    use serde_json::{Value, json};
+    if depth > 32 || *budget == 0 {
+        return Ok(json!({"unavailable": "portable metadata declaration limit"}));
+    }
+    *budget -= 1;
+    if value.is_none() {
+        return Ok(Value::Null);
+    }
+    if value.is_instance_of::<PyBool>() {
+        return Ok(json!(value.extract::<bool>()?));
+    }
+    if value.is_instance_of::<PyInt>() {
+        if let Ok(number) = value.extract::<i64>() {
+            return Ok(json!(number));
+        }
+        if let Ok(number) = value.extract::<u64>() {
+            return Ok(json!(number));
+        }
+        return Ok(json!({"integer": value.str()?.to_str()?}));
+    }
+    if value.is_instance_of::<PyFloat>() {
+        let number = value.extract::<f64>()?;
+        return Ok(if number.is_finite() {
+            json!(number)
+        } else {
+            json!({"float": if number.is_nan() { "NaN" } else if number.is_sign_positive() { "+Infinity" } else { "-Infinity" }})
+        });
+    }
+    if value.is_instance_of::<PyString>() {
+        return Ok(json!(value.extract::<String>()?));
+    }
+    if let Ok(mapping) = value.cast::<PyDict>() {
+        let mut result = serde_json::Map::new();
+        for (key, item) in mapping {
+            let Ok(key) = key.extract::<String>() else {
+                return Ok(json!({"unavailable": "non-string metadata mapping key"}));
+            };
+            result.insert(key, portable_metadata(&item, depth + 1, budget)?);
+            if *budget == 0 {
+                break;
+            }
+        }
+        return Ok(Value::Object(result));
+    }
+    if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
+        let mut items = Vec::new();
+        for item in value.try_iter()? {
+            items.push(portable_metadata(&item?, depth + 1, budget)?);
+            if *budget == 0 {
+                break;
+            }
+        }
+        return Ok(Value::Array(items));
+    }
+    let numpy = PyModule::import(value.py(), "numpy")?;
+    if value.is_instance(&numpy.getattr("ndarray")?)?
+        || value.is_instance(&numpy.getattr("generic")?)?
+    {
+        let dtype = value.getattr("dtype")?;
+        let kind: String = dtype.getattr("kind")?.extract()?;
+        let representation: String = dtype.getattr("str")?.extract()?;
+        let shape: Vec<usize> = value.getattr("shape")?.extract()?;
+        let count: usize = value.getattr("size")?.extract()?;
+        if !matches!(kind.as_str(), "b" | "i" | "u" | "f") || count > *budget {
+            return Ok(
+                json!({"unavailable_numeric_array": {"dtype": representation, "shape": shape}}),
+            );
+        }
+        *budget -= count;
+        let bytes = value
+            .call_method1("tobytes", ("C",))?
+            .cast_into::<PyBytes>()?;
+        return Ok(
+            json!({"numeric_array": {"dtype": representation, "shape": shape, "row_major_bytes": bytes.as_bytes()}}),
+        );
+    }
+    Ok(json!({"unavailable_python_type": value.get_type().name()?.to_str()?}))
+}
+
+/// Return the complete retained language payload, or an explicit portable/restored declaration.
+fn evaluator_metadata_to_python<'py>(
+    py: Python<'py>,
+    metadata: &EvaluatorMetadata,
+) -> PyResult<Bound<'py, PyAny>> {
+    if let Some(payload) = &metadata.retained
+        && let Some(value) = payload.downcast_ref::<Py<PyAny>>()
+    {
+        return Ok(value.bind(py).clone());
+    }
+    if metadata.retained_payload_present {
+        let result = PyDict::new(py);
+        result.set_item("retained_payload_available", false)?;
+        result.set_item("portable", metadata_to_python(py, &metadata.portable)?)?;
+        Ok(result.into_any())
+    } else {
+        metadata_to_python(py, &metadata.portable)
+    }
+}
+
 /// Optional raw channels accompany already converted native deficit evidence.
 #[pyclass(name = "XRayEvaluation", frozen, module = "designopt_rust")]
 pub(super) struct PyXRayEvaluation {
@@ -251,25 +495,55 @@ pub(super) struct PyXRayEvaluation {
 
 #[pymethods]
 impl PyXRayEvaluation {
+    /// Support type-only metadata parameterization while retaining one native runtime class.
+    #[classmethod]
+    fn __class_getitem__(
+        class: &Bound<'_, PyType>,
+        _metadata_type: &Bound<'_, PyAny>,
+    ) -> Py<PyAny> {
+        class.clone().into_any().unbind()
+    }
+
     /// Copy optional sample-major raw measures; the engine validates their row and column alignment.
     #[new]
-    #[pyo3(signature = (evaluation, *, performance_measure=None, physical_measure=None))]
+    #[pyo3(signature = (evaluation, *, performance_measure=None, physical_measure=None, numeric_channels=None, metadata=None))]
     fn new(
         evaluation: &PyDesignEvaluation,
         performance_measure: Option<RealArray2>,
         physical_measure: Option<RealArray2>,
-    ) -> Self {
-        Self {
+        numeric_channels: Option<&Bound<'_, PyDict>>,
+        metadata: Option<Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let rows = evaluation.inner.n_samples();
+        let mut channels = std::collections::BTreeMap::new();
+        if let Some(values) = numeric_channels {
+            for (name, value) in values {
+                channels.insert(
+                    name.extract::<String>()?,
+                    numeric_channel_from_python(&value, rows)?,
+                );
+            }
+        }
+        let metadata = retained_metadata(
+            metadata,
+            &mut channels,
+            rows,
+            evaluation.inner.performance_deficit().ncols(),
+            evaluation.inner.physical_feasibility_deficit().ncols(),
+        )?;
+        Ok(Self {
             inner: XRayEvaluation {
                 evaluation: evaluation.inner.clone(),
                 performance_measure: performance_measure.map(|array| array.0),
                 physical_measure: physical_measure.map(|array| array.0),
+                numeric_channels: channels,
+                metadata,
             },
-        }
+        })
     }
 }
 
-/// Copy bounded preflight work, including the explicit inability to enforce a hard model-call deadline.
+/// Copy counted preflight work, including the explicit inability to enforce a hard model-call deadline.
 pub(super) fn work_plan_to_python<'py>(
     py: Python<'py>,
     plan: &designopt_xray::XRayWorkPlan,
@@ -279,13 +553,17 @@ pub(super) fn work_plan_to_python<'py>(
     item.set_item("samples_per_pair", plan.samples_per_pair)?;
     item.set_item("sample_count", plan.sample_count)?;
     item.set_item("evaluation_count", plan.evaluation_count)?;
-    item.set_item("memory_estimate_bytes", plan.memory_estimate_bytes)?;
-    item.set_item("export_byte_estimate", plan.export_byte_estimate)?;
+    item.set_item("figure_count", plan.figure_count)?;
+    item.set_item(
+        "numeric_channel_layout",
+        metadata_to_python(py, &plan.numeric_channel_layout)?,
+    )?;
+    item.set_item("retained_numeric_bytes", plan.retained_numeric_bytes)?;
     item.set_item("hard_deadline_enforced", plan.hard_deadline_enforced)?;
     Ok(item)
 }
 
-/// Copy one projection's aligned raw/effective deficits, optional measures, labels, and markers.
+/// Copy one projection's aligned raw deficits and performance activation, optional measures, labels, and markers.
 pub(super) fn projection_to_python<'py>(
     py: Python<'py>,
     projection: &Projection,
@@ -302,15 +580,8 @@ pub(super) fn projection_to_python<'py>(
         projection.physical_deficit.to_owned().into_pyarray(py),
     )?;
     item.set_item(
-        "raw_performance_deficit",
-        projection
-            .raw_performance_deficit
-            .to_owned()
-            .into_pyarray(py),
-    )?;
-    item.set_item(
-        "raw_physical_deficit",
-        projection.raw_physical_deficit.to_owned().into_pyarray(py),
+        "performance_active",
+        projection.performance_active.to_owned().into_pyarray(py),
     )?;
     item.set_item(
         "performance_measure",
@@ -326,6 +597,28 @@ pub(super) fn projection_to_python<'py>(
             .as_ref()
             .map(|array| array.to_owned().into_pyarray(py)),
     )?;
+    let channels = PyDict::new(py);
+    for (name, channel) in &projection.numeric_channels {
+        channels.set_item(name, numeric_channel_to_python(py, channel)?)?;
+    }
+    item.set_item("numeric_channels", &channels)?;
+    let metadata = projection
+        .batch_metadata
+        .iter()
+        .map(|value| evaluator_metadata_to_python(py, value))
+        .collect::<PyResult<Vec<_>>>()?;
+    let output = if metadata.len() == 1 {
+        metadata.into_iter().next().expect("one metadata entry")
+    } else {
+        let combined = channels.copy()?;
+        combined.set_item(
+            "chunk_lengths",
+            PyTuple::new(py, &projection.chunk_lengths)?,
+        )?;
+        combined.set_item("batch_metadata", PyTuple::new(py, metadata)?)?;
+        combined.into_any()
+    };
+    item.set_item("evaluator_output", output)?;
     item.set_item("score", projection.score.to_owned().into_pyarray(py))?;
     item.set_item(
         "is_good_performance",

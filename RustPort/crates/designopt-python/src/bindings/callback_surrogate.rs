@@ -359,6 +359,56 @@ pub(super) enum BindingModel {
 }
 
 impl BindingModel {
+    /// Copy accepted fitted state for a retained workflow checkpoint.
+    /// Native arrays clone independently. Python models use `copy.deepcopy`, never a shared fitted handle.
+    /// A Python copy failure retains its original exception for the enclosing synchronous workflow.
+    pub(super) fn independent_snapshot(&self) -> Result<Self> {
+        match self {
+            Self::Native(model) => Ok(Self::Native(model.clone())),
+            Self::Callback(model) => {
+                let fitted = Python::attach(|py| {
+                    let result = (|| {
+                        let Some(original) = model.fitted.as_ref() else {
+                            return Ok(None);
+                        };
+                        let copied = PyModule::import(py, "copy")?
+                            .getattr("deepcopy")?
+                            .call1((original.bind(py),))?;
+                        if copied.is(original.bind(py)) {
+                            return Err(PyTypeError::new_err(
+                                "a retained model snapshot requires deepcopy to return an independent model",
+                            ));
+                        }
+                        let copied = Rc::new(copied.unbind());
+                        {
+                            let mut claims = model.claimed_models.borrow_mut();
+                            claims.retain(|claim| claim.strong_count() != 0);
+                            if claims
+                                .iter()
+                                .filter_map(Weak::upgrade)
+                                .any(|claim| copied.bind(py).is(claim.bind(py)))
+                            {
+                                return Err(PyTypeError::new_err(
+                                    "deepcopy returned a model already retained by another fit or snapshot",
+                                ));
+                            }
+                            claims.push(Rc::downgrade(&copied));
+                        }
+                        Ok(Some(copied))
+                    })();
+                    match result {
+                        Ok(value) => Ok(value),
+                        Err(error) => callback_failure(&model.errors, error),
+                    }
+                })?;
+                let mut snapshot = model.clone();
+                snapshot.fitted = fitted;
+                snapshot.data = model.data.clone();
+                Ok(Self::Callback(snapshot))
+            }
+        }
+    }
+
     /// Borrow a retained-data model without requiring transfer between threads.
     fn model(&self) -> &dyn SurrogateModel {
         match self {

@@ -5,8 +5,8 @@ import unittest
 import numpy as np
 
 from designopt_rust import (
-    DesignBox, bfgs_hessian_update, bfgs_inverse_update, finite_difference_gradient,
-    finite_difference_hessian, finite_difference_jacobian,
+    DesignBox, PointBounds, damped_bfgs_hessian_update, bfgs_inverse_update, finite_difference_gradient,
+    finite_difference_hessian, finite_difference_jacobian, finite_difference_gradient_and_hessian,
     fletcher_reeves_coefficient, is_negligible_step, projected_gradient_norm,
 )
 from designopt_rust.contracts import FloatArray
@@ -74,36 +74,66 @@ class NativeOptimizationUtilityBehavior(unittest.TestCase):
         with self.assertRaises(TypeError):
             bfgs_inverse_update([[1.0]], [1.0], [2.0], curvature_tolerance=1e-12 + 0.0j)  # type: ignore[arg-type]  # Test complex scalar rejection.
 
-    def test_direct_secant_and_step_diagnostics_preserve_native_application_and_finite_domains(self) -> None:
-        """Direct BFGS satisfies its secant relation; rejected updates and tiny-step evidence stay explicit."""
+    def test_direct_secant_damping_and_coordinate_step_diagnostics(self) -> None:
+        """Damping keeps positive model curvature. Each step coordinate has its own spacing tolerance."""
         original = np.eye(2)
         step = np.array([1.0, 0.5])
         change = np.array([2.0, 0.5])
-        matrix, applied = bfgs_hessian_update(original, step, change)
-        self.assertTrue(applied)
+        matrix, record = damped_bfgs_hessian_update(original, step, change)
+        self.assertFalse(record["skipped"])
+        self.assertEqual(record["damping"], 1.0)
         np.testing.assert_allclose(matrix @ step, change)
         np.testing.assert_array_equal(original, np.eye(2))
-        rejected, applied = bfgs_hessian_update(original, step, -change)
-        self.assertFalse(applied)
-        rejected[:] = 999.0
-        np.testing.assert_array_equal(original, np.eye(2))
-        negligible, norm, tolerance = is_negligible_step([1e-300], [3.0, 4.0])
+        damped, record = damped_bfgs_hessian_update([[1.0]], [1.0], [-1.0])
+        self.assertFalse(record["skipped"])
+        self.assertAlmostEqual(record["damping"], 0.4)
+        np.testing.assert_allclose(damped, [[0.2]])
+        skipped, record = damped_bfgs_hessian_update(original, [0.0, 0.0], change)
+        self.assertTrue(record["skipped"])
+        np.testing.assert_array_equal(skipped, original)
+        negligible, norm, tolerance = is_negligible_step([1e-300], [[3.0], [4.0]])
         self.assertTrue(negligible)
         self.assertEqual(norm, 1e-300)
-        self.assertEqual(tolerance, 5.0 * np.sqrt(np.finfo(np.float64).eps))
+        np.testing.assert_array_equal(tolerance, [10.0 * np.spacing(4.0)])
+        negligible, _, tolerance = is_negligible_step([1e-10, 0.0], [1.0, 1e6])
+        self.assertFalse(negligible)
+        self.assertEqual(tolerance.shape, (2,))
         empty, norm, tolerance = is_negligible_step([], [])
         self.assertTrue(empty)
         self.assertEqual(norm, 0.0)
-        self.assertGreater(tolerance, 0.0)
-        large, norm, tolerance = is_negligible_step([1e300], [1e308, 1e308])
-        self.assertTrue(np.isfinite(norm) and np.isfinite(tolerance))
-        self.assertTrue(large)
-        with self.assertRaises(RuntimeError):
-            is_negligible_step([1e308] * 4, [])
+        self.assertEqual(tolerance.shape, (0,))
+        rejected, applied = bfgs_inverse_update([[1.0]], [1.0], [2.0], curvature_tolerance=1.1)
+        self.assertFalse(applied)
+        np.testing.assert_array_equal(rejected, [[1.0]])
+        with self.assertRaises(FloatingPointError):
+            damped_bfgs_hessian_update(np.eye(2), [1.0, 0.0], [1.0, 1e200])
         with self.assertRaises(ValueError):
-            bfgs_hessian_update([[1.0]], [1.0], [2.0], curvature_tolerance=1.0)
-        with self.assertRaises(TypeError):
-            bfgs_hessian_update([[1.0]], [1.0], [2.0], curvature_tolerance=True)
+            is_negligible_step([0.0], [[0.0, 1.0]])
+
+    def test_extended_bounds_vector_controls_and_shared_second_order_sweep(self) -> None:
+        """The combined sweep reuses its known center and accepts one-sided infinite domains."""
+        calls = 0
+
+        def scalar(point: FloatArray) -> float:
+            """Count the quadratic sample in its finite design domain."""
+            nonlocal calls
+            calls += 1
+            return float(point[0] ** 2 + 3.0 * point[1] ** 2)
+
+        bounds = PointBounds([0.0, -np.inf], [np.inf, np.inf])
+        gradient, hessian = finite_difference_gradient_and_hessian(
+            scalar, [0.0, 1.0], bounds, relative_step=np.array([1e-4, 2e-4]),
+            typical_x=np.array([2.0, 1.0]), value_at_point=3.0,
+        )
+        np.testing.assert_allclose(gradient, [0.0, 6.0], atol=1e-8)
+        np.testing.assert_allclose(hessian, [[2.0, 0.0], [0.0, 6.0]], atol=1e-6)
+        self.assertEqual(calls, 8)
+        narrow = PointBounds([0.0], [1e-160])
+        tiny_hessian = finite_difference_hessian(
+            lambda point: float(point[0] ** 2), [0.0], narrow, value_at_point=0.0,
+        )
+        np.testing.assert_allclose(tiny_hessian, [[2.0]], atol=0.02)
+        self.assertEqual(projected_gradient_norm([5e-161], [1.0], narrow), 1.0)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ from designopt_rust import CandidateRegion, DesignBox
 from designopt_rust.contracts import BoolArray, FloatArray
 
 if TYPE_CHECKING:
-    from designopt_rust.contracts import RegionDistanceOptions
+    from designopt_rust.contracts import RegionDistanceOptions, RegionMetricSource
 
 
 class CoreRegionBehavior(unittest.TestCase):
@@ -45,6 +45,51 @@ class CoreRegionBehavior(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare_distance_metric(points, options={"metric": {"source": "pooled",
                 "metric": "mahalanobis", "inverse_covariance": [[1.0]]}})
+
+    def test_boundary_statistics_follow_single_class_return_and_control_errors(self) -> None:
+        """Unused complex statistics stay unread; finite input and block errors precede required statistic conversion."""
+        from designopt_rust import boundary_samples, closest_points_with_different_labels
+
+        sources: tuple[RegionMetricSource, RegionMetricSource] = (
+            {"metric": "mahalanobis", "inverse_covariance": [[1.0 + 1.0j]]},
+            {"metric": "standardized_euclidean", "variance": [1.0 + 1.0j]},
+        )
+        points = [[0.0], [1.0]]
+        for source in sources:
+            with self.subTest(metric=source["metric"]):
+                single = closest_points_with_different_labels(
+                    points, [True, True], distance={"metric": source})
+                combined = boundary_samples(
+                    points, [True, True], options={"metrics": [source]})
+                for result in (single, combined):
+                    np.testing.assert_array_equal(result["selected"], [False, False])
+                    self.assertEqual(result["pairwise_evaluations"], 0)
+                    self.assertEqual(result["distance_blocks"], 0)
+                    self.assertEqual(result["effective_metrics"], [])
+                for labels in ([True, True], [False, True]):
+                    with self.assertRaisesRegex(ValueError, "block limit"):
+                        closest_points_with_different_labels(points, labels,
+                            distance={"metric": source}, maximum_pairwise_distances=0)
+                    with self.assertRaisesRegex(ValueError, "block limit"):
+                        boundary_samples(points, labels,
+                            options={"metrics": [source], "maximum_pairwise_distances": 0})
+                with self.assertRaisesRegex(ValueError, "finite"):
+                    closest_points_with_different_labels([[float("nan")], [1.0]],
+                        [False, True], distance={"metric": source}, maximum_pairwise_distances=0)
+                with self.assertRaisesRegex(ValueError, "finite"):
+                    boundary_samples([[float("nan")], [1.0]], [False, True],
+                        options={"metrics": [source], "maximum_pairwise_distances": 0})
+                with self.assertRaisesRegex(ValueError, "one Boolean"):
+                    closest_points_with_different_labels(points, [True],
+                        distance={"metric": source}, maximum_pairwise_distances=0)
+                with self.assertRaisesRegex(ValueError, "one Boolean"):
+                    boundary_samples(points, [True],
+                        options={"metrics": [source], "maximum_pairwise_distances": 0})
+                with self.assertRaisesRegex(TypeError, "real numeric array"):
+                    closest_points_with_different_labels(points, [False, True],
+                        distance={"metric": source})
+                with self.assertRaisesRegex(TypeError, "real numeric array"):
+                    boundary_samples(points, [False, True], options={"metrics": [source]})
 
     def test_selection_and_signed_path_controls_preserve_native_work(self) -> None:
         """Farthest-first selection and one-start ordering retain deterministic physical indices."""
@@ -109,19 +154,29 @@ class CoreRegionBehavior(unittest.TestCase):
             region_limit_line_search([[0.25]], [[1.0]], bounds, criterion=failing)
         self.assertIs(caught.exception, original)
 
-    def test_positive_mean_rows_remain_stationary_in_native_growth(self) -> None:
-        """An exact positive centroid row has zero radial motion without an epsilon cutoff."""
-        from designopt_rust import grow_positive_label_region
-
+    def test_planar_evidence_growth_keeps_owned_rows_and_clipped_envelope(self) -> None:
+        """Public planar growth retains central evidence and clips its grown envelope to the domain."""
         points = np.array([[0.0], [0.0], [1.0 / 16], [11.0 / 16], [3.0 / 16]])
-        result = grow_positive_label_region(points, np.ones(5, dtype=bool),
-            DesignBox([0.0], [1.0]), 1.0 / 8)
-        np.testing.assert_array_equal(result["positive_centroid"], [3.0 / 16])
-        self.assertEqual(result["outward_steps"][4], 0.0)
-        self.assertEqual(result["inward_steps"][4], 0.0)
-        self.assertTrue(np.any(result["samples"][:, 0] == 3.0 / 16))
-        self.assertTrue(np.all(points == np.array([[0.0], [0.0], [1.0 / 16],
-            [11.0 / 16], [3.0 / 16]])))
+        original = points.copy()
+        bounds = DesignBox([0.0], [1.0])
+        region = CandidateRegion.planar(bounds, []).with_evidence(points)
+        grown = region.expanded(1.0 / 8)
+        definition = region.definition
+        grown_definition = grown.definition
+        assert definition is not None
+        assert grown_definition is not None
+        np.testing.assert_array_equal(points, original)
+        np.testing.assert_array_equal(definition["samples"], original)
+        np.testing.assert_array_equal(region.sampling_box.lower, [0.0])
+        np.testing.assert_array_equal(region.sampling_box.upper, [11.0 / 16])
+        np.testing.assert_array_equal(grown.sampling_box.lower, [0.0])
+        np.testing.assert_array_equal(grown.sampling_box.upper, [13.0 / 16])
+        self.assertTrue(np.any(grown_definition["samples"][:, 0] == 3.0 / 16))
+        self.assertTrue(np.all(grown.contains(original)))
+        self.assertTrue(np.all(np.isfinite(grown_definition["samples"])))
+        self.assertTrue(np.all(bounds.contains(grown_definition["samples"])))
+        np.testing.assert_array_equal(grown_definition["is_inside"],
+            grown.contains(grown_definition["samples"]))
 
 
 if __name__ == "__main__":

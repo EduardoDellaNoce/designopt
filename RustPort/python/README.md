@@ -13,6 +13,7 @@ from `RustPort`. Use `maturin build` to create an installable wheel.
 Add `--release` for an optimized wheel.
 
 The extension requires PyO3 0.30 and rust-numpy 0.30.
+The guides describe current source interfaces. Changed source remains under coordinated qualification.
 The numerical crates remain independent of Python.
 The `designopt-python` crate enables bindings only with its `python` feature.
 
@@ -60,12 +61,14 @@ They reject Boolean, complex, string, object, and nonscalar values before invoki
 Boolean flags accept actual Boolean scalars. Integer counts, seeds, indices, and budgets reject Boolean values.
 Integer controls also accept zero-dimensional integer arrays. Fractional numeric values are not integer controls.
 Boolean arrays remain valid numeric arrays. A zero-dimensional Boolean array is a scalar and is rejected for numeric controls.
-Bounds must be finite, ordered, nonempty, and equally sized.
+`DesignBox` bounds must be finite, ordered, nonempty, and equally sized.
+Smooth point methods also accept `PointBounds`, with negative-infinite lower and positive-infinite upper endpoints.
+Point coordinates remain finite. NaN, inward infinities, and reversed intervals are invalid.
 Fixed coordinates are valid. Box membership includes both faces.
 Properties return new arrays. Editing these arrays cannot change native records.
 
 Nonpositive deficits satisfy requirements. Positive deficits violate requirements.
-Negative infinity marks inactive requirements. Positive infinity marks violations.
+Negative infinity marks inactive requirements. Positive infinity marks model rejection.
 NaN deficits are invalid. Missing physical deficits have zero columns.
 Feasible scores use negative geometric margins. Violations use a stable weighted norm.
 An empty or inactive requirement group is feasible and scores -1.
@@ -188,7 +191,9 @@ Projected limited-memory Broyden–Fletcher–Goldfarb–Shanno (BFGS) uses rece
 Two loops apply an inverse-curvature estimate without storing a dense matrix.
 Projection removes outward motion at active bounds. Armijo backtracking selects a decreasing feasible step.
 Only `status="converged"` reports the requested local projected-gradient stationarity tolerance.
-The `feasible` field refers only to the supplied finite box.
+The optional `feasible` field refers to the supplied point bounds.
+`None` means required qualification was unavailable. Budget denial preserves the nominal `solver_status` and prevents success.
+Completed physical infeasibility changes nominal convergence or optimality to `infeasible` in both status fields.
 This local solver does not certify global optimality. It is not the L-BFGS-B algorithm.
 
 Omit `gradient` to use bounded three-point numerical differences.
@@ -199,7 +204,13 @@ Objectives return finite scalars. Gradients return one finite derivative per coo
 Unavailable objective and stationarity values remain `None`.
 Reducing `memory_size` saves work and can change the path and solution quality.
 
-Results retain candidate, initial values, status, success, box feasibility, counts, time, and optional history.
+Results retain candidate, initial values, qualified status, solver status, optional feasibility, counts, time, and optional history.
+Counts distinguish objective/constraint rows from actual callback batches and optional analytic derivative attempts.
+Each real constrained endpoint admits the objective first, then the combined constraint callback.
+Complete numerical stencil batches reserve all required rows separately per channel, in that order.
+Late constraint denial preserves invoked objective work and the prior accepted observation.
+Population policies can admit a whole initialization or generation before starting that population work.
+A denied final check cannot report success or known feasibility.
 History includes copied search trials, curvature pairs, restarts, and optional stationarity evidence.
 `history_stride` and `history_limit` control diagnostic retention.
 The optional `progress(record)` callback observes each attempted search. Return `True` to stop.
@@ -232,7 +243,8 @@ Mapped evaluator instances are thread-affine. Use each instance on its creating 
 
 `score_deficits` also accepts `good_policy` and `bad_policy` keyword controls.
 The defaults retain geometric-margin and Euclidean-violation rankings.
-`worst_case` ranks the largest active weighted deficit. Feasibility labels always come from deficit signs.
+`worst_case` multiplies positive deficits by their weights and divides nonpositive margins by their weights.
+Feasibility labels always come from deficit signs.
 Box options expose separate `performance_scoring`, `physical_scoring`, and corresponding ranking weights.
 
 `sample_latin_hypercube` uses every equal-width interval once in each free coordinate.
@@ -285,6 +297,7 @@ Use the returned curves inside a physical mapping callback. Numerical reconstruc
 `finite_differences_coefficients(offsets, order)` returns polynomial stencil weights at offset zero.
 Apply these to model values and divide by physical spacing raised to derivative order.
 `finite_differences_derivative(values, step, order=1, stencil_width=3)` differentiates a uniformly spaced finite signal.
+Step scaling uses sequential divisions when intermediate step products would lose range.
 It shifts the complete stencil near endpoints.
 
 `differentiate(samples, model, order="jacobian", options=...)` estimates sample-major model derivatives.
@@ -293,6 +306,8 @@ Results include values, Jacobians, optional Hessians, model-row counts, time, te
 Jacobian shape is `(samples, outputs, coordinates)`.
 Hessian shape is `(samples, outputs, coordinates, coordinates)`.
 The native method shifts or reduces stencils near finite bounds.
+Custom `StencilDifferentiationPlan` adds relative-step defaults, independent bounds, and actual per-sample fitted layouts.
+First-derivative relative steps default to cube-root epsilon; second derivatives default to `1e-4`.
 Fixed coordinates have zero derivatives along allowed box motions.
 Budget exhaustion returns only complete sample derivatives. Smaller steps can amplify noise and rounding.
 
@@ -318,7 +333,8 @@ Armijo has a finite trial cap. Tight stationarity targets can require a larger e
 Exhausting that cap does not establish stationarity.
 
 Supply the optional analytic gradient of the complete objective scalar.
-Modified Newton also accepts an analytic symmetric Hessian and explicit positive-definiteness/fallback controls.
+Modified Newton accepts an analytic symmetric Hessian and records its applied curvature shift.
+Dense BFGS uses Powell damping; its record retains damping, curvature, and skip decisions.
 Conjugate gradients accept an optional `conjugacy_coefficient(current_gradient, previous_gradient)` callback.
 The optional `convergence(previous_value, current_value, iteration)` callback requests stationarity verification when it returns `True`.
 A requested progress stop cannot certify convergence. Unverified small progress returns `stalled`.
@@ -351,10 +367,11 @@ Each method preserves its native defaults. Optional initial rows must be finite 
 Missing rows use uniform sampling by default. Nested `population` controls permit randomized Latin hypercube sampling instead.
 Native ChaCha8 seeds replay native runs. They do not reproduce NumPy draws or change NumPy's global random state.
 
-Differential evolution forms a donor from three distinct members and shortens mutation to remain inside the box.
-Its default crossover selects the entire donor vector. `crossover="binomial"` selects coordinates independently with one forced donor coordinate.
+Differential evolution excludes each target from three distinct donors and clips the full-factor donor.
+Default binomial crossover includes one forced donor coordinate. Unchanged projected trials reuse their observations.
 Particle swarm combines preceding displacement, personal memory, and global memory.
-Velocity bounds accept a nonnegative scalar, nonnegative coordinate magnitudes, or explicit `lower` and `upper` vectors.
+Velocity bounds are fractions of coordinate widths. Defaults use fraction 0.2, inertia 0.7298, and attraction weights 1.49618.
+Independent positive-uniform coordinate draws supply attraction. An explicit initial-velocity sampler receives physical velocity bounds.
 Genetic search separates selection, crossover, mutation, and age-based survival.
 Its defaults use normalized fitness, roulette-wheel selection, heuristic crossover, and one-coordinate uniform mutation.
 Optional rank fitness, tournament size, crossover choice, and Gaussian mutation scale expose native alternatives.
@@ -362,7 +379,9 @@ Changing these policies can change work and solution quality.
 
 The result retains the best finite observation across the run, even when the final population no longer contains it.
 No finite observation produces `point=None` and `objective_value=None`.
-Nonfinite objectives raise errors by default. `invalid_objective="reject"` counts them and retains explicit `None` observations.
+Nonfinite objectives raise errors under the explicit error policy.
+Genetic defaults permit positive-infinite rejection merits; NaN and negative infinity still fail.
+The explicit reject policy retains invalid observations as `None`.
 Hard budgets include initialization and invalid observations. A required full generation batch must fit before work starts.
 Objective spread is a termination test. It does not certify stationarity or global optimality.
 Optional histories retain donor sources/crossover decisions, swarm memories/velocities, or genetic parents/ages.
@@ -385,9 +404,19 @@ Nested `options["common"]` controls budgets, physical verification, history, and
 The default inner limited-memory solver preserves the tighter native constrained defaults.
 `inner_solver="pattern_search"` selects derivative-free polling; `inner_options` overrides that solver's native controls.
 
-Results retain fresh original objective and residuals, physical feasibility, stationarity, complementarity, multipliers, and exact model counts.
+Results retain accepted original objective/residual witnesses, physical feasibility, stationarity, complementarity, multipliers, and actual model counts.
+With an unlimited budget, a fresh final residual query qualifies feasibility without replacing `final_constraints` or the objective.
+Final feasibility requires both the accepted witness and fresh verdict to be feasible.
+Changed values preserve convergence when both verdicts remain feasible; either infeasible verdict prevents success.
+This conservative conjunction extends the target's fresh-only feasibility field for stateful callbacks with disagreeing observations.
 Inner success does not establish physical convergence. Budget stops can leave final objective or residual evidence `None`.
-`final_checked` records whether independent endpoint callbacks completed.
+`final_checked` records available endpoint qualification; it does not imply a fresh objective/residual callback pair.
+Feasible-start recovery reserves a required final residual row. An inner merit limit can still permit later restarts.
+A recovery-satisfying observed probe prevents unnecessary restarts, including after a custom inner own-limit error.
+MMA custom stops can end at an infeasible completed endpoint. Both statuses then become `infeasible`, without success.
+MMA probe designs must stay strictly between reciprocal poles. Returned selections must also satisfy move and artificial-variable bounds.
+Rounded pole/move-bound collisions return `no_representable_progress` at the accepted point.
+Unavailable internal physical derivative evidence returns `numerical_error`; original callback exceptions still propagate.
 Positive infinity remains physical rejection after finite transformed solver views.
 Negative infinity marks an inactive inequality; equality infinity rejects the design.
 Optional history retains physical outer records and actual inner results.
@@ -395,41 +424,44 @@ Finite samples and first-order conditions do not prove global optimality or infe
 
 ## Native surrogate models
 
-`Surrogate(kind, options=...)` creates one of four native regression families.
-All four surrogate kinds must stay on the Python thread that created the instance.
-Kinds are `linear`, `polynomial`, `gaussian_process`, and `radial_basis`.
-`fit(samples, measures, weights=...)` replaces the fit from paired sample-major matrices.
-`update(samples, measures, combined_weights=...)` appends observations and refits.
-Native fitting filters paired rows containing nonfinite values.
-It rejects unsupported weights explicitly. Failed replacement fitting preserves the last successful model.
-`training_data` returns copied accepted observations and filtering evidence, or `None` before fitting.
+`Surrogate(kind, options=...)` selects a named native regression family.
+Kinds include linear, polynomial, Gaussian process, radial basis, kernel ridge, support-vector regression,
+tree, ensemble, neural network, nonlinear, hierarchical stepwise, random-feature kernel, and regression factory.
+Models remain on their creating Python thread.
+`fit` replaces paired observations; `update` appends and refits.
+Regression fitting filters nonfinite paired rows. Failed replacement preserves the prior successful model.
+Queries must be finite. `training_data` and fitted evidence remain `None` until available.
 
-`predict(samples, latent=False, outputs=None)` returns a checked `Prediction` record.
-Means are finite sample-by-output matrices. Properties return new copies.
-Unavailable standard deviations and uncertainty conventions remain `None`.
-Available zero standard deviation means deterministic uncertainty.
-Linear, polynomial, and radial models do not invent probabilistic uncertainty.
-Gaussian response uncertainty includes modeled observation noise.
-`latent=True` requests modeled function uncertainty without observation noise.
-Both conventions omit uncertainty in fitted trend coefficients and hyperparameters.
+Gaussian processes fit outputs independently.
+Defaults compare five kernels and four trends using five modulo folds, with a 256-fit cap per output.
+Each covariance candidate profiles its trend through whitened minimum-norm least squares.
+Only designs are standardized. Signal/noise standard deviations use original response units.
+Data-based initial values, unconstrained log-coordinate native BFGS, and one complete reduced-family recovery are explicit controls.
+The optimizer differs from SciPy L-BFGS-B. Recovery does not establish prediction accuracy.
+Response uncertainty includes observation noise; `latent=True` excludes it.
+Both omit uncertainty in fitted trend coefficients and hyperparameters.
+Per-output diagnostics retain selected/fitted provenance, rank, actual likelihood work, failures, and recovery.
+Native likelihood BFGS requires strict Armijo decrease. Only an accepted full step can satisfy its step-size stopping rule.
+The gradient test also runs at the last accepted iterate. A stalled iteration can request up to 60 trial likelihood calls.
+Uncached representable trials factor covariance and refit the profiled trend; this runtime cost is unmeasured.
+An undecodable returned optimizer vector adds no likelihood evaluation; no-query primary work remains zero.
+Posterior variance uses a relative allowance in squared response units, without an absolute unit floor.
+Family scoring computes conditional means only. Public uncertainty prediction retains negative-variance errors.
+The amplitude-aware prediction extension is disabled; nonunit signals retain checked scalar prediction.
 
-Linear and polynomial fits use native singular-value decomposition with explicit ridge and rank controls.
-`fit_generalized` permits correlated observation weights for the linear family.
-Radial models expose kernel, shape, smoothing, standardization, and polynomial-tail choices.
-Cubic and thin-plate kernels require linear tails.
-Gaussian-process controls expose covariance and mean families, noise, standardization, bounded hyperparameter search, and recovery.
-The native hyperparameter search differs from SciPy L-BFGS-B.
-Fallback recovery does not establish predictive accuracy. Its use and primary failure remain visible in `diagnostics`.
-Malformed user `Prediction` records raise `ValueError`. Numerical failures while generating model predictions remain `RuntimeError`.
-Fit diagnostics retain rank or covariance-search evidence and elapsed time.
-Coefficients, polynomial exponents, fitted Gaussian scales, and noise remain optional when unavailable.
-See [native surrogate models](../crates/designopt-surrogate/README.md) for assumptions and fitting domains.
+Stepwise regression uses hierarchical partial F-tests, default thresholds 0.05/0.10, and interactions as its upper model.
+Random-feature regression uses epsilon-insensitive loss; kernel ridge keeps its separate squared-error objective.
+Automatic regression factories use 50 trials and five contiguous folds per output, then refit the first best candidate.
+`search="none"` preserves explicit estimator settings for one fit per output.
+Polynomial feature allocation defaults to a 512 MiB estimated limit.
+The cascade-forward route defaults omitted L2 regularization to zero.
+See [surrogate interfaces](SURROGATE_INTERFACES.md) for exact controls, diagnostics, snapshots, and callback protocols.
 
 ## Native classifiers
 
 `Classifier(kind="svm", options=...)` selects a support-vector machine (SVM) or `kind="logistic"` selects logistic regression.
 `fit(samples, labels, weights=None)` accepts sample-major designs and actual Boolean labels.
-Native fitting removes nonfinite design rows with the same mask for labels and optional nonnegative weights.
+SVM fitting rejects nonfinite designs. Regression paired-row filtering does not apply to that classifier boundary.
 Numeric label values and NaN do not convert to Boolean labels.
 Unknown options raise `ValueError`. Numeric controls use the checked scalar boundary described above.
 Failed fitting preserves the last accepted model and its diagnostics.
@@ -443,6 +475,8 @@ Neither margin size nor numerical convergence certifies classification accuracy.
 To use a true-is-feasible decision score as a signed design deficit, negate the score.
 
 SVM controls expose linear, radial, or polynomial kernels, observation penalties, standardization, balancing, and dual convergence.
+Two-class defaults use 50 stratified search trials, fold-local preprocessing, and search seed zero.
+Set `hyperparameter_trials=None` for fixed C/gamma. Internal estimator fits remain separate from workflow trainer calls.
 A one-label SVM fit learns the occupied region through its native one-class dual.
 An observed false class reverses score orientation, so positive scores still point toward true.
 Logistic fitting uses native damped Newton steps on penalized cross-entropy.
@@ -484,7 +518,9 @@ Outer variable widths must be positive and finite. The selected solution box mus
 Quantity names define the exact deficit column order. Optional physical quantities form a separate group.
 Native defaults select all unordered pairs and 3000 samples per pair.
 Specify `desired_pairs`, `samples_per_pair`, and `batch_size` to control work explicitly.
-`work_plan` reports native preflight rows, memory estimates, and output estimates.
+`work_plan` reports exact pairs, sample/evaluation/figure counts, numeric channel layout, and retained bytes.
+A request admits at most 2,000,000 total projection samples before worker submission.
+Configuration can remain editable above that request bound.
 These estimates describe native-owned work. Python callbacks and copied interface arrays add memory use.
 
 `configuration_json` preserves the complete declared native configuration.
@@ -498,10 +534,13 @@ The evaluator receives copied sample rows and returns `DesignEvaluation`.
 It can return `XRayEvaluation` to add aligned optional raw measure matrices.
 Callbacks supply converted deficits; quantity limits do not convert these values again.
 Projected coordinates span the outer domain. Other coordinates stay inside the selected solution box.
-Results retain samples, raw and effective deficits, optional raw measures, labels, markers, producing configuration, seed, and completed work.
-Activation disables ordinary requirements while raw positive-infinity model rejection remains visible.
+Results retain samples, raw normalized primary deficits, optional measures, labels, markers, and actual work.
+`performance_active` affects performance decisions only. Every physical deficit remains mandatory.
+Named numeric channels preserve supported dtype and row-major bytes; opaque metadata retains its caller type.
 
 The native elapsed-time limit is cooperative. It cannot interrupt a running callback.
+It is the only `XRayResourceLimits` field, defaulting to one hour.
+Schema-3 portable sessions use independent input byte limits. Diagnostic archives and workbooks retain their own input limits.
 `maximum_seconds` defaults to the configured resource limit and cannot exceed it.
 Deadline expiry raises `TimeoutError`. Model or deadline failures return no partial result.
 The wrapper starts no desktop application or worker thread.

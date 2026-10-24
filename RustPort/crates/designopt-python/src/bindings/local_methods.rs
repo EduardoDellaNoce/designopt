@@ -1,8 +1,8 @@
 //! Expose native residual, trust-region, and simplex algorithms with their distinct numerical evidence.
 
-use super::{
-    PyDesignBox, RealArray1, RealArray2, callback_failure, counts_to_python, native_error,
-};
+use super::constrained::PyConstraintResiduals;
+use super::{RealArray1, RealArray2, callback_failure, counts_to_python, native_error};
+use designopt_point::constrained::{ConstraintTolerances, NonlinearConstraints};
 use designopt_point::least_squares::*;
 use designopt_point::nelder_mead::*;
 use designopt_point::trust_region::*;
@@ -10,7 +10,7 @@ use designopt_point::{
     Gradient, Objective, ObjectiveGradient,
     differentiation::{Hessian, ObjectiveHessian},
 };
-use ndarray::ArrayView1;
+use ndarray::{Array1, ArrayView1};
 use numpy::IntoPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -21,22 +21,29 @@ use std::cell::RefCell;
 ///
 /// Method selects gauss_newton or levenberg_marquardt. Residuals receives owned
 /// finite points and returns a fixed nonempty finite vector. Optional Jacobian
-/// returns finite residual-by-variable derivatives. Omission uses native central
-/// differences. Options contain common residual controls and method controls.
+/// returns finite residual-by-variable derivatives. Omission uses bounded three-point differences.
+/// Optional bounds accept PointBounds or DesignBox. Omission permits any finite design.
+/// Options contain common residual controls and method controls.
 /// Progress receives copied attempted-step records and returns a Boolean stop.
 /// Return the retained point, optional final residuals/objective, residual-gradient
-/// evidence, exact work, and optional history. Only a small J.T*r gradient gives
+/// evidence, exact work, and optional history. Only a small projected J.T*r gradient gives
 /// success; nonzero residuals and nonminimum stationary points remain possible.
-#[pyfunction(signature = (method, residuals, initial_point, *, options=None, jacobian=None, progress=None))]
+#[pyfunction(signature = (method, residuals, initial_point, *, bounds=None, options=None, jacobian=None, progress=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep independent Python keyword controls explicit."
+)]
 fn optimize_least_squares<'py>(
     py: Python<'py>,
     method: &str,
     residuals: Bound<'py, PyAny>,
     initial_point: RealArray1,
+    bounds: Option<&Bound<'py, PyAny>>,
     options: Option<&Bound<'py, PyDict>>,
     jacobian: Option<Bound<'py, PyAny>>,
     progress: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let bounds = bounds.map(super::extract_point_bounds).transpose()?;
     if !matches!(method, "gauss_newton" | "levenberg_marquardt") {
         return Err(PyValueError::new_err(
             "method must be gauss_newton or levenberg_marquardt",
@@ -150,6 +157,7 @@ fn optimize_least_squares<'py>(
         gauss_newton(
             &mut residual,
             initial_point.as_array(),
+            bounds.as_ref(),
             &gauss,
             derivative,
             observer,
@@ -158,6 +166,7 @@ fn optimize_least_squares<'py>(
         levenberg_marquardt(
             &mut residual,
             initial_point.as_array(),
+            bounds.as_ref(),
             &levenberg,
             derivative,
             observer,
@@ -171,7 +180,7 @@ fn optimize_least_squares<'py>(
     Ok(item)
 }
 
-/// Minimize a finite scalar over a finite box with a native truncated-CG trust-region model.
+/// Minimize a finite scalar inside PointBounds or DesignBox with a native truncated-CG model.
 ///
 /// Objective receives owned points and returns finite real scalars. Optional
 /// gradient and Hessian return matching finite derivatives directly or through
@@ -192,12 +201,13 @@ fn py_trust_region<'py>(
     py: Python<'py>,
     objective: Bound<'py, PyAny>,
     initial_point: RealArray1,
-    bounds: &PyDesignBox,
+    bounds: &Bound<'py, PyAny>,
     options: Option<&Bound<'py, PyDict>>,
     gradient: Option<Bound<'py, PyAny>>,
     hessian: Option<Bound<'py, PyAny>>,
     progress: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let bounds = super::extract_point_bounds(bounds)?;
     let options = trust_options(options)?;
     let errors = RefCell::new(None);
     let mut scalar = |point: ArrayView1<'_, f64>| {
@@ -221,7 +231,7 @@ fn py_trust_region<'py>(
                 gradient.as_ref().expect("gradient supplied"),
                 objective,
                 point,
-                &bounds.inner,
+                &bounds,
                 &errors,
             )?;
             match value.extract::<RealArray1>() {
@@ -237,7 +247,7 @@ fn py_trust_region<'py>(
                 hessian.as_ref().expect("Hessian supplied"),
                 objective,
                 point,
-                &bounds.inner,
+                &bounds,
                 &errors,
             )?;
             match value.extract::<RealArray2>() {
@@ -266,7 +276,7 @@ fn py_trust_region<'py>(
     let result = trust_region(
         &mut scalar,
         initial_point.as_array(),
-        &bounds.inner,
+        &bounds,
         &options,
         if gradient.is_some() {
             Some(&mut derivative as &mut dyn Gradient)
@@ -299,16 +309,43 @@ fn py_trust_region<'py>(
 /// convergence evidence, exact counts, free coordinates, and optional history.
 /// Small normalized simplex diameter and objective spread certify geometric
 /// contraction only. They do not prove stationarity or global optimality.
-#[pyfunction(name = "nelder_mead", signature = (objective, initial_point, bounds, *, options=None, progress=None))]
+/// Optional constraints returns ConstraintResiduals; tolerance vectors define its nonempty families.
+/// Search comparisons use the raw objective. Each accepted vertex keeps its own observed residuals.
+/// Final feasibility reuses that witness without another callback.
+#[pyfunction(name = "nelder_mead", signature = (objective, initial_point, bounds, *, constraints=None, inequality_tolerances=None, equality_tolerances=None, options=None, progress=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Optional physical constraints need separate callback and tolerance controls."
+)]
 fn py_nelder_mead<'py>(
     py: Python<'py>,
     objective: Bound<'py, PyAny>,
     initial_point: RealArray1,
-    bounds: &PyDesignBox,
+    bounds: &Bound<'py, PyAny>,
+    constraints: Option<Bound<'py, PyAny>>,
+    inequality_tolerances: Option<RealArray1>,
+    equality_tolerances: Option<RealArray1>,
     options: Option<&Bound<'py, PyDict>>,
     progress: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let bounds = super::extract_point_bounds(bounds)?;
     let options = simplex_options(options)?;
+    let tolerances = ConstraintTolerances::new(
+        inequality_tolerances
+            .map(|array| array.0)
+            .unwrap_or_else(|| Array1::zeros(0)),
+        equality_tolerances
+            .map(|array| array.0)
+            .unwrap_or_else(|| Array1::zeros(0)),
+    )
+    .map_err(native_error)?;
+    if constraints.is_none()
+        && (!tolerances.inequality.is_empty() || !tolerances.equality.is_empty())
+    {
+        return Err(PyValueError::new_err(
+            "nonlinear tolerances require a constraints callback",
+        ));
+    }
     let errors = RefCell::new(None);
     let mut scalar = |point: ArrayView1<'_, f64>| match objective
         .call1((point.to_owned().into_pyarray(py),))
@@ -316,6 +353,26 @@ fn py_nelder_mead<'py>(
     {
         Ok(value) => Ok(value),
         Err(error) => callback_failure(&errors, error),
+    };
+    let mut residuals = |point: ArrayView1<'_, f64>| {
+        let result = constraints
+            .as_ref()
+            .expect("constraints supplied")
+            .call1((point.to_owned().into_pyarray(py),))
+            .and_then(|value| {
+                Ok(value
+                    .extract::<PyRef<'_, PyConstraintResiduals>>()
+                    .map(|values| values.inner.clone())?)
+            });
+        match result {
+            Ok(values) => Ok(values),
+            Err(error) => callback_failure(&errors, error),
+        }
+    };
+    let mut native_constraints = if constraints.is_some() {
+        Some(NonlinearConstraints::new(&mut residuals, tolerances).map_err(native_error)?)
+    } else {
+        None
     };
     let mut observer = |record: &NelderMeadIteration| {
         let result = simplex_iteration(py, record)
@@ -337,7 +394,8 @@ fn py_nelder_mead<'py>(
     let result = nelder_mead(
         &mut scalar,
         initial_point.as_array(),
-        &bounds.inner,
+        &bounds,
+        native_constraints.as_mut(),
         &options,
         if progress.is_some() {
             Some(&mut observer)
@@ -416,8 +474,18 @@ fn trust_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<TrustRegion
                 "gradient_tolerance" => {
                     options.gradient_tolerance = super::scalars::checked_extract(&value)?
                 }
-                "gradient_step" => options.gradient_step = super::scalars::checked_extract(&value)?,
-                "hessian_step" => options.hessian_step = super::scalars::checked_extract(&value)?,
+                "gradient_step" => {
+                    options.gradient_step =
+                        super::optimization_utilities::coordinate_control(&value, "gradient_step")?
+                }
+                "hessian_step" => {
+                    options.hessian_step =
+                        super::optimization_utilities::coordinate_control(&value, "hessian_step")?
+                }
+                "typical_x" => {
+                    options.typical_x =
+                        super::optimization_utilities::coordinate_control(&value, "typical_x")?
+                }
                 "initial_radius" => {
                     options.initial_radius = super::scalars::checked_extract(&value)?
                 }
@@ -529,6 +597,7 @@ fn least_iteration<'py>(
     )?;
     item.set_item("step_size", value.step_size)?;
     item.set_item("step_accepted", value.step_accepted)?;
+    item.set_item("descent_fallback", value.descent_fallback)?;
     item.set_item("jacobian_rank", value.jacobian_rank)?;
     item.set_item("damping", value.damping)?;
     item.set_item("next_damping", value.next_damping)?;
@@ -563,7 +632,9 @@ fn least_result<'py>(py: Python<'py>, value: &LeastSquaresResult) -> PyResult<Bo
     )?;
     item.set_item("initial_objective_value", value.initial_objective_value)?;
     item.set_item("status", value.status.as_str())?;
+    item.set_item("solver_status", value.solver_status.as_str())?;
     item.set_item("success", value.success)?;
+    item.set_item("feasible", value.feasible)?;
     item.set_item("message", &value.message)?;
     item.set_item("n_iterations", value.n_iterations)?;
     item.set_item("counts", counts_to_python(py, &value.counts)?)?;
@@ -637,6 +708,7 @@ fn trust_result<'py>(py: Python<'py>, value: &TrustRegionResult) -> PyResult<Bou
     )?;
     item.set_item("initial_objective_value", value.initial_objective_value)?;
     item.set_item("status", value.status.as_str())?;
+    item.set_item("solver_status", value.solver_status.as_str())?;
     item.set_item("success", value.success)?;
     item.set_item("feasible", value.feasible)?;
     item.set_item("message", &value.message)?;
@@ -714,7 +786,17 @@ fn simplex_result<'py>(py: Python<'py>, value: &NelderMeadResult) -> PyResult<Bo
         value.initial_point.to_owned().into_pyarray(py),
     )?;
     item.set_item("initial_objective_value", value.initial_objective_value)?;
+    item.set_item(
+        "final_constraints",
+        value
+            .final_constraints
+            .as_ref()
+            .map(|inner| PyConstraintResiduals {
+                inner: inner.clone(),
+            }),
+    )?;
     item.set_item("status", value.status.as_str())?;
+    item.set_item("solver_status", value.solver_status.as_str())?;
     item.set_item("success", value.success)?;
     item.set_item("feasible", value.feasible)?;
     item.set_item("message", &value.message)?;

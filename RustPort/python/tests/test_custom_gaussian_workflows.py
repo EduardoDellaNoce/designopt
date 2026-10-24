@@ -7,7 +7,7 @@ from collections.abc import Generator
 from typing import cast
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from designopt_rust import CallbackSurrogate, DesignBox, Prediction, Surrogate, cross_validate, select_model, train_active
 from designopt_rust.contracts import GaussianProcessOptions
@@ -21,32 +21,41 @@ class CustomGaussianWorkflows(unittest.TestCase):
     def test_covariance_optimizer_generator_copies_controls_and_keeps_actual_work_separate(self) -> None:
         """Native likelihood queries remain synchronous, with copied controls and absent reported work preserved."""
         from designopt_rust import with_gaussian_covariance_optimizer
-        from designopt_rust.contracts import GaussianCovarianceProblem, GaussianCovarianceSolution
+        from designopt_rust.contracts import (
+            GaussianCovarianceGradientEvaluation, GaussianCovarianceGradientQuery,
+            GaussianCovarianceProblem, GaussianCovarianceSolution,
+        )
 
         retained: list[FloatArray] = []
 
-        def optimizer(problem: GaussianCovarianceProblem) -> Generator[FloatArray, float, GaussianCovarianceSolution]:
-            """Probe each native start once, then report that same bounded logarithmic vector."""
+        def optimizer(problem: GaussianCovarianceProblem) -> Generator[
+            ArrayLike | GaussianCovarianceGradientQuery,
+            float | GaussianCovarianceGradientEvaluation, GaussianCovarianceSolution,
+        ]:
+            """Probe each native start once, then report that same unconstrained logarithmic vector."""
             initial = problem["initial"].copy()
-            retained.extend((problem["initial"], problem["log_bounds"]))
+            retained.append(problem["initial"])
+            self.assertGreater(problem["noise_standard_deviation_lower_bound"], 0.0)
+            self.assertTrue(problem["analytic_gradient"])
             problem["initial"][:] = 99.0
-            problem["log_bounds"][:] = 99.0
             objective = yield initial.copy()
+            assert isinstance(objective, float)
             self.assertTrue(np.isfinite(objective))
             return {"status": "converged", "log_parameters": initial}
 
-        template = Surrogate("gaussian_process", options={"basis": "zero", "standardize": False,
-                             "length_scales": [0.5], "noise": 0.1, "optimizer_starts": 2,
+        template = Surrogate("gaussian_process", options={"kernel_candidates": None, "basis_candidates": None, "basis": "zero", "standardize": False,
+                             "length_scales": [0.5], "noise_standard_deviation": float(np.sqrt(0.1)), "optimizer_starts": 2,
                              "maximum_search_iterations": 2, "fit_failure_action": "error"})
         model = with_gaussian_covariance_optimizer(template, optimizer, name="fixture")
         model.fit([[0.0], [1.0]], [[0.0], [1.0]])
         self.assertIsNone(template.training_data)
         diagnostics = model.diagnostics
         assert diagnostics is not None and diagnostics["kind"] == "gaussian_process"
-        evidence = diagnostics["covariance_optimizer"]
+        output = diagnostics["outputs"][0]
+        evidence = output["covariance_optimizer"]
         assert evidence is not None
-        self.assertEqual(diagnostics["search_termination"], "optimizer_converged")
-        self.assertIsNone(diagnostics["primary_search_termination"])
+        self.assertEqual(output["search_termination"], "optimizer_converged")
+        self.assertIsNone(output["primary_search_termination"])
         self.assertEqual(evidence["actual_optimizer_calls"], 2)
         self.assertEqual(evidence["actual_objective_calls"], 2)
         self.assertEqual(evidence["validated_candidates"], 2)
@@ -80,7 +89,7 @@ class CustomGaussianWorkflows(unittest.TestCase):
             return {"status": "converged", "log_parameters": problem["initial"],
                     "iterations": cast(int, True) if mode[0] == "boolean" else None}
 
-        template = Surrogate("gaussian_process", options={"basis": "zero", "optimizer_starts": 1})
+        template = Surrogate("gaussian_process", options={"kernel_candidates": None, "basis_candidates": None, "basis": "zero", "optimizer_starts": 1})
         model = with_gaussian_covariance_optimizer(template, optimizer)
         model.fit([[0.0], [1.0]], [[0.0], [1.0]])
         before = model.predict([[0.5]]).mean
@@ -120,8 +129,8 @@ class CustomGaussianWorkflows(unittest.TestCase):
             return result
 
         samples = np.array([[0.0], [1.0]])
-        model = Surrogate("gaussian_process", options={"basis": "zero", "standardize": False,
-                          "length_scales": [0.25], "noise": 0.1, "optimize_hyperparameters": False,
+        model = Surrogate("gaussian_process", options={"kernel_candidates": None, "basis_candidates": None, "basis": "zero", "standardize": False,
+                          "length_scales": [0.25], "noise_standard_deviation": float(np.sqrt(0.1)), "optimize_hyperparameters": False,
                           "fit_failure_action": "error"}, covariance=covariance)
         self.assertIsNone(model.diagnostics)
         model.fit(samples, [[0.0], [1.0]])
@@ -134,7 +143,7 @@ class CustomGaussianWorkflows(unittest.TestCase):
         self.assertEqual(latent.uncertainty_kind, "latent")
         provenance = model.provenance
         assert provenance is not None and provenance["fitted"] is not None
-        self.assertFalse(provenance["fitted"]["callbacks_serializable"])
+        self.assertFalse(provenance["fitted"][0]["callbacks_serializable"])
         training = model.training_data
         assert training is not None
         np.testing.assert_array_equal(training["samples"], samples)
@@ -154,7 +163,7 @@ class CustomGaussianWorkflows(unittest.TestCase):
             distance = (left[:, None, :] - right[None, :, :]) / scales
             return np.exp(-0.5 * np.sum(distance**2, axis=2))
 
-        model = Surrogate("gaussian_process", options={"optimize_hyperparameters": False}, covariance=covariance)
+        model = Surrogate("gaussian_process", options={"kernel_candidates": None, "basis_candidates": None, "optimize_hyperparameters": False}, covariance=covariance)
         model.fit([[0.0], [1.0]], [[0.0], [1.0]])
         before = model.predict([[0.5]]).mean
         for operation in ("fit", "predict"):
@@ -191,7 +200,7 @@ class CustomGaussianWorkflows(unittest.TestCase):
             samples[:] = 123.0
             return result
 
-        model = Surrogate("gaussian_process", options={"optimize_hyperparameters": False,
+        model = Surrogate("gaussian_process", options={"kernel_candidates": None, "basis_candidates": None, "optimize_hyperparameters": False,
                           "standardize": False, "fit_failure_action": "error"}, trend=trend)
         model.fit([[0.0], [1.0], [2.0]], [[1.0], [3.0], [5.0]])
         np.testing.assert_allclose(model.predict([[3.0]]).mean, [[7.0]], atol=1e-10)
@@ -208,13 +217,13 @@ class CustomGaussianWorkflows(unittest.TestCase):
             """Return an invalid complex covariance to exercise the copied-array boundary."""
             return np.ones((left.shape[0], right.shape[0]), dtype=np.complex128)
 
-        model = Surrogate("gaussian_process", options={"optimize_hyperparameters": False}, covariance=covariance)
+        model = Surrogate("gaussian_process", options={"kernel_candidates": None, "basis_candidates": None, "optimize_hyperparameters": False}, covariance=covariance)
         with self.assertRaises(TypeError):
             model.fit([[0.0], [1.0]], [[0.0], [1.0]])
         with self.assertRaises(TypeError):
-            Surrogate("gaussian_process", options={"optimizer_starts": cast(int, True)})
+            Surrogate("gaussian_process", options={"kernel_candidates": None, "basis_candidates": None, "optimizer_starts": cast(int, True)})
         with self.assertRaises(TypeError):
-            Surrogate("gaussian_process", options={"noise": cast(float, np.complex128(1.0 + 2.0j))})
+            Surrogate("gaussian_process", options={"kernel_candidates": None, "basis_candidates": None, "noise_standard_deviation": cast(float, np.complex128(1.0 + 2.0j))})
         with self.assertRaises(ValueError):
             Surrogate("gaussian_process", options=cast(GaussianProcessOptions, {"unknown": 1.0}))
 

@@ -2,13 +2,14 @@
 
 use super::{PyDesignBox, RealArray1, RealArray2, RealArrayDyn, callback_failure, native_error};
 use designopt_core::{DesignOptError, Result};
+use designopt_point::accounting::{EvaluationBudget, EvaluationLedger};
 use designopt_point::population::*;
 use ndarray::ArrayView1;
 use numpy::IntoPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
-use rand::SeedableRng;
+use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::cell::RefCell;
 
@@ -23,6 +24,11 @@ pub(super) fn population_options(
             "population_size" => options.population_size = super::scalars::checked_extract(&value)?,
             "max_iterations" => options.max_iterations = super::scalars::checked_extract(&value)?,
             "max_evaluations" => options.max_evaluations = super::scalars::checked_extract(&value)?,
+            "evaluation_budget" => options.evaluation_ledger = evaluation_ledger(&value)?,
+            "convergence_options" => {
+                options.convergence_tolerance =
+                    convergence_tolerance(Some(value.cast::<PyDict>()?))?;
+            }
             "population_tolerance" => {
                 options.population_tolerance = super::scalars::checked_extract(&value)?
             }
@@ -32,10 +38,11 @@ pub(super) fn population_options(
             "invalid_objective" => {
                 options.invalid_objective = match value.extract::<String>()?.as_str() {
                     "error" => InvalidObjectivePolicy::Error,
+                    "positive_infinity" => InvalidObjectivePolicy::PositiveInfinity,
                     "reject" => InvalidObjectivePolicy::Reject,
                     _ => {
                         return Err(PyValueError::new_err(
-                            "invalid_objective must be error or reject",
+                            "invalid_objective must be error, positive_infinity, or reject",
                         ));
                     }
                 }
@@ -87,6 +94,72 @@ pub(super) fn population_options(
     Ok(())
 }
 
+/// Read the sole default convergence option. Unknown keys fail before callback work.
+/// Return a finite nonnegative tolerance override, or None for the native method default.
+pub(super) fn convergence_tolerance(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Option<f64>> {
+    let mut tolerance = None;
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary {
+            if key.extract::<String>()? != "tolerance" {
+                return Err(PyValueError::new_err(
+                    "the default convergence criterion accepts only tolerance",
+                ));
+            }
+            let selected: f64 = super::scalars::checked_extract(&value)?;
+            if !selected.is_finite() || selected < 0.0 {
+                return Err(PyValueError::new_err(
+                    "convergence tolerance must be finite and nonnegative",
+                ));
+            }
+            tolerance = Some(selected);
+        }
+    }
+    Ok(tolerance)
+}
+
+/// Construct one shared total-row ledger from a strict {total: nonnegative integer or None} mapping.
+/// None disables the additional shared limit. Existing per-channel native caps still apply.
+pub(super) fn evaluation_ledger(value: &Bound<'_, PyAny>) -> PyResult<Option<EvaluationLedger>> {
+    if value.is_none() {
+        return Ok(None);
+    }
+    let dictionary = value.cast::<PyDict>()?;
+    let mut total = None;
+    for (key, value) in dictionary {
+        if key.extract::<String>()? != "total" {
+            return Err(PyValueError::new_err(
+                "evaluation_budget accepts only total",
+            ));
+        }
+        total = super::scalars::checked_extract::<Option<usize>>(&value)?;
+    }
+    Ok(Some(EvaluationLedger::new(EvaluationBudget { total })))
+}
+
+/// Validate the separate swarm velocity collaborator and its string-keyed option payload.
+pub(super) fn validate_velocity_sampling(
+    method: &str,
+    callback: Option<&Bound<'_, PyAny>>,
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<()> {
+    if callback.is_some() && method != "particle_swarm" {
+        return Err(PyValueError::new_err(
+            "velocity_sampling requires particle_swarm",
+        ));
+    }
+    if callback.is_some_and(|callback| !callback.is_callable()) {
+        return Err(PyValueError::new_err("velocity_sampling must be callable"));
+    }
+    if let Some(options) = options {
+        for (key, _) in options {
+            let _: String = key.extract()?;
+        }
+    }
+    Ok(())
+}
+
 /// Copy evaluated rows and retain None for invoked nonfinite observations.
 fn population_to_python<'py>(
     py: Python<'py>,
@@ -111,6 +184,7 @@ pub(super) fn details_to_python<'py>(
             donors,
             trials,
             donor_coordinates,
+            forced_coordinates,
             accepted,
         } => {
             item.set_item("kind", "differential_evolution")?;
@@ -119,6 +193,7 @@ pub(super) fn details_to_python<'py>(
                 starting_population.to_owned().into_pyarray(py),
             )?;
             item.set_item("donor_indices", donor_indices)?;
+            item.set_item("forced_coordinates", forced_coordinates)?;
             item.set_item("donors", donors.to_owned().into_pyarray(py))?;
             item.set_item("trials", trials.to_owned().into_pyarray(py))?;
             item.set_item(
@@ -162,6 +237,7 @@ pub(super) fn details_to_python<'py>(
             candidates,
             crossed,
             mutated,
+            evaluation_is_reused,
             accepted,
             ages,
         } => {
@@ -176,6 +252,7 @@ pub(super) fn details_to_python<'py>(
             item.set_item("candidates", candidates.to_owned().into_pyarray(py))?;
             item.set_item("crossed", crossed)?;
             item.set_item("mutated", mutated)?;
+            item.set_item("evaluation_is_reused", evaluation_is_reused)?;
             item.set_item("accepted", accepted)?;
             item.set_item("ages", ages)?;
         }
@@ -272,8 +349,21 @@ pub(super) fn result_to_python<'py>(
     )?;
     item.set_item("objective_value", result.objective_value)?;
     item.set_item("status", result.status.as_str())?;
+    item.set_item("solver_status", result.solver_status.as_str())?;
     item.set_item("success", result.success)?;
-    item.set_item("feasible", result.feasible)?;
+    item.set_item("qualification_available", result.qualification_available)?;
+    item.set_item(
+        "feasible",
+        result.qualification_available.then_some(result.feasible),
+    )?;
+    item.set_item("counts", super::counts_to_python(py, &result.counts)?)?;
+    item.set_item(
+        "planned_initial_population",
+        result
+            .planned_initial_population
+            .as_ref()
+            .map(|rows| rows.to_owned().into_pyarray(py)),
+    )?;
     item.set_item("n_iterations", result.n_iterations)?;
     item.set_item("evaluations", result.evaluations)?;
     item.set_item("invalid_evaluations", result.invalid_evaluations)?;
@@ -362,9 +452,6 @@ pub(super) fn scalar_options(
                 }
                 ("particle_swarm", "social") => {
                     swarm.social = super::scalars::checked_extract(&value)?
-                }
-                ("particle_swarm", "normalize_coefficients") => {
-                    swarm.normalize_coefficients = super::scalars::checked_extract(&value)?
                 }
                 ("particle_swarm", "coefficients") => {
                     swarm.coefficients = match value.extract::<String>()?.as_str() {
@@ -481,7 +568,7 @@ pub(super) fn scalar_options(
 /// Return the best finite observation when available, exact counts, native termination,
 /// seed provenance, and optional variation evidence. Spread convergence does not prove
 /// stationarity or global optimality. Native seeds do not reproduce NumPy random draws.
-#[pyfunction(signature = (method, objective, bounds, *, initial=None, seed=0, options=None, progress=None))]
+#[pyfunction(signature = (method, objective, bounds, *, initial=None, seed=0, options=None, convergence_options=None, velocity_sampling=None, velocity_sampling_options=None, progress=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python exposes independent initialization, randomness, controls, and observation."
@@ -494,6 +581,9 @@ fn optimize_population<'py>(
     initial: Option<RealArray2>,
     #[pyo3(from_py_with = super::scalars::checked_extract)] seed: u64,
     options: Option<&Bound<'py, PyDict>>,
+    convergence_options: Option<&Bound<'py, PyDict>>,
+    velocity_sampling: Option<Bound<'py, PyAny>>,
+    velocity_sampling_options: Option<&Bound<'py, PyDict>>,
     progress: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     if !matches!(
@@ -504,7 +594,18 @@ fn optimize_population<'py>(
             "method must be differential_evolution, particle_swarm, or genetic_algorithm",
         ));
     }
-    let (differential, swarm, genetic) = scalar_options(method, options)?;
+    let (mut differential, mut swarm, mut genetic) = scalar_options(method, options)?;
+    let tolerance = convergence_tolerance(convergence_options)?;
+    if convergence_options.is_some() {
+        differential.population.convergence_tolerance = tolerance;
+        swarm.population.convergence_tolerance = tolerance;
+        genetic.population.convergence_tolerance = tolerance;
+    }
+    validate_velocity_sampling(
+        method,
+        velocity_sampling.as_ref(),
+        velocity_sampling_options,
+    )?;
     let errors = RefCell::new(None);
     let mut scalar = |point: ArrayView1<'_, f64>| {
         if errors.borrow().is_some() {
@@ -543,6 +644,27 @@ fn optimize_population<'py>(
         None
     };
     let initial = initial.as_ref().map(|array| array.as_array());
+    let mut velocity_sampler =
+        |limits: &designopt_core::DesignBox, count: usize, rng: &mut dyn RngCore| {
+            let payload = velocity_sampling_options
+                .cloned()
+                .unwrap_or_else(|| PyDict::new(py));
+            let response = velocity_sampling
+                .as_ref()
+                .expect("velocity sampler supplied")
+                .call1((
+                    limits.lower().to_owned().into_pyarray(py),
+                    limits.upper().to_owned().into_pyarray(py),
+                    count,
+                    rng.next_u64(),
+                    payload,
+                ))
+                .and_then(|value| value.extract::<RealArray2>().map(|rows| rows.0));
+            match response {
+                Ok(rows) => Ok(rows),
+                Err(error) => callback_failure(&errors, error),
+            }
+        };
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let result = match method {
         "differential_evolution" => differential_evolution(
@@ -553,12 +675,17 @@ fn optimize_population<'py>(
             &differential,
             callback,
         ),
-        "particle_swarm" => particle_swarm(
+        "particle_swarm" => particle_swarm_with_velocity_sampling(
             &mut scalar,
             &bounds.inner,
             initial,
             &mut rng,
             &swarm,
+            if velocity_sampling.is_some() {
+                Some(&mut velocity_sampler)
+            } else {
+                None
+            },
             callback,
         ),
         _ => genetic_algorithm(

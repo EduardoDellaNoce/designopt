@@ -7,8 +7,8 @@ use super::{
     native_error, scalar_or_vector,
 };
 use designopt_core::{
-    DeficitScore, DegenerateDistancePolicy, DesignEvaluation, DesignEvaluator, DesignOptError,
-    DistanceMetric, Result, StatisticalDistance,
+    DeficitScore, DesignEvaluation, DesignEvaluator, DesignOptError, DistanceMetric, Result,
+    StatisticalDistance,
 };
 use designopt_sso::LabelScorers;
 use designopt_sso::evaluation::*;
@@ -30,23 +30,39 @@ struct PyPredictionRange {
 }
 #[pymethods]
 impl PyPredictionRange {
+    /// Construct inclusive trust bounds with matching positive widths and no NaN.
+    /// Infinity permits extrapolation along a coordinate. Reversed bounds define an empty range.
+    #[staticmethod]
+    fn from_bounds(lower: RealArray1, upper: RealArray1) -> PyResult<Self> {
+        Ok(Self {
+            inner: PredictionRange::from_bounds(lower.0, upper.0).map_err(native_error)?,
+        })
+    }
+
     /// Return the concrete native trust-policy name.
     #[getter]
     fn kind(&self) -> &'static str {
         match self.inner {
             PredictionRange::Unrestricted => "unrestricted",
             PredictionRange::TrainingBox(_) => "training_box",
+            PredictionRange::TrustedBox { .. } => "trusted_box",
             PredictionRange::TrainingData { .. } => "training_data",
             PredictionRange::RejectAll => "reject_all",
         }
     }
-    /// Return a copied satisfying training box, or None when no trusted box was retained.
+    /// Return copied finite ordered trust bounds, or None when no DesignBox represents this policy.
+    /// Infinite or reversed explicit endpoints remain available through lower and upper.
     #[getter]
     fn bounds(&self) -> Option<super::PyDesignBox> {
         match &self.inner {
             PredictionRange::TrainingBox(inner) => Some(super::PyDesignBox {
                 inner: inner.clone(),
             }),
+            PredictionRange::TrustedBox { lower, upper } => {
+                designopt_core::DesignBox::new(lower.clone(), upper.clone())
+                    .ok()
+                    .map(|inner| super::PyDesignBox { inner })
+            }
             PredictionRange::TrainingData { bounds, .. } => {
                 bounds.as_ref().map(|inner| super::PyDesignBox {
                     inner: inner.clone(),
@@ -55,6 +71,36 @@ impl PyPredictionRange {
             _ => None,
         }
     }
+    /// Return copied lower trust endpoints, or None when this policy has no retained bounds.
+    /// Explicit trusted endpoints can be infinite or form a reversed empty interval.
+    #[getter]
+    fn lower<'py>(&self, py: Python<'py>) -> Option<Bound<'py, numpy::PyArray1<f64>>> {
+        let lower = match &self.inner {
+            PredictionRange::TrainingBox(bounds) => Some(bounds.lower()),
+            PredictionRange::TrustedBox { lower, .. } => Some(lower),
+            PredictionRange::TrainingData { bounds, .. } => {
+                bounds.as_ref().map(|value| value.lower())
+            }
+            _ => None,
+        };
+        lower.map(|values| values.to_owned().into_pyarray(py))
+    }
+
+    /// Return copied upper trust endpoints, or None when this policy has no retained bounds.
+    /// Explicit trusted endpoints can be infinite or form a reversed empty interval.
+    #[getter]
+    fn upper<'py>(&self, py: Python<'py>) -> Option<Bound<'py, numpy::PyArray1<f64>>> {
+        let upper = match &self.inner {
+            PredictionRange::TrainingBox(bounds) => Some(bounds.upper()),
+            PredictionRange::TrustedBox { upper, .. } => Some(upper),
+            PredictionRange::TrainingData { bounds, .. } => {
+                bounds.as_ref().map(|value| value.upper())
+            }
+            _ => None,
+        };
+        upper.map(|values| values.to_owned().into_pyarray(py))
+    }
+
     /// Return the declared design width for training evidence or a supplied box, otherwise None.
     #[getter]
     fn design_dimension(&self) -> Option<usize> {
@@ -63,6 +109,7 @@ impl PyPredictionRange {
                 design_dimension, ..
             } => Some(*design_dimension),
             PredictionRange::TrainingBox(bounds) => Some(bounds.dimension()),
+            PredictionRange::TrustedBox { lower, .. } => Some(lower.len()),
             _ => None,
         }
     }
@@ -825,7 +872,6 @@ fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePol
         .ok_or_else(|| PyValueError::new_err("distance needs supplied or pooled"))?;
     let pooled = pooled.cast::<PyDict>()?;
     let mut metric = StatisticalDistance::StandardizedEuclidean;
-    let mut degenerate_policy = DegenerateDistancePolicy::Error;
     for (key, value) in pooled {
         match key.extract::<String>()?.as_str() {
             "metric" => {
@@ -835,14 +881,6 @@ fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePol
                     _ => return Err(PyValueError::new_err("invalid pooled distance metric")),
                 }
             }
-            "degenerate_policy" => {
-                degenerate_policy = match value.extract::<String>()?.as_str() {
-                    "error" => DegenerateDistancePolicy::Error,
-                    "euclidean" => DegenerateDistancePolicy::Euclidean,
-                    "pseudoinverse" => DegenerateDistancePolicy::Pseudoinverse,
-                    _ => return Err(PyValueError::new_err("invalid degenerate distance policy")),
-                }
-            }
             name => {
                 return Err(PyValueError::new_err(format!(
                     "unknown pooled distance option: {name}"
@@ -850,10 +888,7 @@ fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePol
             }
         }
     }
-    Ok(CompensationDistancePolicy::Pooled {
-        metric,
-        degenerate_policy,
-    })
+    Ok(CompensationDistancePolicy::Pooled { metric })
 }
 
 /// Parse source input order or a bounded native nearest-neighbor traversal policy.
@@ -1021,6 +1056,9 @@ fn compensation_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Comp
                 }
                 "maximum_cached_designs" => {
                     options.maximum_cached_designs = checked_extract(&value)?
+                }
+                "normalize_witness_dimensions" => {
+                    options.normalize_witness_dimensions = checked_extract(&value)?
                 }
                 "noisy_repeats" => options.noisy_repeats = checked_extract(&value)?,
                 "accept_full_space_samples" => {

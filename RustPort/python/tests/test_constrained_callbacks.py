@@ -1,17 +1,17 @@
 """Protect counted constrained providers, native solver hooks, and reciprocal approximation evidence."""
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 import unittest
 
 import numpy as np
 
 from designopt_rust import (
-    ConstraintResiduals, DesignBox, LinearProgram, MmaSubproblem, QuadraticProgram,
+    ConstraintResiduals, DesignBox, PointBounds, LinearProgram, MmaSubproblem, QuadraticProgram,
     find_feasible_start, mma_subproblem, optimize_constrained,
     solve_linear_program, solve_quadratic_program,
 )
 from designopt_rust.contracts import (
-    ActiveSetOptions, AugmentedLagrangianOptions, ConstrainedCallbacks, ConstrainedMethod,
+    ActiveSetOptions, ConstrainedCallbacks, ConstrainedMethod,
     ConstrainedOptimizationResult, CustomInnerSelection, CustomLineSearchSelection,
     FloatArray, ProgramResult, SimplexOptions,
 )
@@ -19,6 +19,54 @@ from designopt_rust.contracts import (
 
 class NativeConstrainedCallbackBehavior(unittest.TestCase):
     """Check callbacks against actual original-model work and independent native verification."""
+
+    def test_mma_reported_failure_keeps_the_last_physical_design(self) -> None:
+        """Explicit artificial-variable solver failure stops before accepting a candidate."""
+        def fail(objective: Callable[[FloatArray], FloatArray], start: FloatArray,
+                 bounds: PointBounds, constraint: Callable[[FloatArray], FloatArray]) -> tuple[FloatArray, bool]:
+            """Check a feasible artificial-variable start, then report failure."""
+            self.assertEqual(objective(start).shape, (1,))
+            self.assertTrue(np.all(constraint(start) <= 0.0))
+            self.assertTrue(np.isposinf(bounds.upper[-1]))
+            return start, False
+
+        result = optimize_constrained("moving_asymptotes", lambda x: float((x[0] - 0.3) ** 2),
+            lambda x: ConstraintResiduals([x[0] - 0.9]), [0.8], DesignBox([0.0], [1.0]),
+            inequality_tolerances=[1e-6], callbacks={"mma_solver": fail})
+        self.assertEqual(result["status"], "numerical_error")
+        self.assertEqual(result["n_iterations"], 0)
+        np.testing.assert_array_equal(result["point"], [0.8])
+        self.assertFalse(result["success"])
+        failure = result["mma_subproblem_failure"]
+        assert failure is not None
+        self.assertFalse(failure["success"])
+
+    def test_frozen_barrier_waits_for_the_gap_and_uses_the_selected_transform(self) -> None:
+        """An unchanged endpoint needs 21 halved barrier factors, with actual transformed values."""
+        barrier_cases: tuple[tuple[ConstrainedMethod, float], ...] = (("log_barrier", 0.4), ("inverse_barrier", 1.4))
+        for method, first in barrier_cases:
+            merits: list[float] = []
+
+            def frozen(point: FloatArray, bounds: PointBounds,
+                       budget: int | None) -> Generator[FloatArray, float, CustomInnerSelection]:
+                """Observe one transformed objective and return the unchanged endpoint."""
+                self.assertIsNone(budget)
+                self.assertEqual(bounds.dimension, 1)
+                merit = yield point.copy()
+                merits.append(merit)
+                return {"point": point, "status": "max_iterations", "n_iterations": 0,
+                    "message": "Frozen barrier fixture."}
+
+            result = optimize_constrained(method, lambda x: float(0.1 * (x[0] - 2.0) ** 2),
+                lambda x: ConstraintResiduals([x[0] - 1.0]), [0.0], DesignBox([0.0], [3.0]),
+                inequality_tolerances=[1e-6], options={"common": {"max_iterations": 30,
+                    "stationarity": {"verify": False}}}, callbacks={"inner_optimizer": frozen})
+            self.assertEqual(result["status"], "converged")
+            self.assertEqual(result["n_iterations"], 21)
+            self.assertAlmostEqual(merits[0], first)
+            duality_gap = result["history"][-1]["duality_gap"]
+            assert duality_gap is not None
+            self.assertAlmostEqual(duality_gap, 2.0 ** -20)
 
     def test_counted_derivative_generators_keep_objective_and_residual_work_separate(self) -> None:
         """Providers receive actual counted scalar/residual contexts and return analytic fixture derivatives."""
@@ -94,15 +142,15 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
             result = optimize_constrained(method, lambda point: float((point[0] - 1.0) ** 2),
                 lambda point: ConstraintResiduals([point[0] - 0.5]), [0.0],
                 DesignBox([-2.0], [2.0]), inequality_tolerances=[1e-6],
-                options={"retain_subproblem_history": True}, callbacks=callbacks)
+                options={"simplex_options": {"retain_history": True}} if method == "sequential_linear_programming" else {"quadratic_program_options": {"retain_history": True}}, callbacks=callbacks)
             self.assertTrue(result["success"], result["message"])
             np.testing.assert_allclose(result["point"], [0.5], atol=2e-6)
         self.assertGreater(linear_calls, 0)
         self.assertGreater(quadratic_calls, 0)
 
     def test_custom_inner_work_limit_and_generator_exceptions_remain_truthful(self) -> None:
-        """Physical feasibility cannot replace a custom work-limit status or original generator failure."""
-        def inner(point: FloatArray, bounds: DesignBox, budget: int | None) -> Generator[FloatArray, float, CustomInnerSelection]:
+        """Recovery qualifies observed feasibility while retaining inner work limits and original generator failures."""
+        def inner(point: FloatArray, bounds: PointBounds, budget: int | None) -> Generator[FloatArray, float, CustomInnerSelection]:
             """Use one native residual-score probe and retain unavailable internal iteration count."""
             self.assertIsNone(budget)
             candidate = np.array([0.0])
@@ -111,12 +159,33 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
             return {"point": candidate, "status": "max_evaluations", "n_iterations": None,
                 "message": "fixture custom work limit"}
 
-        result = find_feasible_start(lambda point: ConstraintResiduals([point[0] - 0.5]),
+        residual_calls = 0
+
+        def residuals(point: FloatArray) -> ConstraintResiduals:
+            """Count actual physical residual invocations without changing the fixture constraint."""
+            nonlocal residual_calls
+            residual_calls += 1
+            return ConstraintResiduals([point[0] - 0.5])
+
+        result = find_feasible_start(residuals,
             [0.9], DesignBox([0.0], [1.0]), inequality_tolerances=[0.0],
             options={"random_restarts": 0}, callbacks={"inner_optimizer": inner})
-        self.assertEqual(result["status"], "max_evaluations")
+        self.assertEqual(result["status"], "objective_threshold")
+        self.assertEqual(result["solver_status"], "objective_threshold")
         self.assertTrue(result["feasible"])
-        self.assertFalse(result["success"])
+        self.assertTrue(result["success"])
+        self.assertTrue(result["final_checked"])
+        self.assertEqual(result["counts"]["objective"], 0)
+        self.assertEqual(result["counts"]["constraints"], residual_calls)
+        self.assertEqual(residual_calls, 3)
+        self.assertEqual(len(result["inner_results"]), 1)
+        self.assertEqual(result["inner_results"][0]["status"], "max_evaluations")
+        self.assertIsNone(result["inner_results"][0]["n_iterations"])
+        self.assertEqual(result["inner_results"][0]["message"], "fixture custom work limit")
+        np.testing.assert_array_equal(result["point"], [0.0])
+        final = result["constraints"]
+        assert final is not None
+        np.testing.assert_array_equal(final.inequality, [-0.5])
         sentinel = LookupError("counted derivative generator failed")
 
         def failed(point: FloatArray) -> Generator[FloatArray, float, FloatArray]:
@@ -130,25 +199,33 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
                 DesignBox([0.0], [1.0]), inequality_tolerances=[0.0], callbacks={"gradient": failed})
         self.assertIs(context.exception, sentinel)
 
-    def test_standalone_reciprocal_models_verify_default_and_custom_endpoints(self) -> None:
-        """Objective-only reciprocal solves and fixed-coordinate models retain actual model evidence."""
+    def test_standalone_reciprocal_models_preserve_tristate_success_and_validate_free_coordinates(self) -> None:
+        """Unknown custom success stays unavailable; standalone fixed-coordinate models are invalid."""
         problem = MmaSubproblem([0.5], [[1.0]], [[1.0]], [0.0], [-1.0], [2.0], DesignBox([0.0], [1.0]))
-        np.testing.assert_allclose(problem.objective([0.5]), 4.0 / 3.0)
         default = mma_subproblem(problem)
         self.assertTrue(default["success"], default["message"])
         np.testing.assert_allclose(default["point"], [0.5], atol=1e-6)
+        self.assertAlmostEqual(default["objective_value"], 4.0 / 3.0)
+        residual_norm = default["residual_norm"]
+        barrier_parameter = default["barrier_parameter"]
+        assert residual_norm is not None and barrier_parameter is not None
+        self.assertLessEqual(residual_norm, 0.9 * barrier_parameter)
 
-        def custom(model: MmaSubproblem, options: AugmentedLagrangianOptions) -> ConstrainedOptimizationResult:
-            """Return the complete native approximation result for independent custom verification."""
-            return mma_subproblem(model, options=options)
+        def custom(objective: Callable[[FloatArray], FloatArray], start: FloatArray,
+                   bounds: PointBounds, constraint: Callable[[FloatArray], FloatArray]) -> tuple[FloatArray, None]:
+            """Inspect owned row callbacks and return no solver-success certificate."""
+            self.assertAlmostEqual(float(objective(start)[0]), 4.0 / 3.0)
+            self.assertEqual(constraint(start).shape, (1, 0))
+            np.testing.assert_array_equal(bounds.lower, [0.0])
+            return start, None
 
-        verified = mma_subproblem(problem, solver=custom)
-        self.assertTrue(verified["success"], verified["message"])
-        self.assertTrue(verified["final_checked"])
-        fixed = MmaSubproblem([2.0], [[0.0]], [[0.0]], [7.0], [2.0], [2.0], DesignBox([2.0], [2.0]))
-        result = mma_subproblem(fixed)
-        self.assertTrue(result["success"], result["message"])
-        self.assertEqual(result["objective_value"], 7.0)
+        candidate = mma_subproblem(problem, solver=custom)
+        self.assertIsNone(candidate["success"])
+        self.assertIsNone(candidate["residual_norm"])
+        self.assertEqual(candidate["artificial_variables"].size, 0)
+        with self.assertRaisesRegex(ValueError, "positive widths"):
+            MmaSubproblem([2.0], [[0.0]], [[0.0]], [7.0], [2.0], [2.0], DesignBox([2.0], [2.0]))
+
 
     def test_callback_preflight_rejects_unused_hooks_and_none_retains_native_defaults(self) -> None:
         """Unsupported hooks fail before model work; optional None fields preserve the native budget result."""
@@ -188,7 +265,7 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
         searches_seen = 0
         stops_seen = 0
 
-        def moves(point: FloatArray, allowance: float, bounds: DesignBox) -> DesignBox:
+        def moves(point: FloatArray, allowance: float, bounds: PointBounds) -> DesignBox:
             """Return a small physical move box after checking copied native policy inputs."""
             nonlocal moves_seen
             moves_seen += 1
@@ -197,16 +274,6 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
             selected = DesignBox([max(-2.0, point[0] - 0.1)], [min(2.0, point[0] + 0.1)])
             point[:] = 999.0
             return selected
-
-        def search(point: FloatArray, direction: FloatArray, maximum: float) -> Generator[FloatArray, float, CustomLineSearchSelection]:
-            """Observe the feasible physical endpoint's merit and request a full admissible multiplier."""
-            nonlocal searches_seen
-            searches_seen += 1
-            self.assertEqual(maximum, 1.0)
-            endpoint = point + direction
-            value = yield endpoint.copy()
-            self.assertAlmostEqual(value, float((endpoint[0] - 1.0) ** 2))
-            return {"step_size": 1.0, "converged": False}
 
         def convergence(old: float, new: float, residuals: ConstraintResiduals, iteration: int, tolerance: float) -> bool:
             """Request termination before first-order stationarity and inspect the separate policy tolerance."""
@@ -220,9 +287,9 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
 
         result = optimize_constrained("sequential_linear_programming", lambda point: float((point[0] - 1.0) ** 2),
             lambda point: ConstraintResiduals([point[0] - 0.5]), [0.0], DesignBox([-2.0], [2.0]),
-            inequality_tolerances=[0.0], callbacks={"move_limits": moves, "line_search": search,
+            inequality_tolerances=[0.0], callbacks={"move_limits": moves,
                 "convergence": convergence, "convergence_tolerance": 3e-4})
-        self.assertEqual((moves_seen, searches_seen, stops_seen), (1, 1, 1))
+        self.assertEqual((moves_seen, searches_seen, stops_seen), (1, 0, 1))
         self.assertEqual(result["status"], "stalled")
         self.assertFalse(result["success"])
         self.assertTrue(result["feasible"])

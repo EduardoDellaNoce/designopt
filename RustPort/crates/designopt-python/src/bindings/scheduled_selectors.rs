@@ -15,7 +15,6 @@ use designopt_surrogate::{
     RegionalSamplingMode, ResponseLimits, SamplingAcquisitionProblem, SamplingNonconvergence,
     ScheduledRegionalRequest, ScheduledRegionalSelector,
 };
-use ndarray::ArrayD;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -25,11 +24,11 @@ use std::{cell::RefCell, rc::Rc};
 /// Keep distinct native algorithms and their own options visible; optimal sampling retains its native trial-count setting.
 enum SelectorSettings {
     Random {
-        candidate_count: usize,
+        candidate_count: Option<usize>,
         options: RegionalPoolOptions,
     },
     LineSearch {
-        ray_count: usize,
+        ray_count: Option<usize>,
         options: LineSearchSamplingOptions,
     },
     Optimal {
@@ -86,7 +85,7 @@ fn optimal_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<OptimalSa
 #[pymethods]
 impl PyScheduledSelector {
     /// Configure native random, two-ray line-search, or optimal acquisition sampling for future scheduled limit/exploration requests.
-    /// Random uses 1000 candidates unless supplied. Line search requires ray_count. Optimal uses its native options.trial_count default ten.
+    /// Random and line search use dimension-based counts when omitted. Optimal keeps its separate trial-count default ten.
     /// Inputs use owned-copy callback protocols. Native numerical validation and actual work evidence remain with each selected algorithm.
     #[new]
     #[pyo3(signature=(method="random", *, candidate_count=None, ray_count=None, options=None, sampler=None, start_selector=None, direction_sampler=None, acquisition=None, optimizer=None))]
@@ -130,7 +129,7 @@ impl PyScheduledSelector {
                     ));
                 }
                 SelectorSettings::Random {
-                    candidate_count: candidate_count.unwrap_or(1000),
+                    candidate_count,
                     options: pool_options(options)?,
                 }
             }
@@ -145,8 +144,7 @@ impl PyScheduledSelector {
                     ));
                 }
                 SelectorSettings::LineSearch {
-                    ray_count: ray_count
-                        .ok_or_else(|| PyValueError::new_err("line_search requires ray_count"))?,
+                    ray_count,
                     options: line_options(options)?,
                 }
             }
@@ -207,11 +205,11 @@ pub(super) struct SelectorAdapter<'a> {
     errors: Rc<RefCell<Option<PyErr>>>,
 }
 
-impl ScheduledRegionalSelector<Option<ArrayD<f64>>> for SelectorAdapter<'_> {
+impl ScheduledRegionalSelector for SelectorAdapter<'_> {
     /// Run the configured native regional algorithm against the original counted CandidateRequest and retain its complete evidence.
     fn select(
         &mut self,
-        request: &ScheduledRegionalRequest<'_, '_, Option<ArrayD<f64>>>,
+        request: &ScheduledRegionalRequest<'_, '_>,
         rng: &mut dyn RngCore,
     ) -> Result<LearningWorkflowSelection> {
         let configuration = self.configuration;

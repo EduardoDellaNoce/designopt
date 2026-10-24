@@ -51,7 +51,7 @@ def sample_region(region: CandidateRegion, count: int, *, method: Literal["nativ
 def estimate_region_measure(region: CandidateRegion, *, options: MeasureOptions | None = None, geometry_work: GeometryWorkPolicy | None = None) -> MeasureEstimate: ...
 def component_sso_defaults() -> ComponentSsoOptions: ...
 def component_phase_iterations(*, options: ComponentSsoOptions | None = None) -> tuple[int, int]: ...
-def initialize_component_regions(initial: DesignBox, domain: DesignBox, layout: ComponentLayout, kinds: Sequence[str] | None = None, *, geometry_work: GeometryWorkPolicy | None = None) -> list[CandidateRegion]: ...
+def initialize_component_regions(initial: DesignBox, domain: DesignBox, layout: ComponentLayout, kinds: Sequence[str] | None = None, *, geometry_work: GeometryWorkPolicy | None = None, options: ComponentSsoOptions | None = None) -> list[CandidateRegion]: ...
 def optimize_components(evaluator: Callable[[FloatArray], DesignEvaluation], initial_regions: Sequence[CandidateRegion], domain: DesignBox, layout: ComponentLayout, *, options: ComponentSsoOptions | None = None, seed: int = 0, progress: Callable[[ComponentIterationRecord], bool] | None = None, trimmer: ComponentWholeTrimmer | None = None, cut_ranker: ComponentCutRanker | None = None, component_ranker: ComponentCutRanker | None = None, pass_ranker: ComponentPassRanker | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, strategy_limits: ComponentStrategyLimits | None = None) -> ComponentOptimizationResult: ...
 def trim_components(regions: Sequence[CandidateRegion], layout: ComponentLayout, samples: ArrayLike, acceptable: ArrayLike, useful: ArrayLike, scores: ArrayLike, *, options: ComponentTrimmingOptions | None = None, seed: int = 0) -> ComponentTrimResult: ...
 def sample_individual_feasible(regions: Sequence[CandidateRegion], layout: ComponentLayout, count: int, *, options: RegionSamplingOptions | None = None, seed: int = 0) -> RegionSamplingResult: ...
@@ -59,6 +59,10 @@ def sample_component_shapes(regions: Sequence[CandidateRegion], layout: Componen
 ```
 
 Region domains need finite positive widths. Seed boxes may contain fixed coordinates.
+Numeric initialization checks the effective growth options before converting its DesignBox seed into regions.
+A zero-width numeric seed needs positive effective growth when exploration is enabled.
+Pass the intended ComponentSsoOptions to initialize_component_regions through options.
+optimize_components accepts explicit region sequences. Those inputs bypass numeric seed validation.
 A hull needs full-dimensional inside evidence. Degenerate evidence raises RuntimeError with geometry_status.
 Planar cuts retain `(point - anchor) dot (inward_normal / normalization) >= 0`, with native roundoff allowance.
 Corner cuts remove a point only when every directed anchor inequality is strict.
@@ -138,19 +142,25 @@ class RegionSamplingResult(TypedDict):
     elapsed_seconds: float
 
 class MeasureOptions(TypedDict, total=False):
-    number_samples: int
+    number_samples: int | None
     seed: int
     maximum_evaluations: int | None
     prefer_exact: bool
+    refresh: bool
+    confidence_level: float
 
 class MeasureEstimate(TypedDict):
-    value: float
+    value: float | None
     sample_count: int
     evaluations: int
     seed: int
-    standard_error: float
+    standard_error: float | None
     exact: bool
     inside_count: int | None
+    confidence_level: float
+    fraction_interval: tuple[float, float] | None
+    measure_interval: tuple[float, float] | None
+    cache_hit: bool
 
 class PlanarTrimmingOptions(TypedDict, total=False):
     reference_designs: Literal["all", "keep", "boundary", "center"]
@@ -205,6 +215,7 @@ class ComponentSsoOptions(TypedDict, total=False):
     consolidation_purity: float
     exploration_purity: float
     exploration_geometry_tolerance: float
+    save_geometry_change: bool
     do_not_adapt_on_full_purity: bool
     minimum_purity_for_adaptation: float
     maximum_purity_for_adaptation: float
@@ -251,19 +262,20 @@ class ComponentCutRecord(TypedDict):
     retained_viable: int
     residual_exclusions: int
     weighted_measure: float | None
-    measure_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"] | None
+    measure_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"] | None
 
 class ComponentTrimResult(TypedDict):
     candidate_regions: list[CandidateRegion]
     is_inside: BooleanArray
     measure: float | None
+    viable_volume: float | None
     retained_viable: int
     residual_exclusions: int
     passes_completed: int
     candidates_evaluated: int
     search_complete: bool
     status: Literal["complete", "work_limit", "geometry_unavailable", "no_viable_evidence", "completion_unavailable"]
-    geometry_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"] | None
+    geometry_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"] | None
     diagnostics: list[ComponentCutRecord] | None
 
 class ComponentTrimData(TypedDict):
@@ -282,7 +294,7 @@ class ComponentLeannessResult(TypedDict):
     cuts_applied: int
     search_complete: bool
     status: Literal["complete", "work_limit", "geometry_unavailable", "no_viable_evidence", "completion_unavailable"]
-    geometry_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"] | None
+    geometry_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"] | None
     measure: float | None
     diagnostics: list[ComponentCutRecord] | None
     elapsed_seconds: float
@@ -290,7 +302,7 @@ class ComponentLeannessResult(TypedDict):
 class ComponentGeometryEvidence(TypedDict):
     change: float | None
     complete: bool
-    status: Literal["complete", "work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"]
+    status: Literal["complete", "work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"]
     metric: Literal["box_endpoints", "convex_hausdorff", "corner_exposed_faces", "empty_set_convention", "provider_defined"]
     planned_linear_programs: int
     linear_programs: int
@@ -336,6 +348,8 @@ class ComponentIterationRecord(TypedDict):
     number_joint: int
     purity: float
     growth_rate: float | None
+    growth_rate_update: GrowthRateUpdate | None
+    growth_rate_after_rollback: float | None
     rolled_back: bool
     measures_before: list[MeasureEstimate]
     measures_after: list[MeasureEstimate]
@@ -372,8 +386,10 @@ class ComponentOptimizationResult(TypedDict):
     evaluated_rows: int
     evaluation_batches: int
     sampler_proposals: int
-    termination_reason: Literal["iteration_limit", "evaluation_limit", "converged", "not_run", "work_limit", "geometry_unavailable", "invalid_consolidation_sample", "stopped"]
-    geometry_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"] | None
+    termination_reason: SsoTerminationReason
+    termination_reasons: list[SsoTerminationReason]
+    has_useful_retained_evidence: bool
+    geometry_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"] | None
     final_measure: float | None
     final_component_measures: list[MeasureEstimate]
     elapsed_seconds: float
@@ -408,7 +424,7 @@ class NativeEvaluator:
 def compensation_defaults() -> CompensationOptions: ...
 
 # Existing positional arguments and keywords retain their current meaning.
-def optimize_box(evaluator: Callable[[FloatArray], DesignEvaluation] | NativeEvaluator, initial: DesignBox, domain: DesignBox, *, options: BoxSsoOptions | None = None, seed: int = 0, progress: Callable[[BoxIteration], bool] | None = None, measure: Callable[[DesignBox, float], float] | None = None, sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None, trimmer: Callable[[FloatArray, BooleanArray, list[list[int]], DesignBox, TrimOptions], TrimResult] | None = None, growth_adaptation: Callable[[float, float, int, float], float] | None = None, scorers: ScorerCallbacks | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, model_work: ModelWorkPolicy | None = None) -> BoxOptimizationResult: ...
+def optimize_box(evaluator: Callable[[FloatArray], DesignEvaluation] | NativeEvaluator, initial: DesignBox, domain: DesignBox, *, options: BoxSsoOptions | None = None, seed: int = 0, progress: Callable[[BoxIteration], bool] | None = None, measure: Callable[[DesignBox, float], float] | None = None, sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None, trimmer: Callable[[FloatArray, BooleanArray, list[list[int]], DesignBox, TrimOptions], TrimResult] | None = None, growth_adaptation: Callable[[float, float, int, float], float] | None = None, geometry_change: Callable[[DesignBox, DesignBox], float] | None = None, scorers: ScorerCallbacks | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, model_work: ModelWorkPolicy | None = None) -> BoxOptimizationResult: ...
 
 class BoxOptimizationResult(TypedDict):
     initial_design: DesignBox
@@ -419,7 +435,9 @@ class BoxOptimizationResult(TypedDict):
     n_iterations: int
     evaluated_rows: int
     evaluation_batches: int
-    termination_reason: Literal["iteration_limit", "evaluation_limit", "converged", "not_run", "work_limit", "invalid_consolidation_sample", "stopped"]
+    termination_reason: SsoTerminationReason
+    termination_reasons: list[SsoTerminationReason]
+    has_useful_retained_evidence: bool
     model_work: ModelWorkSummary | None
     partial_evaluation: list[PartialEvaluation]
     final_measure: float
@@ -439,6 +457,38 @@ Both paths raise the original Python callback exception unchanged when a callbac
 `optimize_box()` uses native contextual accounting for NativeEvaluator or an explicit model_work keyword.
 An ordinary evaluator with no model_work argument retains model_work=None in its box result.
 Box results now also contain `partial_evaluation: list[PartialEvaluation]`.
+
+Both box and component results expose all applicable termination facts in native priority order.
+termination_reason is the first termination_reasons entry. Sampled completion does not prove global feasibility.
+has_useful_retained_evidence reports an accepted useful evaluated witness inside the retained final geometry.
+It remains available when iteration history is disabled. An earlier removed witness does not qualify the final geometry.
+
+```python
+SsoTerminationReason = Literal[
+    "not_run", "no_valid_sample", "consolidation_complete", "exploration_converged",
+    "work_limit", "geometry_unavailable", "evaluation_limit", "consolidation_evaluation_limit",
+    "exploration_evaluation_limit", "iteration_limit", "stopped",
+]
+GrowthRateUpdate = Literal[
+    "not_adaptive", "reduced_after_rollback", "adapted", "skipped_full_purity",
+    "skipped_unavailable_measure", "skipped_no_measured_increase",
+]
+```
+
+BoxSsoOptions and ComponentSsoOptions accept save_geometry_change, default False.
+BoxIteration adds growth_rate_update, growth_rate_after_rollback, and geometry_change, each optional.
+ComponentIterationRecord adds the two optional growth-rate fields and retains its native geometry_evidence.
+Consolidation records keep growth decisions unavailable. Rollback evidence identifies the reduced next growth rate.
+The geometry_change callback receives copied prior and current boxes and returns finite nonnegative change.
+The native workflow calls it only when the exploration comparison is needed or explicitly saved.
+Fixed exploration without save_geometry_change performs no optional comparison.
+Callback failure preserves the original Python exception and traceback.
+
+Region measure value and standard_error stay None when the geometric estimate is unavailable.
+A pending region does not have a fabricated zero measure.
+Native growth and sampling can use a temporary sampling-box size without claiming a measured region volume.
+MeasureOptions.number_samples defaults to None. The native region resolves its applicable sample-count default.
+refresh defaults to False. confidence_level defaults to 0.95.
 
 The default multi-fidelity physical policy verifies every physical row using high fidelity.
 Trusting low-fidelity physical evidence reduces work and can change physical labels.
@@ -495,7 +545,6 @@ class SuppliedDistance(TypedDict):
 
 class PooledDistanceParameters(TypedDict, total=False):
     metric: Literal["standardized_euclidean", "mahalanobis"]
-    degenerate_policy: Literal["error", "euclidean", "pseudoinverse"]
 
 class PooledDistance(TypedDict):
     pooled: PooledDistanceParameters
@@ -568,6 +617,7 @@ class CompensationOptions(TypedDict, total=False):
     append_new_closest: bool
     include_bad_in_closest: bool
     maximum_cached_designs: int | None
+    normalize_witness_dimensions: bool
     noisy_repeats: bool
     accept_full_space_samples: bool
     requirement_widths: tuple[int, int] | None
@@ -597,14 +647,16 @@ class CompensationSearchResult(TypedDict):
 
 class CompensationSolverEvidence(TypedDict):
     status: str
+    solver_status: str
     converged: bool
-    feasible: bool
+    feasible: bool | None
     final_checked: bool
     objective_calls: int
     constraint_calls: int
     iterations: int
     stationarity: float | None
     complementarity: float | None
+    elapsed_seconds: float
     message: str
     options: str
 
@@ -651,8 +703,12 @@ Native prediction evaluation checks that schema. An empty trusted subset does no
 
 ```python
 class PredictionRange:
-    kind: Literal["unrestricted", "training_box", "training_data", "reject_all"]
+    @staticmethod
+    def from_bounds(lower: ArrayLike, upper: ArrayLike) -> PredictionRange: ...
+    kind: Literal["unrestricted", "training_box", "trusted_box", "training_data", "reject_all"]
     bounds: DesignBox | None
+    lower: FloatArray | None
+    upper: FloatArray | None
     design_dimension: int | None
     response_width: int | None
 ```
@@ -668,10 +724,10 @@ class ScoreThreshold(TypedDict, total=False):
     calibration: Literal["unspecified", "observed_errors", "no_errors_conservative", "no_errors_empirical", "insufficient_evidence"]
 
 class FastForwardDiagnostics(TypedDict):
-    raw_performance_deficit: FloatArray
-    raw_physical_feasibility_deficit: FloatArray
-    performance_prediction_range_valid: BooleanArray
-    physical_prediction_range_valid: BooleanArray
+    performance_measure: FloatArray
+    physical_feasibility_measure: FloatArray
+    performance_prediction_range_valid: BooleanArray | None
+    physical_prediction_range_valid: BooleanArray | None
     elapsed_seconds: float
 
 def region_trimming_candidates(samples: ArrayLike, target: int, keep: ArrayLike, *, kind: Literal["planar", "corner_removal"] = "planar", options: PlanarTrimmingOptions | CornerTrimmingOptions | None = None, geometry_work: GeometryWorkPolicy | None = None) -> list[TrimmingProposal]: ...
@@ -687,7 +743,7 @@ class DynamicWorkEvidence(TypedDict):
 class RegionGeometryEvidence(TypedDict):
     change: float | None
     complete: bool
-    status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"] | None
+    status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"] | None
     metric: Literal["box_endpoints", "convex_hausdorff", "corner_exposed_faces", "empty_set_convention", "provider_defined"]
     planned_linear_programs: int
     linear_programs: int
@@ -719,11 +775,20 @@ class TrimmingProposal(TypedDict):
 ```
 
 Prediction callbacks return sample-major raw response measures. Native conversion supplies deficits.
+Diagnostics retain those measures. Skipped prediction rows contain positive infinity.
+Absent prediction groups keep their range-valid mask None. No removed raw-deficit diagnostic alias is provided.
 Omitted prediction groups repeat explicit deficit defaults. Omitted defaults declare zero requirements.
 A predictor and a default cannot both define one group. Conversion/range options require a predictor.
 Batch-dependent normalization is invalid for prediction evaluators because changing batches must not redefine requirement scales.
 Training boxes are empirical trust regions. They do not certify prediction accuracy.
+PredictionRange.from_bounds accepts equal nonempty endpoint vectors without NaN.
+Infinite endpoints permit explicit extrapolation. A reversed interval defines an empty trusted range.
+The lower and upper getters return independent endpoint copies, including infinite or reversed endpoints.
+bounds returns a DesignBox only when the endpoints form a finite ordered box.
 Outside-range rows retain positive-infinity rejection and trigger detailed replacement in native multi-fidelity adapters.
+
+Compensation normalizes witness dimensions by default. Set normalize_witness_dimensions=False to disable that choice.
+maximum_cached_designs defaults to None. Omitted cache limits remain unlimited.
 
 Geometry comparisons preserve actual reconstruction, linear-program, and pivot counts.
 They return unavailable change as None. Corner exposed-face comparison is a representation surrogate, not a Hausdorff metric.
@@ -732,73 +797,109 @@ Component leanness protects only supplied evaluated acceptable/useful evidence, 
 
 ## Family and batch signatures
 
-```python
-class AssignmentScheme:
-    def __init__(self, groups: Sequence[int]) -> None: ...
-    @staticmethod
-    def canonicalize(labels: Sequence[int]) -> AssignmentScheme: ...
-    groups: list[int]
-    number_of_groups: int
-    memberships: list[list[int]]
+Assignments use canonical restricted-growth labels. `order="rgs"` selects that traversal explicitly.
+Lazy traversal avoids collecting a Bell-sized space. Collectors retain checked integer ranges without retired item-cap arguments.
+An empty variant set has one empty partition.
+The default grouping method is `clique_auto`.
+High-level common/family solves default to native sequential quadratic programming.
+Standalone `ContinuousSearchOptions` retains differential evolution as its general default.
+Explicit global exploration can spend more work and change selected assignments or solution quality.
 
-class AssignmentIterator:
-    def __iter__(self) -> AssignmentIterator: ...
-    def __next__(self) -> AssignmentScheme: ...
-
-def iter_assignment_schemes(n_variants: int, *, order: Literal["by_groups", "restricted_growth"] = "by_groups", allowed_patterns: Sequence[Sequence[bool]] | None = None) -> AssignmentIterator: ...
-def assignment_schemes(n_variants: int, *, order: Literal["by_groups", "restricted_growth"] = "by_groups", maximum_schemes: int | None = None) -> list[AssignmentScheme]: ...
-def group_intervals(intervals: Sequence[Sequence[float]]) -> BoxGrouping: ...
-def group_boxes(boxes: Sequence[DesignBox], component_indices: Sequence[Sequence[int]] | None = None) -> list[BoxGrouping]: ...
-def find_common_design(regions: Sequence[CandidateRegion], *, options: CommonDesignOptions | None = None, seed: int = 0, constraint: Callable[[FloatArray], tuple[ArrayLike, ArrayLike]] | None = None, cancellation: Callable[[], bool] | None = None, optimizer: FamilyOptimizer | None = None) -> CommonDesignResult: ...
-def group_regions(regions: Sequence[CandidateRegion], *, method: Literal["exhaustive", "worst_incompatible_removal", "clique_auto", "clique_repeat_search", "clique_depth_level", "clique_pure_backtracking", "random"] = "exhaustive", common_options: CommonDesignOptions | None = None, options: GroupingOptions | RandomGroupingOptions | None = None, seed: int = 0, constraint: Callable[[FloatArray], tuple[ArrayLike, ArrayLike]] | None = None, cancellation: Callable[[], bool] | None = None) -> GroupingResult: ...
-def validate_component_commonality(regions: Sequence[CandidateRegion], patterns: Sequence[Sequence[bool]] | None = None, *, common_options: CommonDesignOptions | None = None, options: GroupingOptions | None = None, seed: int = 0, constraint: Callable[[FloatArray], tuple[ArrayLike, ArrayLike]] | None = None, cancellation: Callable[[], bool] | None = None) -> CommonalityValidationResult: ...
-def optimize_product_family(cost: Callable[[FloatArray, AssignmentScheme], float], *, boxes: Sequence[DesignBox] | None = None, coordinates: Sequence[int] | None = None, regions: Sequence[CandidateRegion] | None = None, assignments: Sequence[AssignmentScheme | Sequence[int]] | None = None, options: FamilyOptimizationOptions | None = None, seed: int = 0, constraint: Callable[[FloatArray], tuple[ArrayLike, ArrayLike]] | None = None, cancellation: Callable[[], bool] | None = None, prepared_assignments: Sequence[PreparedFamilyAssignment] | None = None, optimizer: FamilyOptimizer | None = None, common_optimizer: FamilyOptimizer | None = None, cache: FamilySearchCache | None = None, problem_revision: str = "", complete_geometry_revision: str | None = None) -> FamilyOptimizationResult: ...
-
-def run_box_batch(evaluator: Callable[[FloatArray], DesignEvaluation], initial: DesignBox, domain: DesignBox, cases: Sequence[BoxBatchCase], *, seed: int = 0, retain_optimization_results: bool = True) -> list[BoxBatchRun]: ...
-def run_component_batch(evaluator: Callable[[FloatArray], DesignEvaluation], initial_regions: Sequence[CandidateRegion], domain: DesignBox, layout: ComponentLayout, cases: Sequence[ComponentBatchCase], *, seed: int = 0, retain_optimization_results: bool = True) -> list[ComponentBatchRun]: ...
-def descriptive_statistics(values: Sequence[float | None]) -> DescriptiveStatistics: ...
-def paired_difference_statistics(pairs: Sequence[tuple[float | None, float | None]]) -> DescriptiveStatistics: ...
-def read_box_batch_cases(path: str | PathLike[str], *, fixed_options: BoxSsoOptions | None = None, sheet: str | None = None) -> list[BoxBatchCase]: ...
-def read_component_batch_cases(path: str | PathLike[str], *, fixed_options: ComponentSsoOptions | None = None, sheet: str | None = None) -> list[ComponentBatchCase]: ...
-def write_batch_cases(path: str | PathLike[str], cases: Sequence[LiteralBatchCase], *, sheet: str | None = None) -> None: ...
-```
-
-Family assignments use canonical restricted-growth labels. Native lazy traversal avoids collecting a Bell-sized search space.
-The empty variant set has one empty partition. Explicit collection checks integer overflow and its optional storage cap first.
-One-dimensional interval grouping certifies minimum group count. Multidimensional greedy grouping does not.
-Only exact empty outer-box intersections certify infeasibility. A finite witness-search miss stays unresolved.
-Complete assignment traversal does not certify the global optimum of heuristic continuous searches.
-Exhaustive assignment/subset search and differential evolution remain defaults. Genetic, clique, random, and poll policies are explicit choices.
-Cheaper policies can miss better assignments or produce more groups. Random grouping does not accept user constraints.
-Family cost accepts finite scalars or positive infinity. Native code rejects NaN and negative infinity.
-Each retained witness passes native geometry and constraint qualification at its actual evaluated coordinates.
-
-Batches clone one native generator start for each case. Different algorithms may consume later draws differently.
-The same mutable evaluator serves each case. Stateful evaluators can deliberately carry model state between cases.
-Every case and reference is validated before model work. Reference IDs identify comparisons; they do not alter search algorithms.
-Metrics-only retention removes stored traces after native postprocessing. It does not reduce search work.
-These batch entry points use the native ordinary-evaluator contract. Contextual work-limited composites should use standalone optimize_box.
-Batch callback failures raise their original Python errors. Other native case failures retain a case_id attribute.
-Sample variance uses n-1. Missing observations count separately. One observation cannot identify variance or standard error.
-
-Case tables use native bounded CSV/XLSX IO. Blank literal cells inherit fixed options.
-Writers accept literal text values. They delegate parsing and formatting to the native batch crate.
-Canonical dotted table names match native option paths. Native table enum literals use their native spelling, such as `Omega2`.
-Readers return run-ready Python options using binding enum tags such as `omega2`.
+The following declarations describe the current native family and batch interfaces.
+Generic option parameters preserve each caller's keyword-value type; they do not accept untyped payloads.
 
 ```python
+from typing import Generic, Protocol, TypeAlias, TypeVar
+from collections.abc import Callable, Generator, Sequence
 from os import PathLike
 
-FamilyTermination = Literal["complete", "assignment_limit", "pattern_limit", "common_design_limit", "classification_limit", "evaluation_limit", "cancelled", "search_miss", "witness_found"]
-SearchOutcome = Literal["feasible", "certified_infeasible", "search_miss"]
+MembershipOptionT = TypeVar('MembershipOptionT')
+CommonOptimizerOptionT = TypeVar('CommonOptimizerOptionT')
+ConstraintOptionT = TypeVar('ConstraintOptionT')
+FamilyConstraintOptionT = TypeVar('FamilyConstraintOptionT')
+FamilyOptimizerOptionT = TypeVar('FamilyOptimizerOptionT')
+_KeywordOptionT_contra = TypeVar('_KeywordOptionT_contra', contravariant=True)
+
+class AssignmentScheme:
+
+    def __new__(cls, groups: Sequence[int]) -> AssignmentScheme:
+        ...
+
+    @staticmethod
+    def canonicalize(labels: Sequence[int]) -> AssignmentScheme:
+        ...
+
+    @property
+    def groups(self) -> list[int]:
+        ...
+
+    @property
+    def number_of_groups(self) -> int:
+        ...
+
+    @property
+    def memberships(self) -> list[list[int]]:
+        ...
+
+class AssignmentIterator:
+
+    def __iter__(self) -> AssignmentIterator:
+        ...
+
+    def __next__(self) -> AssignmentScheme:
+        ...
+
+def iter_assignment_schemes(n_variants: int, *, order: Literal['by_groups', 'rgs']='by_groups', allowed_patterns: Sequence[Sequence[bool]] | None=None) -> AssignmentIterator:
+    """Use checked native inputs and return copied evidence for iter_assignment_schemes."""
+    ...
+
+def assignment_schemes(n_variants: int, *, order: Literal['by_groups', 'rgs']='by_groups') -> list[AssignmentScheme]:
+    ...
+
+def group_intervals(intervals: Sequence[Sequence[float]]) -> BoxGrouping:
+    ...
+
+def group_boxes(boxes: Sequence[DesignBox], component_indices: Sequence[Sequence[int]] | None=None) -> list[BoxGrouping]:
+    ...
+
+def find_common_design(regions: Sequence[CandidateRegion], *, options: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[CommonOptimizerOptionT] | None=None) -> CommonDesignResult:
+    ...
+
+def group_regions(regions: Sequence[CandidateRegion], *, method: Literal['clique_auto', 'clique_repeat_search', 'clique_depth_level', 'clique_pure_backtracking', 'random']='clique_auto', common_options: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, options: GroupingOptions | RandomGroupingOptions | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, finder: CommonDesignFinder | None=None, sampler: PopulationSampler | None=None) -> GroupingResult:
+    ...
+
+def validate_component_commonality(regions: Sequence[CandidateRegion], patterns: Sequence[Sequence[bool]] | None=None, *, common_options: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, options: GroupingOptions | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, finder: CommonDesignFinder | None=None) -> CommonalityValidationResult:
+    ...
+
+def optimize_product_family(cost: Callable[[FloatArray, AssignmentScheme], float], *, boxes: Sequence[DesignBox] | None=None, coordinates: Sequence[int] | None=None, regions: Sequence[CandidateRegion] | None=None, assignments: Sequence[AssignmentScheme | Sequence[int]] | None=None, options: FamilyOptimizationOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, family_constraint: Callable[[FloatArray, AssignmentScheme], ArrayLike | tuple[ArrayLike, ArrayLike]] | FamilyCompleteConstraint[FamilyConstraintOptionT] | None=None, family_constraint_options: dict[str, FamilyConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, prepared_assignments: Sequence[PreparedFamilyAssignment] | None=None, optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[FamilyOptimizerOptionT] | None=None, optimizer_options: dict[str, FamilyOptimizerOptionT] | None=None, common_optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[CommonOptimizerOptionT] | None=None, finder: CommonDesignFinder | None=None) -> FamilyOptimizationResult:
+    ...
+
+def run_box_batch(evaluator: Callable[[FloatArray], DesignEvaluation], initial: DesignBox, domain: DesignBox, cases: Sequence[BoxBatchCase], *, seed: int=0, retain_optimization_results: bool=True, case_limits: BatchCaseLimits | None=None) -> list[BoxBatchRun]:
+    ...
+
+def run_component_batch(evaluator: Callable[[FloatArray], DesignEvaluation], initial_regions: Sequence[CandidateRegion], domain: DesignBox, layout: ComponentLayout, cases: Sequence[ComponentBatchCase], *, seed: int=0, retain_optimization_results: bool=True, case_limits: BatchCaseLimits | None=None) -> list[ComponentBatchRun]:
+    ...
+
+def descriptive_statistics(values: Sequence[float | None]) -> DescriptiveStatistics:
+    ...
+
+def paired_difference_statistics(pairs: Sequence[tuple[float | None, float | None]]) -> DescriptiveStatistics:
+    ...
+
+def read_box_batch_cases(path: str | PathLike[str], *, fixed_options: BoxSsoOptions | None=None, sheet: str | None=None) -> list[BoxBatchCase]:
+    ...
+
+def read_component_batch_cases(path: str | PathLike[str], *, fixed_options: ComponentSsoOptions | None=None, sheet: str | None=None) -> list[ComponentBatchCase]:
+    ...
+
+def write_batch_cases(path: str | PathLike[str], cases: Sequence[LiteralBatchCase], *, sheet: str | None=None) -> None:
+    ...
 
 class GeneticAssignmentSearch(TypedDict):
     genetic: AssignmentGeneticOptions
 
-FamilyAssignmentSearch = Literal["exhaustive"] | GeneticAssignmentSearch
-
 class ContinuousSearchOptions(TypedDict, total=False):
-    method: Literal["differential_evolution", "coordinate_poll"]
+    method: Literal['sequential_quadratic_programming', 'differential_evolution', 'coordinate_poll']
     maximum_iterations: int
     maximum_evaluations: int | None
     population_per_dimension: int
@@ -810,24 +911,36 @@ class ContinuousSearchOptions(TypedDict, total=False):
     stop_when_feasible: bool
     retain_history: bool
 
-class CommonDesignOptions(TypedDict, total=False):
-    known_designs: list[FloatArray]
+class CommonDesignOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerOptionT], total=False):
+    known_designs: Sequence[ArrayLike]
     check_existing_samples: bool
     use_variant_score: bool
-    equality_tolerance: float
+    feasibility_tolerance: float
     maximum_classification_cells: int | None
     search: ContinuousSearchOptions
+    initial_design: ArrayLike | None
+    stop_when_existing_feasible: bool
+    check_score_optimization: bool
+    existing_sample_ranking: SampleRanking
+    score_function: Callable[[FloatArray], ArrayLike] | None
+    score_optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[CommonOptimizerOptionT] | None
+    membership_residual_function: Callable[[FloatArray, list[CandidateRegion]], ArrayLike] | FamilyMembershipResidual[MembershipOptionT] | None
+    membership_residual_options: dict[str, MembershipOptionT] | None
+    score_optimizer_options: dict[str, CommonOptimizerOptionT] | None
 
 class GroupingOptions(TypedDict, total=False):
-    maximum_pattern_checks: int | None
-    maximum_common_design_searches: int | None
     maximum_classification_cells: int | None
     retain_history: bool
+    evaluation_budget: int | None
+    auto_repeat_search_maximum_variants: int
+    auto_depth_level_maximum_variants: int
 
 class RandomGroupingOptions(TypedDict, total=False):
     number_samples: int
     maximum_sampling_attempts: int
     work: GroupingOptions
+    sample_ranking: SampleRanking
+    feasibility_tolerance: float
 
 class AssignmentGeneticOptions(TypedDict, total=False):
     population_size: int
@@ -835,16 +948,16 @@ class AssignmentGeneticOptions(TypedDict, total=False):
     mutation_probability: float
     tournament_size: int
 
-class FamilyOptimizationOptions(TypedDict, total=False):
+class FamilyOptimizationOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerOptionT], total=False):
     assignment_search: FamilyAssignmentSearch
-    maximum_assignments: int | None
+    evaluation_budget: int | None
     maximum_objective_evaluations: int | None
     maximum_classification_cells: int | None
     continuous: ContinuousSearchOptions
-    common_design: CommonDesignOptions
-    inequality_tolerance: float
-    equality_tolerance: float
+    common_design: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT]
+    feasibility_tolerance: float
     retain_candidates: bool
+    use_variant_score: bool
 
 class FamilyDiagnostics(TypedDict):
     assignment_evaluations: int
@@ -856,12 +969,22 @@ class FamilyDiagnostics(TypedDict):
     constraint_evaluations: int
     cache_hits: int
     elapsed_seconds: float
+    failed_superset_prunes: int
+    backtracking_steps: int
+    singleton_fallbacks: int
+    cache_entries: int
+    requested_method: str | None
+    selected_method: str | None
+    number_product_variants: int | None
+    number_component_variants: int | None
 
 class FamilyTrial(TypedDict):
     design: FloatArray
     objective: float
     feasible: bool
     violation: float
+    inequality: list[float]
+    equality: list[float]
 
 class ContinuousSearchResult(TypedDict):
     best: FamilyTrial | None
@@ -885,6 +1008,9 @@ class CommonDesignResult(TypedDict):
     diagnostics: FamilyDiagnostics
     search: ContinuousSearchResult | None
     adapter_output: ContinuousOptimizerOutput | None
+    evidence: SubproblemEvidence | None
+    reason: str
+    certificate: str | None
 
 class BoxGrouping(TypedDict):
     assignment: AssignmentScheme
@@ -901,6 +1027,9 @@ class GroupingResult(TypedDict):
     termination: FamilyTermination
     diagnostics: FamilyDiagnostics
     history: list[CommonDesignResult] | None
+    complete: bool
+    stop_reason: FamilyStopReason
+    subset_results: list[SubsetResult]
 
 class CommonalityEntry(TypedDict):
     pattern: list[bool]
@@ -910,6 +1039,18 @@ class CommonalityValidationResult(TypedDict):
     entries: list[CommonalityEntry]
     termination: FamilyTermination
     diagnostics: FamilyDiagnostics
+    patterns: list[list[bool]]
+    designs: list[FloatArray]
+    lower_bounds: list[FloatArray]
+    upper_bounds: list[FloatArray]
+    failed_patterns: list[list[bool]]
+    unresolved_patterns: list[list[bool]]
+    complete: bool
+    stop_reason: FamilyStopReason
+    number_evaluations: int
+    number_pruned: int
+    next_pattern: list[list[bool]]
+    subset_results: list[SubsetResult]
 
 class FamilyOptimizationCandidate(TypedDict):
     assignment: AssignmentScheme
@@ -922,6 +1063,7 @@ class FamilyOptimizationCandidate(TypedDict):
     adapter_output: ContinuousOptimizerOutput | None
     cached_solve_diagnostics: FamilyDiagnostics | None
     diagnostics: FamilyDiagnostics
+    evidence: SubproblemEvidence
 
 class FamilyOptimizationResult(TypedDict):
     best: FamilyOptimizationCandidate | None
@@ -930,9 +1072,13 @@ class FamilyOptimizationResult(TypedDict):
     assignment_search: FamilyAssignmentSearch
     termination: FamilyTermination
     diagnostics: FamilyDiagnostics
+    stop_reason: FamilyStopReason
+    processed_assignments: int
+    subset_results: list[SubsetResult]
+    assignment_results: list[AssignmentResult]
 
 class BoxIterationMetrics(TypedDict):
-    phase: Literal["exploration", "consolidation"]
+    phase: Literal['exploration', 'consolidation']
     iteration: int
     evaluations: int
     cumulative_evaluations: int
@@ -947,15 +1093,17 @@ class BoxRunMetrics(TypedDict):
     iterations: int
     evaluated_rows: int
     evaluation_batches: int
-    termination_reason: Literal["iteration_limit", "evaluation_limit", "converged", "not_run", "work_limit", "invalid_consolidation_sample", "stopped"]
+    termination_reason: SsoTerminationReason
     final_measure: float
     final_box_volume: float
     normalized_box_volume: float | None
     elapsed_seconds: float
     history: list[BoxIterationMetrics] | None
+    termination_reasons: list[SsoTerminationReason]
+    has_useful_retained_evidence: bool
 
 class ComponentIterationMetrics(TypedDict):
-    phase: Literal["exploration", "consolidation"]
+    phase: Literal['exploration', 'consolidation']
     iteration: int
     evaluations: int
     purity_before_trim: float
@@ -970,12 +1118,14 @@ class ComponentRunMetrics(TypedDict):
     evaluated_rows: int
     evaluation_batches: int
     sampler_proposals: int
-    termination_reason: Literal["iteration_limit", "evaluation_limit", "converged", "not_run", "work_limit", "geometry_unavailable", "invalid_consolidation_sample", "stopped"]
-    geometry_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"] | None
+    termination_reason: SsoTerminationReason
+    geometry_status: Literal['work_limit', 'degenerate', 'arithmetic_unavailable', 'hull_consistency', 'capability_unavailable', 'membership_tolerance'] | None
     final_measure: float | None
     final_component_measures: list[MeasureEstimate]
     elapsed_seconds: float
     history: list[ComponentIterationMetrics] | None
+    termination_reasons: list[SsoTerminationReason]
+    has_useful_retained_evidence: bool
 
 class DescriptiveStatistics(TypedDict):
     count: int
@@ -1005,11 +1155,13 @@ class BoxBatchOutput(TypedDict):
     solution_space: DesignBox
     metrics: BoxRunMetrics
     optimization_result: BoxOptimizationResult | None
+    executed_options: BoxSsoOptions
 
 class ComponentBatchOutput(TypedDict):
     solution_space: list[CandidateRegion]
     metrics: ComponentRunMetrics
     optimization_result: ComponentOptimizationResult | None
+    executed_options: ComponentSsoOptions
 
 class BoxBatchRun(TypedDict):
     case: BoxBatchCase
@@ -1018,7 +1170,100 @@ class BoxBatchRun(TypedDict):
 class ComponentBatchRun(TypedDict):
     case: ComponentBatchCase
     result: ComponentBatchOutput
+
+FamilyTermination: TypeAlias = Literal['complete', 'assignment_limit', 'pattern_limit', 'common_design_limit', 'classification_limit', 'evaluation_limit', 'cancelled', 'search_miss', 'witness_found']
+
+FamilyStopReason: TypeAlias = Literal['completed', 'evaluation-budget', 'cancelled']
+
+SearchOutcome: TypeAlias = Literal['feasible', 'certified_infeasible', 'search_miss']
+
+SampleRanking: TypeAlias = Literal['worst-case', 'cumulative']
+
+FamilyAssignmentSearch: TypeAlias = Literal['exhaustive'] | GeneticAssignmentSearch
+
+def restricted_assignment_schemes(n_variants: Sequence[int], patterns_by_component: Sequence[Sequence[Sequence[bool]]], *, order: Literal['by_groups', 'rgs']='by_groups', evaluation_budget: int | None=None) -> RestrictedAssignmentEnumeration:
+    ...
+
+class RestrictedAssignmentEnumeration(TypedDict):
+    schemes_by_component: list[list[AssignmentSchemeData]]
+    complete: bool
+    stop_reason: FamilyStopReason
+    visited_states: int
+
+class SubproblemCheck(TypedDict):
+    design: FloatArray | None
+    accepted: bool
+    rejection_reason: FamilyRejectionReason | None
+    cost: float | None
+    inequality: list[float] | None
+    equality: list[float] | None
+
+class SubproblemEvidence(TypedDict):
+    source: Literal['candidate', 'incumbent', 'none']
+    candidate: SubproblemCheck | None
+    incumbent: SubproblemCheck | None
+    reason: str | None
+
+class SubsetResult(TypedDict):
+    members: list[int]
+    result: CommonDesignResult
+
+class AssignmentResult(TypedDict):
+    assignment: AssignmentScheme
+    cost: float | None
+    status: SearchOutcome
+
+class BatchCaseLimits:
+
+    def __new__(cls, *, sample_count: int | None=None, maximum_iterations: int | None=None, maximum_function_evaluations: int | None=None) -> BatchCaseLimits:
+        ...
+
+    @property
+    def sample_count(self) -> int | None:
+        ...
+
+    @property
+    def maximum_iterations(self) -> int | None:
+        ...
+
+    @property
+    def maximum_function_evaluations(self) -> int | None:
+        ...
+
+class CaseLimitsWarning(UserWarning):
+    ...
 ```
+
+Declared product domains and authoritative membership signs govern feasibility.
+One nonnegative physical residual tolerance defaults to `1e-6`.
+Bounds and membership remain exact checks; the physical tolerance does not enlarge either domain.
+Conflicting nondefault common and family tolerances are rejected.
+Variant constraints return inequalities only.
+Complete-family constraints receive the packed design and assignment, returning inequalities or separate inequality/equality vectors.
+NaN residuals are invalid. Positive infinity rejects; negative infinity disables an inequality.
+
+The start and final proposal receive independent original-residual, membership, and cost checks.
+Intermediate optimizer queries do not implicitly select a returned design.
+A witness-search miss remains unresolved. Only conclusive evidence can establish infeasibility.
+Discrete traversal completion does not certify a global optimum for heuristic continuous searches.
+Results retain requested/processed entry counts, subset and assignment summaries, stop reasons, and incomplete coverage.
+Call-local conclusive memo answers can avoid repeated work within an operation.
+There is no persistent public cache, revision keyword, or retired score-grouping alias.
+
+Batch cases share one cloned native generator start and the same mutable evaluator.
+Different algorithms can consume later draws differently.
+Every case and reference validates before model work.
+`BatchCaseLimits` applies one common phase-sample scale, floors counts, and retains at least one sample.
+Iteration limits cap each resolved phase independently. Evaluation limits do not redistribute phase iterations.
+`CaseLimitsWarning` reports changed/equalized execution settings.
+`executed_options` remains available with metrics-only retention.
+Optional measures and all SSO stop facts remain available according to their native presence.
+A preflight work refusal with no evaluated rows reports `not_run` before `work_limit`.
+Component metrics retain `final_measure=None` when geometry measurement is unavailable.
+The `membership_tolerance` tag identifies comparison unavailability caused by a positive explicit membership tolerance.
+Batch failures preserve original Python callback errors; other native failures identify the case.
+Sample variance uses `n-1`; one observation leaves variance and standard error unavailable.
+CSV/XLSX case tables use the bounded native literal grammar. Blank cells inherit fixed options.
 
 ## Parametric truss batch interfaces
 
@@ -1162,7 +1407,7 @@ class DynamicProviderProposal(TypedDict):
 class DynamicGeometryEvidence(TypedDict):
     change: float | None
     complete: bool
-    status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"] | None
+    status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"] | None
     metric: str
     work: DynamicWorkEvidence | None
     numerical_tolerance: float | None
@@ -1170,7 +1415,7 @@ class DynamicGeometryEvidence(TypedDict):
 class DynamicSubsetEvidence(TypedDict):
     is_subset: bool | None
     complete: bool
-    status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"] | None
+    status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"] | None
     method: str
     work: DynamicWorkEvidence | None
 
@@ -1293,80 +1538,65 @@ Release note: Added frozen Python Dynamic and native Analytical region rules wit
 
 ## Prepared and custom family execution
 
+The option dictionaries below preserve separate types for membership guidance, common optimization,
+variant constraints, complete-family constraints, and outer optimization.
+Each `dict[str, T]` is expanded only into its matching callback's `**options: T`.
+Membership guidance supplies finite solver residuals. It never replaces authoritative membership.
 
 ```python
-from collections.abc import Generator
+class FamilyMembershipResidual(Protocol[_KeywordOptionT_contra]):
 
-class FamilySearchCache:
-    def __init__(self) -> None: ...
-    def __len__(self) -> int: ...
-    diagnostics: FamilyDiagnostics
-    invalidations: int
-    def reset(self) -> None: ...
+    def __call__(self, samples: FloatArray, regions: list[CandidateRegion], /, **options: _KeywordOptionT_contra) -> ArrayLike:
+        ...
+
+class FamilyVariantConstraint(Protocol[_KeywordOptionT_contra]):
+
+    def __call__(self, point: FloatArray, /, **options: _KeywordOptionT_contra) -> ArrayLike:
+        ...
+
+class FamilyCompleteConstraint(Protocol[_KeywordOptionT_contra]):
+
+    def __call__(self, point: FloatArray, assignment: AssignmentScheme, /, **options: _KeywordOptionT_contra) -> ArrayLike | tuple[ArrayLike, ArrayLike]:
+        ...
+
+class FamilyOptimizerWithOptions(Protocol[_KeywordOptionT_contra]):
+
+    def __call__(self, request: FamilyOptimizerRequest, seed: int, /, **options: _KeywordOptionT_contra) -> FamilyOptimizerReport | None | Generator[ArrayLike, list[FamilyTrial], FamilyOptimizerReport | None]:
+        ...
 
 class FamilyOptimizerRequest(TypedDict):
     bounds: DesignBox
     initial_designs: list[FloatArray]
     options: ContinuousSearchOptions
+    feasibility_tolerance: float
 
 class FamilyOptimizerReport(TypedDict, total=False):
     proposal: ArrayLike | None
     reported_iterations: int | None
     detail: str | None
 
-FamilyOptimizer = Callable[[FamilyOptimizerRequest, int], FamilyOptimizerReport | None | Generator[ArrayLike, list[FamilyTrial], FamilyOptimizerReport | None]]
+FamilyOptimizer: TypeAlias = Callable[[FamilyOptimizerRequest, int], FamilyOptimizerReport | None | Generator[ArrayLike, list[FamilyTrial], FamilyOptimizerReport | None]]
 
 class PreparedFamilyAssignment(TypedDict):
     assignment: AssignmentScheme | Sequence[int]
     bounds: NotRequired[DesignBox | None]
     initial_design: NotRequired[ArrayLike | None]
-
-
 ```
 
-A family optimizer factory receives an immutable copied search box, copied start vectors, native effective controls, and a fresh unsigned 64-bit seed.
-The seed comes from the workflow's explicit native random stream. Custom algorithms can change later random draws.
-The factory returns a report directly, returns None, or returns a generator.
-A generator yields a nonempty two-dimensional real numeric matrix with one proposed design per row.
-Native code validates finite in-box coordinates and evaluates rows in order under its actual remaining work limits.
-The generator receives copied FamilyTrial dictionaries for every admitted row in a completed query.
-The trial contains design, objective, feasible, and violation. Native feasibility remains authoritative.
-Editing feedback or requests cannot change retained native evidence.
-The generator returns a report through its return statement. All report fields are optional.
-A final proposal is evaluated again. The report cannot supply an authoritative objective or feasibility value.
-Reported iterations are adapter evidence; native completed iterations remain separate.
+An optimizer receives a copied finite box, one start, effective controls, physical tolerance, and a native unsigned seed.
+It returns `None`, a report, or a generator.
+The generator yields finite in-bound two-dimensional query rows and receives actual `FamilyTrial` evidence.
+Returned reports contain only proposal, reported iterations, and detail.
+Native verification checks the start and final proposal; reported objective or feasibility cannot override observations.
+Original generator creation, send, close, and parsing exceptions retain identity and traceback.
+Interrupted queries keep completed native work and close the generator without fabricated feedback.
 
-If native evaluation returns its stop signal, the binding closes the generator immediately.
-It does not evaluate remaining query rows or send feedback for the interrupted query.
-The native incumbent and real counts survive. Adapter output contains absent proposal, iterations, and detail.
-The generator must support close(). Its finally blocks run before the binding returns.
-Original callback exceptions and their tracebacks survive adapter translation.
-Native algorithms remain defaults when optimizer and common_optimizer are None.
-
-Prepared inputs use unique canonical assignments. A supplied box bypasses component witness preparation.
-Native code still checks every proposed design against actual geometry and user constraints.
-An omitted prepared box derives bounds through native geometry. An omitted start uses native witnesses or the midpoint.
-Native code validates matching assignment lengths, finite start coordinates, and in-box starts.
-
-Persistent cache reuse requires a nonblank problem_revision identifying opaque callbacks, captured state, and adapter settings.
-Change that revision after any opaque problem change or to request an independent stochastic restart.
-The optional complete_geometry_revision argument defaults to None.
-It is a separate explicit assertion covering every supplied region and all external geometry dependencies.
-A problem_revision, display descriptor, finite bound, or function identity does not imply this completeness claim.
-Without complete native region dependency keys or this complete revision, native code avoids dynamic answer reuse.
-Use a nonblank complete revision only when its value identifies all geometry state and dependencies.
-Change it whenever any such state or dependency changes. Native code rejects a blank explicit revision.
-The binding passes None directly and never invents a geometry proof from other inputs.
-
-Native visible geometry and option changes invalidate cached answers. Prepared input changes invalidate the matching assignment.
-Only verified feasible answers and certified infeasibility persist. Search misses do not persist.
-A cache hit skips original objective work and random draws. It reuses an earlier heuristic answer, with no global-optimum guarantee.
-Invocation diagnostics count new work. cached_solve_diagnostics retains the original solve counts on a hit.
-Cache diagnostics accumulate actual work across invocations. Reset removes answers and their binding, retaining cumulative diagnostics.
-Automatic invalidations are counted separately. Explicit reset does not increment that count.
-The Python cache wrapper is unsendable and rejects simultaneous mutable access during callbacks.
-
-Release note: Added native prepared family solves, controlled custom optimizer generators, and explicit persistent family answer caches.
+Prepared assignments must be unique and canonical.
+A supplied box bypasses witness preparation but still obeys declared product domains and original membership checks.
+An omitted box derives from native geometry. An omitted start uses verified evidence or the midpoint.
+Call-local memo answers retain conclusive summaries in insertion order.
+Search misses do not become infeasibility certificates.
+No persistent cache/revision arguments are accepted.
 
 ## Learning example: detached analytical state
 
@@ -1446,7 +1676,7 @@ class ComponentStrategyWork(TypedDict):
     callback_internal_work: DynamicWorkEvidence | None
     provider_operations: list[DynamicWorkEvidence | None]
     external: ComponentExternalWork | None
-    unavailable: list[Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"]]
+    unavailable: list[Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"]]
 
 class ComponentStrategyOutcome(TypedDict):
     trimming: ComponentTrimResult | None
@@ -1500,11 +1730,11 @@ class ComponentPassDiagnostic(TypedDict):
 
 class ComponentMeasureReply(TypedDict):
     value: float | None
-    status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable"] | None
+    status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"] | None
 
-ComponentCutMeasureQuery = Literal["component_measure", "total_measure", "weighted_measure"]
+ComponentCutMeasureQuery = Literal["viable_volume", "component_measure", "total_measure", "weighted_measure"]
 ComponentCutRanker = Callable[[ComponentCutDiagnostic], ArrayLike | Generator[ComponentCutMeasureQuery, ComponentMeasureReply, ArrayLike]]
-ComponentPassRanker = Callable[[ComponentPassDiagnostic], ArrayLike | Generator[Literal["total_measure"], ComponentMeasureReply, ArrayLike]]
+ComponentPassRanker = Callable[[ComponentPassDiagnostic], ArrayLike | Generator[Literal["viable_volume", "total_measure"], ComponentMeasureReply, ArrayLike]]
 
 class ComponentTrimmerRequest(TypedDict):
     regions: list[CandidateRegion]
@@ -1551,6 +1781,9 @@ No callback receives a callable native measure handle, borrowed diagnostic, or b
 A callback can return a one-dimensional numeric rank directly.
 Alternatively, it returns a generator that yields an allowed measure-name string.
 Only that request invokes the corresponding native lazy method.
+Cut and pass generators can request viable_volume, calculated once from their current full-design sample evidence.
+The estimate uses the viable bounding-box volume and observed viable fraction inside that box.
+It requires no geometry measure or model callback. Its result stays local to that diagnostic.
 The reply contains a finite value and status=None, or value=None and the exact unavailable status.
 Repeated reads use the native diagnostic's current-trial cache.
 No binding cache survives a different diagnostic or invocation.
@@ -1582,6 +1815,9 @@ Externally reported passes, constructions, completion, and provider work remain 
 Applicable native pass and construction caps require their explicit external evidence.
 The work ledger records native observed operations separately from the callback's opaque work.
 membership_admissions records each admitted known native row and classification-call cost.
+Native ProposalMasks retain selected proposal evidence and determine exact classification admission costs.
+The native trimming cost uses samples, retained labels, cuts, trial mode, and geometry policy.
+The binding adds no membership or provider query to discover that cost.
 Its operation is classification, evidence_attachment, cut_application, or measure.
 Successful wrappers report completed_rows and completed_classification_calls, including actual zeros.
 A failed wrapper may conceal internal completion. Both completion fields then remain None.

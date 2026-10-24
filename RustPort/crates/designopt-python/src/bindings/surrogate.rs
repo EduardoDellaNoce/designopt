@@ -1,17 +1,20 @@
 //! Bind native multi-output regression without inventing unavailable uncertainty.
 
 use super::scalars::checked_extract;
-use super::{RealArray1, RealArray2, RealArrayDyn, native_error, scalar_or_vector};
+use super::{RealArray1, RealArray2, native_error};
 use designopt_surrogate::{
-    EnsembleTreeOptions, EnsembleTreeSurrogate, FitFailureAction, GaussianBasis, GaussianKernel,
-    GaussianProcessOptions, GaussianProcessSurrogate, HyperparameterTermination,
+    EnsembleTreeOptions, EnsembleTreeSurrogate, FitFailureAction, GaussianProcessSurrogate,
     KernelRidgeOptions, KernelRidgeSurrogate, LinearOptions, LinearSurrogate, NeuralActivation,
     NeuralConnections, NeuralNetworkOptions, NeuralNetworkSurrogate, NonlinearOptions,
     NonlinearSurrogate, PolynomialOptions, PolynomialSurrogate, Prediction, PredictionModel,
     RadialBasis, RadialBasisOptions, RadialBasisSurrogate, RadialTail, RegressionKernel,
-    RegressionTreeOptions, RegressionTreeSurrogate, StepwiseDirection, StepwiseFeatureCount,
-    StepwiseLinearOptions, StepwiseLinearSurrogate, SupportVectorRegressionOptions,
-    SupportVectorSurrogate, SurrogateModel, TrainableModel, TrainingData, UncertaintyKind,
+    RegressionTreeOptions, RegressionTreeSurrogate, StepwiseLinearOptions, StepwiseLinearSurrogate,
+    StepwiseUpper, SupportVectorRegressionOptions, SupportVectorSurrogate, SurrogateModel,
+    TrainableModel, TrainingData, UncertaintyKind,
+};
+use designopt_surrogate::{
+    RandomFeatureKernelOptions, RandomFeatureKernelSurrogate, RegressionFactoryFamily,
+    RegressionFactoryOptions, RegressionFactorySearch, RegressionFactorySurrogate,
 };
 use ndarray::{ArrayView1, ArrayView2};
 use numpy::{IntoPyArray, PyArray1, PyArray2};
@@ -97,6 +100,8 @@ pub(super) enum NativeSurrogate {
     Neural(NeuralNetworkSurrogate),
     Nonlinear(NonlinearSurrogate),
     Stepwise(StepwiseLinearSurrogate),
+    RandomFeature(Box<RandomFeatureKernelSurrogate>),
+    Factory(Box<RegressionFactorySurrogate>),
 }
 
 impl NativeSurrogate {
@@ -114,6 +119,8 @@ impl NativeSurrogate {
             Self::Neural(model) => model,
             Self::Nonlinear(model) => model,
             Self::Stepwise(model) => model,
+            Self::RandomFeature(model) => model.as_ref(),
+            Self::Factory(model) => model.as_ref(),
         }
     }
     /// Borrow the native model mutably for transactional fit or append-and-refit updates.
@@ -130,6 +137,8 @@ impl NativeSurrogate {
             Self::Neural(model) => model,
             Self::Nonlinear(model) => model,
             Self::Stepwise(model) => model,
+            Self::RandomFeature(model) => model.as_mut(),
+            Self::Factory(model) => model.as_mut(),
         }
     }
 }
@@ -173,6 +182,9 @@ pub(super) fn construct(
                         "maximum_terms" => {
                             options.maximum_terms = super::scalars::checked_extract(&value)?
                         }
+                        "maximum_feature_bytes" => {
+                            options.maximum_feature_bytes = checked_extract(&value)?
+                        }
                         "ridge" => options.ridge = super::scalars::checked_extract(&value)?,
                         "relative_tolerance" => {
                             options.relative_tolerance = super::scalars::checked_extract(&value)?
@@ -189,111 +201,7 @@ pub(super) fn construct(
                 options,
             )))
         }
-        "gaussian_process" => {
-            let mut options = GaussianProcessOptions::default();
-            if let Some(dictionary) = dictionary {
-                for (key, value) in dictionary {
-                    let name: String = key.extract()?;
-                    match name.as_str() {
-                        "kernel" => {
-                            options.kernel = match value.extract::<String>()?.as_str() {
-                                "squared_exponential" => GaussianKernel::SquaredExponential,
-                                "exponential" => GaussianKernel::Exponential,
-                                "matern32" => GaussianKernel::Matern32,
-                                "matern52" => GaussianKernel::Matern52,
-                                "rational_quadratic" => GaussianKernel::RationalQuadratic,
-                                _ => return Err(PyValueError::new_err("unknown Gaussian kernel")),
-                            }
-                        }
-                        "basis" => {
-                            options.basis = match value.extract::<String>()?.as_str() {
-                                "zero" => GaussianBasis::Zero,
-                                "constant" => GaussianBasis::Constant,
-                                "linear" => GaussianBasis::Linear,
-                                "quadratic" => GaussianBasis::Quadratic,
-                                _ => {
-                                    return Err(PyValueError::new_err(
-                                        "unknown Gaussian mean basis",
-                                    ));
-                                }
-                            }
-                        }
-                        "length_scales" => {
-                            options.length_scales = scalar_or_vector(
-                                Some(value.extract::<RealArrayDyn>()?),
-                                "length_scales",
-                            )?
-                            .expect("a supplied array remains present")
-                            .to_vec()
-                        }
-                        "noise" => options.noise = super::scalars::checked_extract(&value)?,
-                        "rational_quadratic_alpha" => {
-                            options.rational_quadratic_alpha =
-                                super::scalars::checked_extract(&value)?
-                        }
-                        "standardize" => {
-                            options.standardize = super::scalars::checked_extract(&value)?
-                        }
-                        "uncertainty_kind" => {
-                            options.uncertainty_kind = match value.extract::<String>()?.as_str() {
-                                "latent" => UncertaintyKind::Latent,
-                                "response" => UncertaintyKind::Response,
-                                _ => {
-                                    return Err(PyValueError::new_err(
-                                        "unknown Gaussian uncertainty convention",
-                                    ));
-                                }
-                            }
-                        }
-                        "optimize_hyperparameters" => {
-                            options.optimize_hyperparameters =
-                                super::scalars::checked_extract(&value)?
-                        }
-                        "optimize_noise" => {
-                            options.optimize_noise = super::scalars::checked_extract(&value)?
-                        }
-                        "optimizer_starts" => {
-                            options.optimizer_starts = super::scalars::checked_extract(&value)?
-                        }
-                        "maximum_search_iterations" => {
-                            options.maximum_search_iterations =
-                                super::scalars::checked_extract(&value)?
-                        }
-                        "search_step_tolerance" => {
-                            options.search_step_tolerance = super::scalars::checked_extract(&value)?
-                        }
-                        "length_scale_bounds" => {
-                            options.length_scale_bounds = super::scalars::checked_extract(&value)?
-                        }
-                        "noise_bounds" => {
-                            options.noise_bounds = super::scalars::checked_extract(&value)?
-                        }
-                        "retain_history" => {
-                            options.retain_history = super::scalars::checked_extract(&value)?
-                        }
-                        "fit_failure_action" => {
-                            options.fit_failure_action = match value.extract::<String>()?.as_str() {
-                                "error" => FitFailureAction::Error,
-                                "fallback" => FitFailureAction::Fallback,
-                                _ => {
-                                    return Err(PyValueError::new_err(
-                                        "fit_failure_action must be error or fallback",
-                                    ));
-                                }
-                            }
-                        }
-                        _ => {
-                            return Err(PyValueError::new_err(format!(
-                                "unknown Gaussian-process option: {name}"
-                            )));
-                        }
-                    }
-                }
-            }
-            Ok(NativeSurrogate::Gaussian(Box::new(
-                GaussianProcessSurrogate::new(options),
-            )))
-        }
+        "gaussian_process" => super::gaussian_optimizer::construct_model(dictionary),
         "radial_basis" => {
             let mut options = RadialBasisOptions::default();
             if let Some(dictionary) = dictionary {
@@ -495,6 +403,14 @@ pub(super) fn construct(
                     }
                 }
             }
+            if settings.connections == NeuralConnections::CascadeForward
+                && !dictionary
+                    .map(|d| d.contains("l2_regularization"))
+                    .transpose()?
+                    .unwrap_or(false)
+            {
+                settings.l2_regularization = 0.0;
+            }
             Ok(NativeSurrogate::Neural(NeuralNetworkSurrogate::new(
                 settings,
             )))
@@ -541,41 +457,18 @@ pub(super) fn construct(
                 for (key, value) in dictionary {
                     let name: String = key.extract()?;
                     match name.as_str() {
-                        "tolerance" => settings.tolerance = checked_extract(&value)?,
-                        "folds" => settings.folds = checked_extract(&value)?,
-                        "shuffle" => settings.shuffle = checked_extract(&value)?,
-                        "seed" => settings.seed = checked_extract(&value)?,
-                        "standardize" => settings.standardize = checked_extract(&value)?,
-                        "maximum_iterations" => {
-                            settings.maximum_iterations = checked_extract(&value)?
-                        }
-                        "maximum_model_fits" => {
-                            settings.maximum_model_fits = checked_extract(&value)?
-                        }
+                        "p_enter" => settings.p_enter = checked_extract(&value)?,
+                        "p_remove" => settings.p_remove = checked_extract(&value)?,
                         "retain_history" => settings.retain_history = checked_extract(&value)?,
-                        "direction" => {
-                            settings.direction = match value.extract::<String>()?.as_str() {
-                                "forward" => StepwiseDirection::Forward,
-                                "backward" => StepwiseDirection::Backward,
+                        "upper" => {
+                            settings.upper = match value.extract::<String>()?.as_str() {
+                                "linear" => StepwiseUpper::Linear,
+                                "interactions" => StepwiseUpper::Interactions,
                                 _ => {
                                     return Err(PyValueError::new_err(
-                                        "direction must be forward or backward",
+                                        "upper must be linear or interactions",
                                     ));
                                 }
-                            }
-                        }
-                        "number_features" => {
-                            settings.number_features = if let Ok(name) = value.extract::<String>() {
-                                if name != "auto" {
-                                    return Err(PyValueError::new_err(
-                                        "number_features string must be auto",
-                                    ));
-                                }
-                                StepwiseFeatureCount::Auto
-                            } else if let Ok(count) = checked_extract::<usize>(&value) {
-                                StepwiseFeatureCount::Count(count)
-                            } else {
-                                StepwiseFeatureCount::Fraction(checked_extract(&value)?)
                             }
                         }
                         _ => {
@@ -586,10 +479,22 @@ pub(super) fn construct(
                     }
                 }
             }
+            if !(0.0 < settings.p_enter
+                && settings.p_enter < settings.p_remove
+                && settings.p_remove < 1.0)
+            {
+                return Err(PyValueError::new_err(
+                    "stepwise thresholds require 0 < p_enter < p_remove < 1",
+                ));
+            }
             Ok(NativeSurrogate::Stepwise(StepwiseLinearSurrogate::new(
                 settings,
             )))
         }
+        "random_feature_kernel" => Ok(NativeSurrogate::RandomFeature(Box::new(
+            RandomFeatureKernelSurrogate::new(random_feature_options(dictionary)?),
+        ))),
+        "regression_factory" => regression_factory(dictionary),
         "ensemble_tree" => {
             let mut settings = EnsembleTreeOptions::default();
             if let Some(dictionary) = dictionary {
@@ -622,6 +527,115 @@ pub(super) fn construct(
         }
         _ => Err(PyValueError::new_err("unknown native surrogate kind")),
     }
+}
+
+/// Parse the distinct epsilon-insensitive random-feature learner, leaving kernel ridge options unchanged.
+fn random_feature_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<RandomFeatureKernelOptions> {
+    let mut settings = RandomFeatureKernelOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary {
+            let name: String = key.extract()?;
+            match name.as_str() {
+                "kernel_scale" => settings.kernel_scale = checked_extract(&value)?,
+                "n_components" => settings.n_components = checked_extract(&value)?,
+                "regularization" => settings.regularization = checked_extract(&value)?,
+                "epsilon" => settings.epsilon = checked_extract(&value)?,
+                "maximum_iterations" => settings.maximum_iterations = checked_extract(&value)?,
+                "tolerance" => settings.tolerance = checked_extract(&value)?,
+                "seed" => settings.seed = checked_extract(&value)?,
+                "retain_history" => settings.retain_history = checked_extract(&value)?,
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown random_feature_kernel option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(settings)
+}
+
+/// Construct one supported factory base family from complete native estimator options.
+fn factory_family(
+    kind: &str,
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<RegressionFactoryFamily> {
+    if !matches!(
+        kind,
+        "regression_tree" | "ensemble_tree" | "random_feature_kernel" | "neural_network"
+    ) {
+        return Err(PyValueError::new_err(
+            "factory family must be regression_tree, ensemble_tree, random_feature_kernel, or neural_network",
+        ));
+    }
+    match construct(kind, dictionary)? {
+        NativeSurrogate::Tree(model) => Ok(RegressionFactoryFamily::Tree(model.options)),
+        NativeSurrogate::Ensemble(model) => Ok(RegressionFactoryFamily::Ensemble(model.options)),
+        NativeSurrogate::RandomFeature(model) => Ok(RegressionFactoryFamily::Kernel(model.options)),
+        NativeSurrogate::Neural(model) => Ok(RegressionFactoryFamily::Network(model.options)),
+        _ => unreachable!("factory family names were checked before construction"),
+    }
+}
+
+/// Parse automatic/default, explicit one-fit, or ordered-candidate factory policies.
+/// Candidate dictionaries contain complete native settings for the chosen family; they are not sklearn parameter aliases.
+fn regression_factory(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<NativeSurrogate> {
+    let mut settings = RegressionFactoryOptions::default();
+    let mut family = "regression_tree".to_owned();
+    let mut estimator_options = None;
+    let mut candidate_options = None;
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary {
+            let name: String = key.extract()?;
+            match name.as_str() {
+                "family" => family = value.extract()?,
+                "search" => {
+                    settings.search = match value.extract::<String>()?.as_str() {
+                        "auto" => RegressionFactorySearch::Automatic,
+                        "none" => RegressionFactorySearch::OneFit,
+                        _ => {
+                            return Err(PyValueError::new_err(
+                                "factory search must be auto or none; use candidates for explicit ordered settings",
+                            ));
+                        }
+                    }
+                }
+                "trials" => settings.trials = checked_extract(&value)?,
+                "folds" => settings.folds = checked_extract(&value)?,
+                "seed" => settings.seed = checked_extract(&value)?,
+                "retain_history" => settings.retain_history = checked_extract(&value)?,
+                "estimator_options" => estimator_options = Some(value.cast::<PyDict>()?.clone()),
+                "candidates" => candidate_options = Some(value),
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown regression_factory option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    settings.family = factory_family(&family, estimator_options.as_ref())?;
+    if let Some(candidate_options) = candidate_options {
+        if matches!(settings.search, RegressionFactorySearch::OneFit) {
+            return Err(PyValueError::new_err(
+                "factory candidates cannot be combined with search=none",
+            ));
+        }
+        let mut candidates = Vec::new();
+        for candidate in candidate_options.try_iter()? {
+            let candidate = candidate?;
+            candidates.push(factory_family(&family, Some(candidate.cast::<PyDict>()?))?);
+        }
+        if candidates.is_empty() {
+            return Err(PyValueError::new_err("factory candidates must be nonempty"));
+        }
+        settings.search = RegressionFactorySearch::Candidates(candidates);
+    }
+    Ok(NativeSurrogate::Factory(Box::new(
+        RegressionFactorySurrogate::new(settings),
+    )))
 }
 
 /// Fit, predict, and update a native sample-major multi-output regression model.
@@ -755,7 +769,8 @@ impl PySurrogate {
                         },
                     ) as designopt_surrogate::NonlinearJacobian
                 });
-            *model = NonlinearSurrogate::with_response(model.options.clone(), response, jacobian);
+            *model = NonlinearSurrogate::with_response(model.options.clone(), response, jacobian)
+                .map_err(native_error)?;
         }
         Ok(Self { inner, errors })
     }
@@ -775,6 +790,8 @@ impl PySurrogate {
             NativeSurrogate::Nonlinear(_) => "nonlinear",
             NativeSurrogate::Stepwise(_) => "stepwise_linear",
             NativeSurrogate::Ensemble(_) => "ensemble_tree",
+            NativeSurrogate::RandomFeature(_) => "random_feature_kernel",
+            NativeSurrogate::Factory(_) => "regression_factory",
         }
     }
 
@@ -915,16 +932,50 @@ impl PySurrogate {
         }
     }
 
-    /// Return fitted per-output stepwise input columns, or None before fitting or for another family.
+    /// Return fitted per-output stepwise terms, each listing zero-based coordinate indices, or None when unavailable.
     #[getter]
-    fn selected_features(&self) -> Option<Vec<Vec<usize>>> {
+    fn selected_terms(&self) -> Option<Vec<Vec<Vec<usize>>>> {
         let NativeSurrogate::Stepwise(model) = &self.inner else {
             return None;
         };
         let data = model.training_data()?;
         Some(
             (0..data.measures.ncols())
-                .map(|index| model.selected_features(index).unwrap_or(&[]).to_vec())
+                .map(|output| model.selected_terms(output).unwrap_or(&[]).to_vec())
+                .collect(),
+        )
+    }
+
+    /// Return stepwise display term names in coefficient order, or None outside a fitted stepwise model.
+    #[getter]
+    fn term_names(&self) -> Option<Vec<Vec<String>>> {
+        let NativeSurrogate::Stepwise(model) = &self.inner else {
+            return None;
+        };
+        let data = model.training_data()?;
+        Some(
+            (0..data.measures.ncols())
+                .map(|output| model.term_names(output).unwrap_or_default())
+                .collect(),
+        )
+    }
+
+    /// Return copied stepwise intercept/term coefficient vectors in each output's retained term order.
+    #[getter]
+    fn term_coefficients<'py>(&self, py: Python<'py>) -> Option<Vec<Bound<'py, PyArray1<f64>>>> {
+        let NativeSurrogate::Stepwise(model) = &self.inner else {
+            return None;
+        };
+        let data = model.training_data()?;
+        Some(
+            (0..data.measures.ncols())
+                .map(|output| {
+                    model
+                        .coefficients(output)
+                        .expect("fitted stepwise output has coefficients")
+                        .to_owned()
+                        .into_pyarray(py)
+                })
                 .collect(),
         )
     }
@@ -941,30 +992,87 @@ impl PySurrogate {
             "fitted",
             model
                 .fitted_provenance()
-                .map(|value| evidence(py, value))
+                .map(|values| {
+                    let outputs = pyo3::types::PyList::empty(py);
+                    for value in values {
+                        outputs.append(evidence(py, &value)?)?;
+                    }
+                    PyResult::Ok(outputs)
+                })
                 .transpose()?,
         )?;
         Ok(Some(result))
     }
 
-    /// Return fitted Gaussian length scales, or None when unavailable.
+    /// Return fitted lengths as output rows by input columns, or None before fitting.
     #[getter]
-    fn fitted_length_scales<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray1<f64>>> {
-        match &self.inner {
-            NativeSurrogate::Gaussian(model) => model
-                .fitted_length_scales()
-                .map(|array| array.to_owned().into_pyarray(py)),
-            _ => None,
-        }
+    fn fitted_length_scales<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray2<f64>>> {
+        let NativeSurrogate::Gaussian(model) = &self.inner else {
+            return None;
+        };
+        model
+            .fitted_length_scales()
+            .map(|array| array.into_pyarray(py))
     }
 
-    /// Return fitted Gaussian noise variance in fitted response units, or None when unavailable.
+    /// Return positive fitted signal deviations in original response units; custom covariance returns None entries.
     #[getter]
-    fn fitted_noise(&self) -> Option<f64> {
-        match &self.inner {
-            NativeSurrogate::Gaussian(model) => model.fitted_noise(),
-            _ => None,
-        }
+    fn fitted_signal_standard_deviation(&self) -> Option<Vec<Option<f64>>> {
+        let NativeSurrogate::Gaussian(model) = &self.inner else {
+            return None;
+        };
+        model.fitted_signal_standard_deviation()
+    }
+
+    /// Return positive fitted noise deviations in original response units.
+    #[getter]
+    fn fitted_noise_standard_deviation<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> Option<Bound<'py, PyArray1<f64>>> {
+        let NativeSurrogate::Gaussian(model) = &self.inner else {
+            return None;
+        };
+        model
+            .fitted_noise_standard_deviation()
+            .map(|array| array.into_pyarray(py))
+    }
+
+    /// Return positive noise lower bounds in original response units.
+    #[getter]
+    fn fitted_noise_standard_deviation_lower_bound<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> Option<Bound<'py, PyArray1<f64>>> {
+        let NativeSurrogate::Gaussian(model) = &self.inner else {
+            return None;
+        };
+        model
+            .fitted_noise_standard_deviation_lower_bound()
+            .map(|array| array.into_pyarray(py))
+    }
+
+    /// Return positive fitted shapes for rational-quadratic outputs and None entries for other families.
+    #[getter]
+    fn fitted_rational_quadratic_alpha(&self) -> Option<Vec<Option<f64>>> {
+        let NativeSurrogate::Gaussian(model) = &self.inner else {
+            return None;
+        };
+        model.fitted_rational_quadratic_alpha()
+    }
+
+    /// Return the profiled log marginal likelihood of each fitted output.
+    #[getter]
+    fn fitted_log_marginal_likelihood<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> Option<Bound<'py, PyArray1<f64>>> {
+        let NativeSurrogate::Gaussian(model) = &self.inner else {
+            return None;
+        };
+        model
+            .fitted_log_marginal_likelihood()
+            .map(|array| array.into_pyarray(py))
     }
 
     /// Return native fit evidence, including fallback and search termination for Gaussian processes.
@@ -1006,50 +1114,7 @@ impl PySurrogate {
                 let Some(record) = &model.diagnostics else {
                     return Ok(None);
                 };
-                item.set_item("accepted_rows", record.accepted_rows)?;
-                item.set_item("discarded_rows", record.discarded_rows)?;
-                item.set_item("used_fallback", record.used_fallback)?;
-                item.set_item("primary_failure", &record.primary_failure)?;
-                item.set_item(
-                    "primary_search_termination",
-                    record.primary_search_termination.map(termination_name),
-                )?;
-                item.set_item(
-                    "primary_likelihood_evaluations",
-                    record.primary_likelihood_evaluations,
-                )?;
-                item.set_item(
-                    "search_termination",
-                    match record.search_termination {
-                        HyperparameterTermination::Fixed => "fixed",
-                        HyperparameterTermination::StepTolerance => "step_tolerance",
-                        HyperparameterTermination::IterationLimit => "iteration_limit",
-                        HyperparameterTermination::NumericalFailure => "numerical_failure",
-                        HyperparameterTermination::OptimizerConverged => "optimizer_converged",
-                        HyperparameterTermination::OptimizerNonconvergence => {
-                            "optimizer_nonconvergence"
-                        }
-                    },
-                )?;
-                item.set_item("likelihood_evaluations", record.likelihood_evaluations)?;
-                item.set_item(
-                    "negative_log_marginal_likelihood",
-                    record.negative_log_marginal_likelihood,
-                )?;
-                item.set_item(
-                    "hyperparameters_at_bounds",
-                    record.hyperparameters_at_bounds,
-                )?;
-                item.set_item("objective_history", &record.objective_history)?;
-                item.set_item(
-                    "covariance_optimizer",
-                    record
-                        .covariance_optimizer
-                        .as_ref()
-                        .map(|value| super::gaussian_optimizer::diagnostics_result(py, value))
-                        .transpose()?,
-                )?;
-                item.set_item("elapsed_seconds", record.elapsed_seconds)?;
+                item.update(super::gaussian_optimizer::fit_diagnostics(py, record)?.as_mapping())?;
             }
             NativeSurrogate::Kernel(model) => {
                 let Some(rank) = model.numerical_rank else {
@@ -1089,6 +1154,25 @@ impl PySurrogate {
                 item.set_item("elapsed_seconds", model.elapsed_seconds)?;
             }
             NativeSurrogate::Stepwise(model) => {
+                let Some(record) = &model.diagnostics else {
+                    return Ok(None);
+                };
+                item.update(evidence(py, record)?.cast::<PyDict>()?.as_mapping())?;
+            }
+            NativeSurrogate::RandomFeature(model) => {
+                let Some(record) = &model.diagnostics else {
+                    return Ok(None);
+                };
+                item.set_item("accepted_rows", record.accepted_rows)?;
+                item.set_item("discarded_rows", record.discarded_rows)?;
+                item.set_item("positive_weight_rows", record.positive_weight_rows)?;
+                item.set_item("n_components", record.n_components)?;
+                item.set_item("center", record.center.to_owned().into_pyarray(py))?;
+                item.set_item("scale", record.scale.to_owned().into_pyarray(py))?;
+                item.set_item("outputs", evidence(py, &record.outputs)?)?;
+                item.set_item("elapsed_seconds", record.elapsed_seconds)?;
+            }
+            NativeSurrogate::Factory(model) => {
                 let Some(record) = &model.diagnostics else {
                     return Ok(None);
                 };
@@ -1195,18 +1279,6 @@ fn parse_failure_action(value: &Bound<'_, PyAny>) -> PyResult<FitFailureAction> 
         _ => Err(PyValueError::new_err(
             "fit_failure_action must be error or fallback",
         )),
-    }
-}
-
-/// Name a native Gaussian hyperparameter termination.
-fn termination_name(value: HyperparameterTermination) -> &'static str {
-    match value {
-        HyperparameterTermination::Fixed => "fixed",
-        HyperparameterTermination::StepTolerance => "step_tolerance",
-        HyperparameterTermination::IterationLimit => "iteration_limit",
-        HyperparameterTermination::NumericalFailure => "numerical_failure",
-        HyperparameterTermination::OptimizerConverged => "optimizer_converged",
-        HyperparameterTermination::OptimizerNonconvergence => "optimizer_nonconvergence",
     }
 }
 

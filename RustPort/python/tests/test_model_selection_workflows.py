@@ -541,7 +541,7 @@ class ModelSelectionWorkflows(unittest.TestCase):
             ("ensemble_tree", {"trees": 3, "bootstrap": False}, 1e-8),
             ("neural_network", {"hidden_layer_sizes": [], "l2_regularization": 0.0}, 1e-8),
             ("nonlinear", {}, 1e-6),
-            ("stepwise_linear", {"number_features": 1}, 1e-8),
+            ("stepwise_linear", {"upper": "linear"}, 1e-8),
         )
         samples = np.array([[-2.0], [-1.0], [1.0], [2.0]])
         measures = np.column_stack((2.0 * samples[:, 0], -samples[:, 0]))
@@ -592,20 +592,22 @@ class ModelSelectionWorkflows(unittest.TestCase):
         self.assertLess(scores[1]["loss"], scores[0]["loss"])
         np.testing.assert_allclose(result["model"].predict([[9.0]]).mean, [[81.0]], atol=1e-8)
 
-    def test_stepwise_outputs_select_independent_raw_features(self) -> None:
-        """Each output selects its own predictive coordinate and retains the native validation and final-fit work counts."""
+    def test_stepwise_outputs_select_independent_terms(self) -> None:
+        """Partial F-tests select each output's main effect and retain accepted p-value evidence."""
         first = np.arange(12.0)
         second = np.tile([-1.0, 2.0, 0.0, 1.0], 3)
         samples = np.column_stack((first, second))
         measures = np.column_stack((1.0 + 2.0 * first, 3.0 - second))
-        model = Surrogate("stepwise_linear", options={"number_features": 1, "folds": 3, "retain_history": True})
+        model = Surrogate("stepwise_linear", options={"upper": "linear", "retain_history": True})
         model.fit(samples, measures)
-        self.assertEqual(model.selected_features, [[0], [1]])
+        assert model.selected_terms is not None
+        self.assertIn([0], model.selected_terms[0])
+        self.assertIn([1], model.selected_terms[1])
         np.testing.assert_allclose(model.predict(samples).mean, measures, atol=1e-9)
         diagnostics = model.diagnostics
         assert diagnostics is not None and diagnostics["kind"] == "stepwise_linear"
-        self.assertEqual(diagnostics["final_fits"], 2)
-        self.assertEqual(diagnostics["fold_fits"], 12)
+        self.assertGreater(diagnostics["least_squares_fits"], 2)
+        self.assertTrue(all(output["history"] for output in diagnostics["outputs"]))
 
     def test_metrics_keep_undefined_mathematics_and_invalid_logarithms_visible(self) -> None:
         """A constant response has undefined R-squared; negative positive-weight values make logarithmic metrics unavailable."""

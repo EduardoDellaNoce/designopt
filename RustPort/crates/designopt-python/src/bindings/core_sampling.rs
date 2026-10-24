@@ -406,6 +406,7 @@ fn hit_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HitAndRunOpti
                     options.initial_line_scan_grid_points = checked_extract(&value)?
                 }
                 "burn_in_steps" => options.burn_in_steps = checked_extract(&value)?,
+                "max_steps" => options.max_steps = checked_extract(&value)?,
                 "thinning_steps" => options.thinning_steps = checked_extract(&value)?,
                 "ball_walk_probability" => options.ball_walk_probability = checked_extract(&value)?,
                 "ball_walk_initial_radius_factor" => {
@@ -647,6 +648,7 @@ fn sample_box_region<'py>(
             let name: String = key.extract()?;
             match name.as_str() {
                 "max_iterations" => settings.max_iterations = checked_extract(&value)?,
+                "max_proposals" => settings.max_proposals = checked_extract(&value)?,
                 "retain_history" => settings.retain_history = checked_extract(&value)?,
                 _ => {
                     return Err(PyValueError::new_err(format!(

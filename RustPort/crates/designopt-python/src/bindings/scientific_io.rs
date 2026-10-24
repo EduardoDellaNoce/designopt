@@ -56,7 +56,7 @@ limits_parser!(
 );
 
 /// Parse independent archive limits and nested ZIP bounds with strict integer controls.
-fn archive_limits(options: Option<&Bound<'_, PyDict>>) -> PyResult<ArchiveLimits> {
+pub(super) fn archive_limits(options: Option<&Bound<'_, PyDict>>) -> PyResult<ArchiveLimits> {
     let mut result = ArchiveLimits::default();
     if let Some(options) = options {
         for (key, value) in options {

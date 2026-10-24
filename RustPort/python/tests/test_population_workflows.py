@@ -9,7 +9,7 @@ from designopt_rust import (
     ConstraintResiduals, nondominated_mask, optimize_population,
     optimize_population_domain, pareto_search, pareto_search_domain,
 )
-from designopt_rust.contracts import FloatArray, PopulationIteration, PopulationMethod
+from designopt_rust.contracts import FloatArray, PopulationConvergenceState, PopulationIteration, PopulationMethod
 
 
 class NativePopulationBehavior(unittest.TestCase):
@@ -195,8 +195,13 @@ class NativePopulationBehavior(unittest.TestCase):
 
         empty = optimize_population("differential_evolution", unexpected, bounds,
             options={"population": {"population_size": 4, "max_evaluations": 0}})
-        self.assertIsNone(empty["point"])
+        assert empty["point"] is not None
+        self.assertEqual(empty["point"].shape, (1,))
         self.assertIsNone(empty["objective_value"])
+        self.assertIsNone(empty["feasible"])
+        self.assertFalse(empty["qualification_available"])
+        assert empty["planned_initial_population"] is not None
+        self.assertEqual(empty["planned_initial_population"].shape, (4, 1))
         self.assertEqual(empty["evaluations"], 0)
         self.assertFalse(empty["success"] or empty["feasible"])
         rejected = optimize_population("particle_swarm", lambda point: float("inf"), bounds,
@@ -206,6 +211,58 @@ class NativePopulationBehavior(unittest.TestCase):
         population = rejected["final_population"]
         assert population is not None
         self.assertEqual(population["objectives"], [None] * 4)
+
+    def test_convergence_options_and_velocity_sampler_keep_their_own_contracts(self) -> None:
+        """Validate default options before callbacks; pass custom options and physical velocity bounds explicitly."""
+        bounds = DesignBox([-2.0], [2.0])
+        calls = 0
+
+        def scalar(point: FloatArray) -> float:
+            """Count actual bounded objective rows."""
+            nonlocal calls
+            calls += 1
+            return float(point[0] ** 2)
+
+        with self.assertRaises(ValueError):
+            optimize_population("particle_swarm", scalar, bounds,
+                convergence_options={"misspelled_tolerance": 1e-5})  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            optimize_population("particle_swarm", scalar, bounds,
+                options={"normalize_coefficients": True})  # type: ignore[arg-type]
+        self.assertEqual(calls, 0)
+        velocity_calls = 0
+
+        def velocity(lower: FloatArray, upper: FloatArray, count: int, seed: int,
+                     payload: dict[str, float]) -> FloatArray:
+            """Receive width-scaled physical limits and a distinct user payload."""
+            nonlocal velocity_calls
+            velocity_calls += 1
+            np.testing.assert_allclose(lower, [-0.8])
+            np.testing.assert_allclose(upper, [0.8])
+            self.assertIsInstance(seed, int)
+            self.assertEqual(payload, {"scale": 0.5})
+            return np.zeros((count, 1))
+
+        for iterations in [0, 1]:
+            optimize_population("particle_swarm", scalar, bounds, initial=[[0.0]],
+                options={"population": {"population_size": 1, "max_iterations": iterations}},
+                velocity_sampling=velocity, velocity_sampling_options={"scale": 0.5})
+        self.assertEqual(velocity_calls, 1)
+        observed = False
+
+        def converge(state: PopulationConvergenceState, **options: float) -> bool:
+            """Read custom keyword arguments separately from the copied population state."""
+            nonlocal observed
+            self.assertEqual(options, {"user_tolerance": 0.25})
+            self.assertEqual(state["iteration"], 1)
+            observed = True
+            return True
+
+        result = optimize_population_domain("particle_swarm", scalar, bounds, initial=[[0.0]],
+            options={"population": {"population_size": 1, "max_iterations": 1}},
+            convergence=converge, convergence_options={"user_tolerance": 0.25})
+        self.assertTrue(observed)
+        self.assertEqual(result["status"], "custom_convergence")
 
     def test_progress_and_objective_errors_keep_original_exception_identity(self) -> None:
         """Failures cross native generation control without replacement exceptions."""

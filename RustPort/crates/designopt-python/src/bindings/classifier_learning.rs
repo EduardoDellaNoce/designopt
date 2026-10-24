@@ -18,11 +18,12 @@ use super::surrogate::PyPrediction;
 use super::{BooleanArray1, PyDesignBox, RealArray1, RealArray2, native_error};
 use designopt_core::{DesignBox, Result};
 use designopt_surrogate::{
-    ClassifierBoundaryDiagnostics, ClassifierBoundaryOptions, ClassifierBoundaryStrategy,
-    ClassifierModel, ClassifierWorkflowModel, LearningFitOperation, LearningFitStage,
-    LearningWorkflowCallbacks, LearningWorkflowIteration, LearningWorkflowResult,
-    LearningWorkflowSnapshot, MappingLearningCallbacks, MappingLearningEvent, PredictionModel,
-    SurrogateModel, TrainableModel,
+    ClassificationPredicate, ClassifierBoundaryDiagnostics, ClassifierBoundaryOptions,
+    ClassifierBoundaryStrategy, ClassifierModel, ClassifierWorkflowModel, LearningFitOperation,
+    LearningFitStage, LearningResponseChoice, LearningSnapshotMode, LearningWorkflowCallbacks,
+    LearningWorkflowIteration, LearningWorkflowResult, LearningWorkflowSnapshot,
+    MappingLearningCallbacks, MappingLearningEvent, PredictionModel, SurrogateModel,
+    TrainableModel,
 };
 use ndarray::{ArrayD, ArrayView2};
 use numpy::{IntoPyArray, PyArray1};
@@ -35,6 +36,50 @@ use std::{cell::RefCell, rc::Rc};
 
 type Model = ClassifierWorkflowModel<NativeClassifier>;
 type Iteration = LearningWorkflowIteration<Model, ArrayD<f64>, ClassifierBoundaryDiagnostics>;
+
+/// Immutable response-channel and normalized-limit rule for retained classifier labels.
+#[pyclass(name = "ClassificationPredicate", frozen, module = "designopt_rust")]
+pub(super) struct PyClassificationPredicate {
+    pub(super) inner: ClassificationPredicate,
+}
+
+#[pymethods]
+impl PyClassificationPredicate {
+    /// Record one named response channel and its inclusive response limits.
+    #[new]
+    fn new(response: &str, limits: &PyResponseLimits) -> PyResult<Self> {
+        Ok(Self {
+            inner: ClassificationPredicate::new(
+                response_choice(response)?,
+                limits.inner.lower.clone(),
+                limits.inner.upper.clone(),
+            )
+            .map_err(native_error)?,
+        })
+    }
+
+    /// Return whether both predicates define the same labels after scalar broadcasting.
+    fn matches(&self, other: &Self) -> bool {
+        self.inner.matches(&other.inner)
+    }
+
+    /// Return the canonical response channel name.
+    #[getter]
+    fn response(&self) -> &'static str {
+        match self.inner.response {
+            LearningResponseChoice::Performance => "performance",
+            LearningResponseChoice::PhysicalFeasibility => "physical_feasibility",
+        }
+    }
+
+    /// Return an independent normalized limit value.
+    #[getter]
+    fn limits(&self) -> PyResponseLimits {
+        PyResponseLimits {
+            inner: self.inner.limits.clone(),
+        }
+    }
+}
 
 /// Copy the native classifier and its known finite label data without introducing generic thread-safety or clone requirements.
 fn copied_model(model: &Model) -> Result<Model> {
@@ -64,12 +109,14 @@ impl PyWorkflowClassifier {
         classifier: &PyClassifier,
         samples: RealArray2,
         labels: BooleanArray1,
+        predicate: &PyClassificationPredicate,
     ) -> PyResult<Self> {
         Ok(Self {
             inner: Model::from_fitted(
                 classifier.inner.clone(),
                 samples.as_array(),
                 labels.0.view(),
+                predicate.inner.clone(),
             )
             .map_err(native_error)?,
         })
@@ -153,6 +200,16 @@ impl PyWorkflowClassifier {
         self.inner.labels().map(|value| value.into_pyarray(py))
     }
 
+    /// Return copied retained-label provenance, or None before a workflow supplies it.
+    #[getter]
+    fn predicate(&self) -> Option<PyClassificationPredicate> {
+        self.inner
+            .predicate()
+            .map(|value| PyClassificationPredicate {
+                inner: value.clone(),
+            })
+    }
+
     /// Return copied accepted designs, exact zero/one targets, optional weights, and native filtering evidence.
     #[getter]
     fn training_data<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
@@ -215,6 +272,13 @@ fn boundary_result<'py>(
     result.set_item("predictor_rows", record.predictor_rows)?;
     result.set_item("used_retry", record.used_retry)?;
     result.set_item(
+        "proposal_decisions",
+        record
+            .proposal_decisions
+            .as_ref()
+            .map(|value| value.to_owned().into_pyarray(py)),
+    )?;
+    result.set_item(
         "proposals",
         record
             .proposals
@@ -251,8 +315,8 @@ fn iteration_result<'py>(py: Python<'py>, record: &Iteration) -> PyResult<Bound<
     result.set_item("measures", record.measures.to_owned().into_pyarray(py))?;
     result.set_item("acquisition", &record.acquisition)?;
     result.set_item(
-        "acquisition_state",
-        boundary_result(py, &record.acquisition_state)?,
+        "strategy_diagnostics",
+        boundary_result(py, &record.strategy_diagnostics)?,
     )?;
     result.set_item(
         "snapshot",
@@ -380,9 +444,6 @@ fn boundary_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Classifi
             let name: String = key.extract()?;
             match name.as_str() {
                 "candidate_count" => options.candidate_count = checked_extract(&value)?,
-                "duplicate_retry_multiplier" => {
-                    options.duplicate_retry_multiplier = checked_extract(&value)?
-                }
                 "retain_candidates" => options.retain_candidates = checked_extract(&value)?,
                 _ => {
                     return Err(PyValueError::new_err(format!(
@@ -535,6 +596,9 @@ fn train_classifier_workflow<'py>(
         )
     };
     let mut snapshot = |current: &Model| {
+        if callbacks.model_snapshotter.is_none() {
+            return copied_model(current);
+        }
         callback_result(
             &errors,
             Python::attach(|py| {
@@ -611,7 +675,12 @@ fn train_classifier_workflow<'py>(
     if callbacks.parameter_snapshotter.is_some() {
         native.parameter_snapshotter = Some(&mut parameters);
     }
-    if callbacks.model_snapshotter.is_some() {
+    if callbacks.model_snapshotter.is_some()
+        || matches!(
+            options.snapshot.mode,
+            LearningSnapshotMode::FullModels | LearningSnapshotMode::Checkpoints
+        )
+    {
         native.model_snapshotter = Some(&mut snapshot);
     }
     if callbacks.trace_sink.is_some() {
@@ -656,6 +725,7 @@ fn train_classifier_workflow<'py>(
 /// Register the complete retained-label classifier adapter and rich native classifier learning lifecycle.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyWorkflowClassifier>()?;
+    module.add_class::<PyClassificationPredicate>()?;
     module.add_function(wrap_pyfunction!(train_classifier_workflow, module)?)?;
     Ok(())
 }

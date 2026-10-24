@@ -189,6 +189,22 @@ fn classification_membership_metrics<'py>(
     result.set_item("recall", record.recall.into_pyarray(py))?;
     result.set_item("specificity", record.specificity.into_pyarray(py))?;
     result.set_item("f1_score", record.f1_score.into_pyarray(py))?;
+    result.set_item(
+        "balanced_accuracy",
+        record.balanced_accuracy.into_pyarray(py),
+    )?;
+    result.set_item(
+        "false_positive_rate",
+        record.false_positive_rate.into_pyarray(py),
+    )?;
+    result.set_item(
+        "false_negative_rate",
+        record.false_negative_rate.into_pyarray(py),
+    )?;
+    result.set_item(
+        "matthews_correlation",
+        record.matthews_correlation.into_pyarray(py),
+    )?;
     Ok(result)
 }
 

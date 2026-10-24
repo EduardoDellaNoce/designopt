@@ -14,8 +14,8 @@ use designopt_sso::model_work::{LeafEvaluator, ModelWorkContext};
 use designopt_sso::{
     BoxIterationRecord, BoxOptimizationResult, BoxSampler, BoxSsoCallbacks, BoxSsoOptions,
     BoxTrimmer, GrowthAdaptation, LabelScorers, LeannessPolicy, OptimizationPhase,
-    RandomProvenance, RequirementSpace, SsoTerminationReason, TrimOptions, TrimResult,
-    TrimmingOrderMode, TrimmingPasses, optimize_box_with, optimize_box_with_work, trim_box,
+    RandomProvenance, RequirementSpace, TrimOptions, TrimResult, TrimmingOrderMode, TrimmingPasses,
+    optimize_box_with, optimize_box_with_work, trim_box,
 };
 use ndarray::{ArrayView1, ArrayView2};
 use numpy::IntoPyArray;
@@ -269,6 +269,9 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Bo
                     options.save_evaluation = super::scalars::checked_extract(&value)?
                 }
                 "save_labels" => options.save_labels = super::scalars::checked_extract(&value)?,
+                "save_geometry_change" => {
+                    options.save_geometry_change = super::scalars::checked_extract(&value)?
+                }
                 "save_candidate_box_before_trim" => {
                     options.save_candidate_box_before_trim =
                         super::scalars::checked_extract(&value)?
@@ -345,6 +348,7 @@ pub(super) fn options_to_python<'py>(
         options.maximum_consolidation_evaluations,
     )?;
     item.set_item("growth_rate", options.growth_rate)?;
+    item.set_item("save_geometry_change", options.save_geometry_change)?;
     item.set_item("adaptive_growth", options.adaptive_growth)?;
     item.set_item(
         "do_not_adapt_on_full_purity",
@@ -472,6 +476,15 @@ fn iteration_to_python<'py>(
     item.set_item("number_joint", record.number_joint)?;
     item.set_item("purity", record.purity)?;
     item.set_item("growth_rate", record.growth_rate)?;
+    item.set_item(
+        "growth_rate_update",
+        to_python(py, &record.growth_rate_update)?,
+    )?;
+    item.set_item(
+        "growth_rate_after_rollback",
+        record.growth_rate_after_rollback,
+    )?;
+    item.set_item("geometry_change", record.geometry_change)?;
     item.set_item("rolled_back", record.rolled_back)?;
     item.set_item("measure_before", record.measure_before)?;
     item.set_item("measure_after", record.measure_after)?;
@@ -582,15 +595,15 @@ pub(super) fn result_to_python<'py>(
     item.set_item("evaluation_batches", result.evaluation_batches)?;
     item.set_item(
         "termination_reason",
-        match result.termination_reason {
-            SsoTerminationReason::IterationLimit => "iteration_limit",
-            SsoTerminationReason::EvaluationLimit => "evaluation_limit",
-            SsoTerminationReason::Converged => "converged",
-            SsoTerminationReason::NotRun => "not_run",
-            SsoTerminationReason::WorkLimit => "work_limit",
-            SsoTerminationReason::InvalidConsolidationSample => "invalid_consolidation_sample",
-            SsoTerminationReason::Stopped => "stopped",
-        },
+        to_python(py, &result.termination_reason)?,
+    )?;
+    item.set_item(
+        "termination_reasons",
+        to_python(py, &result.termination_reasons)?,
+    )?;
+    item.set_item(
+        "has_useful_retained_evidence",
+        result.has_useful_retained_evidence,
     )?;
     item.set_item(
         "model_work",
@@ -749,7 +762,9 @@ impl BoxTrimmer for PythonTrimmer<'_, '_> {
 /// Return candidate geometry, logical termination, counts, elapsed seconds,
 /// random provenance, and optional sampled diagnostics. Finite samples do not
 /// certify feasibility between samples. A stop reason is not a global optimum.
-#[pyfunction(name = "optimize_box", signature = (evaluator, initial, domain, *, options=None, seed=0, progress=None, measure=None, sampler=None, trimmer=None, growth_adaptation=None, scorers=None, ordering=None, model_work=None))]
+/// The geometry_change callback receives copied prior/current boxes and returns finite nonnegative change.
+/// Retain that optional exploration observation with save_geometry_change; no disabled diagnostic is fabricated.
+#[pyfunction(name = "optimize_box", signature = (evaluator, initial, domain, *, options=None, seed=0, progress=None, measure=None, sampler=None, trimmer=None, growth_adaptation=None, geometry_change=None, scorers=None, ordering=None, model_work=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python keyword controls expose distinct model, geometry, and callback inputs."
@@ -766,6 +781,7 @@ fn py_optimize_box<'py>(
     sampler: Option<Bound<'py, PyAny>>,
     trimmer: Option<Bound<'py, PyAny>>,
     growth_adaptation: Option<Bound<'py, PyAny>>,
+    geometry_change: Option<Bound<'py, PyAny>>,
     scorers: Option<&Bound<'py, PyDict>>,
     ordering: Option<Bound<'py, PyAny>>,
     model_work: Option<&Bound<'py, PyDict>>,
@@ -839,6 +855,25 @@ fn py_optimize_box<'py>(
             Ok(value) => Ok(value),
             Err(error) => callback_failure(&errors, error),
         };
+    let mut geometry = |previous: &designopt_core::DesignBox,
+                        current: &designopt_core::DesignBox| {
+        let observed = geometry_change
+            .as_ref()
+            .expect("supplied geometry-change callback")
+            .call1((
+                PyDesignBox {
+                    inner: previous.clone(),
+                },
+                PyDesignBox {
+                    inner: current.clone(),
+                },
+            ))
+            .and_then(|value| super::scalars::checked_extract::<f64>(&value));
+        match observed {
+            Ok(value) => Ok(value),
+            Err(error) => callback_failure(&errors, error),
+        }
+    };
     let mut order = |scores: ArrayView1<'_, f64>| match ordering
         .as_ref()
         .expect("supplied ordering callback")
@@ -874,6 +909,11 @@ fn py_optimize_box<'py>(
         }
     }
     let mut callbacks = BoxSsoCallbacks {
+        geometry_change: if geometry_change.is_some() {
+            Some(&mut geometry)
+        } else {
+            None
+        },
         progress: if progress.is_some() {
             Some(&mut progress_callback)
         } else {

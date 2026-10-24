@@ -1,4 +1,4 @@
-//! Native family preparation, persistent evidence, and owned generator optimizer requests.
+//! Native family preparation and owned generator solver requests with independent final verification.
 
 use super::family::PyAssignmentScheme;
 use super::regions::to_python;
@@ -13,41 +13,6 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use rand::RngCore;
 use std::{cell::RefCell, collections::BTreeMap};
-
-/// Reuse native verified family answers under an explicit caller-owned problem revision.
-/// Cache hits reuse earlier heuristic answers and consume no new objective work.
-#[pyclass(name = "FamilySearchCache", unsendable, module = "designopt_rust")]
-pub(super) struct PyFamilySearchCache {
-    pub(super) inner: FamilySearchCache,
-}
-#[pymethods]
-impl PyFamilySearchCache {
-    /// Construct an empty native cache with zero cumulative work and invalidations.
-    #[new]
-    fn new() -> Self {
-        Self {
-            inner: FamilySearchCache::default(),
-        }
-    }
-    /// Return the number of retained conclusive common-design and assignment answers.
-    fn __len__(&self) -> usize {
-        self.inner.len()
-    }
-    /// Return cumulative actual native work across cache invocations, including earlier problem bindings.
-    #[getter]
-    fn diagnostics(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        to_python(py, self.inner.diagnostics())
-    }
-    /// Return automatic problem and prepared-assignment invalidations; explicit reset does not increment this count.
-    #[getter]
-    fn invalidations(&self) -> usize {
-        self.inner.invalidations()
-    }
-    /// Discard answers and their binding while retaining cumulative work and invalidation evidence.
-    fn reset(&mut self) {
-        self.inner.reset();
-    }
-}
 
 /// Retain the first Python protocol failure without changing native evaluation errors.
 fn optimizer_step<T>(value: PyResult<T>, errors: &RefCell<Option<PyErr>>) -> Result<T> {
@@ -90,6 +55,7 @@ pub(super) struct PythonOptimizer<'py, 'errors> {
     pub(super) py: Python<'py>,
     pub(super) callback: Bound<'py, PyAny>,
     pub(super) errors: &'errors RefCell<Option<PyErr>>,
+    pub(super) callback_options: Option<Bound<'py, PyDict>>,
 }
 impl FamilyContinuousOptimizer for PythonOptimizer<'_, '_> {
     /// Evaluate yielded rows through native budgets, then validate any returned proposal through native workflow code.
@@ -114,7 +80,9 @@ impl FamilyContinuousOptimizer for PythonOptimizer<'_, '_> {
             }
             inputs.set_item("initial_designs", starts)?;
             inputs.set_item("options", to_python(py, request.options)?)?;
-            self.callback.call1((inputs, rng.next_u64()))
+            inputs.set_item("feasibility_tolerance", request.feasibility_tolerance)?;
+            self.callback
+                .call((inputs, rng.next_u64()), self.callback_options.as_ref())
         })();
         let generator = optimizer_step(setup, self.errors)?;
         if generator.is_none() || generator.is_instance_of::<PyDict>() {
@@ -220,10 +188,4 @@ pub(super) fn prepared_assignments(
         }
     }
     Ok(output)
-}
-
-/// Register native persistent family evidence without replacing existing workflow exports.
-pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_class::<PyFamilySearchCache>()?;
-    Ok(())
 }

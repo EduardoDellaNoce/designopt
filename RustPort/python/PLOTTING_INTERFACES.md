@@ -4,10 +4,12 @@ These functions return SVG text and inspectable numerical geometry. They open no
 They render supplied values and do not recompute a solver, surrogate, or structural model.
 Nonfinite samples remain missing. Native results report emitted and omitted item counts.
 Connected lines break at missing records. Input ordering is preserved and checked when requested.
-Image dimensions, labels, total records, grid nodes, and generated primitives have explicit limits.
+Image layout requires at least 240 by 200 pixels; the fixed 8,192-pixel upper bound is removed.
+Record, field-node, and generated-primitive limits remain specific to their APIs.
 
 ```python
 Color: TypeAlias = Sequence[int]
+
 CoordinateOrder: TypeAlias = Literal['as_provided', 'strictly_increasing', 'nondecreasing']
 
 class PlotOptions(TypedDict, total=False):
@@ -95,44 +97,113 @@ class TrussPlotOptions(TypedDict, total=False):
     camera: Camera3d | None
 
 class SvgPlot:
-    svg: str
-    plotted: int
-    skipped: int
-    def write(self, path: str | PathLike[str]) -> None: ...
+
+    @property
+    def svg(self) -> str:
+        ...
+
+    @property
+    def plotted(self) -> int:
+        ...
+
+    @property
+    def skipped(self) -> int:
+        ...
+
+    def write(self, path: str | PathLike[str]) -> None:
+        ...
 
 class ContourData:
-    segments: list[ContourSegment]
-    skipped_cells: int
-    def svg(self, *, options: PlotOptions | None=None) -> SvgPlot: ...
+
+    @property
+    def segments(self) -> list[ContourSegment]:
+        ...
+
+    @property
+    def skipped_cells(self) -> int:
+        ...
+
+    def svg(self, *, options: PlotOptions | None=None) -> SvgPlot:
+        ...
 
 class IsosurfaceData:
-    triangles: list[LevelTriangle]
-    skipped_cells: int
+
+    @property
+    def triangles(self) -> list[LevelTriangle]:
+        ...
+
+    @property
+    def skipped_cells(self) -> int:
+        ...
 
 class Scene3d:
-    def __init__(self, *, points: Sequence[Point3d] | None=None, lines: Sequence[Line3d] | None=None, triangles: Sequence[Triangle3d] | None=None, labels: Sequence[Label3d] | None=None) -> None: ...
-    definition: SceneDefinition
-    def svg(self, *, camera: Camera3d | None=None, options: PlotOptions | None=None) -> SvgPlot: ...
 
-def scatter_svg(points: ArrayLike, *, labels: ArrayLike | None=None, options: PlotOptions | None=None) -> SvgPlot: ...
-def scatter_svg_colored(points: ArrayLike, colors: Sequence[Sequence[int]], *, options: PlotOptions | None=None) -> SvgPlot: ...
-def history_svg(values: ArrayLike, *, options: PlotOptions | None=None) -> SvgPlot: ...
-def history_xy_svg(coordinates: ArrayLike, values: ArrayLike, *, order: Literal['strictly_increasing', 'nondecreasing']='strictly_increasing', options: PlotOptions | None=None) -> SvgPlot: ...
-def intervals_svg(lower: ArrayLike, upper: ArrayLike, *, options: PlotOptions | None=None) -> SvgPlot: ...
-def boxes_svg(lower: ArrayLike, upper: ArrayLike, *, options: PlotOptions | None=None) -> SvgPlot: ...
-def heatmap_svg(x_edges: ArrayLike, y_edges: ArrayLike, values: ArrayLike, *, scalar_label: str | None=None, options: PlotOptions | None=None) -> SvgPlot: ...
-def diagnostic_svg(series: Sequence[Series2d], *, bands: Sequence[Band2d] | None=None, references: Sequence[ReferenceLine] | None=None, options: PlotOptions | None=None) -> SvgPlot: ...
-def level_crossings_1d(x: ArrayLike, values: ArrayLike, level: float, *, limits: FieldLimits | None=None) -> list[float]: ...
-def contours_2d(x: ArrayLike, y: ArrayLike, values: ArrayLike, levels: ArrayLike, *, limits: FieldLimits | None=None) -> ContourData: ...
-def isosurfaces_3d(x: ArrayLike, y: ArrayLike, z: ArrayLike, values: ArrayLike, levels: ArrayLike, *, limits: FieldLimits | None=None) -> IsosurfaceData: ...
-def svg_grid(plots: Sequence[SvgPlot], columns: int) -> SvgPlot: ...
-def scatter_matrix_svg(samples: ArrayLike, labels: Sequence[str], *, lower_triangle_only: bool=False, options: PlotOptions | None=None) -> SvgPlot: ...
-def ellipse_svg(center: Sequence[float], radii: Sequence[float], *, rotation_degrees: float=0.0, segments: int=64, options: PlotOptions | None=None) -> SvgPlot: ...
-def population_svg(objectives: ArrayLike, x_objective: int, y_objective: int, *, ranks: Sequence[int] | None=None, options: PlotOptions | None=None) -> SvgPlot: ...
-def surrogate_svg(observed: ArrayLike, predicted: ArrayLike, *, standard_deviation: ArrayLike | None=None, options: PlotOptions | None=None) -> SvgPlot: ...
-def isosurface_scene(data: IsosurfaceData, *, opacity: float=0.6) -> Scene3d: ...
-def ellipsoid_scene(center: ArrayLike, semi_axis_vectors: ArrayLike, *, latitude: int=16, longitude: int=32, limits: FieldLimits | None=None) -> Scene3d: ...
-def truss_diagnostic_svg(nodes: ArrayLike, members: Sequence[Sequence[int]], *, areas: ArrayLike | None=None, responses: ArrayLike | None=None, displacement: ArrayLike | None=None, style: TrussPlotOptions | None=None, options: PlotOptions | None=None) -> SvgPlot: ...
+    def __new__(cls, *, points: Sequence[Point3d] | None=None, lines: Sequence[Line3d] | None=None, triangles: Sequence[Triangle3d] | None=None, labels: Sequence[Label3d] | None=None) -> Scene3d:
+        ...
+
+    @property
+    def definition(self) -> SceneDefinition:
+        ...
+
+    def svg(self, *, camera: Camera3d | None=None, options: PlotOptions | None=None) -> SvgPlot:
+        ...
+
+def scatter_svg(points: ArrayLike, *, labels: ArrayLike | None=None, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+
+def scatter_svg_colored(points: ArrayLike, colors: Sequence[Sequence[int]], *, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+
+def history_svg(values: ArrayLike, *, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+
+def history_xy_svg(coordinates: ArrayLike, values: ArrayLike, *, order: Literal['strictly_increasing', 'nondecreasing']='strictly_increasing', options: PlotOptions | None=None) -> SvgPlot:
+    ...
+
+def intervals_svg(lower: ArrayLike, upper: ArrayLike, *, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+
+def boxes_svg(lower: ArrayLike, upper: ArrayLike, *, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+
+def heatmap_svg(x_edges: ArrayLike, y_edges: ArrayLike, values: ArrayLike, *, scalar_label: str | None=None, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+
+def diagnostic_svg(series: Sequence[Series2d], *, bands: Sequence[Band2d] | None=None, references: Sequence[ReferenceLine] | None=None, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+
+def level_crossings_1d(x: ArrayLike, values: ArrayLike, level: float, *, limits: FieldLimits | None=None) -> list[float]:
+    ...
+
+def contours_2d(x: ArrayLike, y: ArrayLike, values: ArrayLike, levels: ArrayLike, *, limits: FieldLimits | None=None) -> ContourData:
+    ...
+
+def isosurfaces_3d(x: ArrayLike, y: ArrayLike, z: ArrayLike, values: ArrayLike, levels: ArrayLike, *, limits: FieldLimits | None=None) -> IsosurfaceData:
+    ...
+
+def svg_grid(plots: Sequence[SvgPlot], columns: int) -> SvgPlot:
+    ...
+
+def scatter_matrix_svg(samples: ArrayLike, labels: Sequence[str], *, lower_triangle_only: bool=False, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+
+def ellipse_svg(center: Sequence[float], radii: Sequence[float], *, rotation_degrees: float=0.0, segments: int=64, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+
+def population_svg(objectives: ArrayLike, x_objective: int, y_objective: int, *, ranks: Sequence[int] | None=None, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+
+def surrogate_svg(observed: ArrayLike, predicted: ArrayLike, *, standard_deviation: ArrayLike | None=None, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+
+def isosurface_scene(data: IsosurfaceData, *, opacity: float=0.6) -> Scene3d:
+    ...
+
+def ellipsoid_scene(center: ArrayLike, semi_axis_vectors: ArrayLike, *, latitude: int=16, longitude: int=32, limits: FieldLimits | None=None) -> Scene3d:
+    ...
+
+def truss_diagnostic_svg(nodes: ArrayLike, members: Sequence[Sequence[int]], *, areas: ArrayLike | None=None, responses: ArrayLike | None=None, displacement: ArrayLike | None=None, style: TrussPlotOptions | None=None, options: PlotOptions | None=None) -> SvgPlot:
+    ...
 ```
 
 Heatmap values have shape `[y_cells, x_cells]`. Contour values have shape `[y_nodes, x_nodes]`.
@@ -146,3 +217,79 @@ It does not certify occlusion or surface visibility. Independent axis normalizat
 Structural plots retain supplied undeformed geometry and optional deformed overlays.
 Response color keys state the plotted range. Missing responses omit their corresponding colored members.
 Counts describe members for structural plots, rather than auxiliary reference strokes or labels.
+
+## Candidate-region slices
+
+`candidate_slice` evaluates a supplied classifier on one, two, or three displayed coordinates.
+Omitted coordinates stay fixed. Finite bounds and the plot envelope must match the full design width.
+Classifier labels are authoritative. Scores locate crossings; they do not override membership.
+
+```python
+class CandidateSliceMembership(TypedDict):
+    is_inside: ArrayLike
+    score: ArrayLike
+
+class CandidateSliceMembershipRecord(Protocol):
+
+    @property
+    def is_inside(self) -> ArrayLike:
+        ...
+
+    @property
+    def score(self) -> ArrayLike:
+        ...
+
+CandidateSliceClassifier: TypeAlias = Callable[[FloatArray], tuple[ArrayLike, ArrayLike] | CandidateSliceMembership | CandidateSliceMembershipRecord]
+
+class CandidateSliceData:
+
+    @property
+    def dimensions(self) -> list[int]:
+        ...
+
+    @property
+    def query_count(self) -> int:
+        ...
+
+    @property
+    def classification_batches(self) -> int:
+        ...
+
+    @property
+    def intervals(self) -> list[list[float]]:
+        ...
+
+    @property
+    def filled_triangles(self) -> list[list[list[float]]]:
+        ...
+
+    @property
+    def vertices(self) -> list[list[float]]:
+        ...
+
+    @property
+    def faces(self) -> list[list[int]]:
+        ...
+
+    def svg(self, *, options: PlotOptions | None=None, camera: Camera3d | None=None) -> SvgPlot:
+        ...
+
+def candidate_slice(bounds: DesignBox, plot_envelope: DesignBox, dimensions: Sequence[int], fixed_variables: ArrayLike, classifier: CandidateSliceClassifier, *, step_size: float | None=None, maximum_grid_points: int | None=2000000, membership_batch_size: int | None=10000) -> CandidateSliceData:
+    ...
+```
+
+Fractional step defaults are 0.001 in one/two dimensions and 0.01 in three.
+Each axis has `ceil(1/step_size)+1` queried nodes, including both endpoints.
+The default queried-node cap is 2,000,000; membership batches default to 10,000.
+Either keyword can be `None`. Planning rejects unrepresentable counts before allocation.
+Synthetic outside layers do not consume queried-node allowance.
+
+One dimension joins inside intervals. Two dimensions use marching squares with mean-corner-sign saddle connectivity.
+Three dimensions subdivide each cell into six tetrahedra.
+Accepted exact-zero scores become `-spacing(border)` in two and three dimensions.
+For very small adjacent positive scores, this can move a crossing by nearly one grid step.
+Affine exactness requires unchanged, sign-consistent scores.
+Boundary-vertex bounds do not certify triangle interiors or features thinner than the grid.
+A planar three-dimensional envelope produces one sheet; a line or point produces no triangles.
+Fixed geometry is not widened. The retained data renders without another membership call.
+Existing data-only contour/isosurface functions keep their separate interpolation and field limits.

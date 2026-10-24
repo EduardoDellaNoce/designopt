@@ -299,6 +299,7 @@ fn status(value: &Bound<'_, PyAny>) -> PyResult<Option<GeometryStatus>> {
         "arithmetic_unavailable" => GeometryStatus::ArithmeticUnavailable,
         "hull_consistency" => GeometryStatus::HullConsistency,
         "capability_unavailable" => GeometryStatus::CapabilityUnavailable,
+        "membership_tolerance" => GeometryStatus::MembershipTolerance,
         _ => return Err(PyValueError::new_err("unknown provider geometry status")),
     }))
 }
@@ -402,9 +403,17 @@ fn measure_result(value: &Bound<'_, PyAny>) -> PyResult<MeasureEstimate> {
             "standard_error",
             "exact",
             "inside_count",
+            "confidence_level",
+            "fraction_interval",
+            "measure_interval",
+            "cache_hit",
         ],
     )?;
     Ok(MeasureEstimate {
+        confidence_level: checked_extract(&required(dictionary, "confidence_level")?)?,
+        fraction_interval: checked_extract(&required(dictionary, "fraction_interval")?)?,
+        measure_interval: checked_extract(&required(dictionary, "measure_interval")?)?,
+        cache_hit: checked_extract(&required(dictionary, "cache_hit")?)?,
         value: checked_extract(&required(dictionary, "value")?)?,
         sample_count: checked_extract(&required(dictionary, "sample_count")?)?,
         evaluations: checked_extract(&required(dictionary, "evaluations")?)?,
@@ -692,7 +701,17 @@ impl AnalyticalScoreProvider for PythonAnalyticalScore {
                 self.callback
                     .bind(py)
                     .call1((samples.to_owned().into_pyarray(py),))
-                    .and_then(|value| Ok(value.extract::<RealArray1>()?.0)),
+                    .and_then(|value| {
+                        let numpy = PyModule::import(py, "numpy")?;
+                        let raw = numpy.call_method1("asarray", (&value,))?;
+                        let kind: String = raw.getattr("dtype")?.getattr("kind")?.extract()?;
+                        if !matches!(kind.as_str(), "i" | "u" | "f") {
+                            return Err(PyValueError::new_err(
+                                "score_function must return real scores without NaN",
+                            ));
+                        }
+                        Ok(value.extract::<RealArray1>()?.0)
+                    }),
             )
         })
     }

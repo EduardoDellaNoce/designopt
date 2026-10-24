@@ -1,8 +1,9 @@
 //! Render supplied numerical evidence with native SVG primitives and explicit missing-data counts.
 
 use super::scalars::checked_extract;
-use super::{BooleanArray1, RealArray1, RealArray2, RealArrayDyn, native_error};
+use super::{BooleanArray1, PyDesignBox, RealArray1, RealArray2, RealArrayDyn, native_error};
 use designopt_plotting::*;
+use numpy::IntoPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -574,6 +575,8 @@ fn py_surrogate(
 
 /// Register native numerical rendering and inspectable sampled-boundary results.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<PyCandidateSliceData>()?;
+    module.add_function(wrap_pyfunction!(py_candidate_slice, module)?)?;
     module.add_class::<PySvgPlot>()?;
     module.add_class::<PyContourData>()?;
     module.add_class::<PyIsosurfaceData>()?;
@@ -594,4 +597,159 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_population, module)?)?;
     module.add_function(wrap_pyfunction!(py_surrogate, module)?)?;
     Ok(())
+}
+
+/// Detached candidate geometry. Grid sampling is complete before this record is returned.
+#[pyclass(name = "CandidateSliceData", frozen, module = "designopt_rust")]
+struct PyCandidateSliceData {
+    inner: CandidateSliceData,
+}
+
+#[pymethods]
+impl PyCandidateSliceData {
+    /// Return displayed original coordinates in axis order.
+    #[getter]
+    fn dimensions(&self) -> Vec<usize> {
+        self.inner.dimensions.clone()
+    }
+    /// Return the exact number of grid nodes submitted to membership classification.
+    #[getter]
+    fn query_count(&self) -> usize {
+        self.inner.query_count
+    }
+    /// Return the actual number of membership callback calls.
+    #[getter]
+    fn classification_batches(&self) -> usize {
+        self.inner.classification_batches
+    }
+    /// Return closed inside intervals, or an empty list for another displayed dimension.
+    #[getter]
+    fn intervals(&self) -> Vec<[f64; 2]> {
+        self.inner.intervals.clone()
+    }
+    /// Return physical 2D fill triangles. Their interior is the sampled interpolant, not a membership proof.
+    #[getter]
+    fn filled_triangles(&self) -> Vec<[[f64; 2]; 3]> {
+        self.inner.filled_triangles.clone()
+    }
+    /// Return distinct physical 3D vertices.
+    #[getter]
+    fn vertices(&self) -> Vec<[f64; 3]> {
+        self.inner.vertices.clone()
+    }
+    /// Return zero-based triangle vertex indices.
+    #[getter]
+    fn faces(&self) -> Vec<[usize; 3]> {
+        self.inner.faces.clone()
+    }
+    /// Render retained geometry without another membership query. Camera applies only to a 3D slice.
+    #[pyo3(signature = (*, options=None, camera=None))]
+    fn svg(
+        &self,
+        options: Option<&Bound<'_, PyDict>>,
+        camera: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<PySvgPlot> {
+        let mut options = plot_options(options)?;
+        let inner = if self.inner.dimensions.len() == 3 {
+            let scene = candidate_slice_scene(&self.inner, 0.25).map_err(native_error)?;
+            options.max_points = usize::MAX;
+            scene3d_svg(
+                &scene,
+                &super::plotting_scene::camera_options(camera)?,
+                &options,
+            )
+            .map_err(native_error)?
+        } else {
+            candidate_slice_svg(&self.inner, &options).map_err(native_error)?
+        };
+        Ok(PySvgPlot { inner })
+    }
+}
+
+/// Sample an explicit candidate plot envelope with authoritative labels and signed interpolation scores.
+/// The callback returns (Boolean labels, real scores), or a mapping/record with is_inside and score fields.
+/// Each has one value per row. A score matrix contributes its first column.
+/// The grid cap rejects before allocation and callbacks. Fixed omitted coordinates must be finite and inside bounds.
+/// Exact zero scores can shift 2D/3D crossings by up to one grid step. Triangle interiors and unresolved thin features are not certified.
+#[pyfunction(name = "candidate_slice", signature = (bounds, plot_envelope, dimensions, fixed_variables, classifier, *, step_size=None, maximum_grid_points=Some(2_000_000), membership_batch_size=Some(10_000)), text_signature = "(bounds, plot_envelope, dimensions, fixed_variables, classifier, *, step_size=None, maximum_grid_points=2000000, membership_batch_size=10000)")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Slice geometry, callback evidence, and independent work controls remain explicit."
+)]
+fn py_candidate_slice(
+    py: Python<'_>,
+    bounds: &PyDesignBox,
+    plot_envelope: &PyDesignBox,
+    #[pyo3(from_py_with = checked_extract)] dimensions: Vec<usize>,
+    fixed_variables: RealArray1,
+    classifier: Bound<'_, PyAny>,
+    #[pyo3(from_py_with = checked_extract)] step_size: Option<f64>,
+    #[pyo3(from_py_with = checked_extract)] maximum_grid_points: Option<usize>,
+    #[pyo3(from_py_with = checked_extract)] membership_batch_size: Option<usize>,
+) -> PyResult<PyCandidateSliceData> {
+    if !classifier.is_callable() {
+        return Err(pyo3::exceptions::PyTypeError::new_err(
+            "candidate classifier must be callable",
+        ));
+    }
+    let mut failure = None;
+    let mut classify =
+        |samples: ndarray::ArrayView2<'_, f64>| -> designopt_core::Result<(Vec<bool>, Vec<f64>)> {
+            let response = (|| -> PyResult<(Vec<bool>, Vec<f64>)> {
+                let result = classifier.call1((samples.to_owned().into_pyarray(py),))?;
+                let (labels, scores) = if let Ok(mapping) = result.cast::<PyDict>() {
+                    (required(mapping, "is_inside")?, required(mapping, "score")?)
+                } else {
+                    match result.getattr("is_inside") {
+                        Ok(labels) => (labels, result.getattr("score")?),
+                        Err(error)
+                            if error.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) =>
+                        {
+                            (result.get_item(0)?, result.get_item(1)?)
+                        }
+                        Err(error) => return Err(error),
+                    }
+                };
+                let labels = labels.extract::<BooleanArray1>()?;
+                let scores = scores.extract::<RealArrayDyn>()?.0;
+                let values = if scores.ndim() == 1 {
+                    scores.iter().copied().collect()
+                } else if scores.ndim() == 2 && scores.shape()[1] > 0 {
+                    scores
+                        .outer_iter()
+                        .map(|row| row.iter().next().copied().expect("positive columns"))
+                        .collect()
+                } else {
+                    return Err(PyValueError::new_err(
+                        "candidate scores require a vector or a matrix with at least one column",
+                    ));
+                };
+                Ok((labels.0.to_vec(), values))
+            })();
+            response.map_err(|error| {
+                failure = Some(error);
+                designopt_core::DesignOptError::Evaluation(
+                    "candidate membership callback failed".into(),
+                )
+            })
+        };
+    let options = CandidatePlotOptions {
+        step_size,
+        maximum_grid_points,
+        membership_batch_size,
+    };
+    let result = candidate_slice(
+        &bounds.inner,
+        &plot_envelope.inner,
+        &dimensions,
+        &fixed_variables.0.to_vec(),
+        &mut classify,
+        &options,
+    );
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    Ok(PyCandidateSliceData {
+        inner: result.map_err(native_error)?,
+    })
 }

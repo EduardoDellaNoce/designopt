@@ -80,11 +80,15 @@ class ModelWorkBehavior(unittest.TestCase):
             "number_samples": 2, "maximum_exploration_iterations": 1,
             "maximum_consolidation_iterations": 0,
         }, model_work={"maximum_rows": 3})
-        self.assertEqual(result["termination_reason"], "work_limit")
+        self.assertEqual(result["termination_reason"], "not_run")
+        self.assertEqual(result["termination_reasons"], ["not_run", "work_limit"])
         self.assertEqual(result["n_iterations"], 0)
+        self.assertEqual(result["evaluated_rows"], 0)
         model_work = result["model_work"]
         assert model_work is not None
         self.assertEqual(model_work["total_rows"], 2)
+        self.assertEqual(model_work["low_rows"], 2)
+        self.assertEqual(model_work["high_rows"], 0)
         self.assertTrue(result["partial_evaluation"])
         np.testing.assert_array_equal(result["candidate_box"].lower, bounds.lower)
         np.testing.assert_array_equal(result["candidate_box"].upper, bounds.upper)
@@ -170,7 +174,7 @@ class ModelWorkBehavior(unittest.TestCase):
         self.assertEqual(result["evaluated_rows"], 2)
 
     def test_prediction_range_rejection_preserves_raw_evidence_and_empty_groups(self) -> None:
-        """Native trust rejection keeps raw predictions and marks only outside-range deficits as positive infinity."""
+        """Native trust rejection skips outside-range predictions and retains positive infinity for their unavailable measures."""
         def predict(samples: FloatArray) -> FloatArray:
             """Return one finite response measure per sample row."""
             return -np.ones((len(samples), 1))
@@ -186,8 +190,8 @@ class ModelWorkBehavior(unittest.TestCase):
         diagnostics = cast(FastForwardDiagnostics, result["diagnostics"])
         assert diagnostics is not None
         np.testing.assert_array_equal(diagnostics["performance_prediction_range_valid"], [True, False])
-        np.testing.assert_array_equal(diagnostics["raw_performance_deficit"], [[-1.0], [-1.0]])
-        self.assertEqual(diagnostics["raw_physical_feasibility_deficit"].shape, (2, 0))
+        np.testing.assert_array_equal(diagnostics["performance_measure"], [[-1.0], [np.inf]])
+        self.assertEqual(diagnostics["physical_feasibility_measure"].shape, (2, 0))
 
     def test_empty_training_trust_retains_response_schema_validation(self) -> None:
         """Explicit universal rejection preserves trained design/response widths and still rejects wrong predictor shapes."""

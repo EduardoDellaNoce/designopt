@@ -3,7 +3,7 @@
 use super::acquisition::selection_result;
 use super::callback_surrogate::ModelTemplate;
 use super::scalars::checked_extract;
-use super::{PyDesignBox, RealArray1, RealArray2, callback_failure};
+use super::{PyDesignBox, RealArray1, RealArray2, callback_failure, native_error};
 use designopt_core::{DistanceMetric, RaySearchStrategy};
 use designopt_surrogate::{
     CandidateRequest, LineSearchSamplingDiagnostics, LineSearchSamplingOptions,
@@ -18,6 +18,14 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+
+/// Return the dimension-based default pool or ray count without allocating samples.
+#[pyfunction]
+fn default_candidate_count(
+    #[pyo3(from_py_with=checked_extract)] n_dimensions: usize,
+) -> PyResult<usize> {
+    designopt_surrogate::default_candidate_count(n_dimensions).map_err(native_error)
+}
 
 /// Parse an explicit fixed distance metric and its checked numerical parameters.
 fn distance_metric(dictionary: &Bound<'_, PyDict>) -> PyResult<DistanceMetric> {
@@ -441,7 +449,7 @@ fn sample_line<'py>(
     model: &ModelTemplate,
     bounds: &PyDesignBox,
     target: SamplingTarget,
-    ray_count: usize,
+    ray_count: Option<usize>,
     evaluation_ledger: Option<RealArray2>,
     allow_repeated_evaluations: bool,
     requested_count: usize,
@@ -537,7 +545,7 @@ fn sample_pool<'py>(
     model: &ModelTemplate,
     bounds: &PyDesignBox,
     target: SamplingTarget,
-    candidate_count: usize,
+    candidate_count: Option<usize>,
     evaluation_ledger: Option<RealArray2>,
     allow_repeated_evaluations: bool,
     requested_count: usize,
@@ -612,7 +620,7 @@ fn sample_pool<'py>(
 /// Select up to one novel design using native limit line search and retain independent diagnostic evidence.
 /// Optional target sides keep native interval/exterior semantics. Collaborators receive copied values; original Python failures propagate.
 #[pyfunction]
-#[pyo3(signature=(model, bounds, output, ray_count, *, lower=None, upper=None, evaluation_ledger=None, allow_repeated_evaluations=false, requested_count=1, options=None, seed=0, start_selector=None, direction_sampler=None))]
+#[pyo3(signature=(model, bounds, output, ray_count=None, *, lower=None, upper=None, evaluation_ledger=None, allow_repeated_evaluations=false, requested_count=1, options=None, seed=0, start_selector=None, direction_sampler=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Expose numerical target, native strategy controls, and optional collaborators explicitly."
@@ -622,7 +630,7 @@ fn sample_limit_line_search<'py>(
     model: ModelTemplate,
     bounds: &PyDesignBox,
     #[pyo3(from_py_with=checked_extract)] output: usize,
-    #[pyo3(from_py_with=checked_extract)] ray_count: usize,
+    #[pyo3(from_py_with=checked_extract)] ray_count: Option<usize>,
     #[pyo3(from_py_with=checked_extract)] lower: Option<f64>,
     #[pyo3(from_py_with=checked_extract)] upper: Option<f64>,
     evaluation_ledger: Option<RealArray2>,
@@ -657,7 +665,7 @@ fn sample_limit_line_search<'py>(
 /// Select up to one novel design using native exploration line search and retain independent diagnostic evidence.
 /// Optional target sides keep native interval/exterior semantics. Collaborators receive copied values; original Python failures propagate.
 #[pyfunction]
-#[pyo3(signature=(model, bounds, output, ray_count, *, lower=None, upper=None, evaluation_ledger=None, allow_repeated_evaluations=false, requested_count=1, options=None, seed=0, start_selector=None, direction_sampler=None))]
+#[pyo3(signature=(model, bounds, output, ray_count=None, *, lower=None, upper=None, evaluation_ledger=None, allow_repeated_evaluations=false, requested_count=1, options=None, seed=0, start_selector=None, direction_sampler=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Expose numerical target, native strategy controls, and optional collaborators explicitly."
@@ -667,7 +675,7 @@ fn sample_exploration_line_search<'py>(
     model: ModelTemplate,
     bounds: &PyDesignBox,
     #[pyo3(from_py_with=checked_extract)] output: usize,
-    #[pyo3(from_py_with=checked_extract)] ray_count: usize,
+    #[pyo3(from_py_with=checked_extract)] ray_count: Option<usize>,
     #[pyo3(from_py_with=checked_extract)] lower: Option<f64>,
     #[pyo3(from_py_with=checked_extract)] upper: Option<f64>,
     evaluation_ledger: Option<RealArray2>,
@@ -702,7 +710,7 @@ fn sample_exploration_line_search<'py>(
 /// Select up to one novel design using native limit random and retain independent diagnostic evidence.
 /// Optional target sides keep native interval/exterior semantics. Collaborators receive copied values; original Python failures propagate.
 #[pyfunction]
-#[pyo3(signature=(model, bounds, output, candidate_count, *, lower=None, upper=None, evaluation_ledger=None, allow_repeated_evaluations=false, requested_count=1, options=None, seed=0, sampler=None))]
+#[pyo3(signature=(model, bounds, output, candidate_count=None, *, lower=None, upper=None, evaluation_ledger=None, allow_repeated_evaluations=false, requested_count=1, options=None, seed=0, sampler=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Expose numerical target, native strategy controls, and optional collaborators explicitly."
@@ -712,7 +720,7 @@ fn sample_limit_random<'py>(
     model: ModelTemplate,
     bounds: &PyDesignBox,
     #[pyo3(from_py_with=checked_extract)] output: usize,
-    #[pyo3(from_py_with=checked_extract)] candidate_count: usize,
+    #[pyo3(from_py_with=checked_extract)] candidate_count: Option<usize>,
     #[pyo3(from_py_with=checked_extract)] lower: Option<f64>,
     #[pyo3(from_py_with=checked_extract)] upper: Option<f64>,
     evaluation_ledger: Option<RealArray2>,
@@ -745,7 +753,7 @@ fn sample_limit_random<'py>(
 /// Select up to one novel design using native exploration random and retain independent diagnostic evidence.
 /// Optional target sides keep native interval/exterior semantics. Collaborators receive copied values; original Python failures propagate.
 #[pyfunction]
-#[pyo3(signature=(model, bounds, output, candidate_count, *, lower=None, upper=None, evaluation_ledger=None, allow_repeated_evaluations=false, requested_count=1, options=None, seed=0, sampler=None))]
+#[pyo3(signature=(model, bounds, output, candidate_count=None, *, lower=None, upper=None, evaluation_ledger=None, allow_repeated_evaluations=false, requested_count=1, options=None, seed=0, sampler=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Expose numerical target, native strategy controls, and optional collaborators explicitly."
@@ -755,7 +763,7 @@ fn sample_exploration_random<'py>(
     model: ModelTemplate,
     bounds: &PyDesignBox,
     #[pyo3(from_py_with=checked_extract)] output: usize,
-    #[pyo3(from_py_with=checked_extract)] candidate_count: usize,
+    #[pyo3(from_py_with=checked_extract)] candidate_count: Option<usize>,
     #[pyo3(from_py_with=checked_extract)] lower: Option<f64>,
     #[pyo3(from_py_with=checked_extract)] upper: Option<f64>,
     evaluation_ledger: Option<RealArray2>,
@@ -787,6 +795,7 @@ fn sample_exploration_random<'py>(
 
 /// Register complete native regional random-pool and two-ray sampling interfaces.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(default_candidate_count, module)?)?;
     module.add_function(wrap_pyfunction!(sample_limit_line_search, module)?)?;
     module.add_function(wrap_pyfunction!(sample_exploration_line_search, module)?)?;
     module.add_function(wrap_pyfunction!(sample_limit_random, module)?)?;

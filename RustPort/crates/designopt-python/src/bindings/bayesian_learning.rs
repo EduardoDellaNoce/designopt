@@ -15,7 +15,8 @@ use designopt_core::{DesignBox, Result};
 use designopt_surrogate::{
     BayesianOptimizationBatch, BayesianOptimizationProblem, BayesianOutputSelection,
     BayesianWorkflowOptions, BayesianWorkflowStrategy, LearningFitOperation, LearningFitStage,
-    LearningWorkflowCallbacks, LearningWorkflowIteration, SamplingNonconvergence, SurrogateModel,
+    LearningSnapshotMode, LearningSnapshotPolicy, LearningWorkflowCallbacks,
+    LearningWorkflowIteration, SamplingNonconvergence, SurrogateModel,
 };
 use ndarray::{Array2, ArrayD, ArrayView2};
 use numpy::IntoPyArray;
@@ -118,6 +119,7 @@ pub(super) fn sample_box(
 /// The runner consumes no borrowed callback. Parameter snapshots are owned real arrays; complete model snapshots need an independent provider.
 pub(super) fn with_workflow_callbacks<A, T>(
     callbacks: &WorkflowCallbacks,
+    snapshot_policy: &LearningSnapshotPolicy,
     errors: Rc<RefCell<Option<PyErr>>>,
     state_result: &impl Fn(Python<'_>, &A) -> PyResult<Py<PyAny>>,
     run: impl FnOnce(&mut LearningWorkflowCallbacks<'_, BindingModel, ArrayD<f64>, A>) -> Result<T>,
@@ -187,6 +189,9 @@ pub(super) fn with_workflow_callbacks<A, T>(
         )
     };
     let mut snapshot = |current: &BindingModel| {
+        if callbacks.model_snapshotter.is_none() {
+            return current.independent_snapshot();
+        }
         callback_result(
             &errors,
             Python::attach(|py| {
@@ -236,7 +241,12 @@ pub(super) fn with_workflow_callbacks<A, T>(
     if callbacks.parameter_snapshotter.is_some() {
         native.parameter_snapshotter = Some(&mut parameters);
     }
-    if callbacks.model_snapshotter.is_some() {
+    if callbacks.model_snapshotter.is_some()
+        || matches!(
+            snapshot_policy.mode,
+            LearningSnapshotMode::FullModels | LearningSnapshotMode::Checkpoints
+        )
+    {
         native.model_snapshotter = Some(&mut snapshot);
     }
     if callbacks.trace_sink.is_some() {
@@ -588,6 +598,7 @@ fn train_bayesian_workflow<'py>(
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let record = with_workflow_callbacks(
         &callbacks,
+        &options.snapshot,
         errors.clone(),
         &bayesian_state_result,
         |callbacks| {

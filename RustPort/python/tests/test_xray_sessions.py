@@ -40,11 +40,11 @@ class _DeclaredEvaluator:
             raise self.input_error
         return {"offset": self.offset}, True
 
-    def __call__(self, samples: FloatArray) -> XRayEvaluation:
+    def __call__(self, samples: FloatArray) -> XRayEvaluation[None]:
         """Return copied raw measures and negative deficits, then mutate only the received sample copy."""
         self.calls += 1
         measures = samples[:, :1].copy() + self.offset
-        output = XRayEvaluation(
+        output: XRayEvaluation[None] = XRayEvaluation(
             DesignEvaluation(-np.ones((samples.shape[0], 1))),
             performance_measure=measures,
         )

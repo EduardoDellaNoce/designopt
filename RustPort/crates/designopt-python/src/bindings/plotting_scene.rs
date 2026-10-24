@@ -11,7 +11,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 /// Parse camera controls with strict angles and an explicit independent-axis normalization flag.
-fn camera_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<Camera3d> {
+pub(super) fn camera_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<Camera3d> {
     let mut result = Camera3d::default();
     if let Some(options) = options {
         for (key, value) in options {

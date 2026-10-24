@@ -7,9 +7,9 @@ use pyo3::prelude::*;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Convert finite nonempty minimization objectives into native normalized fitness in `[0,1]`.
+/// Convert finite minimization objectives and rejected positive infinity into native normalized fitness in `[0,1]`.
 ///
-/// Exponent is finite and positive. Lower objectives receive higher fitness;
+/// Exponent is finite and nonnegative. Infinite rows get zero weight. Lower objectives receive higher fitness;
 /// constant objectives receive ones. Return an independent vector of matching
 /// length. Exponents above one increase selection pressure toward better designs.
 #[pyfunction(name = "normalized_fitness", signature = (objectives, *, exponent=1.0))]
@@ -25,11 +25,10 @@ fn py_normalized<'py>(
     )
 }
 
-/// Return native reciprocal fitness from a finite vector, including empty vectors.
+/// Return min(objectives)/objectives for finite strictly positive objectives.
 ///
-/// Return an independent matching vector. Negative objectives retain negative
-/// reciprocals. Signed zero produces signed IEEE infinity. This output need not
-/// satisfy weighted selection's separate finite nonnegative weight contract.
+/// Scaling preserves reciprocal selection probabilities and prevents overflow for tiny positive objectives.
+/// Empty input returns an empty vector. Zero, negative, and nonfinite values are errors.
 #[pyfunction(name = "inverse_fitness")]
 fn py_inverse<'py>(py: Python<'py>, objectives: RealArray1) -> PyResult<Bound<'py, PyArray1<f64>>> {
     Ok(population::inverse_fitness(objectives.as_array())

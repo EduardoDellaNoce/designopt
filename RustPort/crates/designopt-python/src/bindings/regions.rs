@@ -58,6 +58,8 @@ pub(super) fn geometry_options(
     if let Some(dictionary) = dictionary {
         for (key, value) in dictionary {
             match key.extract::<String>()?.as_str() {
+                "precision_digits" => options.precision_digits = checked_extract(&value)?,
+                "maximum_combinations" => options.maximum_combinations = checked_extract(&value)?,
                 "maximum_facets" => options.maximum_facets = checked_extract(&value)?,
                 "maximum_cells" => options.maximum_cells = checked_extract(&value)?,
                 "maximum_candidates" => options.maximum_candidates = checked_extract(&value)?,
@@ -75,6 +77,7 @@ pub(super) fn geometry_options(
             }
         }
     }
+    options.validate().map_err(region_error)?;
     Ok(options)
 }
 
@@ -102,7 +105,7 @@ pub(super) fn sampling_options(
     Ok(options)
 }
 
-/// Parse exact-or-estimated measure controls with explicit sample count, seed, and work cap.
+/// Parse measure count, seed, confidence, and refresh controls. None selects the native evidence-derived count.
 pub(super) fn measure_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<MeasureOptions> {
     let mut options = MeasureOptions::default();
     if let Some(dictionary) = dictionary {
@@ -110,7 +113,8 @@ pub(super) fn measure_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResul
             match key.extract::<String>()?.as_str() {
                 "number_samples" => options.number_samples = checked_extract(&value)?,
                 "seed" => options.seed = checked_extract(&value)?,
-                "maximum_evaluations" => options.maximum_evaluations = checked_extract(&value)?,
+                "confidence_level" => options.confidence_level = checked_extract(&value)?,
+                "refresh" => options.refresh = checked_extract(&value)?,
                 "prefer_exact" => options.prefer_exact = checked_extract(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!(
@@ -121,6 +125,239 @@ pub(super) fn measure_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResul
         }
     }
     Ok(options)
+}
+
+/// Parse positive facet weights and independent built-in score rules. No scorer changes membership labels.
+fn scoring_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+    enabled: bool,
+) -> PyResult<RegionScoringOptions> {
+    let mut options = RegionScoringOptions {
+        enabled,
+        ..Default::default()
+    };
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary {
+            match key.extract::<String>()?.as_str() {
+                "enabled" => options.enabled = checked_extract(&value)?,
+                "weights" => {
+                    options.weights = if value.is_none() {
+                        None
+                    } else {
+                        Some(
+                            value
+                                .extract::<super::RealArrayDyn>()
+                                .and_then(|value| super::scalar_or_vector(Some(value), "weights"))?
+                                .unwrap(),
+                        )
+                    }
+                }
+                "score_good" => {
+                    options.policy.good = match value.extract::<String>()?.as_str() {
+                        "geometric-mean" => designopt_core::GoodScorePolicy::GeometricMean,
+                        "worst-case" => designopt_core::GoodScorePolicy::WorstCase,
+                        _ => {
+                            return Err(PyValueError::new_err(
+                                "score_good must be geometric-mean or worst-case",
+                            ));
+                        }
+                    }
+                }
+                "score_bad" => {
+                    options.policy.bad = match value.extract::<String>()?.as_str() {
+                        "euclidean-norm" => designopt_core::BadScorePolicy::EuclideanNorm,
+                        "worst-case" => designopt_core::BadScorePolicy::WorstCase,
+                        _ => {
+                            return Err(PyValueError::new_err(
+                                "score_bad must be euclidean-norm or worst-case",
+                            ));
+                        }
+                    }
+                }
+                name => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown region scoring option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    if options.weights.as_ref().is_some_and(|weights| {
+        weights.is_empty()
+            || weights
+                .iter()
+                .any(|value| !value.is_finite() || *value <= 0.0)
+    }) {
+        return Err(PyValueError::new_err("weights must be positive and finite"));
+    }
+    Ok(options)
+}
+
+/// Parse planar lifecycle choices without accepting removed digit-rounding pruning controls.
+fn planar_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<PlanarRegionOptions> {
+    let mut options = PlanarRegionOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary {
+            match key.extract::<String>()?.as_str() {
+                "tolerance" => options.tolerance = checked_extract(&value)?,
+                "measure_samples" => options.measure_samples = checked_extract(&value)?,
+                "measure_estimation_factor" => {
+                    options.measure_estimation_factor = checked_extract(&value)?
+                }
+                "normalize_growth_direction" => {
+                    options.normalize_growth_direction = checked_extract(&value)?
+                }
+                "check_redundant_trimming_growth" => {
+                    options.check_redundant_trimming_growth = checked_extract(&value)?
+                }
+                "check_redundant_trimming_update" => {
+                    options.check_redundant_trimming_update = checked_extract(&value)?
+                }
+                "check_duplicate_points_growth" => {
+                    options.check_duplicate_points_growth = checked_extract(&value)?
+                }
+                "check_duplicate_points_update" => {
+                    options.check_duplicate_points_update = checked_extract(&value)?
+                }
+                "check_redundancy_cadence" => {
+                    options.check_redundancy_cadence = checked_extract(&value)?
+                }
+                "perform_detailed_redundancy_check" => {
+                    options.perform_detailed_redundancy_check = checked_extract(&value)?
+                }
+                "redundancy_margin" => options.redundancy_margin = checked_extract(&value)?,
+                "growth_direction_type" => {
+                    options.growth_direction = match value.extract::<String>()?.as_str() {
+                        "plane-direction" => PlanarGrowthDirection::PlaneDirection,
+                        "away-from-center" => PlanarGrowthDirection::AwayFromCenter,
+                        _ => {
+                            return Err(PyValueError::new_err(
+                                "growth_direction_type must be plane-direction or away-from-center",
+                            ));
+                        }
+                    }
+                }
+                name => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown planar option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    options.validate().map_err(region_error)?;
+    Ok(options)
+}
+
+/// Parse corner lifecycle choices. Partition proof batching remains a fixed internal detail.
+fn corner_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CornerRegionOptions> {
+    let mut options = CornerRegionOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary {
+            match key.extract::<String>()?.as_str() {
+                "measure_samples" => options.measure_samples = checked_extract(&value)?,
+                "measure_estimation_factor" => {
+                    options.measure_estimation_factor = checked_extract(&value)?
+                }
+                "detach_tolerance" => options.detach_tolerance = checked_extract(&value)?,
+                "include_anchors_in_shape_definition" => {
+                    options.include_anchors_in_shape_definition = checked_extract(&value)?
+                }
+                "normalize_growth_direction" => {
+                    options.normalize_growth_direction = checked_extract(&value)?
+                }
+                "check_redundant_trimming_growth" => {
+                    options.check_redundant_trimming_growth = checked_extract(&value)?
+                }
+                "check_redundant_trimming_update" => {
+                    options.check_redundant_trimming_update = checked_extract(&value)?
+                }
+                "check_duplicate_points_growth" => {
+                    options.check_duplicate_points_growth = checked_extract(&value)?
+                }
+                "check_duplicate_points_update" => {
+                    options.check_duplicate_points_update = checked_extract(&value)?
+                }
+                "check_redundancy_cadence" => {
+                    options.check_redundancy_cadence = checked_extract(&value)?
+                }
+                "redundancy_maximum_cells" => {
+                    options.redundancy_maximum_cells = checked_extract(&value)?
+                }
+                "perform_detailed_redundancy_check" => {
+                    options.perform_detailed_redundancy_check = checked_extract(&value)?
+                }
+                "growth_direction_type" => {
+                    options.growth_direction = match value.extract::<String>()?.as_str() {
+                        "proportional" => CornerGrowthDirection::Proportional,
+                        "isotropic" => CornerGrowthDirection::Isotropic,
+                        "corner-direction" => CornerGrowthDirection::CornerDirection,
+                        "diagonal" => CornerGrowthDirection::Diagonal,
+                        _ => return Err(PyValueError::new_err("unknown corner growth direction")),
+                    }
+                }
+                name => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown corner option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    options.validate().map_err(region_error)?;
+    Ok(options)
+}
+
+/// Parse hull projection units, explicit tolerance, growth scaling, and optional built-in facet ranking.
+fn hull_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HullRegionOptions> {
+    let mut options = HullRegionOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary {
+            match key.extract::<String>()?.as_str() {
+                "normalize_variables" => options.normalize_variables = checked_extract(&value)?,
+                "normalize_growth_direction" => {
+                    options.normalize_growth_direction = checked_extract(&value)?
+                }
+                "classification_tolerance" => {
+                    options.classification_tolerance = checked_extract(&value)?
+                }
+                "compute_variant_score" => options.scoring.enabled = checked_extract(&value)?,
+                "variant_score_policy" => {
+                    options.scoring =
+                        scoring_options(Some(value.cast::<PyDict>()?), options.scoring.enabled)?
+                }
+                name => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown hull option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    options.validate().map_err(region_error)?;
+    Ok(options)
+}
+
+/// Parse finite planar anchors, directions, and coordinate scales from sample-independent cut descriptions.
+fn planar_cuts(values: &Bound<'_, PyAny>) -> PyResult<Vec<PlanarCut>> {
+    values
+        .try_iter()?
+        .map(|value| {
+            let (anchor, normal, scale): (RealArray1, RealArray1, RealArray1) = value?.extract()?;
+            PlanarCut::new(anchor.0, normal.0, scale.0).map_err(region_error)
+        })
+        .collect()
+}
+
+/// Parse finite corner anchors and strict Boolean directions. Numeric direction arrays are invalid.
+fn corner_cuts(values: &Bound<'_, PyAny>) -> PyResult<Vec<CornerCut>> {
+    values
+        .try_iter()?
+        .map(|value| {
+            let (anchor, direction): (RealArray1, BooleanArray1) = value?.extract()?;
+            CornerCut::new(anchor.0, direction.0).map_err(region_error)
+        })
+        .collect()
 }
 
 /// Immutable checked native geometry with finite, positive-width domain metadata.
@@ -140,6 +377,126 @@ pub(super) struct PyCandidateRegion {
 
 #[pymethods]
 impl PyCandidateRegion {
+    /// Return true only when native cut or hull geometry needs its first evidence-defined envelope.
+    #[getter]
+    fn needs_initial_evidence(&self) -> bool {
+        self.inner.needs_initial_evidence()
+    }
+
+    /// Replace cut geometry and evidence. An omitted candidate envelope is inferred from retained in-domain rows.
+    /// Classify each supplied row once. This operation accepts planar and corner geometry only.
+    #[pyo3(signature=(samples,cuts,*,candidate=None))]
+    fn generated(
+        &self,
+        samples: RealArray2,
+        cuts: &Bound<'_, PyAny>,
+        candidate: Option<&PyDesignBox>,
+    ) -> PyResult<Self> {
+        let envelope = candidate.map(|value| value.inner.clone());
+        let inner = match &self.inner {
+            Region::Planar(region) => Region::Planar(
+                region
+                    .generated(samples.as_array(), planar_cuts(cuts)?, envelope)
+                    .map_err(region_error)?,
+            ),
+            Region::CornerRemoval(region) => Region::CornerRemoval(
+                region
+                    .generated(samples.as_array(), corner_cuts(cuts)?, envelope)
+                    .map_err(region_error)?,
+            ),
+            _ => {
+                return Err(PyValueError::new_err(
+                    "generated requires planar or corner geometry",
+                ));
+            }
+        };
+        Ok(Self { inner })
+    }
+
+    /// Add native cuts and refresh evidence once under the stored pruning controls.
+    /// Trial mode skips detailed redundancy proofs. The membership envelope stays fixed after initialization.
+    #[pyo3(signature=(samples,cuts,*,trial=false,geometry_work=None))]
+    fn updated(
+        &self,
+        samples: RealArray2,
+        cuts: &Bound<'_, PyAny>,
+        #[pyo3(from_py_with=checked_extract)] trial: bool,
+        geometry_work: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        let policy = geometry_options(geometry_work)?;
+        let inner = match &self.inner {
+            Region::Planar(region) => Region::Planar(
+                region
+                    .updated(samples.as_array(), &planar_cuts(cuts)?, trial, &policy)
+                    .map_err(region_error)?,
+            ),
+            Region::CornerRemoval(region) => Region::CornerRemoval(
+                region
+                    .updated(samples.as_array(), &corner_cuts(cuts)?, trial, &policy)
+                    .map_err(region_error)?,
+            ),
+            _ => {
+                return Err(PyValueError::new_err(
+                    "updated requires planar or corner geometry",
+                ));
+            }
+        };
+        Ok(Self { inner })
+    }
+    /// Construct an uninitialized hull or a pending box seed without enumerating any corners.
+    #[staticmethod]
+    #[pyo3(signature=(domain,*,candidate=None,options=None))]
+    fn pending_hull(
+        domain: &PyDesignBox,
+        candidate: Option<&PyDesignBox>,
+        options: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        let region = match candidate {
+            Some(value) => ConvexHullRegion::from_box(
+                domain.inner.clone(),
+                value.inner.clone(),
+                &GeometryWorkPolicy::default(),
+            ),
+            None => ConvexHullRegion::new(domain.inner.clone()),
+        }
+        .map_err(region_error)?
+        .with_options(hull_options(options)?)
+        .map_err(region_error)?;
+        Ok(Self {
+            inner: Region::ConvexHull(region),
+        })
+    }
+    /// Attach finite native evidence through the region's initialization or fixed-envelope rule.
+    /// This performs exactly evidence_classification_rows membership rows and invokes no native provider.
+    fn with_evidence(&self, samples: RealArray2) -> PyResult<Self> {
+        Ok(Self {
+            inner: finish(self.inner.with_evidence(samples.as_array()), &[&self.inner])?,
+        })
+    }
+    /// Return the exact native evidence row cost before a caller admits the operation.
+    fn evidence_classification_rows(&self, samples: RealArray2) -> PyResult<usize> {
+        self.inner
+            .evidence_classification_rows(samples.as_array())
+            .map_err(region_error)
+    }
+    /// Expose fitted hull deficits before aggregate ranking, including the configured or query tolerance.
+    #[pyo3(signature=(samples,*,tolerance=None))]
+    fn facet_deficits<'py>(
+        &self,
+        py: Python<'py>,
+        samples: RealArray2,
+        #[pyo3(from_py_with=checked_extract)] tolerance: Option<f64>,
+    ) -> PyResult<Bound<'py, numpy::PyArray2<f64>>> {
+        match &self.inner {
+            Region::ConvexHull(region) => Ok(region
+                .facet_deficits(samples.as_array(), tolerance)
+                .map_err(region_error)?
+                .into_pyarray(py)),
+            _ => Err(PyValueError::new_err(
+                "facet_deficits requires hull geometry",
+            )),
+        }
+    }
     /// Compare matching-domain geometry using native exact box, convex Hausdorff, or canonical corner-face rules.
     /// Return complete/unavailable evidence and actual geometry work. A work cap never becomes false zero change.
     #[pyo3(signature = (other, *, geometry_work=None))]
@@ -201,20 +558,22 @@ impl PyCandidateRegion {
     /// Fit a full-dimensional convex hull to finite rows marked inside by aligned Boolean labels.
     /// Degenerate evidence or exceeded geometry caps raise a geometry-status RuntimeError.
     #[staticmethod]
-    #[pyo3(signature = (domain, samples, inside, *, geometry_work=None))]
+    #[pyo3(signature = (domain, samples, inside, *, geometry_work=None, options=None))]
     fn fit_hull(
         domain: &PyDesignBox,
         samples: RealArray2,
         inside: BooleanArray1,
         geometry_work: Option<&Bound<'_, PyDict>>,
+        options: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         Ok(Self {
             inner: Region::ConvexHull(
-                ConvexHullRegion::fit(
+                ConvexHullRegion::fit_with_options(
                     domain.inner.clone(),
                     samples.as_array(),
                     inside.0.view(),
                     &geometry_options(geometry_work)?,
+                    hull_options(options)?,
                 )
                 .map_err(region_error)?,
             ),
@@ -223,25 +582,26 @@ impl PyCandidateRegion {
 
     /// Intersect a box with inclusive half-spaces, each supplied as (anchor, inward_normal, normalization).
     #[staticmethod]
-    #[pyo3(signature = (domain, cuts, *, candidate=None, variant_score=false))]
+    #[pyo3(signature = (domain, cuts, *, candidate=None, variant_score=false, options=None, scoring=None))]
     fn planar(
         domain: &PyDesignBox,
         cuts: &Bound<'_, PyAny>,
         candidate: Option<&PyDesignBox>,
         #[pyo3(from_py_with = checked_extract)] variant_score: bool,
+        options: Option<&Bound<'_, PyDict>>,
+        scoring: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
-        let mut parsed = Vec::new();
-        for value in cuts.try_iter()? {
-            let (anchor, normal, scale): (RealArray1, RealArray1, RealArray1) = value?.extract()?;
-            parsed.push(PlanarCut::new(anchor.0, normal.0, scale.0).map_err(region_error)?);
+        let parsed = planar_cuts(cuts)?;
+        let region = match candidate {
+            Some(value) => {
+                PlanarRegion::from_box(domain.inner.clone(), value.inner.clone(), parsed)
+            }
+            None => PlanarRegion::new(domain.inner.clone(), parsed),
         }
-        let region = PlanarRegion::from_box(
-            domain.inner.clone(),
-            candidate.map_or_else(|| domain.inner.clone(), |value| value.inner.clone()),
-            parsed,
-        )
         .map_err(region_error)?
-        .with_variant_score(variant_score);
+        .with_options(planar_options(options)?)
+        .map_err(region_error)?
+        .with_scoring(scoring_options(scoring, variant_score)?);
         Ok(Self {
             inner: Region::Planar(region),
         })
@@ -250,25 +610,26 @@ impl PyCandidateRegion {
     /// Remove open orthants, each supplied as (finite_anchor, Boolean_direction_vector).
     /// True removes above the anchor. Equality stays inside. Numeric direction labels are invalid.
     #[staticmethod]
-    #[pyo3(signature = (domain, cuts, *, candidate=None, variant_score=false))]
+    #[pyo3(signature = (domain, cuts, *, candidate=None, variant_score=false, options=None, scoring=None))]
     fn corner_removal(
         domain: &PyDesignBox,
         cuts: &Bound<'_, PyAny>,
         candidate: Option<&PyDesignBox>,
         #[pyo3(from_py_with = checked_extract)] variant_score: bool,
+        options: Option<&Bound<'_, PyDict>>,
+        scoring: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
-        let mut parsed = Vec::new();
-        for value in cuts.try_iter()? {
-            let (anchor, directions): (RealArray1, BooleanArray1) = value?.extract()?;
-            parsed.push(CornerCut::new(anchor.0, directions.0).map_err(region_error)?);
+        let parsed = corner_cuts(cuts)?;
+        let region = match candidate {
+            Some(value) => {
+                CornerRemovalRegion::from_box(domain.inner.clone(), value.inner.clone(), parsed)
+            }
+            None => CornerRemovalRegion::new(domain.inner.clone(), parsed),
         }
-        let region = CornerRemovalRegion::from_box(
-            domain.inner.clone(),
-            candidate.map_or_else(|| domain.inner.clone(), |value| value.inner.clone()),
-            parsed,
-        )
         .map_err(region_error)?
-        .with_variant_score(variant_score);
+        .with_options(corner_options(options)?)
+        .map_err(region_error)?
+        .with_scoring(scoring_options(scoring, variant_score)?);
         Ok(Self {
             inner: Region::CornerRemoval(region),
         })
@@ -313,6 +674,14 @@ impl PyCandidateRegion {
         })
     }
 
+    /// Return an immutable plotting envelope. It does not replace certified membership bounds.
+    #[getter]
+    fn plot_envelope(&self) -> PyDesignBox {
+        PyDesignBox {
+            inner: self.inner.plot_envelope().clone(),
+        }
+    }
+
     /// Return retained sample, inside, and shape arrays, or None when evidence is unavailable.
     #[getter]
     fn definition(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
@@ -323,8 +692,31 @@ impl PyCandidateRegion {
     }
 
     /// Classify finite sample-major rows. Return aligned Boolean is_inside and real score arrays.
-    fn classify(&self, py: Python<'_>, samples: RealArray2) -> PyResult<Py<PyAny>> {
-        let result = finish(self.inner.classify(samples.as_array()), &[&self.inner])?;
+    #[pyo3(signature=(samples,*,include_bounding_box=true,distance_to_plane_tolerance=None))]
+    fn classify(
+        &self,
+        py: Python<'_>,
+        samples: RealArray2,
+        #[pyo3(from_py_with=checked_extract)] include_bounding_box: bool,
+        #[pyo3(from_py_with=checked_extract)] distance_to_plane_tolerance: Option<f64>,
+    ) -> PyResult<Py<PyAny>> {
+        let result = match &self.inner {
+            Region::Planar(region) => region.classify_with_options(
+                samples.as_array(),
+                include_bounding_box,
+                distance_to_plane_tolerance,
+            ),
+            Region::CornerRemoval(region) if distance_to_plane_tolerance.is_none() => {
+                region.classify_with_options(samples.as_array(), include_bounding_box)
+            }
+            _ if !include_bounding_box || distance_to_plane_tolerance.is_some() => {
+                return Err(PyValueError::new_err(
+                    "query envelope and plane-tolerance controls require cut geometry",
+                ));
+            }
+            _ => self.inner.classify(samples.as_array()),
+        };
+        let result = finish(result, &[&self.inner])?;
         to_python(py, &result)
     }
 

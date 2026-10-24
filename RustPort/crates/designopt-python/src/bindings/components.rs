@@ -335,6 +335,7 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
                 "exploration_geometry_tolerance" => {
                     options.exploration_geometry_tolerance = checked_extract(&value)?
                 }
+                "save_geometry_change" => options.save_geometry_change = checked_extract(&value)?,
                 "do_not_adapt_on_full_purity" => {
                     options.do_not_adapt_on_full_purity = checked_extract(&value)?
                 }
@@ -635,7 +636,8 @@ fn component_phase_iterations(options: Option<&Bound<'_, PyDict>>) -> PyResult<(
 
 /// Initialize concrete component geometry from contained finite seed/domain boxes and a complete layout.
 /// Kinds contains one native geometry name per component. None selects bounding_box for each component.
-#[pyfunction(name = "initialize_component_regions", signature = (initial, domain, layout, kinds=None, *, geometry_work=None))]
+/// Check numeric seed growth under options before constructing any region. Explicit Region inputs bypass this entry point.
+#[pyfunction(name = "initialize_component_regions", signature = (initial, domain, layout, kinds=None, *, geometry_work=None, options=None))]
 fn py_initialize<'py>(
     py: Python<'py>,
     initial: &PyDesignBox,
@@ -643,7 +645,11 @@ fn py_initialize<'py>(
     layout: &PyComponentLayout,
     #[pyo3(from_py_with = checked_extract)] kinds: Option<Vec<String>>,
     geometry_work: Option<&Bound<'_, PyDict>>,
+    options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Bound<'py, PyList>> {
+    sso_options(options)?
+        .validate_numeric_seed(&initial.inner)
+        .map_err(native_error)?;
     let kinds = kinds.unwrap_or_else(|| vec!["bounding_box".into(); layout.inner.n_components()]);
     let kinds = kinds
         .iter()

@@ -69,7 +69,7 @@ pub(super) fn covariance_options(
                         }
                     }
                 }
-                "history" | "invalid_objective" | "retain_populations" => {
+                "history" | "invalid_objective" | "retain_populations" | "evaluation_budget" => {
                     shared_option(py, &name, &value, &mut shared)?
                 }
                 _ => {
@@ -80,13 +80,14 @@ pub(super) fn covariance_options(
             }
         }
     }
+    options.evaluation_ledger = shared.evaluation_ledger;
     options.history = shared.history;
     options.invalid_objective = shared.invalid_objective;
     options.retain_populations = shared.retain_populations;
     Ok(options)
 }
 
-/// Read direct-sampling controls while preserving threshold-aware native batch defaults.
+/// Read direct-sampling controls with threshold-independent square-root batch defaults.
 pub(super) fn brute_options(
     py: Python<'_>,
     dictionary: Option<&Bound<'_, PyDict>>,
@@ -110,9 +111,8 @@ pub(super) fn brute_options(
                 "objective_threshold" => {
                     options.objective_threshold = super::scalars::checked_extract(&value)?
                 }
-                "history" | "sampling" | "invalid_objective" | "retain_populations" => {
-                    shared_option(py, &name, &value, &mut shared)?
-                }
+                "history" | "sampling" | "invalid_objective" | "retain_populations"
+                | "evaluation_budget" => shared_option(py, &name, &value, &mut shared)?,
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown brute-force option: {name}"
@@ -121,6 +121,7 @@ pub(super) fn brute_options(
             }
         }
     }
+    options.evaluation_ledger = shared.evaluation_ledger;
     options.history = shared.history;
     options.sampling = shared.sampling;
     options.invalid_objective = shared.invalid_objective;
@@ -173,9 +174,8 @@ pub(super) fn pareto_options(
                 "archive_size_limit" => {
                     options.archive_size_limit = super::scalars::checked_extract(&value)?
                 }
-                "history" | "sampling" | "invalid_objective" | "retain_populations" => {
-                    shared_option(py, &name, &value, &mut shared)?
-                }
+                "history" | "sampling" | "invalid_objective" | "retain_populations"
+                | "evaluation_budget" => shared_option(py, &name, &value, &mut shared)?,
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown Pareto option: {name}"
@@ -184,6 +184,7 @@ pub(super) fn pareto_options(
             }
         }
     }
+    options.evaluation_ledger = shared.evaluation_ledger;
     options.history = shared.history;
     options.sampling = shared.sampling;
     options.invalid_objective = shared.invalid_objective;
@@ -264,7 +265,7 @@ fn py_covariance_matrix_adaptation<'py>(
 ///
 /// Objective receives owned vectors. Optional points are finite feasible rows.
 /// Omitted points select native sampling. Options set a hard evaluation budget,
-/// batch size, optional finite threshold, rejection policy, and diagnostics.
+/// batch size, optional non-NaN threshold, rejection policy, and diagnostics.
 /// Progress receives copied batch records and returns a Boolean stop request.
 /// Return the best finite observation, native status, exact counts, seed, and
 /// optional samples. Explicit rows cannot bypass the hard budget. A threshold
@@ -460,8 +461,21 @@ fn py_pareto_search<'py>(
     )?;
     item.set_item("objective_count", result.objective_count)?;
     item.set_item("status", result.status.as_str())?;
+    item.set_item("solver_status", result.solver_status.as_str())?;
     item.set_item("success", result.success)?;
-    item.set_item("feasible", result.feasible)?;
+    item.set_item("qualification_available", result.qualification_available)?;
+    item.set_item(
+        "feasible",
+        result.qualification_available.then_some(result.feasible),
+    )?;
+    item.set_item("counts", super::counts_to_python(py, &result.counts)?)?;
+    item.set_item(
+        "planned_initial_population",
+        result
+            .planned_initial_population
+            .as_ref()
+            .map(|rows| rows.to_owned().into_pyarray(py)),
+    )?;
     item.set_item("n_iterations", result.n_iterations)?;
     item.set_item("evaluations", result.evaluations)?;
     item.set_item("invalid_evaluations", result.invalid_evaluations)?;

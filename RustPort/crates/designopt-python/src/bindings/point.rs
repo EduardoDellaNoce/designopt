@@ -1,6 +1,6 @@
 //! Bind projected limited-memory BFGS without retaining Python array borrows.
 
-use super::{PyDesignBox, RealArray1, callback_failure, native_error};
+use super::{RealArray1, callback_failure, native_error};
 use designopt_point::{
     Gradient, LimitedMemoryBfgsIteration, LimitedMemoryBfgsOptions, LineSearchResult, Objective,
     ObjectiveGradient, OptimizationResult, limited_memory_bfgs,
@@ -31,7 +31,14 @@ pub(super) fn options_from_python(
                 "gradient_tolerance" => {
                     options.gradient_tolerance = super::scalars::checked_extract(&value)?
                 }
-                "gradient_step" => options.gradient_step = super::scalars::checked_extract(&value)?,
+                "gradient_step" => {
+                    options.gradient_step =
+                        super::optimization_utilities::coordinate_control(&value, "gradient_step")?
+                }
+                "typical_x" => {
+                    options.typical_x =
+                        super::optimization_utilities::coordinate_control(&value, "typical_x")?
+                }
                 "curvature_tolerance" => {
                     options.curvature_tolerance = super::scalars::checked_extract(&value)?
                 }
@@ -71,7 +78,14 @@ fn limited_memory_bfgs_defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     dictionary.set_item("max_iterations", options.max_iterations)?;
     dictionary.set_item("max_evaluations", options.max_evaluations)?;
     dictionary.set_item("gradient_tolerance", options.gradient_tolerance)?;
-    dictionary.set_item("gradient_step", options.gradient_step)?;
+    dictionary.set_item(
+        "gradient_step",
+        super::optimization_utilities::control_to_python(py, &options.gradient_step)?,
+    )?;
+    dictionary.set_item(
+        "typical_x",
+        super::optimization_utilities::control_to_python(py, &options.typical_x)?,
+    )?;
     dictionary.set_item("curvature_tolerance", options.curvature_tolerance)?;
     dictionary.set_item(
         "sufficient_decrease_fraction",
@@ -148,6 +162,7 @@ fn iteration_to_python<'py>(
     dictionary.set_item("memory", memory)?;
     dictionary.set_item("initial_inverse_scale", record.initial_inverse_scale)?;
     dictionary.set_item("memory_reset", record.memory_reset)?;
+    dictionary.set_item("descent_fallback", record.descent_fallback)?;
     dictionary.set_item(
         "discarded_search_direction",
         record
@@ -187,6 +202,7 @@ pub(super) fn result_to_python<'py>(
     )?;
     dictionary.set_item("initial_objective_value", result.initial_objective_value)?;
     dictionary.set_item("status", result.status.as_str())?;
+    dictionary.set_item("solver_status", result.solver_status.as_str())?;
     dictionary.set_item("success", result.success)?;
     dictionary.set_item("feasible", result.feasible)?;
     dictionary.set_item("message", &result.message)?;
@@ -203,7 +219,7 @@ pub(super) fn result_to_python<'py>(
     Ok(dictionary)
 }
 
-/// Minimize a finite scalar over a finite box with projected limited-memory BFGS.
+/// Minimize a finite scalar inside PointBounds or DesignBox with projected limited-memory BFGS.
 ///
 /// The objective receives a copied one-dimensional float64 point and returns a
 /// finite scalar. An optional gradient returns one finite derivative per variable,
@@ -222,11 +238,12 @@ fn py_limited_memory_bfgs<'py>(
     py: Python<'py>,
     objective: Bound<'py, PyAny>,
     initial_point: RealArray1,
-    bounds: &PyDesignBox,
+    bounds: &Bound<'py, PyAny>,
     options: Option<&Bound<'py, PyDict>>,
     gradient: Option<Bound<'py, PyAny>>,
     progress: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let bounds = super::extract_point_bounds(bounds)?;
     let options = options_from_python(options, LimitedMemoryBfgsOptions::default())?;
     let copied_initial_point = initial_point.as_array().to_owned();
     drop(initial_point);
@@ -254,7 +271,7 @@ fn py_limited_memory_bfgs<'py>(
                     .expect("gradient adapter is used only when supplied"),
                 objective,
                 point,
-                &bounds.inner,
+                &bounds,
                 &errors,
             )?;
             match value.extract::<RealArray1>() {
@@ -283,7 +300,7 @@ fn py_limited_memory_bfgs<'py>(
     let result = limited_memory_bfgs(
         &mut objective_callback,
         copied_initial_point.view(),
-        &bounds.inner,
+        &bounds,
         &options,
         if gradient.is_some() {
             Some(&mut gradient_callback as &mut dyn Gradient)

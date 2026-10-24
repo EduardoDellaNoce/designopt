@@ -93,7 +93,7 @@ fn classify_designs<'py>(
 
 /// Score Gaussian boundary proximity from finite means and available nonnegative deviations.
 #[pyfunction]
-#[pyo3(signature=(prediction, limits, exploration_factor=1.0))]
+#[pyo3(signature=(prediction, limits, exploration_factor=0.0))]
 fn gaussian_misclassification_acquisition<'py>(
     py: Python<'py>,
     prediction: &PyPrediction,
@@ -104,22 +104,6 @@ fn gaussian_misclassification_acquisition<'py>(
         &prediction.inner,
         &limits.inner,
         exploration_factor,
-    )
-    .map_err(native_error)?
-    .into_pyarray(py))
-}
-
-/// Return joint Gaussian classification disagreement probability per row under independent output uncertainties.
-/// Deterministic boundary cases retain native semantics.
-#[pyfunction]
-fn gaussian_misclassification_probability<'py>(
-    py: Python<'py>,
-    prediction: &PyPrediction,
-    limits: &PyResponseLimits,
-) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    Ok(designopt_surrogate::gaussian_misclassification_probability(
-        &prediction.inner,
-        &limits.inner,
     )
     .map_err(native_error)?
     .into_pyarray(py))
@@ -307,10 +291,6 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(classify_designs, module)?)?;
     module.add_function(wrap_pyfunction!(
         gaussian_misclassification_acquisition,
-        module
-    )?)?;
-    module.add_function(wrap_pyfunction!(
-        gaussian_misclassification_probability,
         module
     )?)?;
     module.add_function(wrap_pyfunction!(expected_improvement, module)?)?;

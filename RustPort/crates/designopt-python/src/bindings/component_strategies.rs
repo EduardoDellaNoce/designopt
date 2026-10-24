@@ -304,6 +304,7 @@ pub(super) fn cut_rank(
 ) -> ComponentStrategyResult<Vec<f64>> {
     let owned = step(cut_to_python(callback.py(), diagnostic), errors)?;
     rank(callback, owned, errors, |query| match query {
+        "viable_volume" => diagnostic.viable_volume(),
         "component_measure" => diagnostic.component_measure(),
         "total_measure" => diagnostic.total_measure(),
         "weighted_measure" => diagnostic.weighted_measure(),
@@ -317,7 +318,7 @@ pub(super) fn cut_rank(
     })
 }
 
-/// Run a pass ranker. Its sole available observation is the concrete pass's cached total measure.
+/// Run a pass ranker with cached viable volume or the concrete pass's cached total measure.
 pub(super) fn pass_rank(
     callback: &Bound<'_, PyAny>,
     diagnostic: &mut ComponentPassDiagnostic<'_>,
@@ -325,9 +326,12 @@ pub(super) fn pass_rank(
 ) -> ComponentStrategyResult<Vec<f64>> {
     let owned = step(pass_to_python(callback.py(), diagnostic), errors)?;
     rank(callback, owned, errors, |query| match query {
+        "viable_volume" => diagnostic.viable_volume(),
         "total_measure" => diagnostic.total_measure(),
         _ => step(
-            Err(PyValueError::new_err("a pass supports only total_measure")),
+            Err(PyValueError::new_err(
+                "a pass supports only viable_volume or total_measure",
+            )),
             errors,
         )
         .map_err(ComponentStrategyError::Callback),

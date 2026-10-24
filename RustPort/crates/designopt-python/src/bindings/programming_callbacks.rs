@@ -9,7 +9,7 @@ use designopt_point::programming::{
 };
 use ndarray::{Array2, ArrayView2};
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3};
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyRuntimeWarning, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::{cell::RefCell, collections::BTreeMap};
@@ -307,6 +307,16 @@ fn recovery_evidence_to_python<'py>(
     item.set_item("center", evidence.center.to_owned().into_pyarray(py))?;
     item.set_item("scale", evidence.scale.to_owned().into_pyarray(py))?;
     item.set_item("free_coordinates", &evidence.free_coordinates)?;
+    item.set_item("unresolved_outputs", &evidence.unresolved_outputs)?;
+    for (group, outputs) in evidence.unresolved_outputs.iter().enumerate() {
+        if !outputs.is_empty() {
+            py.import("warnings")?.call_method1("warn", (
+                format!("coefficient recovery is unresolved at the callback's floating-point resolution for group {group}, output(s) {outputs:?}; increase the probe scale or subtract the known offset"),
+                py.get_type::<PyRuntimeWarning>(),
+                2,
+            ))?;
+        }
+    }
     item.set_item("counts", counts_to_python(py, &evidence.counts)?)?;
     item.set_item(
         "evaluation",
@@ -410,6 +420,26 @@ fn callback_result_to_python<'py, P>(
     wrap: impl FnOnce(P) -> PyResult<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let item = PyDict::new(py);
+    item.set_item(
+        "objective_counts",
+        counts_to_python(py, &result.objective_counts)?,
+    )?;
+    item.set_item(
+        "constraint_counts",
+        counts_to_python(py, &result.constraint_counts)?,
+    )?;
+    let qualification = result
+        .final_qualification
+        .map(|value| -> PyResult<_> {
+            let record = PyDict::new(py);
+            record.set_item("inequality", value.inequality.into_pyarray(py))?;
+            record.set_item("equality", value.equality.into_pyarray(py))?;
+            record.set_item("feasible", value.feasible)?;
+            record.set_item("counts", counts_to_python(py, &value.counts)?)?;
+            Ok(record)
+        })
+        .transpose()?;
+    item.set_item("final_qualification", qualification)?;
     item.set_item(
         "recovery",
         program_recovery_to_python(py, result.recovery, wrap)?,

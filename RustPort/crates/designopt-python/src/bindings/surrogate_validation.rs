@@ -215,6 +215,12 @@ fn find_uncertainty_score<'py>(
     );
     let record = model.finish(record)?;
     let result = PyDict::new(py);
+    result.set_item(
+        "sampling_box",
+        PyDesignBox {
+            inner: record.sampling_box.clone(),
+        },
+    )?;
     result.set_item("threshold", record.threshold)?;
     result.set_item("status", validation_status(record.status))?;
     result.set_item(

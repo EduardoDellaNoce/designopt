@@ -2,25 +2,27 @@
 
 use super::constrained::PyConstraintResiduals;
 use super::programming::{PyLinearProgram, PyQuadraticProgram};
-use super::{PyDesignBox, RealArray1, RealArray2, callback_failure, native_error};
-use designopt_core::{DesignBox, DesignOptError, Result};
+use super::{
+    PyDesignBox, PyPointBounds, RealArray1, RealArray2, callback_failure, extract_point_bounds,
+    native_error,
+};
+use designopt_core::{DesignOptError, Result};
 use designopt_point::constrained::*;
 use designopt_point::differentiation::ObjectiveHessian;
-use designopt_point::line_search::LineSearchPhase;
 use designopt_point::programming::*;
 use designopt_point::*;
 use ndarray::{Array1, Array2, ArrayView1};
 use numpy::IntoPyArray;
 use pyo3::exceptions::{PyStopIteration, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyTuple};
 use std::cell::RefCell;
 
 /// Own a validated convex reciprocal approximation in physical coordinates.
 ///
 /// Row zero contains the objective. Remaining rows contain nonpositive inequality
 /// residuals. The model uses p/(upper_pole-x)+q/(x-lower_pole)+constant on free
-/// coordinates. Fixed coefficient columns must be zero. Equality rows are affine.
+/// coordinates. The caller removes fixed coordinates. Equality rows are affine.
 #[pyclass(name = "MmaSubproblem", frozen, module = "designopt_rust")]
 struct PyMmaSubproblem {
     inner: MmaSubproblem,
@@ -28,12 +30,12 @@ struct PyMmaSubproblem {
 
 #[pymethods]
 impl PyMmaSubproblem {
-    /// Copy reciprocal coefficients, finite move bounds, matching point, and optional affine residual families.
+    /// Copy finite reciprocal coefficients, positive-width move bounds, and optional affine equalities.
     #[new]
-    #[pyo3(signature = (initial_point, positive_coefficients, negative_coefficients, constants, lower_asymptote, upper_asymptote, bounds, *, equality_initial_values=None, equality_gradients=None, inequality_tolerances=None, equality_tolerances=None))]
+    #[pyo3(signature = (initial_point, positive_coefficients, negative_coefficients, constants, lower_asymptote, upper_asymptote, bounds, *, equality_initial_values=None, equality_gradients=None))]
     #[allow(
         clippy::too_many_arguments,
-        reason = "A reciprocal coefficient model owns distinct objective, equality, pole, and tolerance arrays."
+        reason = "A reciprocal coefficient model owns distinct objective, equality, pole, and move-bound arrays."
     )]
     fn new(
         initial_point: RealArray1,
@@ -45,8 +47,6 @@ impl PyMmaSubproblem {
         bounds: &PyDesignBox,
         equality_initial_values: Option<RealArray1>,
         equality_gradients: Option<RealArray2>,
-        inequality_tolerances: Option<RealArray1>,
-        equality_tolerances: Option<RealArray1>,
     ) -> PyResult<Self> {
         let inner = MmaSubproblem {
             initial_point: initial_point.0,
@@ -62,31 +62,9 @@ impl PyMmaSubproblem {
             equality_gradients: equality_gradients
                 .map(|array| array.0)
                 .unwrap_or_else(|| Array2::zeros((0, bounds.inner.dimension()))),
-            tolerances: ConstraintTolerances::new(
-                inequality_tolerances
-                    .map(|array| array.0)
-                    .unwrap_or_else(|| Array1::zeros(0)),
-                equality_tolerances
-                    .map(|array| array.0)
-                    .unwrap_or_else(|| Array1::zeros(0)),
-            )
-            .map_err(native_error)?,
         };
         inner.validate().map_err(native_error)?;
         Ok(Self { inner })
-    }
-    /// Evaluate the finite native reciprocal objective at one point inside its move box.
-    fn objective(&self, point: RealArray1) -> PyResult<f64> {
-        self.inner.objective(point.as_array()).map_err(native_error)
-    }
-    /// Evaluate native reciprocal inequalities and affine equalities at one bounded point.
-    fn constraints(&self, point: RealArray1) -> PyResult<PyConstraintResiduals> {
-        Ok(PyConstraintResiduals {
-            inner: self
-                .inner
-                .evaluate_constraints(point.as_array())
-                .map_err(native_error)?,
-        })
     }
     /// Return an owned copy of the native initial_point coefficient data.
     #[getter]
@@ -131,16 +109,6 @@ impl PyMmaSubproblem {
     fn equality_gradients<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray2<f64>> {
         self.inner.equality_gradients.to_owned().into_pyarray(py)
     }
-    /// Return copied physical inequality approximation tolerances.
-    #[getter]
-    fn inequality_tolerances<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray1<f64>> {
-        self.inner.tolerances.inequality.to_owned().into_pyarray(py)
-    }
-    /// Return copied physical equality approximation tolerances.
-    #[getter]
-    fn equality_tolerances<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray1<f64>> {
-        self.inner.tolerances.equality.to_owned().into_pyarray(py)
-    }
     /// Return an independent copy of the finite approximation move box.
     #[getter]
     fn bounds(&self) -> PyDesignBox {
@@ -159,7 +127,7 @@ impl PyMmaSubproblem {
 pub(super) fn with_callbacks<T>(
     py: Python<'_>,
     dictionary: Option<&Bound<'_, PyDict>>,
-    bounds: &DesignBox,
+    bounds: &PointBounds,
     errors: &RefCell<Option<PyErr>>,
     run: impl FnOnce(&mut ConstrainedCallbacks<'_>) -> Result<T>,
 ) -> Result<T> {
@@ -356,20 +324,20 @@ pub(super) fn with_callbacks<T>(
             errors,
         )
     };
-    let mut move_limits = |point: ArrayView1<'_, f64>, allowance: f64, domain: &DesignBox| {
+    let mut move_limits = |point: ArrayView1<'_, f64>, allowance: f64, domain: &PointBounds| {
         let result = moves
             .as_ref()
             .expect("move callback supplied")
             .call1((
                 point.to_owned().into_pyarray(py),
                 allowance,
-                PyDesignBox {
+                PyPointBounds {
                     inner: domain.clone(),
                 },
             ))
             .and_then(|value| {
-                let bounds = value.extract::<PyRef<'_, PyDesignBox>>()?;
-                Ok(bounds.inner.clone())
+                let bounds = extract_point_bounds(&value)?;
+                bounds.finite_box().map_err(native_error)
             });
         match result {
             Ok(value) => Ok(value),
@@ -401,11 +369,11 @@ pub(super) fn with_callbacks<T>(
         };
     let mut inner_optimizer = |objective: &mut dyn Objective,
                                point: ArrayView1<'_, f64>,
-                               domain: &DesignBox,
+                               domain: &PointBounds,
                                budget: Option<usize>| {
         let request = match inner.as_ref().expect("inner optimizer supplied").call1((
             point.to_owned().into_pyarray(py),
-            PyDesignBox {
+            PyPointBounds {
                 inner: domain.clone(),
             },
             budget,
@@ -430,21 +398,13 @@ pub(super) fn with_callbacks<T>(
             Err(error) => callback_failure(errors, error),
         }
     };
-    let mut mma_solver = |problem: &MmaSubproblem, options: &AugmentedLagrangianOptions| {
-        let result = augmented_options_to_python(py, options)
-            .and_then(|options| {
-                mma.as_ref().expect("MMA solver supplied").call1((
-                    PyMmaSubproblem {
-                        inner: problem.clone(),
-                    },
-                    options,
-                ))
-            })
-            .and_then(|value| constrained_optimization_result_from_python(&value));
-        match result {
-            Ok(value) => Ok(value),
-            Err(error) => callback_failure(errors, error),
-        }
+    let mut mma_solver = |context: &MmaSubproblemContext| match invoke_mma_solver(
+        py,
+        mma.as_ref().expect("MMA solver supplied"),
+        context,
+    ) {
+        Ok(value) => Ok(value),
+        Err(error) => callback_failure(errors, error),
     };
     let mut callbacks = ConstrainedCallbacks {
         gradient: if gradient.is_some() {
@@ -529,21 +489,17 @@ pub(super) fn validate_method_callbacks(
                 method == "sequential_quadratic_programming"
             }
             "linear_solver" => method == "sequential_linear_programming",
-            "line_search" => matches!(
-                method,
-                "sequential_linear_programming"
-                    | "sequential_quadratic_programming"
-                    | "moving_asymptotes"
-            ),
-            "move_limits" => matches!(
-                method,
-                "sequential_linear_programming" | "sequential_quadratic_programming"
-            ),
+            "line_search" => matches!(method, "sequential_quadratic_programming"),
+            "move_limits" => matches!(method, "sequential_linear_programming"),
             "inner_optimizer" => matches!(
                 method,
-                "penalty" | "log_barrier" | "augmented_lagrangian" | "feasible_start"
+                "penalty"
+                    | "log_barrier"
+                    | "inverse_barrier"
+                    | "augmented_lagrangian"
+                    | "feasible_start"
             ),
-            "penalty_update" => matches!(method, "penalty" | "log_barrier"),
+            "penalty_update" => matches!(method, "penalty" | "log_barrier" | "inverse_barrier"),
             "mma_solver" => method == "moving_asymptotes",
             _ => {
                 return Err(PyValueError::new_err(format!(
@@ -571,7 +527,7 @@ pub(super) fn derivative_request<'py>(
     callback: &Bound<'py, PyAny>,
     objective: &mut dyn Objective,
     point: ArrayView1<'_, f64>,
-    bounds: &DesignBox,
+    bounds: &PointBounds,
     errors: &RefCell<Option<PyErr>>,
 ) -> Result<Bound<'py, PyAny>> {
     if errors.borrow().is_some() {
@@ -596,7 +552,7 @@ fn scalar_requests<'py>(
     py: Python<'py>,
     request: Bound<'py, PyAny>,
     objective: &mut dyn Objective,
-    bounds: &DesignBox,
+    bounds: &PointBounds,
     errors: &RefCell<Option<PyErr>>,
 ) -> Result<Bound<'py, PyAny>> {
     let is_generator = match request.hasattr("send") {
@@ -660,7 +616,7 @@ fn residual_requests<'py>(
     py: Python<'py>,
     request: Bound<'py, PyAny>,
     constraints: &mut dyn ConstraintCallback,
-    bounds: &DesignBox,
+    bounds: &PointBounds,
     errors: &RefCell<Option<PyErr>>,
 ) -> Result<Bound<'py, PyAny>> {
     let is_generator = match request.hasattr("send") {
@@ -789,6 +745,12 @@ fn optimization_status_from_python(value: &Bound<'_, PyAny>) -> PyResult<Optimiz
         "objective_threshold" => Ok(OptimizationStatus::ObjectiveThreshold),
         "max_iterations" => Ok(OptimizationStatus::MaxIterations),
         "max_evaluations" => Ok(OptimizationStatus::MaxEvaluations),
+        "evaluations_completed" => Ok(OptimizationStatus::EvaluationsCompleted),
+        "no_finite_candidate" => Ok(OptimizationStatus::NoFiniteCandidate),
+        "final_objective_threshold_failed" => Ok(OptimizationStatus::FinalObjectiveThresholdFailed),
+        "rejected_design" => Ok(OptimizationStatus::RejectedDesign),
+        "final_feasibility_failed" => Ok(OptimizationStatus::FinalFeasibilityFailed),
+        "best_feasible_selected" => Ok(OptimizationStatus::BestFeasibleSelected),
         "infeasible" => Ok(OptimizationStatus::Infeasible),
         "unbounded" => Ok(OptimizationStatus::Unbounded),
         "no_feasible_step" => Ok(OptimizationStatus::NoFeasibleStep),
@@ -798,276 +760,6 @@ fn optimization_status_from_python(value: &Bound<'_, PyAny>) -> PyResult<Optimiz
         "numerical_error" => Ok(OptimizationStatus::NumericalError),
         _ => Err(PyValueError::new_err("unknown native optimization status")),
     }
-}
-
-/// Preserve a checked custom phase label without inferring its numerical mechanism.
-fn line_search_phase_from_python(value: &Bound<'_, PyAny>) -> PyResult<LineSearchPhase> {
-    let label: String = value.extract()?;
-    if label.trim().is_empty() {
-        return Err(PyValueError::new_err("line-search phase must be nonempty"));
-    }
-    Ok(LineSearchPhase::Custom(label))
-}
-
-/// Copy original residual values from the dedicated immutable Python residual record.
-fn constraint_residuals_from_python(value: &Bound<'_, PyAny>) -> PyResult<ConstraintResiduals> {
-    let value = value.extract::<PyRef<'_, PyConstraintResiduals>>()?;
-    Ok(value.inner.clone())
-}
-
-/// Read a native inner-result discriminator and retain its complete typed numerical evidence.
-fn constrained_inner_result_from_python(
-    value: &Bound<'_, PyAny>,
-) -> PyResult<ConstrainedInnerResult> {
-    let dictionary = value.cast::<PyDict>()?;
-    match required(dictionary, "method")?
-        .extract::<String>()?
-        .as_str()
-    {
-        "limited_memory_bfgs" => Ok(ConstrainedInnerResult::LimitedMemoryBfgs(Box::new(
-            optimization_result_from_python(value)?,
-        ))),
-        "pattern_search" => Ok(ConstrainedInnerResult::PatternSearch(Box::new(
-            pattern_search_result_from_python(value)?,
-        ))),
-        "custom" => Ok(ConstrainedInnerResult::Custom(
-            custom_inner_result_from_python(value)?,
-        )),
-        _ => Err(PyValueError::new_err(
-            "unknown constrained inner-result method",
-        )),
-    }
-}
-
-/// Parse complete EvaluationCounts evidence with strict scalar controls and owned numerical arrays.
-fn evaluation_counts_from_python(value: &Bound<'_, PyAny>) -> PyResult<EvaluationCounts> {
-    let dictionary = value.cast::<PyDict>()?;
-    Ok(EvaluationCounts {
-        objective: super::scalars::checked_extract(&required(dictionary, "objective")?)?,
-        gradient: super::scalars::checked_extract(&required(dictionary, "gradient")?)?,
-        constraints: super::scalars::checked_extract(&required(dictionary, "constraints")?)?,
-        hessian: super::scalars::checked_extract(&required(dictionary, "hessian")?)?,
-        subproblems: super::scalars::checked_extract(&required(dictionary, "subproblems")?)?,
-    })
-}
-
-/// Parse complete CurvaturePair evidence with strict scalar controls and owned numerical arrays.
-fn curvature_pair_from_python(value: &Bound<'_, PyAny>) -> PyResult<CurvaturePair> {
-    let dictionary = value.cast::<PyDict>()?;
-    Ok(CurvaturePair {
-        step: required(dictionary, "step")?.extract::<RealArray1>()?.0,
-        gradient_change: required(dictionary, "gradient_change")?
-            .extract::<RealArray1>()?
-            .0,
-    })
-}
-
-/// Parse complete LineSearchResult evidence with strict scalar controls and owned numerical arrays.
-fn line_search_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<LineSearchResult> {
-    let dictionary = value.cast::<PyDict>()?;
-    Ok(LineSearchResult {
-        step_size: super::scalars::checked_extract(&required(dictionary, "step_size")?)?,
-        converged: super::scalars::checked_extract(&required(dictionary, "converged")?)?,
-        n_trials: super::scalars::checked_extract(&required(dictionary, "n_trials")?)?,
-        iterations: sequence(
-            &required(dictionary, "iterations")?,
-            line_search_iteration_from_python,
-        )?,
-    })
-}
-
-/// Parse complete LineSearchIteration evidence with strict scalar controls and owned numerical arrays.
-fn line_search_iteration_from_python(value: &Bound<'_, PyAny>) -> PyResult<LineSearchIteration> {
-    let dictionary = value.cast::<PyDict>()?;
-    Ok(LineSearchIteration {
-        iteration: super::scalars::checked_extract(&required(dictionary, "iteration")?)?,
-        phase: line_search_phase_from_python(&required(dictionary, "phase")?)?,
-        step_size: super::scalars::checked_extract(&required(dictionary, "step_size")?)?,
-        point: required(dictionary, "point")?.extract::<RealArray1>()?.0,
-        objective_value: super::scalars::checked_extract(&required(
-            dictionary,
-            "objective_value",
-        )?)?,
-        working_interval: super::scalars::checked_extract(&required(
-            dictionary,
-            "working_interval",
-        )?)?,
-    })
-}
-
-/// Parse complete LimitedMemoryBfgsIteration evidence with strict scalar controls and owned numerical arrays.
-fn limited_memory_bfgs_iteration_from_python(
-    value: &Bound<'_, PyAny>,
-) -> PyResult<LimitedMemoryBfgsIteration> {
-    let dictionary = value.cast::<PyDict>()?;
-    Ok(LimitedMemoryBfgsIteration {
-        iteration: super::scalars::checked_extract(&required(dictionary, "iteration")?)?,
-        starting_point: required(dictionary, "starting_point")?
-            .extract::<RealArray1>()?
-            .0,
-        point: required(dictionary, "point")?.extract::<RealArray1>()?.0,
-        objective_value: super::scalars::checked_extract(&required(
-            dictionary,
-            "objective_value",
-        )?)?,
-        gradient: required(dictionary, "gradient")?.extract::<RealArray1>()?.0,
-        search_direction: required(dictionary, "search_direction")?
-            .extract::<RealArray1>()?
-            .0,
-        step_size: super::scalars::checked_extract(&required(dictionary, "step_size")?)?,
-        line_search: line_search_result_from_python(&required(dictionary, "line_search")?)?,
-        memory: sequence(&required(dictionary, "memory")?, curvature_pair_from_python)?,
-        initial_inverse_scale: super::scalars::checked_extract(&required(
-            dictionary,
-            "initial_inverse_scale",
-        )?)?,
-        memory_reset: super::scalars::checked_extract(&required(dictionary, "memory_reset")?)?,
-        discarded_search_direction: optional(
-            &required(dictionary, "discarded_search_direction")?,
-            |value| Ok(value.extract::<RealArray1>()?.0),
-        )?,
-        discarded_line_search: optional(
-            &required(dictionary, "discarded_line_search")?,
-            line_search_result_from_python,
-        )?,
-        curvature: super::scalars::checked_extract(&required(dictionary, "curvature")?)?,
-        update_applied: super::scalars::checked_extract(&required(dictionary, "update_applied")?)?,
-        next_memory_size: super::scalars::checked_extract(&required(
-            dictionary,
-            "next_memory_size",
-        )?)?,
-        projected_gradient_norm: super::scalars::checked_extract(&required(
-            dictionary,
-            "projected_gradient_norm",
-        )?)?,
-        counts: evaluation_counts_from_python(&required(dictionary, "counts")?)?,
-        elapsed_seconds: super::scalars::checked_extract(&required(
-            dictionary,
-            "elapsed_seconds",
-        )?)?,
-    })
-}
-
-/// Parse complete OptimizationResult evidence with strict scalar controls and owned numerical arrays.
-fn optimization_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<OptimizationResult> {
-    let dictionary = value.cast::<PyDict>()?;
-    Ok(OptimizationResult {
-        point: required(dictionary, "point")?.extract::<RealArray1>()?.0,
-        objective_value: super::scalars::checked_extract(&required(
-            dictionary,
-            "objective_value",
-        )?)?,
-        initial_point: required(dictionary, "initial_point")?
-            .extract::<RealArray1>()?
-            .0,
-        initial_objective_value: super::scalars::checked_extract(&required(
-            dictionary,
-            "initial_objective_value",
-        )?)?,
-        status: optimization_status_from_python(&required(dictionary, "status")?)?,
-        success: super::scalars::checked_extract(&required(dictionary, "success")?)?,
-        feasible: super::scalars::checked_extract(&required(dictionary, "feasible")?)?,
-        message: super::scalars::checked_extract(&required(dictionary, "message")?)?,
-        n_iterations: super::scalars::checked_extract(&required(dictionary, "n_iterations")?)?,
-        counts: evaluation_counts_from_python(&required(dictionary, "counts")?)?,
-        projected_gradient_norm: super::scalars::checked_extract(&required(
-            dictionary,
-            "projected_gradient_norm",
-        )?)?,
-        elapsed_seconds: super::scalars::checked_extract(&required(
-            dictionary,
-            "elapsed_seconds",
-        )?)?,
-        history: sequence(
-            &required(dictionary, "history")?,
-            limited_memory_bfgs_iteration_from_python,
-        )?,
-    })
-}
-
-/// Parse complete PollEvaluation evidence with strict scalar controls and owned numerical arrays.
-fn poll_evaluation_from_python(value: &Bound<'_, PyAny>) -> PyResult<PollEvaluation> {
-    let dictionary = value.cast::<PyDict>()?;
-    Ok(PollEvaluation {
-        point: required(dictionary, "point")?.extract::<RealArray1>()?.0,
-        objective_value: super::scalars::checked_extract(&required(
-            dictionary,
-            "objective_value",
-        )?)?,
-        accepted: super::scalars::checked_extract(&required(dictionary, "accepted")?)?,
-    })
-}
-
-/// Parse complete PatternSearchIteration evidence with strict scalar controls and owned numerical arrays.
-fn pattern_search_iteration_from_python(
-    value: &Bound<'_, PyAny>,
-) -> PyResult<PatternSearchIteration> {
-    let dictionary = value.cast::<PyDict>()?;
-    Ok(PatternSearchIteration {
-        iteration: super::scalars::checked_extract(&required(dictionary, "iteration")?)?,
-        starting_point: required(dictionary, "starting_point")?
-            .extract::<RealArray1>()?
-            .0,
-        point: required(dictionary, "point")?.extract::<RealArray1>()?.0,
-        objective_value: super::scalars::checked_extract(&required(
-            dictionary,
-            "objective_value",
-        )?)?,
-        mesh_size: super::scalars::checked_extract(&required(dictionary, "mesh_size")?)?,
-        next_mesh_size: super::scalars::checked_extract(&required(dictionary, "next_mesh_size")?)?,
-        poll_complete: super::scalars::checked_extract(&required(dictionary, "poll_complete")?)?,
-        n_poll_evaluations: super::scalars::checked_extract(&required(
-            dictionary,
-            "n_poll_evaluations",
-        )?)?,
-        poll_evaluations: sequence(
-            &required(dictionary, "poll_evaluations")?,
-            poll_evaluation_from_python,
-        )?,
-        accepted: super::scalars::checked_extract(&required(dictionary, "accepted")?)?,
-        counts: evaluation_counts_from_python(&required(dictionary, "counts")?)?,
-        elapsed_seconds: super::scalars::checked_extract(&required(
-            dictionary,
-            "elapsed_seconds",
-        )?)?,
-    })
-}
-
-/// Parse complete PatternSearchResult evidence with strict scalar controls and owned numerical arrays.
-fn pattern_search_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<PatternSearchResult> {
-    let dictionary = value.cast::<PyDict>()?;
-    Ok(PatternSearchResult {
-        point: required(dictionary, "point")?.extract::<RealArray1>()?.0,
-        objective_value: super::scalars::checked_extract(&required(
-            dictionary,
-            "objective_value",
-        )?)?,
-        initial_point: required(dictionary, "initial_point")?
-            .extract::<RealArray1>()?
-            .0,
-        initial_objective_value: super::scalars::checked_extract(&required(
-            dictionary,
-            "initial_objective_value",
-        )?)?,
-        status: optimization_status_from_python(&required(dictionary, "status")?)?,
-        success: super::scalars::checked_extract(&required(dictionary, "success")?)?,
-        feasible: super::scalars::checked_extract(&required(dictionary, "feasible")?)?,
-        message: super::scalars::checked_extract(&required(dictionary, "message")?)?,
-        n_iterations: super::scalars::checked_extract(&required(dictionary, "n_iterations")?)?,
-        counts: evaluation_counts_from_python(&required(dictionary, "counts")?)?,
-        final_mesh_size: super::scalars::checked_extract(&required(
-            dictionary,
-            "final_mesh_size",
-        )?)?,
-        elapsed_seconds: super::scalars::checked_extract(&required(
-            dictionary,
-            "elapsed_seconds",
-        )?)?,
-        history: sequence(
-            &required(dictionary, "history")?,
-            pattern_search_iteration_from_python,
-        )?,
-    })
 }
 
 /// Parse complete KktEvidence evidence with strict scalar controls and owned numerical arrays.
@@ -1143,6 +835,16 @@ fn program_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramResul
     let dictionary = value.cast::<PyDict>()?;
     Ok(ProgramResult {
         point: required(dictionary, "point")?.extract::<RealArray1>()?.0,
+        initial_point: required(dictionary, "initial_point")?
+            .extract::<RealArray1>()?
+            .0,
+        preparation_program: optional(&required(dictionary, "preparation_program")?, |value| {
+            let program = value.extract::<PyRef<'_, PyLinearProgram>>()?;
+            Ok(Box::new(program.inner.clone()))
+        })?,
+        preparation_result: optional(&required(dictionary, "preparation_result")?, |value| {
+            program_result_from_python(value).map(Box::new)
+        })?,
         objective_value: super::scalars::checked_extract(&required(
             dictionary,
             "objective_value",
@@ -1198,149 +900,6 @@ fn program_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramResul
     })
 }
 
-/// Parse complete MovingAsymptotesDiagnostics evidence with strict scalar controls and owned numerical arrays.
-fn moving_asymptotes_diagnostics_from_python(
-    value: &Bound<'_, PyAny>,
-) -> PyResult<MovingAsymptotesDiagnostics> {
-    let dictionary = value.cast::<PyDict>()?;
-    Ok(MovingAsymptotesDiagnostics {
-        free_coordinates: super::scalars::checked_extract(&required(
-            dictionary,
-            "free_coordinates",
-        )?)?,
-        matching_point: required(dictionary, "matching_point")?
-            .extract::<RealArray1>()?
-            .0,
-        lower_poles: required(dictionary, "lower_poles")?
-            .extract::<RealArray1>()?
-            .0,
-        upper_poles: required(dictionary, "upper_poles")?
-            .extract::<RealArray1>()?
-            .0,
-        move_lower: required(dictionary, "move_lower")?
-            .extract::<RealArray1>()?
-            .0,
-        move_upper: required(dictionary, "move_upper")?
-            .extract::<RealArray1>()?
-            .0,
-        positive_coefficients: required(dictionary, "positive_coefficients")?
-            .extract::<RealArray2>()?
-            .0,
-        negative_coefficients: required(dictionary, "negative_coefficients")?
-            .extract::<RealArray2>()?
-            .0,
-        constant: required(dictionary, "constant")?.extract::<RealArray1>()?.0,
-    })
-}
-
-/// Parse complete ConstrainedIteration evidence with strict scalar controls and owned numerical arrays.
-fn constrained_iteration_from_python(value: &Bound<'_, PyAny>) -> PyResult<ConstrainedIteration> {
-    let dictionary = value.cast::<PyDict>()?;
-    Ok(ConstrainedIteration {
-        iteration: super::scalars::checked_extract(&required(dictionary, "iteration")?)?,
-        point: required(dictionary, "point")?.extract::<RealArray1>()?.0,
-        objective_value: super::scalars::checked_extract(&required(
-            dictionary,
-            "objective_value",
-        )?)?,
-        constraints: constraint_residuals_from_python(&required(dictionary, "constraints")?)?,
-        constraint_violation: super::scalars::checked_extract(&required(
-            dictionary,
-            "constraint_violation",
-        )?)?,
-        stationarity: super::scalars::checked_extract(&required(dictionary, "stationarity")?)?,
-        complementarity: super::scalars::checked_extract(&required(
-            dictionary,
-            "complementarity",
-        )?)?,
-        inequality_multipliers: required(dictionary, "inequality_multipliers")?
-            .extract::<RealArray1>()?
-            .0,
-        equality_multipliers: required(dictionary, "equality_multipliers")?
-            .extract::<RealArray1>()?
-            .0,
-        penalty_parameter: super::scalars::checked_extract(&required(
-            dictionary,
-            "penalty_parameter",
-        )?)?,
-        inner_result: optional(
-            &required(dictionary, "inner_result")?,
-            constrained_inner_result_from_python,
-        )?,
-        program_result: optional(
-            &required(dictionary, "program_result")?,
-            program_result_from_python,
-        )?,
-        approximation_result: optional(&required(dictionary, "approximation_result")?, |value| {
-            Ok(Box::new(constrained_optimization_result_from_python(
-                value,
-            )?))
-        })?,
-        moving_asymptotes: optional(
-            &required(dictionary, "moving_asymptotes")?,
-            moving_asymptotes_diagnostics_from_python,
-        )?,
-        counts: evaluation_counts_from_python(&required(dictionary, "counts")?)?,
-        elapsed_seconds: super::scalars::checked_extract(&required(
-            dictionary,
-            "elapsed_seconds",
-        )?)?,
-    })
-}
-
-/// Parse complete ConstrainedOptimizationResult evidence with strict scalar controls and owned numerical arrays.
-fn constrained_optimization_result_from_python(
-    value: &Bound<'_, PyAny>,
-) -> PyResult<ConstrainedOptimizationResult> {
-    let dictionary = value.cast::<PyDict>()?;
-    Ok(ConstrainedOptimizationResult {
-        point: required(dictionary, "point")?.extract::<RealArray1>()?.0,
-        objective_value: super::scalars::checked_extract(&required(
-            dictionary,
-            "objective_value",
-        )?)?,
-        final_constraints: optional(
-            &required(dictionary, "final_constraints")?,
-            constraint_residuals_from_python,
-        )?,
-        status: optimization_status_from_python(&required(dictionary, "status")?)?,
-        success: super::scalars::checked_extract(&required(dictionary, "success")?)?,
-        feasible: super::scalars::checked_extract(&required(dictionary, "feasible")?)?,
-        final_checked: super::scalars::checked_extract(&required(dictionary, "final_checked")?)?,
-        converged: super::scalars::checked_extract(&required(dictionary, "converged")?)?,
-        message: super::scalars::checked_extract(&required(dictionary, "message")?)?,
-        n_iterations: super::scalars::checked_extract(&required(dictionary, "n_iterations")?)?,
-        counts: evaluation_counts_from_python(&required(dictionary, "counts")?)?,
-        rejected_evaluations: super::scalars::checked_extract(&required(
-            dictionary,
-            "rejected_evaluations",
-        )?)?,
-        finite_view_clips: super::scalars::checked_extract(&required(
-            dictionary,
-            "finite_view_clips",
-        )?)?,
-        stationarity: super::scalars::checked_extract(&required(dictionary, "stationarity")?)?,
-        complementarity: super::scalars::checked_extract(&required(
-            dictionary,
-            "complementarity",
-        )?)?,
-        inequality_multipliers: required(dictionary, "inequality_multipliers")?
-            .extract::<RealArray1>()?
-            .0,
-        equality_multipliers: required(dictionary, "equality_multipliers")?
-            .extract::<RealArray1>()?
-            .0,
-        elapsed_seconds: super::scalars::checked_extract(&required(
-            dictionary,
-            "elapsed_seconds",
-        )?)?,
-        history: sequence(
-            &required(dictionary, "history")?,
-            constrained_iteration_from_python,
-        )?,
-    })
-}
-
 /// Parse complete CustomInnerResult evidence with strict scalar controls and owned numerical arrays.
 fn custom_inner_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<CustomInnerResult> {
     let dictionary = value.cast::<PyDict>()?;
@@ -1352,133 +911,144 @@ fn custom_inner_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<CustomI
     })
 }
 
-/// Copy every native LimitedMemoryBfgsOptions control into an independent callback options dictionary.
-fn point_options_to_python<'py>(
-    py: Python<'py>,
-    options: &LimitedMemoryBfgsOptions,
-) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("memory_size", options.memory_size)?;
-    item.set_item("max_iterations", options.max_iterations)?;
-    item.set_item("max_evaluations", options.max_evaluations)?;
-    item.set_item("gradient_tolerance", options.gradient_tolerance)?;
-    item.set_item("gradient_step", options.gradient_step)?;
-    item.set_item("curvature_tolerance", options.curvature_tolerance)?;
-    item.set_item(
-        "sufficient_decrease_fraction",
-        options.sufficient_decrease_fraction,
-    )?;
-    item.set_item("step_contraction_factor", options.step_contraction_factor)?;
-    item.set_item(
-        "max_line_search_iterations",
-        options.max_line_search_iterations,
-    )?;
-    item.set_item("retain_history", options.retain_history)?;
-    item.set_item("history_stride", options.history_stride)?;
-    item.set_item("history_limit", options.history_limit)?;
-    Ok(item)
+/// Own the artificial-variable model so Python callables cannot outlive native borrows.
+#[pyclass(name = "MmaSubproblemContext", frozen, module = "designopt_rust")]
+struct PyMmaCallbackContext {
+    inner: MmaSubproblemContext,
 }
 
-/// Copy every native PatternSearchOptions control into an independent callback options dictionary.
-fn pattern_options_to_python<'py>(
-    py: Python<'py>,
-    options: &PatternSearchOptions,
-) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("max_iterations", options.max_iterations)?;
-    item.set_item("max_evaluations", options.max_evaluations)?;
-    item.set_item("initial_mesh_size", options.initial_mesh_size)?;
-    item.set_item("mesh_expansion", options.mesh_expansion)?;
-    item.set_item("mesh_contraction", options.mesh_contraction)?;
-    item.set_item("mesh_tolerance", options.mesh_tolerance)?;
-    item.set_item("objective_tolerance", options.objective_tolerance)?;
-    item.set_item("complete_poll", options.complete_poll)?;
-    item.set_item("randomize_poll", options.randomize_poll)?;
-    item.set_item("random_seed", options.random_seed)?;
-    item.set_item("retain_history", options.retain_history)?;
-    item.set_item("history_stride", options.history_stride)?;
-    item.set_item("history_limit", options.history_limit)?;
-    Ok(item)
-}
-
-/// Copy all common physical budgets, checks, history, and real inner-solver controls.
-fn common_options_to_python<'py>(
-    py: Python<'py>,
-    options: &ConstrainedOptions,
-) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("max_iterations", options.max_iterations)?;
-    item.set_item("max_evaluations", options.max_evaluations)?;
-    item.set_item(
-        "max_constraint_evaluations",
-        options.max_constraint_evaluations,
-    )?;
-    item.set_item("gradient_step", options.gradient_step)?;
-    item.set_item("stationarity_tolerance", options.stationarity_tolerance)?;
-    item.set_item(
-        "complementarity_tolerance",
-        options.complementarity_tolerance,
-    )?;
-    item.set_item("retain_history", options.retain_history)?;
-    item.set_item("history_stride", options.history_stride)?;
-    item.set_item("history_limit", options.history_limit)?;
-    match &options.inner_solver {
-        ConstrainedInnerSolver::LimitedMemoryBfgs(options) => {
-            item.set_item("inner_solver", "limited_memory_bfgs")?;
-            item.set_item("inner_options", point_options_to_python(py, options)?)?;
-        }
-        ConstrainedInnerSolver::PatternSearch(options) => {
-            item.set_item("inner_solver", "pattern_search")?;
-            item.set_item("inner_options", pattern_options_to_python(py, options)?)?;
-        }
+/// Accept a single variable vector or a matrix of variable rows.
+fn variable_rows(value: &Bound<'_, PyAny>) -> PyResult<Array2<f64>> {
+    if let Ok(vector) = value.extract::<RealArray1>() {
+        return Array2::from_shape_vec((1, vector.0.len()), vector.0.to_vec())
+            .map_err(|e| PyValueError::new_err(e.to_string()));
     }
-    Ok(item)
+    Ok(value.extract::<RealArray2>()?.0)
 }
 
-/// Copy actual reciprocal-subproblem options for a custom solver without changing its default policy.
-fn augmented_options_to_python<'py>(
+#[pymethods]
+impl PyMmaCallbackContext {
+    /// Return the complete subproblem objective for each supplied [x,y] row.
+    fn objective<'py>(
+        &self,
+        py: Python<'py>,
+        variables: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, numpy::PyArray1<f64>>> {
+        let rows = variable_rows(variables)?;
+        let mut values = Array1::zeros(rows.nrows());
+        for (i, row) in rows.rows().into_iter().enumerate() {
+            values[i] = self.inner.objective(row).map_err(native_error)?;
+        }
+        Ok(values.into_pyarray(py))
+    }
+    /// Return approximation(x)-y for each supplied variable row.
+    fn constraints<'py>(
+        &self,
+        py: Python<'py>,
+        variables: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, numpy::PyArray2<f64>>> {
+        let rows = variable_rows(variables)?;
+        let width = self
+            .inner
+            .constraints(self.inner.initial_point.view())
+            .map_err(native_error)?
+            .len();
+        let mut values = Vec::new();
+        let mut residual_width = None;
+        for row in rows.rows() {
+            let residual = self.inner.constraints(row).map_err(native_error)?;
+            residual_width = Some(residual.len());
+            values.extend(residual);
+        }
+        let columns = residual_width.unwrap_or(width);
+        Ok(Array2::from_shape_vec((rows.nrows(), columns), values)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?
+            .into_pyarray(py))
+    }
+}
+
+/// Invoke the target four-argument solver with owned callbacks and strict tri-state success.
+fn invoke_mma_solver(
+    py: Python<'_>,
+    solver: &Bound<'_, PyAny>,
+    context: &MmaSubproblemContext,
+) -> PyResult<MmaSubproblemSelection> {
+    let model = Py::new(
+        py,
+        PyMmaCallbackContext {
+            inner: context.clone(),
+        },
+    )?;
+    let model = model.bind(py);
+    let bounds = PointBounds::new(context.bounds.lower.clone(), context.bounds.upper.clone())
+        .map_err(native_error)?;
+    let result = solver.call1((
+        model.getattr("objective")?,
+        context.initial_point.clone().into_pyarray(py),
+        PyPointBounds { inner: bounds },
+        model.getattr("constraints")?,
+    ))?;
+    let pair = result.cast::<PyTuple>()?;
+    if pair.len() != 2 {
+        return Err(PyValueError::new_err(
+            "MMA solver must return (variables, success)",
+        ));
+    }
+    Ok(MmaSubproblemSelection {
+        variables: pair.get_item(0)?.extract::<RealArray1>()?.0,
+        success: super::scalars::checked_extract(&pair.get_item(1)?)?,
+    })
+}
+
+/// Copy all available final perturbed-KKT evidence without filling unavailable custom fields.
+pub(super) fn mma_result_to_python<'py>(
     py: Python<'py>,
-    options: &AugmentedLagrangianOptions,
+    result: &MmaSubproblemResult,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("common", common_options_to_python(py, &options.common)?)?;
-    item.set_item("initial_penalty", options.initial_penalty)?;
-    item.set_item("maximum_penalty", options.maximum_penalty)?;
-    item.set_item("penalty_growth", options.penalty_growth)?;
-    item.set_item("required_progress", options.required_progress)?;
-    Ok(item)
+    let data = PyDict::new(py);
+    data.set_item("point", result.point.clone().into_pyarray(py))?;
+    data.set_item(
+        "artificial_variables",
+        result.artificial_variables.clone().into_pyarray(py),
+    )?;
+    data.set_item("objective_value", result.objective_value)?;
+    data.set_item("success", result.success)?;
+    data.set_item("message", &result.message)?;
+    data.set_item("iterations", result.iterations)?;
+    data.set_item("residual_norm", result.residual_norm)?;
+    data.set_item("barrier_parameter", result.barrier_parameter)?;
+    data.set_item(
+        "multipliers",
+        result
+            .multipliers
+            .as_ref()
+            .map(|a| a.clone().into_pyarray(py)),
+    )?;
+    Ok(data)
 }
 
-/// Read complete standalone reciprocal-subproblem settings, preserving omitted native defaults.
-fn augmented_options_from_python(
+/// Read positive artificial costs and the final subproblem tolerance/per-level iteration limit.
+fn mma_options_from_python(
     dictionary: Option<&Bound<'_, PyDict>>,
-) -> PyResult<AugmentedLagrangianOptions> {
-    let mut options = AugmentedLagrangianOptions::default();
+) -> PyResult<MmaSubproblemOptions> {
+    let mut options = MmaSubproblemOptions::default();
     if let Some(dictionary) = dictionary {
         for (key, value) in dictionary {
-            let name: String = key.extract()?;
-            match name.as_str() {
-                "common" => {
-                    options.common = super::constrained::common_options(
-                        Some(value.cast::<PyDict>()?),
-                        options.common,
-                    )?
+            let key: String = key.extract()?;
+            match key.as_str() {
+                "artificial_linear_cost" => {
+                    options.artificial_linear_cost = super::scalars::checked_extract(&value)?
                 }
-                "initial_penalty" => {
-                    options.initial_penalty = super::scalars::checked_extract(&value)?
+                "artificial_quadratic_cost" => {
+                    options.artificial_quadratic_cost = super::scalars::checked_extract(&value)?
                 }
-                "maximum_penalty" => {
-                    options.maximum_penalty = super::scalars::checked_extract(&value)?
-                }
-                "penalty_growth" => {
-                    options.penalty_growth = super::scalars::checked_extract(&value)?
-                }
-                "required_progress" => {
-                    options.required_progress = super::scalars::checked_extract(&value)?
+                "tolerance" => options.tolerance = super::scalars::checked_extract(&value)?,
+                "max_iterations" => {
+                    options.max_iterations = super::scalars::checked_extract(&value)?
                 }
                 _ => {
                     return Err(PyValueError::new_err(format!(
-                        "unknown augmented-Lagrangian option: {name}"
+                        "Unknown MMA subproblem option: {key}"
                     )));
                 }
             }
@@ -1487,40 +1057,23 @@ fn augmented_options_from_python(
     Ok(options)
 }
 
-/// Solve a validated native convex reciprocal approximation and independently verify custom endpoints.
-///
-/// Problem owns reciprocal coefficients, affine equalities, finite move bounds,
-/// and physical tolerances. Options override the native augmented-Lagrangian
-/// controls. Optional solver receives an owned problem and copied controls and
-/// returns a complete constrained result dictionary. Native code independently
-/// checks that endpoint against the actual approximation. Return approximation
-/// objective/residuals, optional stationarity/complementarity, exact model counts,
-/// native status, and optional history. This does not check an external original
-/// physical model or establish global optimality.
-#[pyfunction(name = "mma_subproblem", signature = (problem, *, options=None, solver=None))]
+/// Solve a finite free-coordinate reciprocal model and return artificial-variable/KKT evidence.
+#[pyfunction(name="mma_subproblem",signature=(problem,*,options=None,solver=None))]
 fn py_mma_subproblem<'py>(
     py: Python<'py>,
     problem: &PyMmaSubproblem,
     options: Option<&Bound<'py, PyDict>>,
     solver: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let options = augmented_options_from_python(options)?;
+    let options = mma_options_from_python(options)?;
     let errors = RefCell::new(None);
-    let mut callback = |problem: &MmaSubproblem, options: &AugmentedLagrangianOptions| {
-        let result = augmented_options_to_python(py, options)
-            .and_then(|options| {
-                solver.as_ref().expect("custom solver supplied").call1((
-                    PyMmaSubproblem {
-                        inner: problem.clone(),
-                    },
-                    options,
-                ))
-            })
-            .and_then(|value| constrained_optimization_result_from_python(&value));
-        match result {
-            Ok(value) => Ok(value),
-            Err(error) => callback_failure(&errors, error),
-        }
+    let mut callback = |context: &MmaSubproblemContext| match invoke_mma_solver(
+        py,
+        solver.as_ref().expect("solver supplied"),
+        context,
+    ) {
+        Ok(value) => Ok(value),
+        Err(error) => callback_failure(&errors, error),
     };
     let result = mma_subproblem(
         &problem.inner,
@@ -1534,12 +1087,13 @@ fn py_mma_subproblem<'py>(
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
     }
-    super::constrained::result_to_python(py, &result.map_err(native_error)?)
+    mma_result_to_python(py, &result.map_err(native_error)?)
 }
 
-/// Register the complete native reciprocal-subproblem model and standalone workflow.
+/// Register complete finite coefficient inputs and owned callback contexts.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyMmaSubproblem>()?;
+    module.add_class::<PyMmaCallbackContext>()?;
     module.add_function(wrap_pyfunction!(py_mma_subproblem, module)?)?;
     Ok(())
 }

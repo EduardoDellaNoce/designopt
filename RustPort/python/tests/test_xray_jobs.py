@@ -11,10 +11,13 @@ from designopt_rust import (
     XRayEvaluatorRegistry, XRayInputSnapshot, XRayJobControl, XRaySamplingOutcome,
     XRaySession, XRayWorker,
 )
-from designopt_rust.contracts import FloatArray, XRayEvaluator, XRaySamplingPolicy, XRaySampler
+from designopt_rust.contracts import (
+    FloatArray, XRayEvaluator, XRayEvaluatorFactory, XRayInputEvaluatorFactory,
+    XRaySamplingPolicy, XRaySampler,
+)
 
 
-def _session(evaluator_id: str) -> XRaySession:
+def _session(evaluator_id: str) -> XRaySession[None]:
     """Create one small worker-target session without an executable submitting-thread model."""
     domain = XRayDomain(
         DesignBox([0.0, 0.0], [1.0, 1.0]),
@@ -24,7 +27,7 @@ def _session(evaluator_id: str) -> XRaySession:
     return XRaySession(domain)
 
 
-def _poll(worker: XRayWorker) -> CheckedXRayResult:
+def _poll(worker: XRayWorker[None]) -> CheckedXRayResult[None]:
     """Yield the GIL while waiting up to five seconds for one complete checked native result or failure."""
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:
@@ -43,6 +46,31 @@ def _accepted(samples: FloatArray) -> DesignEvaluation:
 class NativeXRayJobBehavior(unittest.TestCase):
     """Exercise native background jobs without transferring unsendable native model instances."""
 
+    def test_callable_contract_annotations_preserve_runtime_generic_factories(self) -> None:
+        """Evaluated generic annotations retain ordinary callback factories and their original callable results."""
+        def preserve_factory(factory: XRayEvaluatorFactory[None]) -> XRayEvaluatorFactory[None]:
+            """Return a zero-argument factory with its exact evaluator metadata parameter."""
+            return factory
+
+        def preserve_input_factory(factory: XRayInputEvaluatorFactory[None]) -> XRayInputEvaluatorFactory[None]:
+            """Return an input-aware factory with its exact evaluator metadata parameter."""
+            return factory
+
+        def factory() -> XRayEvaluator[None]:
+            """Return the existing accepted callback without evaluating model rows."""
+            return _accepted
+
+        def input_factory(snapshot: XRayInputSnapshot) -> XRayEvaluator[None]:
+            """Receive the declared input snapshot and return the original accepted callback."""
+            self.assertIs(snapshot, captured)
+            return _accepted
+
+        captured = XRayInputSnapshot("test.annotations.v1", {}, complete=True)
+        self.assertIs(preserve_factory(factory), factory)
+        self.assertIs(preserve_factory(factory)(), _accepted)
+        self.assertIs(preserve_input_factory(input_factory), input_factory)
+        self.assertIs(preserve_input_factory(input_factory)(captured), _accepted)
+
     def test_input_factory_constructs_on_worker_from_exact_captured_snapshot(self) -> None:
         """Changing live coefficients after submission cannot change a factory's captured numerical input."""
         source = {"offset": 0.25}
@@ -50,13 +78,13 @@ class NativeXRayJobBehavior(unittest.TestCase):
         release = threading.Event()
         thread_ids: list[int] = []
         observed: list[FloatArray] = []
-        registry = XRayEvaluatorRegistry()
+        registry: XRayEvaluatorRegistry[None] = XRayEvaluatorRegistry()
 
         def inputs() -> XRayInputSnapshot:
             """Copy the currently declared coefficient without including runtime thread or call evidence."""
             return XRayInputSnapshot("test.inputs.v1", source, complete=True)
 
-        def factory(snapshot: XRayInputSnapshot) -> XRayEvaluator:
+        def factory(snapshot: XRayInputSnapshot) -> XRayEvaluator[None]:
             """Construct a new Python evaluator from passed captured values on the native worker."""
             thread_ids.append(threading.get_ident())
             offset = snapshot.inputs["offset"]
@@ -65,11 +93,11 @@ class NativeXRayJobBehavior(unittest.TestCase):
             if not release.wait(3.0):
                 raise TimeoutError("the test factory gate was not released")
 
-            def evaluate(samples: FloatArray) -> XRayEvaluation:
+            def evaluate(samples: FloatArray) -> XRayEvaluation[None]:
                 """Retain a copy, then mutate the callback argument to test native array isolation."""
                 observed.append(samples.copy())
                 raw = samples[:, :1].copy() + offset
-                output = XRayEvaluation(_accepted(samples), performance_measure=raw)
+                output: XRayEvaluation[None] = XRayEvaluation(_accepted(samples), performance_measure=raw)
                 samples[:] = 999.0
                 return output
 
@@ -77,7 +105,7 @@ class NativeXRayJobBehavior(unittest.TestCase):
 
         registry.register_evaluator_factory("test.captured", "1", factory, inputs=inputs)
         session = _session("test.captured")
-        worker = XRayWorker()
+        worker: XRayWorker[None] = XRayWorker()
         try:
             worker.start("projections", session, registry, seed=19)
             self.assertTrue(entered.wait(3.0))
@@ -113,13 +141,13 @@ class NativeXRayJobBehavior(unittest.TestCase):
         """Reading jobs in reverse order cannot consume another job's original exception or traceback."""
         first_error = LookupError("first job factory failed")
         second_error = ArithmeticError("second job evaluator failed")
-        registry = XRayEvaluatorRegistry()
+        registry: XRayEvaluatorRegistry[None] = XRayEvaluatorRegistry()
 
-        def failed_factory() -> XRayEvaluator:
+        def failed_factory() -> XRayEvaluator[None]:
             """Raise the first job's exact Python exception on its worker thread."""
             raise first_error
 
-        def second_factory() -> XRayEvaluator:
+        def second_factory() -> XRayEvaluator[None]:
             """Create an independent failing model for the second worker."""
             def evaluate(samples: FloatArray) -> DesignEvaluation:
                 """Raise the second job's exact model exception."""
@@ -128,6 +156,8 @@ class NativeXRayJobBehavior(unittest.TestCase):
 
         registry.register_evaluator_factory("test.first", "1", failed_factory)
         registry.register_evaluator_factory("test.second", "1", second_factory)
+        first: XRayWorker[None]
+        second: XRayWorker[None]
         first, second = XRayWorker(), XRayWorker()
         first.start("projections", _session("test.first"), registry)
         second.start("projections", _session("test.second"), registry)
@@ -164,9 +194,9 @@ class NativeXRayJobBehavior(unittest.TestCase):
 
     def test_declared_sampler_factory_retains_actual_report_and_native_currentness(self) -> None:
         """Custom worker sampling uses its captured fraction and keeps reported prediction work separate from model work."""
-        registry = XRayEvaluatorRegistry()
+        registry: XRayEvaluatorRegistry[None] = XRayEvaluatorRegistry()
 
-        def model_factory() -> XRayEvaluator:
+        def model_factory() -> XRayEvaluator[None]:
             """Construct the accepted model on its worker thread."""
             return _accepted
 
@@ -194,7 +224,7 @@ class NativeXRayJobBehavior(unittest.TestCase):
         self.assertIn(("latin_hypercube", "1"), registry.sampler_policies)
         session = _session("test.accepted")
         session.set_sampling("test.fraction")
-        worker = XRayWorker()
+        worker: XRayWorker[None] = XRayWorker()
         worker.start("projections", session, registry, seed=3)
         result = _poll(worker)
         evidence = result.evidence
@@ -211,9 +241,9 @@ class NativeXRayJobBehavior(unittest.TestCase):
     def test_cancelled_model_stays_busy_until_return_and_never_commits_partial_evidence(self) -> None:
         """Cooperative cancellation keeps ownership during a blocked model call and discards its later return."""
         entered, release = threading.Event(), threading.Event()
-        registry = XRayEvaluatorRegistry()
+        registry: XRayEvaluatorRegistry[None] = XRayEvaluatorRegistry()
 
-        def factory() -> XRayEvaluator:
+        def factory() -> XRayEvaluator[None]:
             """Construct one model whose numerical call waits on a fixture-owned gate."""
             def evaluate(samples: FloatArray) -> DesignEvaluation:
                 """Wait without holding the GIL, then return ordinary accepted rows."""
@@ -225,7 +255,7 @@ class NativeXRayJobBehavior(unittest.TestCase):
 
         registry.register_evaluator_factory("test.blocked", "1", factory)
         session = _session("test.blocked")
-        worker = XRayWorker()
+        worker: XRayWorker[None] = XRayWorker()
         try:
             worker.start("projections", session, registry)
             self.assertTrue(entered.wait(3.0))
@@ -248,9 +278,9 @@ class NativeXRayJobBehavior(unittest.TestCase):
     def test_registration_errors_and_strict_submission_controls_start_no_factories(self) -> None:
         """Invalid controls and declarations fail before model construction and preserve provider exceptions."""
         calls = 0
-        registry = XRayEvaluatorRegistry()
+        registry: XRayEvaluatorRegistry[None] = XRayEvaluatorRegistry()
 
-        def factory() -> XRayEvaluator:
+        def factory() -> XRayEvaluator[None]:
             """Count construction so preflight failures cannot be mislabeled as model work."""
             nonlocal calls
             calls += 1
@@ -262,7 +292,7 @@ class NativeXRayJobBehavior(unittest.TestCase):
             """Raise one original declaration failure under the submitting interpreter."""
             raise sentinel
 
-        def declared_factory(snapshot: XRayInputSnapshot) -> XRayEvaluator:
+        def declared_factory(snapshot: XRayInputSnapshot) -> XRayEvaluator[None]:
             """Use the input-aware factory signature; the failed provider must prevent this call."""
             return factory()
 
@@ -272,7 +302,7 @@ class NativeXRayJobBehavior(unittest.TestCase):
         self.assertEqual(registry.models, [])
         registry.register_evaluator_factory("test.accepted", "1", factory)
         self.assertEqual(calls, 0)
-        worker = XRayWorker()
+        worker: XRayWorker[None] = XRayWorker()
         session = _session("test.accepted")
         with self.assertRaises(TypeError):
             worker.start("projections", session, registry, seed=True)

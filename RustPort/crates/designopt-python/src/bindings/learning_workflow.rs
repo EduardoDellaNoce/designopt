@@ -26,7 +26,7 @@ use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::{cell::RefCell, rc::Rc};
 
-type State = Option<ArrayD<f64>>;
+type State = ();
 type Iteration = LearningWorkflowIteration<BindingModel, ArrayD<f64>, State>;
 
 /// Parse nested lifecycle controls independently from strategy settings; every numeric and Boolean value uses strict helpers.
@@ -78,6 +78,10 @@ pub(super) fn workflow_options_from(
                     }
                 }
                 "retain_empty_rounds" => options.retain_empty_rounds = checked_extract(&value)?,
+                "stop_without_progress" => options.stop_without_progress = checked_extract(&value)?,
+                "retain_accepted_training_rows" => {
+                    options.retain_accepted_training_rows = checked_extract(&value)?
+                }
                 "snapshot" => {
                     for (key, value) in value.cast::<PyDict>()? {
                         let name: String = key.extract()?;
@@ -140,6 +144,11 @@ pub(super) fn options_result<'py>(
         },
     )?;
     result.set_item("retain_empty_rounds", options.retain_empty_rounds)?;
+    result.set_item("stop_without_progress", options.stop_without_progress)?;
+    result.set_item(
+        "retain_accepted_training_rows",
+        options.retain_accepted_training_rows,
+    )?;
     let snapshot = PyDict::new(py);
     snapshot.set_item(
         "mode",
@@ -176,7 +185,6 @@ struct Collaborators {
     parameter_snapshotter: Option<Py<PyAny>>,
     model_snapshotter: Option<Py<PyAny>>,
     trace_sink: Option<Py<PyAny>>,
-    acquisition_updater: Option<Py<PyAny>>,
 }
 
 /// Reject unknown collaborator names and noncallable entries before any native physical work.
@@ -191,7 +199,6 @@ fn collaborators(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Collaborato
                 "parameter_snapshotter" => &mut callbacks.parameter_snapshotter,
                 "model_snapshotter" => &mut callbacks.model_snapshotter,
                 "trace_sink" => &mut callbacks.trace_sink,
-                "acquisition_updater" => &mut callbacks.acquisition_updater,
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown learning workflow callback: {name}"
@@ -290,12 +297,7 @@ fn iteration_result<'py>(
     record: &Iteration,
     errors: Rc<RefCell<Option<PyErr>>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    iteration_with_state(py, record, errors, &|py, state| {
-        Ok(state
-            .as_ref()
-            .map(|value| value.to_owned().into_pyarray(py).into_any().unbind())
-            .unwrap_or_else(|| py.None()))
-    })
+    iteration_with_state(py, record, errors, &|py, _state| Ok(py.None()))
 }
 
 /// Copy one native round using its strategy's explicit state serializer; preserve all snapshot and work evidence.
@@ -316,8 +318,8 @@ pub(super) fn iteration_with_state<'py, A>(
     result.set_item("measures", record.measures.to_owned().into_pyarray(py))?;
     result.set_item("acquisition", &record.acquisition)?;
     result.set_item(
-        "acquisition_state",
-        state_result(py, &record.acquisition_state)?,
+        "strategy_diagnostics",
+        state_result(py, &record.strategy_diagnostics)?,
     )?;
     let snapshot = record
         .snapshot
@@ -376,12 +378,7 @@ fn workflow_result<'py>(
     record: LearningWorkflowResult<BindingModel, ArrayD<f64>, State>,
     errors: Rc<RefCell<Option<PyErr>>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    workflow_with_state(py, record, errors, &|py, state| {
-        Ok(state
-            .as_ref()
-            .map(|value| value.to_owned().into_pyarray(py).into_any().unbind())
-            .unwrap_or_else(|| py.None()))
-    })
+    workflow_with_state(py, record, errors, &|py, _state| Ok(py.None()))
 }
 
 /// Copy native learning results for a typed strategy state without changing model, history, or optional evidence contracts.
@@ -456,9 +453,7 @@ pub(super) struct PlainStrategy {
 impl LearningWorkflowStrategy for PlainStrategy {
     type RoundState = State;
     /// Existing strategies have no mutable acquisition state.
-    fn snapshot_state(&self) -> State {
-        None
-    }
+    fn snapshot_state(&self) -> State {}
     /// Select one native candidate batch while the workflow runner owns joint novelty and scientific budgets.
     fn propose(
         &mut self,
@@ -471,13 +466,12 @@ impl LearningWorkflowStrategy for PlainStrategy {
 }
 
 pub(super) struct StrategySettings {
-    pub(super) candidate_count: usize,
+    pub(super) candidate_count: Option<usize>,
     pub(super) retain_candidates: bool,
     pub(super) region: Option<PredictedRegion>,
     pub(super) individual_limit_cadence: IndividualLimitCadence,
     pub(super) exploration_cadence: Option<usize>,
     pub(super) exploration_factor: f64,
-    pub(super) acquisition_state: State,
 }
 
 /// Parse strategy-specific controls and reject controls that the selected native strategy cannot use.
@@ -486,13 +480,16 @@ pub(super) fn strategy_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<StrategySettings> {
     let mut options = StrategySettings {
-        candidate_count: 1000,
+        candidate_count: if strategy == "scheduled_top_down" {
+            None
+        } else {
+            Some(1000)
+        },
         retain_candidates: false,
         region: None,
         individual_limit_cadence: IndividualLimitCadence::Every(3),
         exploration_cadence: None,
-        exploration_factor: 0.0,
-        acquisition_state: None,
+        exploration_factor: 0.5,
     };
     if !matches!(strategy, "uncertainty" | "distance" | "scheduled_top_down") {
         return Err(PyValueError::new_err(
@@ -505,10 +502,7 @@ pub(super) fn strategy_options(
             if (name == "region" && strategy == "scheduled_top_down")
                 || (matches!(
                     name.as_str(),
-                    "individual_limit_cadence"
-                        | "exploration_cadence"
-                        | "exploration_factor"
-                        | "acquisition_state"
+                    "individual_limit_cadence" | "exploration_cadence" | "exploration_factor"
                 ) && strategy != "scheduled_top_down")
             {
                 return Err(PyValueError::new_err(format!(
@@ -542,13 +536,6 @@ pub(super) fn strategy_options(
                 }
                 "exploration_cadence" => options.exploration_cadence = checked_extract(&value)?,
                 "exploration_factor" => options.exploration_factor = checked_extract(&value)?,
-                "acquisition_state" => {
-                    options.acquisition_state = if value.is_none() {
-                        None
-                    } else {
-                        Some(callback_array(&value)?)
-                    }
-                }
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown workflow strategy option: {name}"
@@ -618,17 +605,19 @@ fn train_learning_workflow<'py>(
     if !evaluate.bind(py).is_callable() {
         return Err(PyTypeError::new_err("evaluate must be callable"));
     }
-    let options = workflow_options(options)?;
+    let options = workflow_options_from(
+        if strategy == "scheduled_top_down" {
+            LearningWorkflowOptions::top_down()
+        } else {
+            LearningWorkflowOptions::default()
+        },
+        options,
+    )?;
     let settings = self::strategy_options(strategy, strategy_options)?;
     let callbacks = collaborators(callbacks)?;
     if callbacks.initial_sampler.is_some() && initialization != "sample" {
         return Err(PyValueError::new_err(
             "initial_sampler requires initialization=sample",
-        ));
-    }
-    if callbacks.acquisition_updater.is_some() && strategy != "scheduled_top_down" {
-        return Err(PyValueError::new_err(
-            "acquisition_updater requires strategy=scheduled_top_down",
         ));
     }
     if limits.is_some() && strategy != "scheduled_top_down" {
@@ -655,45 +644,16 @@ fn train_learning_workflow<'py>(
     let mut limit_adapter = limit_selector.map(|selector| selector.adapter(errors.clone()));
     let mut exploration_adapter =
         exploration_selector.map(|selector| selector.adapter(errors.clone()));
-    let mut updater = |state: &State, iteration: usize| -> Result<State> {
-        callback_result(
-            &errors,
-            Python::attach(|py| {
-                let callback = callbacks
-                    .acquisition_updater
-                    .as_ref()
-                    .expect("the updater is installed only when supplied");
-                let value = callback.call1(
-                    py,
-                    (
-                        state
-                            .as_ref()
-                            .map(|value| value.to_owned().into_pyarray(py)),
-                        iteration,
-                    ),
-                )?;
-                if value.is_none(py) {
-                    Ok(None)
-                } else {
-                    callback_array(value.bind(py)).map(Some)
-                }
-            }),
-        )
-    };
     let mut selected: Box<dyn LearningWorkflowStrategy<RoundState = State> + '_> =
         if strategy == "scheduled_top_down" {
             let limits = limits
                 .ok_or_else(|| PyValueError::new_err("scheduled_top_down requires limits"))?;
-            let mut scheduler =
-                ScheduledTopDownStrategy::new(limits.inner.clone(), settings.acquisition_state);
+            let mut scheduler = ScheduledTopDownStrategy::new(limits.inner.clone());
             scheduler.individual_limit_cadence = settings.individual_limit_cadence;
             scheduler.exploration_cadence = settings.exploration_cadence;
             scheduler.exploration_factor = settings.exploration_factor;
             scheduler.candidate_count = settings.candidate_count;
             scheduler.retain_candidates = settings.retain_candidates;
-            if callbacks.acquisition_updater.is_some() {
-                scheduler.acquisition_updater = Some(&mut updater);
-            }
             if let Some(selector) = limit_adapter.as_mut() {
                 scheduler.limit_selector = Some(selector);
             }
@@ -710,7 +670,7 @@ fn train_learning_workflow<'py>(
                         ExplorationMode::Uncertainty
                     },
                     region: settings.region,
-                    candidate_count: settings.candidate_count,
+                    candidate_count: settings.candidate_count.unwrap_or(1000),
                     retain_candidates: settings.retain_candidates,
                 },
             })
@@ -794,6 +754,9 @@ fn train_learning_workflow<'py>(
         )
     };
     let mut snapshot = |current: &BindingModel| -> Result<BindingModel> {
+        if callbacks.model_snapshotter.is_none() {
+            return current.independent_snapshot();
+        }
         callback_result(
             &errors,
             Python::attach(|py| {
@@ -836,7 +799,12 @@ fn train_learning_workflow<'py>(
     if callbacks.parameter_snapshotter.is_some() {
         collaborators.parameter_snapshotter = Some(&mut parameters);
     }
-    if callbacks.model_snapshotter.is_some() {
+    if callbacks.model_snapshotter.is_some()
+        || matches!(
+            options.snapshot.mode,
+            LearningSnapshotMode::FullModels | LearningSnapshotMode::Checkpoints
+        )
+    {
         collaborators.model_snapshotter = Some(&mut snapshot);
     }
     if callbacks.trace_sink.is_some() {

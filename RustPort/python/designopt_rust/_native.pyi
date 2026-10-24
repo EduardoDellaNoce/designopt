@@ -4,8 +4,8 @@ from pathlib import Path
 from os import PathLike
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from .contracts import FloatArray, BoolArray, BoxMeasure, BoxOptimizationResult, BoxProgress, BoxSsoOptions, DesignEvaluator, Gradient, LimitedMemoryBfgsOptions, Objective, PointOptimizationResult, PointProgress, TrimOptions, TrimResult, BatchModel, BottomUpMapping, DeficitConversionOptions, DifferentiationOptions, DifferentiationResult, IntegrationOptions, IntegrationResult, MappingDiagnostics, Ode, OdeWithOutputs, FilterOptions, FilterResult, PatternProgress, PatternSearchOptions, PatternSearchResult, RegionCriterion, SamplingResult, TrussResult, SurrogateFitDiagnostics, SurrogateKind, SurrogateOptions, TrainingData, ActiveSetOptions, ConjugacyCallback, ConvergenceCallback, GradientMethod, GradientOptimizationResult, GradientProgress, Hessian, LinearConstraintsOptions, LocalOptions, ProgramResult, SimplexOptions, ConstrainedMethod, ConstrainedOptions, ConstrainedOptimizationResult, ConstrainedProgress, ConstraintCallback, DifferentialEvolutionOptions, GeneticAlgorithmOptions, ParticleSwarmOptions, PopulationMethod, PopulationProgress, PopulationResult, XRayEvaluator, XRayProjectionResult, XRayWorkPlan, ClassifierKind, ClassifierOptions, ClassifierFitDiagnostics, ClassificationPrediction, ScalarizationOptions, ScalarizationResult, GoldenSectionOptions, BacktrackingOptions, ScalarLineSearchIteration, ScalarLineSearchResult, CustomLineSearchSelection, CustomLineSearch, SequentialOptions, MovingAsymptotesOptions, FeasibleStartOptions, CustomInnerResult, FeasibleStartResult, CovarianceMatrixAdaptationOptions, BruteForceOptions, ParetoSearchOptions, MultiobjectivePopulation, ParetoIteration, ParetoResult, BooleanArray, CountSchedule, RegionDefinition, RegionClassification, GeometryWorkPolicy, RegionSamplingOptions, HitAndRunOptions, RegionSamplingRecord, RegionSamplingResult, MeasureOptions, MeasureEstimate, PlanarTrimmingOptions, CornerTrimmingOptions, DesignLabels, RandomProvenance, ComponentTrimmingOptions, ComponentSsoOptions, ComponentCutRecord, ComponentTrimResult, ComponentTrimData, ComponentLeannessResult, ComponentGeometryEvidence, ComponentIterationTimings, ComponentIterationRecord, ComponentOptimizationResult, RegressionKernel, GaussianCovariance, GaussianTrend, NonlinearResponse, NonlinearJacobian, KernelRidgeOptions, SupportVectorRegressionOptions, RegressionTreeOptions, EnsembleTreeOptions, NeuralNetworkOptions, NonlinearOptions, StepwiseLinearOptions, KernelRidgeFitDiagnostics, TreeFitDiagnostics, EnsembleFitDiagnostics, SupportVectorOutputDiagnostics, SupportVectorFitDiagnostics, NeuralTrainingStep, NeuralFitDiagnostics, NonlinearOutputDiagnostics, NonlinearFitDiagnostics, StepwiseTrial, StepwiseOutputDiagnostics, StepwiseFitDiagnostics, GaussianNativeCallbackName, GaussianComponentProvenance, GaussianProcessProvenance, GaussianProvenance, OptimizationDirection, BatchAcquisition, AcquisitionOptimizerOptions, AcquisitionOptimizationResult, CandidateSelection, RegressionMetrics, CrossValidationOptions, CrossValidationFold, CrossValidationResult, ModelSelectionOptions, ModelSelectionScore, ModelSelectionResult, ResponseEvaluator, LearningAcquisition, LearningStrategy, LearningStopReason, LearningRunOptions, PredictedRegion, ActiveLearningOptions, ClassifierActiveLearningOptions, EffectiveLearningRunOptions, EffectiveClassifierLearningOptions, LearningIteration, ActiveLearningResult, ClassifierLearningIteration, ClassifierActiveLearningResult, OptimizationStatus, AugmentedLagrangianOptions, ScorerCallbacks, MinkowskiParameters, MinkowskiMetric, StandardizedParameters, StandardizedMetric, MahalanobisParameters, MahalanobisMetric, DistanceMetric, SuppliedDistance, PooledDistanceParameters, PooledDistance, CompensationDistancePolicy, NearestNeighborParameters, NearestNeighborPath, CompensationPathPolicy, ModelWorkPolicy, ModelWorkSummary, ModelWorkLimitError, PartialEvaluation, CompensationScoring, CompensationSearchOptions, CompensationRetention, CompensationOptions, MultiFidelityDiagnostics, CompensationSearchResult, CompensationSolverEvidence, CompensationSampleDiagnostics, CompensationDiagnostics, ModelWorkEvaluation, UncertaintyValidationStatus, FrozenConversionPolicy, UncertaintyThresholdResult, UncertaintyScoreSearchOptions, UncertaintyValidationIteration, UncertaintyScoreSearchResult, RayStartSelector, RayDirectionSampler, DesignBoxSampler, SamplingDistanceOptions, LineSearchSamplingOptions, RegionalPoolOptions, SamplingTarget, SamplingRayIteration, SamplingRayResult, TwoRaySamplingEvidence, LineSearchSamplingDiagnostics, LineSearchSamplingResult, EffectiveRegionalPoolOptions, RegionalSamplingDiagnostics, RegionalSamplingResult, BoxIteration, DeficitScoringOptions, PopulationIteration, AssignmentGeneticOptions, BoxBatchCase, BoxBatchOutput, BoxBatchRun, BoxGrouping, BoxIterationMetrics, BoxRunMetrics, CommonDesignOptions, CommonDesignResult, CommonalityEntry, CommonalityValidationResult, ComponentBatchCase, ComponentBatchOutput, ComponentBatchRun, ComponentIterationMetrics, ComponentRunMetrics, ConstraintToleranceEvidence, ContinuousOptimizerOutput, ContinuousSearchOptions, ContinuousSearchResult, CornerCutData, CornerCutTag, DescriptiveStatistics, DirectSamplingOptions, DomainPopulationOptions, EffectiveAcquisitionOptimizerOptions, EffectiveOptimalSamplingOptions, FamilyAssignmentSearch, FamilyDiagnostics, FamilyOptimizationCandidate, FamilyOptimizationOptions, FamilyOptimizationResult, FamilyTermination, FamilyTrial, FastForwardDiagnostics, FeasibleParetoCandidate, FeasibleParetoIteration, FeasibleParetoResult, FeasiblePopulationCandidate, FeasiblePopulationIteration, FeasiblePopulationResult, FiniteDifferenceCoefficientResult, GeneticAssignmentSearch, GeneticOperators, GroupingOptions, GroupingResult, LiteralBatchCase, OptimalSamplingDiagnostics, OptimalSamplingOptions, OptimalSamplingResult, ParetoViolationTies, PhysicalCandidateEvidence, PlanarCutData, PlanarCutTag, PopulationConvergenceState, PopulationDomainEvidence, PopulationFeasibilityOptions, PopulationSampler, RandomGroupingOptions, RegionGeometryEvidence, SamplingAcquisition, SamplingOptimizationIteration, SamplingOptimizationQuery, SamplingOptimizationReport, SamplingOptimizationTrial, SamplingOptimizer, ScalarDomainMethod, ScoreThreshold, SearchOutcome, SignalDerivativeResult, StencilAdapter, StencilDerivativeResult, StencilModel, StencilOptions, TrimmingProposal, AffineCoefficientRecovery, CallbackProgramOptions, CoefficientEvaluation, CoefficientEvaluationCounts, CoefficientFunction, CoefficientProbeOptions, CoefficientRecoveryEvidence, CoefficientValidationEvidence, LinearCallbackProgramResult, LinearProgramRecovery, ProgramBoundsInput, ProgramValidationEvidence, QuadraticCallbackProgramResult, QuadraticCoefficientRecovery, QuadraticProgramRecovery, SurrogateCallback, SurrogateCallbackFactory, SurrogateTemplate, GaussNewtonOptions, LeastSquaresIteration, LeastSquaresOptions, LeastSquaresResult, LeastSquaresTrial, LevenbergMarquardtOptions, NelderMeadIteration, NelderMeadOptions, NelderMeadResult, NelderMeadTrial, TrustRegionIteration, TrustRegionOptions, TrustRegionResult, TrussEvaluationDiagnostics, TrussMappingResult, ArchiveLimits, Band2d, Camera3d, Color, ConstrainedCallbacks, ConstrainedIteration, ConstrainedPatternSearchIteration, ConstrainedPatternSearchOptions, ConstrainedPatternSearchResult, ConstrainedPollEvaluation, ConstraintJacobianProvider, ContourSegment, CoordinateOrder, CountedInnerOptimizer, CsvOptions, CustomInnerSelection, DistanceOptions, FieldLimits, Label3d, LevelTriangle, Line3d, LinearConstraintsEvidence, LiteralLimits, MetadataScalar, OutputLimits, PlotOptions, Point3d, ReferenceLine, ScalarDerivativeProvider, SceneDefinition, Series2d, SpreadsheetKind, Triangle3d, TrussPlotOptions, WorkbookCellKind, WorkbookLimits, WorkbookModelData, ZipLimits, BoxRegionSamplingOptions, BoxRegionSamplingResult, ClassificationEvaluationArrays, ClassificationMetrics, ConfusionMatrix, ContinuousMappingOptions, ContinuousMappingSetup, CoreHitAndRunHistory, CoreHitAndRunOptions, CoreHitAndRunResult, CoreHitAndRunTransition, DesignSpaceGridData, DynamicWorkEvidence, EffectiveLearningSnapshotOptions, EffectiveLearningWorkflowOptions, FixedVariableDesignData, FunctionalCurveHandle, FunctionalModel, InterpolatorFactory, LatinCandidateDiagnostics, LatinCoordinateDescentOptions, LatinHypercubeOptions, LatinHypercubeResult, LearningFitStage, LearningPredictionWork, LearningSamplingEvidence, LearningSnapshotOptions, LearningWorkflowCallbacks, LearningWorkflowIteration, LearningWorkflowOptions, LearningWorkflowResult, LearningWorkflowSelection, LearningWorkflowSnapshot, LearningWorkflowStrategyOptions, MetadataT, AnalyticalScore, AnalyticalSnapshotCallback, CallableMappingOutput, DynamicGeometryEvidence, DynamicProviderProposal, DynamicRegionOperations, DynamicRegionProvider, DynamicRegionSnapshot, DynamicSubsetEvidence, DynamicTrimmingProposal, FamilyOptimizer, FamilyOptimizerReport, FamilyOptimizerRequest, FeasibilityT, ModelSelectionLoss, OutputT, PerformanceT, PreparedFamilyAssignment, RegionCapabilities, RegionDescriptor, RegionJson, RegionMetadataData, RegionMetadataOnly, RegionRegistryRestore, RegionSnapshotCallback, SnapshotRegionProvider, SurrogateMappingOutput, SystemT, ValidationSplit, GaussianHyperparameterTermination, EffectiveLloydOptions, LatinLloydOptimization, LloydGeometryDiagnostics, LloydIteration, LloydOptions, LloydResult, LloydTermination, LloydWork, BoundarySelectionOptions, BoundarySelectionResult, DistancePathResult, EffectiveGaussianCovarianceSolution, GaussianCallbackOptimizerProvenance, GaussianCovarianceOptimizer, GaussianCovarianceOptimizerDiagnostics, GaussianCovarianceOptimizerProvenance, GaussianCovarianceOptimizerTrial, GaussianCovarianceProblem, GaussianCovarianceSolution, GaussianLogCoordinate, PointDistanceOptions, RegionDistanceOptions, RegionGrowthResult, RegionIndexArray, RegionLineSearchHistory, RegionLineSearchOptions, RegionLineSearchResult, RegionMetricSource, SelectMaxDistanceResult, GaussianProcessFitDiagnostics, BayesianBatchOptimizer, BayesianOptimizationBatch, BayesianOptimizationReport, BayesianOutputSelection, BayesianWorkflowCallbacks, BayesianWorkflowIteration, BayesianWorkflowOptions, BayesianWorkflowResult, EffectiveBayesianWorkflowOptions, MappingLearningCallbacks, MappingLearningEvaluationRecord, MappingLearningEvent, MappingLearningResult, StagedOutputT, ClassifierBoundaryDiagnostics, ClassifierBoundaryOptions, ClassifierMappingLearningEvent, ClassifierMappingLearningResult, ClassifierWorkflowCallbacks, ClassifierWorkflowIteration, ClassifierWorkflowResult, ClassifierWorkflowSnapshot, XRayConfigurationStamp, XRayConfigurationStatus, XRayEvaluatorFactory, XRayInputEvaluatorFactory, XRayInputProvider, XRayInputRecord, XRayInputSamplerFactory, XRayJobKind, XRayJsonValue, XRayOptimizationEvidence, XRayOptimizationIteration, XRayOptimizationWorkPlan, XRayPredictionWork, XRayProgress, XRayProjectionEvidence, XRayResourceLimits, XRayResultEvidence, XRaySampler, XRaySamplerFactory, XRaySamplingDiagnostics, XRaySamplingPolicy, XRaySelectedSample, EstimatorFactory, EstimatorFitAdapter, EstimatorPredictionAdapter, EstimatorT, CallbackModelT, EstimatorGeneralizedFitAdapter, GeneralizedSurrogateFit, ValidationWeightOptions, DirectDistanceParameters, EffectiveDistanceMetric, MahalanobisDistanceParameters, MinkowskiDistanceParameters, StandardizedDistanceParameters, CustomLineSearchChoice, CustomLineSearchGenerator, LocalBacktrackingOptions, LocalGoldenSectionOptions, ComponentCutDescription, ComponentCutDiagnostic, ComponentCutMeasureQuery, ComponentCutRanker, ComponentExternalWork, ComponentMeasureReply, ComponentMembershipAdmission, ComponentPassCut, ComponentPassDiagnostic, ComponentPassRanker, ComponentStrategyLimits, ComponentStrategyOutcome, ComponentStrategyWork, ComponentTrimmerOutput, ComponentTrimmerRequest, ComponentTrimmingControls, ComponentWholeTrimmer, DynamicCutMetadata, DynamicCutTag
-__all__ = ['OdeEvaluation', 'integrate_ode_runge_kutta_with_outputs', 'FilterState', 'filter_first_order', 'low_pass_filter_first_order', 'derivative_with_low_pass_filter', 'spencer_smoothing', 'Classifier', 'ConstraintResiduals', 'optimize_constrained', 'optimize_population', 'XRayDomain', 'XRayEvaluation', 'compute_xray_projections', 'DesignBox', 'DesignEvaluation', 'InterpolationCurve', 'FunctionalVariable', 'build_functional_samples', 'Ellipsoid', 'pairwise_distances', 'sample_box', 'score_deficits', 'MappingResponse', 'MappedDesignEvaluator', 'expand_fixed_variables', 'sample_latin_hypercube', 'sample_full_factorial', 'sample_rejection', 'pattern_search_defaults', 'pattern_search', 'RungeKuttaTableau', 'finite_differences_coefficients', 'finite_differences_derivative', 'differentiate', 'integrate_ode_runge_kutta', 'TrussDesignRejected', 'TrussModel', 'TrussGeometry', 'prepare_truss_geometry', 'analyze_truss', 'Prediction', 'Surrogate', 'LinearProgram', 'QuadraticProgram', 'solve_linear_program', 'solve_quadratic_program', 'optimize_gradient', 'measure_to_deficit', 'limited_memory_bfgs_defaults', 'limited_memory_bfgs', 'box_sso_defaults', 'optimize_box', 'trim_box', 'CandidateRegion', 'ComponentLayout', 'ResponseLimits', 'SelectedSurrogate', 'backtracking_search', 'brute_force_sampling', 'classify_designs', 'component_phase_iterations', 'component_sso_defaults', 'confidence_bound', 'covariance_matrix_adaptation', 'cross_validate', 'estimate_region_measure', 'expected_improvement', 'find_feasible_start', 'gaussian_misclassification_acquisition', 'gaussian_misclassification_probability', 'golden_section_search', 'initialize_component_regions', 'maximum_uncertainty', 'nondominated_mask', 'objective_base_terms', 'optimize_acquisition', 'optimize_components', 'pareto_search', 'probability_of_improvement', 'regression_metrics', 'sample_component_shapes', 'sample_individual_feasible', 'sample_region', 'scalarize', 'scalarize_linear', 'scalarize_quadratic', 'scalarize_worst_case', 'select_model', 'select_objective_terms', 'train_active', 'train_classifier_active', 'trim_components', 'NativeEvaluator', 'compensation_defaults', 'find_uncertainty_score', 'sample_exploration_line_search', 'sample_exploration_random', 'sample_limit_line_search', 'sample_limit_random', 'validate_uncertainty_threshold', 'AssignmentIterator', 'AssignmentScheme', 'StencilDifferentiationPlan', 'assignment_schemes', 'descriptive_statistics', 'differentiate_stencil', 'find_common_design', 'finite_differences_coefficients_with_diagnostics', 'gradient_from_function_values', 'group_boxes', 'group_intervals', 'group_regions', 'iter_assignment_schemes', 'make_components_lean', 'optimize_population_domain', 'optimize_product_family', 'paired_difference_statistics', 'pareto_search_domain', 'prediction_range_from_training', 'read_box_batch_cases', 'read_component_batch_cases', 'region_trimming_candidates', 'run_box_batch', 'run_component_batch', 'sample_exploration_optimal_acquisition', 'sample_limit_optimal_acquisition', 'score_threshold_decision', 'signal_derivative', 'validate_component_commonality', 'write_batch_cases', 'AffineCoefficients', 'CallbackSurrogate', 'FunctionEvaluation', 'QuadraticCoefficients', 'extract_affine_coefficients', 'extract_quadratic_coefficients', 'recover_linear_program', 'recover_quadratic_program', 'solve_linear_program_callbacks', 'solve_quadratic_program_callbacks', 'validate_affine_coefficients', 'validate_quadratic_coefficients', 'nelder_mead', 'optimize_least_squares', 'trust_region', 'PredictionRange', 'TrussApplicationDefinition', 'evaluate_movable_node_truss', 'evaluate_truss_bar_properties', 'evaluate_truss_bar_properties_fixed_material', 'truss_performance_names', 'two_bar_definition', 'ContourData', 'IsosurfaceData', 'MmaSubproblem', 'PreparedDistanceMetric', 'RunArchive', 'Scene3d', 'SpreadsheetValue', 'SvgPlot', 'Workbook', 'WorkbookCell', 'bfgs_inverse_update', 'boxes_svg', 'contours_2d', 'diagnostic_svg', 'ellipse_svg', 'ellipsoid_scene', 'finite_difference_gradient', 'finite_difference_hessian', 'finite_difference_jacobian', 'fletcher_reeves_coefficient', 'format_spreadsheet_value', 'heatmap_svg', 'history_svg', 'history_xy_svg', 'intervals_svg', 'isosurface_scene', 'isosurfaces_3d', 'level_crossings_1d', 'mma_subproblem', 'parse_spreadsheet_value', 'pattern_search_with_constraints', 'population_svg', 'projected_gradient_norm', 'read_csv', 'read_numeric_csv', 'read_workbook_model_data', 'scatter_matrix_svg', 'scatter_svg', 'scatter_svg_colored', 'staged_output_files', 'surrogate_svg', 'svg_grid', 'truss_diagnostic_svg', 'write_csv', 'write_numeric_csv', 'ContinuousVariableMapping', 'FixedVariableMapping', 'FunctionalCurve', 'GridResponse', 'arithmetic_crossover', 'bfgs_hessian_update', 'boundary_mutation', 'classification_evaluation_metrics', 'classification_membership_metrics', 'classification_metrics', 'compute_design_space_grid_value', 'confusion_matrix', 'evaluate_samples', 'heuristic_crossover', 'inverse_fitness', 'is_negligible_step', 'learning_workflow_defaults', 'normalized_fitness', 'roulette_wheel_selection', 'sample_box_region', 'sample_hit_and_run', 'sample_latin_hypercube_with_options', 'train_learning_workflow', 'uniform_mutation', 'variable_exchange_crossover', 'CallableMapping', 'DynamicRegionCut', 'FamilySearchCache', 'MappingPrediction', 'MappingResult', 'MeasureOutput', 'RegionMetadata', 'RegionRegistry', 'SurrogateMapping', 'ValidationPlan', 'analytical_region', 'apply_dynamic_trimmings', 'dynamic_region', 'dynamic_region_with_evidence', 'dynamic_subset_evidence', 'dynamic_trimming_candidates', 'initialize_dynamic_region', 'region_metadata', 'select_model_with_policy', 'box_measure_minimum_length', 'box_measure_volume', 'finite_solver_residuals', 'relax_lloyd_unit', 'boundary_samples', 'closest_points_with_different_labels', 'grow_positive_label_region', 'prepare_distance_metric', 'region_limit_line_search', 'select_max_distance', 'sort_min_distance', 'with_gaussian_covariance_optimizer', 'grown_initial_sampling_region', 'train_bayesian_workflow', 'LearningEvaluation', 'train_mapping_workflow', 'CheckedXRayResult', 'WorkflowClassifier', 'XRayEvaluatorRegistry', 'XRayInputSnapshot', 'XRayJobControl', 'XRaySamplingOutcome', 'XRaySession', 'XRayWorker', 'read_xray_diagnostic_archive', 'read_xray_workbook', 'train_classifier_workflow', 'estimator_surrogate', 'ScheduledSelector', 'cross_validate_with_weights', 'select_model_with_weights', 'ComponentStrategyCut', 'trim_components_with_strategies']
+from .contracts import BfgsUpdateRecord, CoordinateControl, FloatArray, BoolArray, BoxMeasure, BoxOptimizationResult, BoxProgress, BoxSsoOptions, DesignEvaluator, Gradient, LimitedMemoryBfgsOptions, Objective, PointOptimizationResult, PointProgress, TrimOptions, TrimResult, BatchModel, BottomUpMapping, DeficitConversionOptions, DifferentiationOptions, DifferentiationResult, IntegrationOptions, IntegrationResult, MappingDiagnostics, Ode, OdeWithOutputs, FilterOptions, FilterResult, PatternProgress, PatternSearchOptions, PatternSearchResult, RegionCriterion, SamplingResult, TrussResult, SurrogateFitDiagnostics, SurrogateKind, SurrogateOptions, TrainingData, ActiveSetOptions, ConjugacyCallback, ConvergenceCallback, GradientMethod, GradientOptimizationResult, GradientProgress, Hessian, LinearConstraintsOptions, LocalOptions, ProgramResult, SimplexOptions, ConstrainedMethod, ConstrainedOptions, ConstrainedOptimizationResult, ConstrainedProgress, ConstraintCallback, DifferentialEvolutionOptions, GeneticAlgorithmOptions, ParticleSwarmOptions, PopulationMethod, PopulationProgress, PopulationResult, XRayEvaluator, XRayProjectionResult, XRayWorkPlan, ClassifierKind, ClassifierOptions, ClassifierFitDiagnostics, ClassificationPrediction, ScalarizationOptions, ScalarizationResult, GoldenSectionOptions, BacktrackingOptions, ScalarLineSearchIteration, ScalarLineSearchResult, CustomLineSearchSelection, CustomLineSearch, SequentialOptions, MovingAsymptotesOptions, FeasibleStartOptions, CustomInnerResult, FeasibleStartResult, CovarianceMatrixAdaptationOptions, BruteForceOptions, ParetoSearchOptions, MultiobjectivePopulation, ParetoIteration, ParetoResult, BooleanArray, CountSchedule, RegionDefinition, RegionClassification, GeometryWorkPolicy, RegionSamplingOptions, HitAndRunOptions, RegionSamplingRecord, RegionSamplingResult, MeasureOptions, MeasureEstimate, PlanarTrimmingOptions, CornerTrimmingOptions, DesignLabels, RandomProvenance, ComponentTrimmingOptions, ComponentSsoOptions, ComponentCutRecord, ComponentTrimResult, ComponentTrimData, ComponentLeannessResult, ComponentGeometryEvidence, ComponentIterationTimings, ComponentIterationRecord, ComponentOptimizationResult, RegressionKernel, GaussianCovariance, GaussianTrend, NonlinearResponse, NonlinearJacobian, KernelRidgeOptions, SupportVectorRegressionOptions, RegressionTreeOptions, EnsembleTreeOptions, NeuralNetworkOptions, NonlinearOptions, StepwiseLinearOptions, KernelRidgeFitDiagnostics, TreeFitDiagnostics, EnsembleFitDiagnostics, SupportVectorOutputDiagnostics, SupportVectorFitDiagnostics, NeuralTrainingStep, NeuralFitDiagnostics, NonlinearOutputDiagnostics, NonlinearFitDiagnostics, StepwiseTrial, StepwiseOutputDiagnostics, StepwiseFitDiagnostics, GaussianNativeCallbackName, GaussianComponentProvenance, GaussianProcessProvenance, GaussianProvenance, OptimizationDirection, BatchAcquisition, AcquisitionOptimizerOptions, AcquisitionOptimizationResult, CandidateSelection, RegressionMetrics, CrossValidationOptions, CrossValidationFold, CrossValidationResult, ModelSelectionOptions, ModelSelectionScore, ModelSelectionResult, ResponseEvaluator, LearningAcquisition, LearningStrategy, LearningStopReason, LearningRunOptions, PredictedRegion, ActiveLearningOptions, ClassifierActiveLearningOptions, EffectiveLearningRunOptions, EffectiveClassifierLearningOptions, LearningIteration, ActiveLearningResult, ClassifierLearningIteration, ClassifierActiveLearningResult, OptimizationStatus, AugmentedLagrangianOptions, ScorerCallbacks, MinkowskiParameters, MinkowskiMetric, StandardizedParameters, StandardizedMetric, MahalanobisParameters, MahalanobisMetric, DistanceMetric, SuppliedDistance, PooledDistanceParameters, PooledDistance, CompensationDistancePolicy, NearestNeighborParameters, NearestNeighborPath, CompensationPathPolicy, ModelWorkPolicy, ModelWorkSummary, ModelWorkLimitError, PartialEvaluation, CompensationScoring, CompensationSearchOptions, CompensationRetention, CompensationOptions, MultiFidelityDiagnostics, CompensationSearchResult, CompensationSolverEvidence, CompensationSampleDiagnostics, CompensationDiagnostics, ModelWorkEvaluation, UncertaintyValidationStatus, FrozenConversionPolicy, UncertaintyThresholdResult, UncertaintyScoreSearchOptions, UncertaintyValidationIteration, UncertaintyScoreSearchResult, RayStartSelector, RayDirectionSampler, DesignBoxSampler, SamplingDistanceOptions, LineSearchSamplingOptions, RegionalPoolOptions, SamplingTarget, SamplingRayIteration, SamplingRayResult, TwoRaySamplingEvidence, LineSearchSamplingDiagnostics, LineSearchSamplingResult, EffectiveRegionalPoolOptions, RegionalSamplingDiagnostics, RegionalSamplingResult, BoxIteration, DeficitScoringOptions, PopulationIteration, AssignmentGeneticOptions, BoxBatchCase, BoxBatchOutput, BoxBatchRun, BoxGrouping, BoxIterationMetrics, BoxRunMetrics, CommonDesignOptions, CommonDesignResult, CommonalityEntry, CommonalityValidationResult, ComponentBatchCase, ComponentBatchOutput, ComponentBatchRun, ComponentIterationMetrics, ComponentRunMetrics, ConstraintToleranceEvidence, ContinuousOptimizerOutput, ContinuousSearchOptions, ContinuousSearchResult, CornerCutData, CornerCutTag, DescriptiveStatistics, DirectSamplingOptions, DomainPopulationOptions, EffectiveAcquisitionOptimizerOptions, EffectiveOptimalSamplingOptions, FamilyAssignmentSearch, FamilyDiagnostics, FamilyOptimizationCandidate, FamilyOptimizationOptions, FamilyOptimizationResult, FamilyTermination, FamilyTrial, FastForwardDiagnostics, FeasibleParetoCandidate, FeasibleParetoIteration, FeasibleParetoResult, FeasiblePopulationCandidate, FeasiblePopulationIteration, FeasiblePopulationResult, FiniteDifferenceCoefficientResult, GeneticAssignmentSearch, GeneticOperators, GroupingOptions, GroupingResult, LiteralBatchCase, OptimalSamplingDiagnostics, OptimalSamplingOptions, OptimalSamplingResult, ParetoViolationTies, PhysicalCandidateEvidence, PlanarCutData, PlanarCutTag, PopulationConvergenceState, PopulationDomainEvidence, PopulationFeasibilityOptions, PopulationSampler, RandomGroupingOptions, RegionGeometryEvidence, SamplingAcquisition, SamplingOptimizationIteration, SamplingOptimizationQuery, SamplingOptimizationReport, SamplingOptimizationTrial, SamplingOptimizer, ScalarDomainMethod, ScoreThreshold, SearchOutcome, SignalDerivativeResult, StencilAdapter, StencilDerivativeResult, StencilModel, StencilOptions, TrimmingProposal, AffineCoefficientRecovery, CallbackProgramOptions, CoefficientEvaluation, CoefficientEvaluationCounts, CoefficientFunction, CoefficientProbeOptions, CoefficientRecoveryEvidence, CoefficientValidationEvidence, LinearCallbackProgramResult, LinearProgramRecovery, ProgramBoundsInput, ProgramValidationEvidence, QuadraticCallbackProgramResult, QuadraticCoefficientRecovery, QuadraticProgramRecovery, SurrogateCallback, SurrogateCallbackFactory, SurrogateTemplate, GaussNewtonOptions, LeastSquaresIteration, LeastSquaresOptions, LeastSquaresResult, LeastSquaresTrial, LevenbergMarquardtOptions, NelderMeadIteration, NelderMeadOptions, NelderMeadResult, NelderMeadTrial, TrustRegionIteration, TrustRegionOptions, TrustRegionResult, TrussEvaluationDiagnostics, TrussMappingResult, ArchiveLimits, Band2d, Camera3d, Color, ConstrainedCallbacks, ConstrainedIteration, ConstrainedPatternSearchIteration, ConstrainedPatternSearchOptions, ConstrainedPatternSearchResult, ConstrainedPollEvaluation, ConstraintJacobianProvider, ContourSegment, CoordinateOrder, CountedInnerOptimizer, CsvOptions, CustomInnerSelection, DistanceOptions, FieldLimits, Label3d, LevelTriangle, Line3d, LinearConstraintsEvidence, LiteralLimits, MetadataScalar, OutputLimits, PlotOptions, Point3d, ReferenceLine, ScalarDerivativeProvider, SceneDefinition, Series2d, SpreadsheetKind, Triangle3d, TrussPlotOptions, WorkbookCellKind, WorkbookLimits, WorkbookModelData, ZipLimits, BoxRegionSamplingOptions, BoxRegionSamplingResult, ClassificationEvaluationArrays, ClassificationMetrics, ConfusionMatrix, ContinuousMappingOptions, ContinuousMappingSetup, CoreHitAndRunHistory, CoreHitAndRunOptions, CoreHitAndRunResult, CoreHitAndRunTransition, DesignSpaceGridData, DynamicWorkEvidence, EffectiveLearningSnapshotOptions, EffectiveLearningWorkflowOptions, FixedVariableDesignData, FunctionalCurveHandle, FunctionalModel, InterpolatorFactory, LatinCandidateDiagnostics, LatinCoordinateDescentOptions, LatinHypercubeOptions, LatinHypercubeResult, LearningFitStage, LearningPredictionWork, LearningSamplingEvidence, LearningSnapshotOptions, LearningWorkflowCallbacks, LearningWorkflowIteration, LearningWorkflowOptions, LearningWorkflowResult, LearningWorkflowSelection, LearningWorkflowSnapshot, LearningWorkflowStrategyOptions, MetadataT, AnalyticalScore, AnalyticalSnapshotCallback, CallableMappingOutput, DynamicGeometryEvidence, DynamicProviderProposal, DynamicRegionOperations, DynamicRegionProvider, DynamicRegionSnapshot, DynamicSubsetEvidence, DynamicTrimmingProposal, FamilyOptimizer, FamilyOptimizerReport, FamilyOptimizerRequest, FeasibilityT, ModelSelectionLoss, OutputT, PerformanceT, PreparedFamilyAssignment, RegionCapabilities, RegionDescriptor, RegionJson, RegionMetadataData, RegionMetadataOnly, RegionRegistryRestore, RegionSnapshotCallback, SnapshotRegionProvider, SurrogateMappingOutput, SystemT, ValidationSplit, GaussianHyperparameterTermination, EffectiveLloydOptions, LatinLloydOptimization, LloydGeometryDiagnostics, LloydIteration, LloydOptions, LloydResult, LloydTermination, LloydWork, BoundarySelectionOptions, BoundarySelectionResult, DistancePathResult, EffectiveGaussianCovarianceSolution, GaussianCallbackOptimizerProvenance, GaussianCovarianceOptimizer, GaussianCovarianceOptimizerDiagnostics, GaussianCovarianceOptimizerProvenance, GaussianCovarianceOptimizerTrial, GaussianCovarianceProblem, GaussianCovarianceSolution, GaussianLogCoordinate, PointDistanceOptions, RegionDistanceOptions, RegionIndexArray, RegionLineSearchHistory, RegionLineSearchOptions, RegionLineSearchResult, RegionMetricSource, SelectMaxDistanceResult, GaussianProcessFitDiagnostics, BayesianBatchOptimizer, BayesianOptimizationBatch, BayesianOptimizationReport, BayesianOutputSelection, BayesianWorkflowCallbacks, BayesianWorkflowIteration, BayesianWorkflowOptions, BayesianWorkflowResult, EffectiveBayesianWorkflowOptions, MappingLearningCallbacks, MappingLearningEvaluationRecord, MappingLearningEvent, MappingLearningResult, StagedOutputT, ClassifierBoundaryDiagnostics, ClassifierBoundaryOptions, ClassifierMappingLearningEvent, ClassifierMappingLearningResult, ClassifierWorkflowCallbacks, ClassifierWorkflowIteration, ClassifierWorkflowResult, ClassifierWorkflowSnapshot, XRayConfigurationStamp, XRayConfigurationStatus, XRayEvaluatorFactory, XRayInputEvaluatorFactory, XRayInputProvider, XRayInputRecord, XRayInputSamplerFactory, XRayJobKind, XRayJsonValue, XRayOptimizationEvidence, XRayOptimizationIteration, XRayOptimizationWorkPlan, XRayPredictionWork, XRayProgress, XRayProjectionEvidence, XRayResourceLimits, XRayResultEvidence, XRaySampler, XRaySamplerFactory, XRaySamplingDiagnostics, XRaySamplingPolicy, XRaySelectedSample, EstimatorFactory, EstimatorFitAdapter, EstimatorPredictionAdapter, EstimatorT, CallbackModelT, EstimatorGeneralizedFitAdapter, GeneralizedSurrogateFit, ValidationWeightOptions, DirectDistanceParameters, EffectiveDistanceMetric, MahalanobisDistanceParameters, MinkowskiDistanceParameters, StandardizedDistanceParameters, CustomLineSearchChoice, CustomLineSearchGenerator, LocalBacktrackingOptions, LocalGoldenSectionOptions, ComponentCutDescription, ComponentCutDiagnostic, ComponentCutMeasureQuery, ComponentCutRanker, ComponentExternalWork, ComponentMeasureReply, ComponentMembershipAdmission, ComponentPassCut, ComponentPassDiagnostic, ComponentPassRanker, ComponentStrategyLimits, ComponentStrategyOutcome, ComponentStrategyWork, ComponentTrimmerOutput, ComponentTrimmerRequest, ComponentTrimmingControls, ComponentWholeTrimmer, DynamicCutMetadata, DynamicCutTag, GaussianKernel, GaussianBasis, GaussianOptimizationParameter, GaussianOptimizationControl, GaussianFallbackOptions, GaussianCovarianceGradientQuery, GaussianCovarianceGradientEvaluation, GaussianBuiltinCovarianceProvenance, GaussianBuiltinTrendProvenance, GaussianCallbackComponentProvenance, GaussianFamilyScore, GaussianOutputFitDiagnostics, RandomFeatureKernelOptions, RandomFeatureOutputDiagnostics, RandomFeatureKernelDiagnostics, RegressionFactoryEstimatorOptions, RegressionFactoryOptions, RegressionFactoryTreeParameters, RegressionFactoryEnsembleParameters, RegressionFactoryKernelParameters, RegressionFactoryNetworkParameters, RegressionFactoryTreeEvidence, RegressionFactoryEnsembleEvidence, RegressionFactoryKernelEvidence, RegressionFactoryNetworkEvidence, RegressionFactoryParameters, RegressionFactoryTrial, RegressionFactoryOutputDiagnostics, RegressionFactoryDiagnostics, StationarityOptions, ObservationWitness, SlpDiagnostics, SqpDiagnostics, MmaSubproblemOptions, MmaSubproblemResult, MmaSubproblemSolver, EvaluationBudget, PopulationConvergenceOptions, PopulationStop, FeasiblePopulationStop, VelocityOptionT, ConvergenceOptionT, PopulationVelocitySampler, PopulationConvergenceCallback, XRayNumericArray, XRaySessionInputLimits, XRayUnavailableMetadata, XRayChunkedMetadata, CandidateSliceMembership, CandidateSliceMembershipRecord, CandidateSliceClassifier, SsoTerminationReason, GrowthRateUpdate, ComponentPassMeasureQuery, FittedCoordinateStencil, StencilSampleLayout, CallbackProgramQualification, XRayNumericChannelLayout, FamilyStopReason, SampleRanking, FamilyRejectionReason, SubproblemCheck, SubproblemEvidence, SubsetResult, AssignmentResult, AssignmentSchemeData, RestrictedAssignmentEnumeration, CommonDesignFinderReport, CommonDesignFinder, RegionScoringOptions, PlanarRegionOptions, CornerRegionOptions, HullRegionOptions, MembershipOptionT, CommonOptimizerOptionT, ConstraintOptionT, FamilyConstraintOptionT, FamilyOptimizerOptionT, FamilyMembershipResidual, FamilyVariantConstraint, FamilyCompleteConstraint, FamilyOptimizerWithOptions
+__all__ = ['PointBounds', 'OdeEvaluation', 'integrate_ode_runge_kutta_with_outputs', 'FilterState', 'filter_first_order', 'low_pass_filter_first_order', 'derivative_with_low_pass_filter', 'spencer_smoothing', 'Classifier', 'ConstraintResiduals', 'optimize_constrained', 'optimize_population', 'XRayDomain', 'XRayEvaluation', 'compute_xray_projections', 'DesignBox', 'DesignEvaluation', 'InterpolationCurve', 'FunctionalVariable', 'build_functional_samples', 'Ellipsoid', 'pairwise_distances', 'sample_box', 'score_deficits', 'MappingResponse', 'MappedDesignEvaluator', 'expand_fixed_variables', 'sample_latin_hypercube', 'sample_full_factorial', 'sample_rejection', 'pattern_search_defaults', 'pattern_search', 'RungeKuttaTableau', 'finite_differences_coefficients', 'finite_differences_derivative', 'differentiate', 'integrate_ode_runge_kutta', 'TrussDesignRejected', 'TrussModel', 'TrussGeometry', 'prepare_truss_geometry', 'analyze_truss', 'Prediction', 'Surrogate', 'LinearProgram', 'QuadraticProgram', 'solve_linear_program', 'solve_quadratic_program', 'optimize_gradient', 'measure_to_deficit', 'limited_memory_bfgs_defaults', 'limited_memory_bfgs', 'box_sso_defaults', 'optimize_box', 'trim_box', 'CandidateRegion', 'ComponentLayout', 'ResponseLimits', 'SelectedSurrogate', 'backtracking_search', 'brute_force_sampling', 'classify_designs', 'component_phase_iterations', 'component_sso_defaults', 'confidence_bound', 'covariance_matrix_adaptation', 'cross_validate', 'estimate_region_measure', 'expected_improvement', 'find_feasible_start', 'gaussian_misclassification_acquisition', 'golden_section_search', 'initialize_component_regions', 'maximum_uncertainty', 'nondominated_mask', 'objective_base_terms', 'optimize_acquisition', 'optimize_components', 'pareto_search', 'probability_of_improvement', 'regression_metrics', 'sample_component_shapes', 'sample_individual_feasible', 'sample_region', 'scalarize', 'scalarize_linear', 'scalarize_quadratic', 'scalarize_worst_case', 'select_model', 'select_objective_terms', 'train_active', 'train_classifier_active', 'trim_components', 'NativeEvaluator', 'compensation_defaults', 'find_uncertainty_score', 'sample_exploration_line_search', 'sample_exploration_random', 'sample_limit_line_search', 'sample_limit_random', 'validate_uncertainty_threshold', 'AssignmentIterator', 'AssignmentScheme', 'StencilDifferentiationPlan', 'assignment_schemes', 'descriptive_statistics', 'differentiate_stencil', 'find_common_design', 'finite_differences_coefficients_with_diagnostics', 'gradient_from_function_values', 'group_boxes', 'group_intervals', 'group_regions', 'iter_assignment_schemes', 'make_components_lean', 'optimize_population_domain', 'optimize_product_family', 'paired_difference_statistics', 'pareto_search_domain', 'prediction_range_from_training', 'read_box_batch_cases', 'read_component_batch_cases', 'region_trimming_candidates', 'run_box_batch', 'run_component_batch', 'sample_exploration_optimal_acquisition', 'sample_limit_optimal_acquisition', 'score_threshold_decision', 'signal_derivative', 'validate_component_commonality', 'write_batch_cases', 'AffineCoefficients', 'CallbackSurrogate', 'FunctionEvaluation', 'QuadraticCoefficients', 'extract_affine_coefficients', 'extract_quadratic_coefficients', 'recover_linear_program', 'recover_quadratic_program', 'solve_linear_program_callbacks', 'solve_quadratic_program_callbacks', 'validate_affine_coefficients', 'validate_quadratic_coefficients', 'nelder_mead', 'optimize_least_squares', 'trust_region', 'PredictionRange', 'TrussApplicationDefinition', 'evaluate_movable_node_truss', 'evaluate_truss_bar_properties', 'evaluate_truss_bar_properties_fixed_material', 'truss_performance_names', 'two_bar_definition', 'ContourData', 'IsosurfaceData', 'MmaSubproblem', 'PreparedDistanceMetric', 'RunArchive', 'Scene3d', 'SpreadsheetValue', 'SvgPlot', 'Workbook', 'WorkbookCell', 'bfgs_inverse_update', 'boxes_svg', 'contours_2d', 'diagnostic_svg', 'ellipse_svg', 'ellipsoid_scene', 'finite_difference_gradient', 'finite_difference_hessian', 'finite_difference_jacobian', 'fletcher_reeves_coefficient', 'format_spreadsheet_value', 'heatmap_svg', 'history_svg', 'history_xy_svg', 'intervals_svg', 'isosurface_scene', 'isosurfaces_3d', 'level_crossings_1d', 'mma_subproblem', 'parse_spreadsheet_value', 'pattern_search_with_constraints', 'population_svg', 'projected_gradient_norm', 'read_csv', 'read_numeric_csv', 'read_workbook_model_data', 'scatter_matrix_svg', 'scatter_svg', 'scatter_svg_colored', 'staged_output_files', 'surrogate_svg', 'svg_grid', 'truss_diagnostic_svg', 'write_csv', 'write_numeric_csv', 'ContinuousVariableMapping', 'FixedVariableMapping', 'FunctionalCurve', 'GridResponse', 'arithmetic_crossover', 'damped_bfgs_hessian_update', 'boundary_mutation', 'classification_evaluation_metrics', 'classification_membership_metrics', 'classification_metrics', 'compute_design_space_grid_value', 'confusion_matrix', 'evaluate_samples', 'heuristic_crossover', 'inverse_fitness', 'is_negligible_step', 'learning_workflow_defaults', 'normalized_fitness', 'roulette_wheel_selection', 'sample_box_region', 'sample_hit_and_run', 'sample_latin_hypercube_with_options', 'train_learning_workflow', 'uniform_mutation', 'variable_exchange_crossover', 'CallableMapping', 'DynamicRegionCut', 'MappingPrediction', 'MappingResult', 'MeasureOutput', 'RegionMetadata', 'RegionRegistry', 'SurrogateMapping', 'ValidationPlan', 'analytical_region', 'apply_dynamic_trimmings', 'dynamic_region', 'dynamic_region_with_evidence', 'dynamic_subset_evidence', 'dynamic_trimming_candidates', 'initialize_dynamic_region', 'region_metadata', 'select_model_with_policy', 'box_measure_minimum_length', 'box_measure_volume', 'finite_solver_residuals', 'relax_lloyd_unit', 'boundary_samples', 'closest_points_with_different_labels', 'prepare_distance_metric', 'region_limit_line_search', 'select_max_distance', 'sort_min_distance', 'with_gaussian_covariance_optimizer', 'grown_initial_sampling_region', 'train_bayesian_workflow', 'LearningEvaluation', 'train_mapping_workflow', 'CheckedXRayResult', 'WorkflowClassifier', 'XRayEvaluatorRegistry', 'XRayInputSnapshot', 'XRayJobControl', 'XRaySamplingOutcome', 'XRaySession', 'XRayWorker', 'read_xray_diagnostic_archive', 'read_xray_workbook', 'train_classifier_workflow', 'estimator_surrogate', 'ScheduledSelector', 'cross_validate_with_weights', 'select_model_with_weights', 'ComponentStrategyCut', 'trim_components_with_strategies', 'finite_difference_gradient_and_hessian', 'ClassificationPredicate', 'with_gaussian_selection_loss', 'MmaSubproblemContext', 'CandidateSliceData', 'candidate_slice', 'ackley', 'branin', 'default_candidate_count', 'BatchCaseLimits', 'CaseLimitsWarning', 'restricted_assignment_schemes']
 
 @final
 class ConstraintResiduals:
@@ -56,7 +56,17 @@ class Classifier:
         """Return copied original-coordinate SVM support rows, or None before fit or for logistic models."""
         ...
 
-def optimize_population(method: PopulationMethod, objective: Objective, bounds: DesignBox, *, initial: ArrayLike | None=None, seed: int=0, options: DifferentialEvolutionOptions | ParticleSwarmOptions | GeneticAlgorithmOptions | None=None, progress: PopulationProgress | None=None) -> PopulationResult:
+    @property
+    def center(self) -> FloatArray | None:
+        """Return copied fitted sample centers, or None before fitting."""
+        ...
+
+    @property
+    def scale(self) -> FloatArray | None:
+        """Return copied fitted sample scales, or None before fitting."""
+        ...
+
+def optimize_population(method: PopulationMethod, objective: Objective, bounds: DesignBox, *, initial: ArrayLike | None=None, seed: int=0, options: DifferentialEvolutionOptions | ParticleSwarmOptions | GeneticAlgorithmOptions | None=None, convergence_options: PopulationConvergenceOptions | None=None, velocity_sampling: PopulationVelocitySampler[VelocityOptionT] | None=None, velocity_sampling_options: dict[str, VelocityOptionT] | None=None, progress: PopulationProgress | None=None) -> PopulationResult:
     """Return native bounded population search, best finite observation, and optional variation evidence."""
     ...
 
@@ -84,16 +94,66 @@ class XRayDomain:
         ...
 
 @final
-class XRayEvaluation:
+class XRayEvaluation(Generic[MetadataT]):
     """Own native deficit evidence and optional copied raw measure matrices."""
 
-    def __new__(cls, evaluation: DesignEvaluation, *, performance_measure: ArrayLike | None=None, physical_measure: ArrayLike | None=None) -> XRayEvaluation:
+    @classmethod
+    def __class_getitem__(cls, _metadata_type: type[MetadataT]) -> type[XRayEvaluation[MetadataT]]:
+        """Return this runtime class with its static metadata type preserved."""
+        ...
+
+    def __new__(cls, evaluation: DesignEvaluation, *, performance_measure: ArrayLike | None=None, physical_measure: ArrayLike | None=None, numeric_channels: dict[str, ArrayLike] | None=None, metadata: MetadataT | None=None) -> XRayEvaluation[MetadataT]:
         """Copy optional channels; projection computation checks the complete declared schema."""
         ...
 
-def compute_xray_projections(domain: XRayDomain, evaluator: XRayEvaluator, *, seed: int=0, maximum_seconds: float | None=None) -> XRayProjectionResult:
+def compute_xray_projections(domain: XRayDomain, evaluator: XRayEvaluator[MetadataT], *, seed: int=0, maximum_seconds: float | None=None) -> XRayProjectionResult[MetadataT]:
     """Compute complete native projections synchronously with copied callbacks and a cooperative time limit."""
     ...
+
+@final
+class PointBounds:
+    """A closed point domain with finite or outward-infinite endpoints and finite evaluated designs."""
+
+    def __new__(cls, lower: ArrayLike, upper: ArrayLike) -> PointBounds:
+        """Own matching nonempty ordered endpoints; reject NaN and inward infinities."""
+        ...
+
+    @staticmethod
+    def unbounded(dimension: int) -> PointBounds:
+        """Return an unrestricted domain with a positive coordinate count."""
+        ...
+
+    @property
+    def lower(self) -> FloatArray:
+        """Return copied lower endpoints, possibly containing negative infinity."""
+        ...
+
+    @property
+    def upper(self) -> FloatArray:
+        """Return copied upper endpoints, possibly containing positive infinity."""
+        ...
+
+    @property
+    def dimension(self) -> int:
+        """Return the positive coordinate count."""
+        ...
+
+    @property
+    def lengths(self) -> FloatArray:
+        """Return nonnegative widths; unbounded or overflowing widths are positive infinity."""
+        ...
+
+    def contains(self, point: ArrayLike) -> bool:
+        """Test one finite matching point against the inclusive domain."""
+        ...
+
+    def clip(self, point: ArrayLike) -> FloatArray:
+        """Return a finite projected point; reject NaN or remaining infinite coordinates."""
+        ...
+
+    def maximum_step(self, point: ArrayLike, direction: ArrayLike) -> float:
+        """Return a nonnegative feasible ray limit, possibly positive infinity."""
+        ...
 
 @final
 class DesignBox:
@@ -498,8 +558,28 @@ class Surrogate:
         ...
 
     @property
-    def fitted_noise(self) -> float | None:
-        """Return fitted Gaussian observation-noise variance when available."""
+    def fitted_signal_standard_deviation(self) -> list[float | None] | None:
+        """Return each fitted signal deviation; custom covariance entries are None."""
+        ...
+
+    @property
+    def fitted_noise_standard_deviation(self) -> FloatArray | None:
+        """Return fitted output noise deviations in original response units."""
+        ...
+
+    @property
+    def fitted_noise_standard_deviation_lower_bound(self) -> FloatArray | None:
+        """Return fitted output noise lower bounds in original response units."""
+        ...
+
+    @property
+    def fitted_rational_quadratic_alpha(self) -> list[float | None] | None:
+        """Return fitted shape values, with None entries for other kernel families."""
+        ...
+
+    @property
+    def fitted_log_marginal_likelihood(self) -> FloatArray | None:
+        """Return each fitted output's profiled log marginal likelihood."""
         ...
 
     @property
@@ -508,8 +588,18 @@ class Surrogate:
         ...
 
     @property
-    def selected_features(self) -> list[list[int]] | None:
-        """Use checked native inputs and return copied evidence for selected_features."""
+    def selected_terms(self) -> list[list[list[int]]] | None:
+        """Return each fitted output's retained main-effect and interaction coordinate indices."""
+        ...
+
+    @property
+    def term_names(self) -> list[list[str]] | None:
+        """Return each fitted output's display names in coefficient order."""
+        ...
+
+    @property
+    def term_coefficients(self) -> list[FloatArray] | None:
+        """Return each output's copied intercept and term coefficient vector."""
         ...
 
     @property
@@ -627,17 +717,17 @@ class CandidateRegion:
         ...
 
     @staticmethod
-    def fit_hull(domain: DesignBox, samples: ArrayLike, inside: ArrayLike, *, geometry_work: GeometryWorkPolicy | None=None) -> CandidateRegion:
+    def fit_hull(domain: DesignBox, samples: ArrayLike, inside: ArrayLike, *, geometry_work: GeometryWorkPolicy | None=None, options: HullRegionOptions | None=None) -> CandidateRegion:
         """Use checked native inputs and return copied evidence for fit_hull."""
         ...
 
     @staticmethod
-    def planar(domain: DesignBox, cuts: Sequence[tuple[ArrayLike, ArrayLike, ArrayLike]], *, candidate: DesignBox | None=None, variant_score: bool=False) -> CandidateRegion:
+    def planar(domain: DesignBox, cuts: Sequence[tuple[ArrayLike, ArrayLike, ArrayLike]], *, candidate: DesignBox | None=None, variant_score: bool=False, options: PlanarRegionOptions | None=None, scoring: RegionScoringOptions | None=None) -> CandidateRegion:
         """Use checked native inputs and return copied evidence for planar."""
         ...
 
     @staticmethod
-    def corner_removal(domain: DesignBox, cuts: Sequence[tuple[ArrayLike, ArrayLike]], *, candidate: DesignBox | None=None, variant_score: bool=False) -> CandidateRegion:
+    def corner_removal(domain: DesignBox, cuts: Sequence[tuple[ArrayLike, ArrayLike]], *, candidate: DesignBox | None=None, variant_score: bool=False, options: CornerRegionOptions | None=None, scoring: RegionScoringOptions | None=None) -> CandidateRegion:
         """Use checked native inputs and return copied evidence for corner_removal."""
         ...
 
@@ -661,7 +751,7 @@ class CandidateRegion:
         """Use checked native inputs and return copied evidence for definition."""
         ...
 
-    def classify(self, samples: ArrayLike) -> RegionClassification:
+    def classify(self, samples: ArrayLike, *, include_bounding_box: bool=True, distance_to_plane_tolerance: float | None=None) -> RegionClassification:
         """Use checked native inputs and return copied evidence for classify."""
         ...
 
@@ -689,6 +779,41 @@ class CandidateRegion:
     def membership_box(self) -> DesignBox | None:
         """Use checked native inputs and return copied evidence for membership_box."""
         ...
+    @staticmethod
+    def pending_hull(domain: DesignBox, *, candidate: DesignBox | None=None, options: HullRegionOptions | None=None) -> CandidateRegion:
+        """Create an uninitialized hull or pending box seed without enumerating its corners."""
+        ...
+
+    def with_evidence(self, samples: ArrayLike) -> CandidateRegion:
+        """Copy finite evidence through the region's initialization or fixed-envelope rule."""
+        ...
+
+    def evidence_classification_rows(self, samples: ArrayLike) -> int:
+        """Return the exact native classification-row cost before attaching finite evidence."""
+        ...
+
+    def facet_deficits(self, samples: ArrayLike, *, tolerance: float | None=None) -> FloatArray:
+        """Return fitted hull facet deficits for finite sample rows before aggregate ranking."""
+        ...
+
+    @property
+    def plot_envelope(self) -> DesignBox:
+        """Return the plotting envelope independently from certified membership bounds."""
+        ...
+
+    @property
+    def needs_initial_evidence(self) -> bool:
+        """Return whether native geometry still needs its first finite evidence rows."""
+        ...
+
+    def generated(self, samples: ArrayLike, cuts: Sequence[tuple[ArrayLike, ArrayLike, ArrayLike]] | Sequence[tuple[ArrayLike, ArrayLike]], *, candidate: DesignBox | None=None) -> CandidateRegion:
+        """Replace planar or corner cuts and finite evidence; infer an omitted envelope from in-domain rows."""
+        ...
+
+    def updated(self, samples: ArrayLike, cuts: Sequence[tuple[ArrayLike, ArrayLike, ArrayLike]] | Sequence[tuple[ArrayLike, ArrayLike]], *, trial: bool=False, geometry_work: GeometryWorkPolicy | None=None) -> CandidateRegion:
+        """Add planar or corner cuts and refresh evidence once; trial mode skips detailed redundancy proofs."""
+        ...
+
 
 @final
 class ComponentLayout:
@@ -883,31 +1008,6 @@ class StencilDifferentiationPlan:
         ...
 
     @property
-    def active_relative_points(self) -> FloatArray:
-        """Use checked native inputs and return copied evidence for active_relative_points."""
-        ...
-
-    @property
-    def first_coefficients(self) -> FloatArray:
-        """Use checked native inputs and return copied evidence for first_coefficients."""
-        ...
-
-    @property
-    def second_coefficients(self) -> FloatArray | None:
-        """Use checked native inputs and return copied evidence for second_coefficients."""
-        ...
-
-    @property
-    def has_base_point(self) -> bool:
-        """Use checked native inputs and return copied evidence for has_base_point."""
-        ...
-
-    @property
-    def block_size(self) -> int:
-        """Use checked native inputs and return copied evidence for block_size."""
-        ...
-
-    @property
     def reciprocal_condition(self) -> float:
         """Use checked native inputs and return copied evidence for reciprocal_condition."""
         ...
@@ -924,6 +1024,11 @@ class StencilDifferentiationPlan:
     def evaluate(self, model: StencilModel, *, adapter: StencilAdapter | None=None) -> list[StencilDerivativeResult]:
         """Use checked native inputs and return copied evidence for evaluate."""
         ...
+    @property
+    def sample_layouts(self) -> list[StencilSampleLayout]:
+        """Return each sample's actual block, optional base row, and applied coordinate stencils."""
+        ...
+
 
 @final
 class AssignmentScheme:
@@ -1071,8 +1176,23 @@ class CallbackSurrogate:
 class PredictionRange:
     """Describe checked native fields for PredictionRange."""
 
+    @staticmethod
+    def from_bounds(lower: ArrayLike, upper: ArrayLike) -> PredictionRange:
+        """Retain explicit prediction endpoints, including outward infinities and reversed trusted bounds."""
+        ...
+
     @property
-    def kind(self) -> Literal['unrestricted', 'training_box', 'training_data', 'reject_all']:
+    def lower(self) -> FloatArray | None:
+        """Return copied explicit or training lower endpoints when available."""
+        ...
+
+    @property
+    def upper(self) -> FloatArray | None:
+        """Return copied explicit or training upper endpoints when available."""
+        ...
+
+    @property
+    def kind(self) -> Literal['unrestricted', 'training_box', 'trusted_box', 'training_data', 'reject_all']:
         """Use checked native inputs and return copied evidence for kind."""
         ...
 
@@ -1121,15 +1241,15 @@ class TrussApplicationDefinition:
 
 @final
 class PreparedDistanceMetric:
-    """Describe checked native fields for PreparedDistanceMetric."""
+    """Own fixed metric parameters for finite point rows with a checked coordinate count."""
 
-    def __new__(cls, dimension: int, *, options: DistanceOptions | None=None, degenerate_policy: Literal['error', 'euclidean', 'pseudoinverse']='error') -> PreparedDistanceMetric:
-        """Use checked native inputs and return copied evidence for __new__."""
+    def __new__(cls, dimension: int, *, options: DistanceOptions | None=None) -> PreparedDistanceMetric:
+        """Copy supplied parameters; statistical matrices must be positive definite and well-conditioned."""
         ...
 
     @staticmethod
-    def from_population(samples: ArrayLike, *, metric: Literal['mahalanobis', 'standardized_euclidean']='mahalanobis', degenerate_policy: Literal['error', 'euclidean', 'pseudoinverse']='error') -> PreparedDistanceMetric:
-        """Use checked native inputs and return copied evidence for from_population."""
+    def from_population(samples: ArrayLike, *, metric: Literal['mahalanobis', 'standardized_euclidean']='mahalanobis') -> PreparedDistanceMetric:
+        """Prepare finite sample-major rows once. Empty coordinate spaces return zero distances."""
         ...
 
     @property
@@ -1154,7 +1274,7 @@ class PreparedDistanceMetric:
 class MmaSubproblem:
     """Describe checked native fields for MmaSubproblem."""
 
-    def __new__(cls, initial_point: ArrayLike, positive_coefficients: ArrayLike, negative_coefficients: ArrayLike, constants: ArrayLike, lower_asymptote: ArrayLike, upper_asymptote: ArrayLike, bounds: DesignBox, *, equality_initial_values: ArrayLike | None=None, equality_gradients: ArrayLike | None=None, inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None) -> MmaSubproblem:
+    def __new__(cls, initial_point: ArrayLike, positive_coefficients: ArrayLike, negative_coefficients: ArrayLike, constants: ArrayLike, lower_asymptote: ArrayLike, upper_asymptote: ArrayLike, bounds: DesignBox, *, equality_initial_values: ArrayLike | None=None, equality_gradients: ArrayLike | None=None) -> MmaSubproblem:
         """Use checked native inputs and return copied evidence for __new__."""
         ...
 
@@ -1203,23 +1323,6 @@ class MmaSubproblem:
         """Use checked native inputs and return copied evidence for equality_gradients."""
         ...
 
-    @property
-    def inequality_tolerances(self) -> FloatArray:
-        """Use checked native inputs and return copied evidence for inequality_tolerances."""
-        ...
-
-    @property
-    def equality_tolerances(self) -> FloatArray:
-        """Use checked native inputs and return copied evidence for equality_tolerances."""
-        ...
-
-    def objective(self, point: ArrayLike) -> float:
-        """Use checked native inputs and return copied evidence for objective."""
-        ...
-
-    def constraints(self, point: ArrayLike) -> ConstraintResiduals:
-        """Use checked native inputs and return copied evidence for constraints."""
-        ...
 
 @final
 class RunArchive:
@@ -1622,7 +1725,7 @@ class SurrogateMapping(Generic[PerformanceT, FeasibilityT]):
         """Return this runtime class with both static model-output types preserved."""
         ...
 
-    def __new__(cls, *, performance_model: Surrogate | CallbackSurrogate | Callable[[FloatArray], MappingPrediction[PerformanceT]] | None=None, feasibility_model: Surrogate | CallbackSurrogate | Callable[[FloatArray], MappingPrediction[FeasibilityT]] | None=None, default_performance: ArrayLike | None=None, default_feasibility: ArrayLike | None=None) -> SurrogateMapping[PerformanceT, FeasibilityT]:
+    def __new__(cls, *, performance_model: Surrogate | CallbackSurrogate | Callable[[FloatArray], MappingPrediction[PerformanceT]] | None=None, feasibility_model: Surrogate | CallbackSurrogate | Callable[[FloatArray], MappingPrediction[FeasibilityT]] | None=None, default_performance: ArrayLike | None=None, default_feasibility: ArrayLike | None=None, performance_trusted_range: ArrayLike | None=None, feasibility_trusted_range: ArrayLike | None=None) -> SurrogateMapping[PerformanceT, FeasibilityT]:
         """Use checked native inputs and return copied evidence for __new__."""
         ...
 
@@ -1702,32 +1805,6 @@ class DynamicRegionCut:
         ...
 
 @final
-class FamilySearchCache:
-    """Describe checked native fields for FamilySearchCache."""
-
-    def __new__(cls) -> FamilySearchCache:
-        """Use checked native inputs and return copied evidence for __new__."""
-        ...
-
-    def __len__(self) -> int:
-        """Use checked native inputs and return copied evidence for __len__."""
-        ...
-
-    @property
-    def diagnostics(self) -> FamilyDiagnostics:
-        """Use checked native inputs and return copied evidence for diagnostics."""
-        ...
-
-    @property
-    def invalidations(self) -> int:
-        """Use checked native inputs and return copied evidence for invalidations."""
-        ...
-
-    def reset(self) -> None:
-        """Use checked native inputs and return copied evidence for reset."""
-        ...
-
-@final
 class ValidationPlan:
     """Immutable native held-out coverage and literal non-complement training sets."""
 
@@ -1787,7 +1864,7 @@ class WorkflowClassifier:
         ...
 
     @staticmethod
-    def from_fitted(classifier: Classifier, samples: ArrayLike, labels: ArrayLike) -> WorkflowClassifier:
+    def from_fitted(classifier: Classifier, samples: ArrayLike, labels: ArrayLike, predicate: ClassificationPredicate) -> WorkflowClassifier:
         """Use checked native inputs and return copied evidence for from_fitted."""
         ...
 
@@ -1820,6 +1897,11 @@ class WorkflowClassifier:
     @property
     def training_data(self) -> TrainingData | None:
         """Use checked native inputs and return copied evidence for training_data."""
+        ...
+
+    @property
+    def predicate(self) -> ClassificationPredicate | None:
+        """Return the retained response-limit rule, or None before a workflow supplies it."""
         ...
 
 @final
@@ -1895,8 +1977,13 @@ class XRayJobControl:
         ...
 
 @final
-class CheckedXRayResult:
-    """Describe checked native fields for CheckedXRayResult."""
+class CheckedXRayResult(Generic[MetadataT]):
+    """Describe checked native fields for CheckedXRayResult[MetadataT]."""
+
+    @classmethod
+    def __class_getitem__(cls, _metadata_type: type[MetadataT]) -> type[CheckedXRayResult[MetadataT]]:
+        """Return this runtime class with its static metadata type preserved."""
+        ...
 
     @property
     def kind(self) -> XRayJobKind:
@@ -1904,7 +1991,7 @@ class CheckedXRayResult:
         ...
 
     @property
-    def evidence(self) -> XRayResultEvidence:
+    def evidence(self) -> XRayResultEvidence[MetadataT]:
         """Use checked native inputs and return copied evidence for evidence."""
         ...
 
@@ -1914,14 +2001,19 @@ class CheckedXRayResult:
         ...
 
 @final
-class XRaySession:
-    """Describe checked native fields for XRaySession."""
+class XRaySession(Generic[MetadataT]):
+    """Describe checked native fields for XRaySession[MetadataT]."""
 
-    def __new__(cls, domain: XRayDomain, evaluator: XRayEvaluator | None=None, *, sampler: XRaySampler | None=None, protocol_version: str='python-configuration-v1') -> XRaySession:
+    @classmethod
+    def __class_getitem__(cls, _metadata_type: type[MetadataT]) -> type[XRaySession[MetadataT]]:
+        """Return this runtime class with its static metadata type preserved."""
+        ...
+
+    def __new__(cls, domain: XRayDomain, evaluator: XRayEvaluator[MetadataT] | None=None, *, sampler: XRaySampler | None=None, protocol_version: str='python-configuration-v1') -> XRaySession[MetadataT]:
         """Use checked native inputs and return copied evidence for __new__."""
         ...
 
-    def bind_evaluator(self, evaluator: XRayEvaluator) -> None:
+    def bind_evaluator(self, evaluator: XRayEvaluator[MetadataT]) -> None:
         """Use checked native inputs and return copied evidence for bind_evaluator."""
         ...
 
@@ -1955,25 +2047,25 @@ class XRaySession:
         """Use checked native inputs and return copied evidence for optimization_work_plan."""
         ...
 
-    def compute_projections(self, *, seed: int=0, control: XRayJobControl | None=None, maximum_seconds: float | None=None) -> CheckedXRayResult:
+    def compute_projections(self, *, seed: int=0, control: XRayJobControl | None=None, maximum_seconds: float | None=None) -> CheckedXRayResult[MetadataT]:
         """Use checked native inputs and return copied evidence for compute_projections."""
         ...
 
-    def compute_optimization(self, *, seed: int=0, control: XRayJobControl | None=None, maximum_seconds: float | None=None) -> CheckedXRayResult:
+    def compute_optimization(self, *, seed: int=0, control: XRayJobControl | None=None, maximum_seconds: float | None=None) -> CheckedXRayResult[MetadataT]:
         """Use checked native inputs and return copied evidence for compute_optimization."""
         ...
 
-    def commit(self, result: CheckedXRayResult) -> None:
+    def commit(self, result: CheckedXRayResult[MetadataT]) -> None:
         """Use checked native inputs and return copied evidence for commit."""
         ...
 
     @property
-    def projection_result(self) -> CheckedXRayResult | None:
+    def projection_result(self) -> CheckedXRayResult[MetadataT] | None:
         """Use checked native inputs and return copied evidence for projection_result."""
         ...
 
     @property
-    def optimization_result(self) -> CheckedXRayResult | None:
+    def optimization_result(self) -> CheckedXRayResult[MetadataT] | None:
         """Use checked native inputs and return copied evidence for optimization_result."""
         ...
 
@@ -2015,12 +2107,12 @@ class XRaySession:
         ...
 
     @staticmethod
-    def from_session_json(data: bytes, *, limits: XRayResourceLimits | None=None) -> XRaySession:
+    def from_session_json(data: bytes, *, limits: XRayResourceLimits | None=None, input_limits: XRaySessionInputLimits | None=None) -> XRaySession[XRayJsonValue]:
         """Use checked native inputs and return copied evidence for from_session_json."""
         ...
 
     @staticmethod
-    def read_session(path: str | PathLike[str], *, limits: XRayResourceLimits | None=None) -> XRaySession:
+    def read_session(path: str | PathLike[str], *, limits: XRayResourceLimits | None=None, input_limits: XRaySessionInputLimits | None=None) -> XRaySession[XRayJsonValue]:
         """Use checked native inputs and return copied evidence for read_session."""
         ...
 
@@ -2065,20 +2157,25 @@ class XRaySession:
         ...
 
 @final
-class XRayEvaluatorRegistry:
-    """Describe checked native fields for XRayEvaluatorRegistry."""
+class XRayEvaluatorRegistry(Generic[MetadataT]):
+    """Describe checked native fields for XRayEvaluatorRegistry[MetadataT]."""
 
-    def __new__(cls) -> XRayEvaluatorRegistry:
+    @classmethod
+    def __class_getitem__(cls, _metadata_type: type[MetadataT]) -> type[XRayEvaluatorRegistry[MetadataT]]:
+        """Return this runtime class with its static metadata type preserved."""
+        ...
+
+    def __new__(cls) -> XRayEvaluatorRegistry[MetadataT]:
         """Use checked native inputs and return copied evidence for __new__."""
         ...
 
     @overload
-    def register_evaluator_factory(self, id: str, version: str, factory: XRayEvaluatorFactory, *, inputs: None=None) -> None:
+    def register_evaluator_factory(self, id: str, version: str, factory: XRayEvaluatorFactory[MetadataT], *, inputs: None=None) -> None:
         """Use checked native inputs and return copied evidence for register_evaluator_factory."""
         ...
 
     @overload
-    def register_evaluator_factory(self, id: str, version: str, factory: XRayInputEvaluatorFactory, *, inputs: XRayInputProvider) -> None:
+    def register_evaluator_factory(self, id: str, version: str, factory: XRayInputEvaluatorFactory[MetadataT], *, inputs: XRayInputProvider) -> None:
         """Use checked native inputs and return copied evidence for register_evaluator_factory."""
         ...
 
@@ -2102,19 +2199,24 @@ class XRayEvaluatorRegistry:
         """Use checked native inputs and return copied evidence for sampler_policies."""
         ...
 
-    def bind_session(self, session: XRaySession) -> None:
+    def bind_session(self, session: XRaySession[MetadataT]) -> None:
         """Use checked native inputs and return copied evidence for bind_session."""
         ...
 
 @final
-class XRayWorker:
-    """Describe checked native fields for XRayWorker."""
+class XRayWorker(Generic[MetadataT]):
+    """Describe checked native fields for XRayWorker[MetadataT]."""
 
-    def __new__(cls) -> XRayWorker:
+    @classmethod
+    def __class_getitem__(cls, _metadata_type: type[MetadataT]) -> type[XRayWorker[MetadataT]]:
+        """Return this runtime class with its static metadata type preserved."""
+        ...
+
+    def __new__(cls) -> XRayWorker[MetadataT]:
         """Use checked native inputs and return copied evidence for __new__."""
         ...
 
-    def start(self, kind: XRayJobKind, session: XRaySession, registry: XRayEvaluatorRegistry, *, seed: int=0) -> None:
+    def start(self, kind: XRayJobKind, session: XRaySession[MetadataT], registry: XRayEvaluatorRegistry[MetadataT], *, seed: int=0) -> None:
         """Use checked native inputs and return copied evidence for start."""
         ...
 
@@ -2137,7 +2239,7 @@ class XRayWorker:
         """Use checked native inputs and return copied evidence for cancel."""
         ...
 
-    def poll(self) -> CheckedXRayResult | None:
+    def poll(self) -> CheckedXRayResult[MetadataT] | None:
         """Use checked native inputs and return copied evidence for poll."""
         ...
 
@@ -2221,10 +2323,6 @@ def sort_min_distance(query: ArrayLike, initial_starts: int | None=None, *, opti
     """Use checked native inputs and return copied evidence for sort_min_distance."""
     ...
 
-def grow_positive_label_region(samples: ArrayLike, labels: ArrayLike, bounds: DesignBox, growth_rate: float, *, distance: RegionDistanceOptions | None=None) -> RegionGrowthResult:
-    """Use checked native inputs and return copied evidence for grow_positive_label_region."""
-    ...
-
 def region_limit_line_search(initial: ArrayLike, directions: ArrayLike, bounds: DesignBox, *, criterion: Callable[[FloatArray], ArrayLike] | CandidateRegion | None=None, options: RegionLineSearchOptions | None=None) -> RegionLineSearchResult:
     """Use checked native inputs and return copied evidence for region_limit_line_search."""
     ...
@@ -2293,16 +2391,16 @@ def scalarize_worst_case(values: ArrayLike, options: ScalarizationOptions | None
     """Use checked native inputs and return copied evidence for scalarize_worst_case."""
     ...
 
-def golden_section_search(objective: Callable[[FloatArray], float], starting_point: ArrayLike, direction: ArrayLike, maximum_step: float, *, options: GoldenSectionOptions | None=None, starting_value: float | None=None) -> ScalarLineSearchResult:
+def golden_section_search(objective: Callable[[FloatArray], float], starting_point: ArrayLike, direction: ArrayLike, maximum_step: float, *, options: GoldenSectionOptions | None=None, starting_value: float | None=None, bounds: PointBounds | DesignBox | None=None) -> ScalarLineSearchResult:
     """Use checked native inputs and return copied evidence for golden_section_search."""
     ...
 
-def backtracking_search(objective: Callable[[FloatArray], float], starting_point: ArrayLike, direction: ArrayLike, maximum_step: float, gradient: ArrayLike, *, options: BacktrackingOptions | None=None, starting_value: float | None=None) -> ScalarLineSearchResult:
+def backtracking_search(objective: Callable[[FloatArray], float], starting_point: ArrayLike, direction: ArrayLike, maximum_step: float, *, directional_derivative: float | None=None, options: BacktrackingOptions | None=None, starting_value: float | None=None, bounds: PointBounds | DesignBox | None=None) -> ScalarLineSearchResult:
     """Use checked native inputs and return copied evidence for backtracking_search."""
     ...
 
-def find_feasible_start(constraints: Callable[[FloatArray], ConstraintResiduals], initial_point: ArrayLike, bounds: DesignBox, *, inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: FeasibleStartOptions | None=None, callbacks: ConstrainedCallbacks | None=None) -> FeasibleStartResult:
-    """Use checked native inputs and return copied evidence for find_feasible_start."""
+def find_feasible_start(constraints: Callable[[FloatArray], ConstraintResiduals], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: FeasibleStartOptions | None=None, callbacks: ConstrainedCallbacks | None=None) -> FeasibleStartResult:
+    """Recover physical feasibility from signed residuals. A denied required final check returns unavailable feasibility and qualified budget termination."""
     ...
 
 def covariance_matrix_adaptation(objective: Callable[[FloatArray], float], initial_mean: ArrayLike, bounds: DesignBox, *, seed: int=0, options: CovarianceMatrixAdaptationOptions | None=None, progress: Callable[[PopulationIteration], bool] | None=None) -> PopulationResult:
@@ -2321,7 +2419,7 @@ def nondominated_mask(objectives: ArrayLike, tolerance: float=0.0) -> BoolArray:
     """Use checked native inputs and return copied evidence for nondominated_mask."""
     ...
 
-def optimize_population_domain(method: ScalarDomainMethod, objective: Callable[[FloatArray], float], bounds: DesignBox, *, initial: ArrayLike | None=None, initial_mean: ArrayLike | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, integer_variables: list[int] | None=None, seed: int=0, options: DomainPopulationOptions | None=None, feasibility: PopulationFeasibilityOptions | None=None, sampling: PopulationSampler | None=None, convergence: Callable[[PopulationConvergenceState], bool] | None=None, operators: GeneticOperators | None=None, direct: DirectSamplingOptions | None=None, progress: Callable[[FeasiblePopulationIteration], bool] | None=None) -> FeasiblePopulationResult:
+def optimize_population_domain(method: ScalarDomainMethod, objective: Callable[[FloatArray], float], bounds: DesignBox, *, initial: ArrayLike | None=None, initial_mean: ArrayLike | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, integer_variables: list[int] | None=None, seed: int=0, options: DomainPopulationOptions | None=None, feasibility: PopulationFeasibilityOptions | None=None, sampling: PopulationSampler | None=None, convergence: Callable[[PopulationConvergenceState], bool] | PopulationConvergenceCallback[ConvergenceOptionT] | None=None, convergence_options: dict[str, ConvergenceOptionT] | None=None, velocity_sampling: PopulationVelocitySampler[VelocityOptionT] | None=None, velocity_sampling_options: dict[str, VelocityOptionT] | None=None, operators: GeneticOperators | None=None, direct: DirectSamplingOptions | None=None, progress: Callable[[FeasiblePopulationIteration], bool] | None=None) -> FeasiblePopulationResult:
     """Use checked native inputs and return copied evidence for optimize_population_domain."""
     ...
 
@@ -2361,51 +2459,51 @@ def solve_quadratic_program_callbacks(objective: CoefficientFunction, initial_po
     """Use checked native inputs and return copied evidence for solve_quadratic_program_callbacks."""
     ...
 
-def optimize_least_squares(method: Literal['gauss_newton', 'levenberg_marquardt'], residuals: Callable[[FloatArray], ArrayLike], initial_point: ArrayLike, *, options: GaussNewtonOptions | LevenbergMarquardtOptions | None=None, jacobian: Callable[[FloatArray], ArrayLike] | None=None, progress: Callable[[LeastSquaresIteration], bool] | None=None) -> LeastSquaresResult:
-    """Use checked native inputs and return copied evidence for optimize_least_squares."""
+def optimize_least_squares(method: Literal['gauss_newton', 'levenberg_marquardt'], residuals: Callable[[FloatArray], ArrayLike], initial_point: ArrayLike, *, bounds: PointBounds | DesignBox | None=None, options: GaussNewtonOptions | LevenbergMarquardtOptions | None=None, jacobian: Callable[[FloatArray], ArrayLike] | None=None, progress: Callable[[LeastSquaresIteration], bool] | None=None) -> LeastSquaresResult:
+    """Minimize half the squared finite residual norm, optionally within point bounds, and retain available convergence evidence."""
     ...
 
-def trust_region(objective: Callable[[FloatArray], float], initial_point: ArrayLike, bounds: DesignBox, *, options: TrustRegionOptions | None=None, gradient: ScalarDerivativeProvider | None=None, hessian: ScalarDerivativeProvider | None=None, progress: Callable[[TrustRegionIteration], bool] | None=None) -> TrustRegionResult:
+def trust_region(objective: Callable[[FloatArray], float], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, options: TrustRegionOptions | None=None, gradient: ScalarDerivativeProvider | None=None, hessian: ScalarDerivativeProvider | None=None, progress: Callable[[TrustRegionIteration], bool] | None=None) -> TrustRegionResult:
     """Use checked native inputs and return copied evidence for trust_region."""
     ...
 
-def nelder_mead(objective: Callable[[FloatArray], float], initial_point: ArrayLike, bounds: DesignBox, *, options: NelderMeadOptions | None=None, progress: Callable[[NelderMeadIteration], bool] | None=None) -> NelderMeadResult:
-    """Use checked native inputs and return copied evidence for nelder_mead."""
+def nelder_mead(objective: Callable[[FloatArray], float], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: NelderMeadOptions | None=None, progress: Callable[[NelderMeadIteration], bool] | None=None) -> NelderMeadResult:
+    """Search a finite box by simplex updates. Optional residuals qualify retained raw-objective vertices without fresh final callbacks."""
     ...
 
-def limited_memory_bfgs(objective: Objective, initial_point: ArrayLike, bounds: DesignBox, *, options: LimitedMemoryBfgsOptions | None=None, gradient: ScalarDerivativeProvider | None=None, progress: PointProgress | None=None) -> PointOptimizationResult:
+def limited_memory_bfgs(objective: Objective, initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, options: LimitedMemoryBfgsOptions | None=None, gradient: ScalarDerivativeProvider | None=None, progress: PointProgress | None=None) -> PointOptimizationResult:
     """Use checked native inputs and return copied evidence for limited_memory_bfgs."""
     ...
 
-def optimize_gradient(method: GradientMethod, objective: Objective, initial_point: ArrayLike, bounds: DesignBox, *, options: LocalOptions | None=None, gradient: ScalarDerivativeProvider | None=None, hessian: ScalarDerivativeProvider | None=None, convergence: ConvergenceCallback | None=None, progress: GradientProgress | None=None, conjugacy_coefficient: ConjugacyCallback | None=None, check_positive_definite: bool=True, gradient_fallback: bool=True, line_search: CustomLineSearch | None=None) -> GradientOptimizationResult:
+def optimize_gradient(method: GradientMethod, objective: Objective, initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, options: LocalOptions | None=None, gradient: ScalarDerivativeProvider | None=None, hessian: ScalarDerivativeProvider | None=None, convergence: ConvergenceCallback | None=None, progress: GradientProgress | None=None, conjugacy_coefficient: ConjugacyCallback | None=None, line_search: CustomLineSearch | None=None) -> GradientOptimizationResult:
     """Use checked native inputs and return copied evidence for optimize_gradient."""
     ...
 
-def optimize_constrained(method: ConstrainedMethod, objective: Callable[[FloatArray], float], constraints: Callable[[FloatArray], ConstraintResiduals], initial_point: ArrayLike, bounds: DesignBox, *, inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: ConstrainedOptions | SequentialOptions | MovingAsymptotesOptions | None=None, progress: Callable[[ConstrainedIteration], bool] | None=None, callbacks: ConstrainedCallbacks | None=None) -> ConstrainedOptimizationResult:
+def optimize_constrained(method: ConstrainedMethod, objective: Callable[[FloatArray], float], constraints: Callable[[FloatArray], ConstraintResiduals], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: ConstrainedOptions | AugmentedLagrangianOptions | SequentialOptions | MovingAsymptotesOptions | None=None, progress: Callable[[ConstrainedIteration], bool] | None=None, callbacks: ConstrainedCallbacks | None=None) -> ConstrainedOptimizationResult:
     """Use checked native inputs and return copied evidence for optimize_constrained."""
     ...
 
-def mma_subproblem(problem: MmaSubproblem, *, options: AugmentedLagrangianOptions | None=None, solver: Callable[[MmaSubproblem, AugmentedLagrangianOptions], ConstrainedOptimizationResult] | None=None) -> ConstrainedOptimizationResult:
-    """Use checked native inputs and return copied evidence for mma_subproblem."""
+def mma_subproblem(problem: MmaSubproblem, *, options: MmaSubproblemOptions | None=None, solver: MmaSubproblemSolver | None=None) -> MmaSubproblemResult:
+    """Solve a finite reciprocal model and return its candidate, artificial variables, and available optimality evidence."""
     ...
 
 def pattern_search_with_constraints(objective: Callable[[FloatArray], float], initial_point: ArrayLike, bounds: DesignBox, constraints: Callable[[FloatArray], ConstraintResiduals], *, inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: ConstrainedPatternSearchOptions | None=None, progress: Callable[[ConstrainedPatternSearchIteration], bool] | None=None) -> ConstrainedPatternSearchResult:
-    """Use checked native inputs and return copied evidence for pattern_search_with_constraints."""
+    """Poll finite box coordinates using feasibility-first comparisons. Return accepted observations and optional feasibility under one total callback-row cap."""
     ...
 
-def finite_difference_gradient(objective: Callable[[FloatArray], float], point: ArrayLike, bounds: DesignBox, *, relative_step: float=1.4901161193847656e-08, value_at_point: float | None=None) -> FloatArray:
-    """Use checked native inputs and return copied evidence for finite_difference_gradient."""
+def finite_difference_gradient(objective: Callable[[FloatArray], float], point: ArrayLike, bounds: PointBounds | DesignBox | None=None, *, relative_step: CoordinateControl | None=None, typical_x: CoordinateControl | None=None, value_at_point: float | None=None) -> FloatArray:
+    """Differentiate a finite scalar with bounded three-point coordinate stencils and optional known-center reuse."""
     ...
 
-def finite_difference_hessian(objective: Callable[[FloatArray], float], point: ArrayLike, bounds: DesignBox, *, relative_step: float=6.055454452393343e-06, value_at_point: float | None=None) -> FloatArray:
-    """Use checked native inputs and return copied evidence for finite_difference_hessian."""
+def finite_difference_hessian(objective: Callable[[FloatArray], float], point: ArrayLike, bounds: PointBounds | DesignBox | None=None, *, relative_step: CoordinateControl | None=None, typical_x: CoordinateControl | None=None, value_at_point: float | None=None) -> FloatArray:
+    """Return a symmetric finite Hessian from bounded tensor-product stencils with reused center and axial values."""
     ...
 
-def finite_difference_jacobian(function: Callable[[FloatArray], ArrayLike], point: ArrayLike, bounds: DesignBox, *, relative_step: float=1.4901161193847656e-08, value_at_point: ArrayLike | None=None) -> FloatArray:
-    """Use checked native inputs and return copied evidence for finite_difference_jacobian."""
+def finite_difference_jacobian(function: Callable[[FloatArray], ArrayLike], point: ArrayLike, bounds: PointBounds | DesignBox | None=None, *, relative_step: CoordinateControl | None=None, typical_x: CoordinateControl | None=None, value_at_point: ArrayLike | None=None) -> FloatArray:
+    """Return finite response-by-variable derivatives from bounded stencils; fixed coordinates contribute zero columns."""
     ...
 
-def projected_gradient_norm(point: ArrayLike, gradient: ArrayLike, bounds: DesignBox) -> float:
+def projected_gradient_norm(point: ArrayLike, gradient: ArrayLike, bounds: PointBounds | DesignBox) -> float:
     """Use checked native inputs and return copied evidence for projected_gradient_norm."""
     ...
 
@@ -2413,12 +2511,12 @@ def bfgs_inverse_update(inverse_hessian: ArrayLike, step: ArrayLike, gradient_ch
     """Use checked native inputs and return copied evidence for bfgs_inverse_update."""
     ...
 
-def bfgs_hessian_update(hessian: ArrayLike, step: ArrayLike, gradient_change: ArrayLike, *, curvature_tolerance: float=1e-12) -> tuple[FloatArray, bool]:
-    """Use checked native inputs and return copied evidence for bfgs_hessian_update."""
+def damped_bfgs_hessian_update(hessian: ArrayLike, step: ArrayLike, gradient_change: ArrayLike) -> tuple[FloatArray, BfgsUpdateRecord]:
+    """Return a Powell-damped finite Hessian and its damping, curvature, and skip record."""
     ...
 
-def is_negligible_step(step: ArrayLike, reference: ArrayLike) -> tuple[bool, float, float]:
-    """Use checked native inputs and return copied evidence for is_negligible_step."""
+def is_negligible_step(step: ArrayLike, reference: ArrayLike) -> tuple[bool, float, FloatArray]:
+    """Return step negligibility, its norm, and ten-spacing tolerances for each reference coordinate."""
     ...
 
 def fletcher_reeves_coefficient(current: ArrayLike, previous: ArrayLike) -> float:
@@ -2473,7 +2571,7 @@ def component_phase_iterations(*, options: ComponentSsoOptions | None=None) -> t
     """Use checked native inputs and return copied evidence for component_phase_iterations."""
     ...
 
-def initialize_component_regions(initial: DesignBox, domain: DesignBox, layout: ComponentLayout, kinds: Sequence[str] | None=None, *, geometry_work: GeometryWorkPolicy | None=None) -> list[CandidateRegion]:
+def initialize_component_regions(initial: DesignBox, domain: DesignBox, layout: ComponentLayout, kinds: Sequence[str] | None=None, *, geometry_work: GeometryWorkPolicy | None=None, options: ComponentSsoOptions | None=None) -> list[CandidateRegion]:
     """Use checked native inputs and return copied evidence for initialize_component_regions."""
     ...
 
@@ -2497,7 +2595,7 @@ def compensation_defaults() -> CompensationOptions:
     """Use checked native inputs and return copied evidence for compensation_defaults."""
     ...
 
-def optimize_box(evaluator: Callable[[FloatArray], DesignEvaluation] | NativeEvaluator, initial: DesignBox, domain: DesignBox, *, options: BoxSsoOptions | None=None, seed: int=0, progress: Callable[[BoxIteration], bool] | None=None, measure: Callable[[DesignBox, float], float] | None=None, sampler: Callable[[DesignBox, int, int], ArrayLike] | None=None, trimmer: Callable[[FloatArray, BooleanArray, list[list[int]], DesignBox, TrimOptions], TrimResult] | None=None, growth_adaptation: Callable[[float, float, int, float], float] | None=None, scorers: ScorerCallbacks | None=None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None=None, model_work: ModelWorkPolicy | None=None) -> BoxOptimizationResult:
+def optimize_box(evaluator: Callable[[FloatArray], DesignEvaluation] | NativeEvaluator, initial: DesignBox, domain: DesignBox, *, options: BoxSsoOptions | None=None, seed: int=0, progress: Callable[[BoxIteration], bool] | None=None, measure: Callable[[DesignBox, float], float] | None=None, sampler: Callable[[DesignBox, int, int], ArrayLike] | None=None, trimmer: Callable[[FloatArray, BooleanArray, list[list[int]], DesignBox, TrimOptions], TrimResult] | None=None, growth_adaptation: Callable[[float, float, int, float], float] | None=None, geometry_change: Callable[[DesignBox, DesignBox], float] | None=None, scorers: ScorerCallbacks | None=None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None=None, model_work: ModelWorkPolicy | None=None) -> BoxOptimizationResult:
     """Use checked native inputs and return copied evidence for optimize_box."""
     ...
 
@@ -2517,12 +2615,12 @@ def make_components_lean(regions: Sequence[CandidateRegion], layout: ComponentLa
     """Use checked native inputs and return copied evidence for make_components_lean."""
     ...
 
-def iter_assignment_schemes(n_variants: int, *, order: Literal['by_groups', 'restricted_growth']='by_groups', allowed_patterns: Sequence[Sequence[bool]] | None=None) -> AssignmentIterator:
-    """Use checked native inputs and return copied evidence for iter_assignment_schemes."""
+def iter_assignment_schemes(n_variants: int, *, order: Literal['by_groups', 'rgs']='by_groups', allowed_patterns: Sequence[Sequence[bool]] | None=None) -> AssignmentIterator:
+    """Iterate canonical partitions in the selected order, optionally restricting groups to supplied membership patterns."""
     ...
 
-def assignment_schemes(n_variants: int, *, order: Literal['by_groups', 'restricted_growth']='by_groups', maximum_schemes: int | None=None) -> list[AssignmentScheme]:
-    """Use checked native inputs and return copied evidence for assignment_schemes."""
+def assignment_schemes(n_variants: int, *, order: Literal['by_groups', 'rgs']='by_groups') -> list[AssignmentScheme]:
+    """Collect every canonical partition in the selected order. Use iter_assignment_schemes when consuming only a prefix."""
     ...
 
 def group_intervals(intervals: Sequence[Sequence[float]]) -> BoxGrouping:
@@ -2533,27 +2631,27 @@ def group_boxes(boxes: Sequence[DesignBox], component_indices: Sequence[Sequence
     """Use checked native inputs and return copied evidence for group_boxes."""
     ...
 
-def find_common_design(regions: Sequence[CandidateRegion], *, options: CommonDesignOptions | None=None, seed: int=0, constraint: Callable[[FloatArray], tuple[ArrayLike, ArrayLike]] | None=None, cancellation: Callable[[], bool] | None=None, optimizer: FamilyOptimizer | None=None) -> CommonDesignResult:
+def find_common_design(regions: Sequence[CandidateRegion], *, options: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[CommonOptimizerOptionT] | None=None) -> CommonDesignResult:
     """Use checked native inputs and return copied evidence for find_common_design."""
     ...
 
-def group_regions(regions: Sequence[CandidateRegion], *, method: Literal['exhaustive', 'worst_incompatible_removal', 'clique_auto', 'clique_repeat_search', 'clique_depth_level', 'clique_pure_backtracking', 'random']='exhaustive', common_options: CommonDesignOptions | None=None, options: GroupingOptions | RandomGroupingOptions | None=None, seed: int=0, constraint: Callable[[FloatArray], tuple[ArrayLike, ArrayLike]] | None=None, cancellation: Callable[[], bool] | None=None) -> GroupingResult:
+def group_regions(regions: Sequence[CandidateRegion], *, method: Literal['clique_auto', 'clique_repeat_search', 'clique_depth_level', 'clique_pure_backtracking', 'random']='clique_auto', common_options: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, options: GroupingOptions | RandomGroupingOptions | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, finder: CommonDesignFinder | None=None, sampler: PopulationSampler | None=None) -> GroupingResult:
     """Use checked native inputs and return copied evidence for group_regions."""
     ...
 
-def validate_component_commonality(regions: Sequence[CandidateRegion], patterns: Sequence[Sequence[bool]] | None=None, *, common_options: CommonDesignOptions | None=None, options: GroupingOptions | None=None, seed: int=0, constraint: Callable[[FloatArray], tuple[ArrayLike, ArrayLike]] | None=None, cancellation: Callable[[], bool] | None=None) -> CommonalityValidationResult:
+def validate_component_commonality(regions: Sequence[CandidateRegion], patterns: Sequence[Sequence[bool]] | None=None, *, common_options: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, options: GroupingOptions | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, finder: CommonDesignFinder | None=None) -> CommonalityValidationResult:
     """Use checked native inputs and return copied evidence for validate_component_commonality."""
     ...
 
-def optimize_product_family(cost: Callable[[FloatArray, AssignmentScheme], float], *, boxes: Sequence[DesignBox] | None=None, coordinates: Sequence[int] | None=None, regions: Sequence[CandidateRegion] | None=None, assignments: Sequence[AssignmentScheme | Sequence[int]] | None=None, options: FamilyOptimizationOptions | None=None, seed: int=0, constraint: Callable[[FloatArray], tuple[ArrayLike, ArrayLike]] | None=None, cancellation: Callable[[], bool] | None=None, prepared_assignments: Sequence[PreparedFamilyAssignment] | None=None, optimizer: FamilyOptimizer | None=None, common_optimizer: FamilyOptimizer | None=None, cache: FamilySearchCache | None=None, problem_revision: str='', complete_geometry_revision: str | None=None) -> FamilyOptimizationResult:
+def optimize_product_family(cost: Callable[[FloatArray, AssignmentScheme], float], *, boxes: Sequence[DesignBox] | None=None, coordinates: Sequence[int] | None=None, regions: Sequence[CandidateRegion] | None=None, assignments: Sequence[AssignmentScheme | Sequence[int]] | None=None, options: FamilyOptimizationOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, family_constraint: Callable[[FloatArray, AssignmentScheme], ArrayLike | tuple[ArrayLike, ArrayLike]] | FamilyCompleteConstraint[FamilyConstraintOptionT] | None=None, family_constraint_options: dict[str, FamilyConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, prepared_assignments: Sequence[PreparedFamilyAssignment] | None=None, optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[FamilyOptimizerOptionT] | None=None, optimizer_options: dict[str, FamilyOptimizerOptionT] | None=None, common_optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[CommonOptimizerOptionT] | None=None, finder: CommonDesignFinder | None=None) -> FamilyOptimizationResult:
     """Use checked native inputs and return copied evidence for optimize_product_family."""
     ...
 
-def run_box_batch(evaluator: Callable[[FloatArray], DesignEvaluation], initial: DesignBox, domain: DesignBox, cases: Sequence[BoxBatchCase], *, seed: int=0, retain_optimization_results: bool=True) -> list[BoxBatchRun]:
+def run_box_batch(evaluator: Callable[[FloatArray], DesignEvaluation], initial: DesignBox, domain: DesignBox, cases: Sequence[BoxBatchCase], *, seed: int=0, retain_optimization_results: bool=True, case_limits: BatchCaseLimits | None=None) -> list[BoxBatchRun]:
     """Use checked native inputs and return copied evidence for run_box_batch."""
     ...
 
-def run_component_batch(evaluator: Callable[[FloatArray], DesignEvaluation], initial_regions: Sequence[CandidateRegion], domain: DesignBox, layout: ComponentLayout, cases: Sequence[ComponentBatchCase], *, seed: int=0, retain_optimization_results: bool=True) -> list[ComponentBatchRun]:
+def run_component_batch(evaluator: Callable[[FloatArray], DesignEvaluation], initial_regions: Sequence[CandidateRegion], domain: DesignBox, layout: ComponentLayout, cases: Sequence[ComponentBatchCase], *, seed: int=0, retain_optimization_results: bool=True, case_limits: BatchCaseLimits | None=None) -> list[ComponentBatchRun]:
     """Use checked native inputs and return copied evidence for run_component_batch."""
     ...
 
@@ -2649,7 +2747,7 @@ def train_classifier_workflow(model: Classifier | WorkflowClassifier, evaluate: 
     """Use checked native inputs and return copied evidence for train_classifier_workflow."""
     ...
 
-def train_mapping_workflow(model: Surrogate | CallbackSurrogate, evaluate: Callable[[FloatArray], LearningEvaluation[MetadataT]], bounds: DesignBox, *, response: Literal['performance', 'physical_feasibility']='performance', selector: Callable[[LearningEvaluation[MetadataT]], ArrayLike] | None=None, initialization: Literal['sample', 'designs', 'observations', 'model']='sample', initial_designs: ArrayLike | None=None, initial_evaluation: LearningEvaluation[MetadataT] | None=None, initial_region: DesignBox | None=None, strategy: Literal['uncertainty', 'distance', 'scheduled_top_down']='uncertainty', limits: ResponseLimits | None=None, options: LearningWorkflowOptions | EffectiveLearningWorkflowOptions | None=None, strategy_options: LearningWorkflowStrategyOptions | None=None, callbacks: MappingLearningCallbacks | None=None, limit_selector: ScheduledSelector | None=None, exploration_selector: ScheduledSelector | None=None, trace: Callable[[MappingLearningEvent[MetadataT]], None] | None=None, acquisition_updater: Callable[[FloatArray | None, int], ArrayLike | None] | None=None, seed: int=0) -> MappingLearningResult[MetadataT]:
+def train_mapping_workflow(model: Surrogate | CallbackSurrogate, evaluate: Callable[[FloatArray], LearningEvaluation[MetadataT]], bounds: DesignBox, *, response: Literal['performance', 'physical_feasibility']='performance', selector: Callable[[LearningEvaluation[MetadataT]], ArrayLike] | None=None, initialization: Literal['sample', 'designs', 'observations', 'model']='sample', initial_designs: ArrayLike | None=None, initial_evaluation: LearningEvaluation[MetadataT] | None=None, initial_region: DesignBox | None=None, strategy: Literal['uncertainty', 'distance', 'scheduled_top_down']='uncertainty', limits: ResponseLimits | None=None, options: LearningWorkflowOptions | EffectiveLearningWorkflowOptions | None=None, strategy_options: LearningWorkflowStrategyOptions | None=None, callbacks: MappingLearningCallbacks | None=None, limit_selector: ScheduledSelector | None=None, exploration_selector: ScheduledSelector | None=None, trace: Callable[[MappingLearningEvent[MetadataT]], None] | None=None, seed: int=0) -> MappingLearningResult[MetadataT]:
     """Use checked native inputs and return copied evidence for train_mapping_workflow."""
     ...
 
@@ -2673,12 +2771,8 @@ def classify_designs(measures: ArrayLike, limits: ResponseLimits) -> BoolArray:
     """Use checked native inputs and return copied evidence for classify_designs."""
     ...
 
-def gaussian_misclassification_acquisition(prediction: Prediction, limits: ResponseLimits, exploration_factor: float=1.0) -> FloatArray:
+def gaussian_misclassification_acquisition(prediction: Prediction, limits: ResponseLimits, exploration_factor: float=0.0) -> FloatArray:
     """Use checked native inputs and return copied evidence for gaussian_misclassification_acquisition."""
-    ...
-
-def gaussian_misclassification_probability(prediction: Prediction, limits: ResponseLimits) -> FloatArray:
-    """Use checked native inputs and return copied evidence for gaussian_misclassification_probability."""
     ...
 
 def expected_improvement(prediction: Prediction, output: int, best: float, *, exploration: float=0.0, direction: OptimizationDirection='minimize') -> FloatArray:
@@ -2729,19 +2823,19 @@ def find_uncertainty_score(model: Surrogate | CallbackSurrogate, evaluate: Respo
     """Use checked native inputs and return copied evidence for find_uncertainty_score."""
     ...
 
-def sample_limit_line_search(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, ray_count: int, *, lower: float | None=None, upper: float | None=None, evaluation_ledger: ArrayLike | None=None, allow_repeated_evaluations: bool=False, requested_count: int=1, options: LineSearchSamplingOptions | None=None, seed: int=0, start_selector: RayStartSelector | None=None, direction_sampler: RayDirectionSampler | None=None) -> LineSearchSamplingResult:
+def sample_limit_line_search(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, ray_count: int | None=None, *, lower: float | None=None, upper: float | None=None, evaluation_ledger: ArrayLike | None=None, allow_repeated_evaluations: bool=False, requested_count: int=1, options: LineSearchSamplingOptions | None=None, seed: int=0, start_selector: RayStartSelector | None=None, direction_sampler: RayDirectionSampler | None=None) -> LineSearchSamplingResult:
     """Use checked native inputs and return copied evidence for sample_limit_line_search."""
     ...
 
-def sample_exploration_line_search(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, ray_count: int, *, lower: float | None=None, upper: float | None=None, evaluation_ledger: ArrayLike | None=None, allow_repeated_evaluations: bool=False, requested_count: int=1, options: LineSearchSamplingOptions | None=None, seed: int=0, start_selector: RayStartSelector | None=None, direction_sampler: RayDirectionSampler | None=None) -> LineSearchSamplingResult:
+def sample_exploration_line_search(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, ray_count: int | None=None, *, lower: float | None=None, upper: float | None=None, evaluation_ledger: ArrayLike | None=None, allow_repeated_evaluations: bool=False, requested_count: int=1, options: LineSearchSamplingOptions | None=None, seed: int=0, start_selector: RayStartSelector | None=None, direction_sampler: RayDirectionSampler | None=None) -> LineSearchSamplingResult:
     """Use checked native inputs and return copied evidence for sample_exploration_line_search."""
     ...
 
-def sample_limit_random(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, candidate_count: int, *, lower: float | None=None, upper: float | None=None, evaluation_ledger: ArrayLike | None=None, allow_repeated_evaluations: bool=False, requested_count: int=1, options: RegionalPoolOptions | None=None, seed: int=0, sampler: DesignBoxSampler | None=None) -> RegionalSamplingResult:
+def sample_limit_random(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, candidate_count: int | None=None, *, lower: float | None=None, upper: float | None=None, evaluation_ledger: ArrayLike | None=None, allow_repeated_evaluations: bool=False, requested_count: int=1, options: RegionalPoolOptions | None=None, seed: int=0, sampler: DesignBoxSampler | None=None) -> RegionalSamplingResult:
     """Use checked native inputs and return copied evidence for sample_limit_random."""
     ...
 
-def sample_exploration_random(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, candidate_count: int, *, lower: float | None=None, upper: float | None=None, evaluation_ledger: ArrayLike | None=None, allow_repeated_evaluations: bool=False, requested_count: int=1, options: RegionalPoolOptions | None=None, seed: int=0, sampler: DesignBoxSampler | None=None) -> RegionalSamplingResult:
+def sample_exploration_random(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, candidate_count: int | None=None, *, lower: float | None=None, upper: float | None=None, evaluation_ledger: ArrayLike | None=None, allow_repeated_evaluations: bool=False, requested_count: int=1, options: RegionalPoolOptions | None=None, seed: int=0, sampler: DesignBoxSampler | None=None) -> RegionalSamplingResult:
     """Use checked native inputs and return copied evidence for sample_exploration_random."""
     ...
 
@@ -2865,7 +2959,7 @@ def read_xray_workbook(path: str | PathLike[str], evaluator_id: str, evaluator_v
     """Use checked native inputs and return copied evidence for read_xray_workbook."""
     ...
 
-def read_xray_diagnostic_archive(path: str | PathLike[str], *, limits: XRayResourceLimits | None=None) -> RunArchive:
+def read_xray_diagnostic_archive(path: str | PathLike[str], *, limits: ArchiveLimits | None=None) -> RunArchive:
     """Use checked native inputs and return copied evidence for read_xray_diagnostic_archive."""
     ...
 
@@ -2875,4 +2969,136 @@ def cross_validate_with_weights(model: Surrogate | CallbackSurrogate, samples: A
 
 def select_model_with_weights(candidates: list[tuple[str, Surrogate | CallbackSurrogate]], samples: ArrayLike, measures: ArrayLike, *, options: ModelSelectionOptions | None=None, plan: ValidationPlan | None=None, loss: Callable[[FloatArray, FloatArray], float] | None=None, weights: ValidationWeightOptions | None=None) -> ModelSelectionResult:
     """Use checked native inputs and return copied evidence for select_model_with_weights."""
+    ...
+
+def finite_difference_gradient_and_hessian(objective: Callable[[FloatArray], float], point: ArrayLike, bounds: PointBounds | DesignBox | None=None, *, relative_step: CoordinateControl | None=None, typical_x: CoordinateControl | None=None, value_at_point: float | None=None) -> tuple[FloatArray, FloatArray]:
+    """Return bounded finite gradient and Hessian arrays from shared second-order probes."""
+    ...
+
+@final
+class ClassificationPredicate:
+    """Retain the response channel and inclusive limits that define classifier labels."""
+
+    def __new__(cls, response: Literal['performance', 'physical_feasibility'], limits: ResponseLimits) -> ClassificationPredicate:
+        """Normalize one response-limit rule for retained classifier labels."""
+        ...
+
+    def matches(self, other: ClassificationPredicate) -> bool:
+        """Compare normalized response channels and scalar-broadcast limit vectors."""
+        ...
+
+    @property
+    def response(self) -> Literal['performance', 'physical_feasibility']:
+        """Return the response channel that supplies the classified measurements."""
+        ...
+
+    @property
+    def limits(self) -> ResponseLimits:
+        """Return an independent copy of the normalized inclusive limits."""
+        ...
+
+def with_gaussian_selection_loss(model: Surrogate, loss: Callable[[FloatArray, FloatArray], float], *, name: str='python_gaussian_selection_loss') -> Surrogate:
+    """Copy a Gaussian model with a named finite loss for complete held-out single-output arrays."""
+    ...
+
+@final
+class MmaSubproblemContext:
+    """Own artificial-variable objective and constraint callbacks for a synchronous reciprocal-model solve."""
+
+    def objective(self, variables: ArrayLike) -> FloatArray:
+        """Return one complete reciprocal-model objective per supplied [design, artificial] variable row."""
+        ...
+
+    def constraints(self, variables: ArrayLike) -> FloatArray:
+        """Return approximation-minus-artificial-variable residuals for each supplied variable row."""
+        ...
+
+@final
+class CandidateSliceData:
+    """Retain sampled candidate geometry for rendering without further membership calls."""
+
+    @property
+    def dimensions(self) -> list[int]:
+        """Return original coordinate indices in displayed axis order."""
+        ...
+
+    @property
+    def query_count(self) -> int:
+        """Return the exact number of grid nodes submitted to membership classification."""
+        ...
+
+    @property
+    def classification_batches(self) -> int:
+        """Return the actual number of membership callback invocations."""
+        ...
+
+    @property
+    def intervals(self) -> list[list[float]]:
+        """Return closed inside intervals for a one-dimensional slice."""
+        ...
+
+    @property
+    def filled_triangles(self) -> list[list[list[float]]]:
+        """Return physical fill triangles for a two-dimensional sampled interpolant."""
+        ...
+
+    @property
+    def vertices(self) -> list[list[float]]:
+        """Return distinct physical vertices for a three-dimensional slice."""
+        ...
+
+    @property
+    def faces(self) -> list[list[int]]:
+        """Return zero-based triangle vertex indices for a three-dimensional slice."""
+        ...
+
+    def svg(self, *, options: PlotOptions | None=None, camera: Camera3d | None=None) -> SvgPlot:
+        """Render retained geometry; camera settings apply to three-dimensional slices."""
+        ...
+
+def candidate_slice(bounds: DesignBox, plot_envelope: DesignBox, dimensions: Sequence[int], fixed_variables: ArrayLike, classifier: CandidateSliceClassifier, *, step_size: float | None=None, maximum_grid_points: int | None=2000000, membership_batch_size: int | None=10000) -> CandidateSliceData:
+    """Sample one to three displayed coordinates within an explicit envelope under checked grid and batch limits."""
+    ...
+
+def ackley(points: ArrayLike, *, a: float=20.0, b: float=0.2, c: float=6.283185307179586) -> FloatArray:
+    """Evaluate the Ackley benchmark on finite design rows with configurable finite coefficients."""
+    ...
+
+def branin(points: ArrayLike, *, a: float=1.0, b: float=0.12918450914398066, c: float=1.5915494309189535, r: float=6.0, s: float=10.0, t: float=0.039788735772973836) -> FloatArray:
+    """Evaluate the Branin benchmark on finite two-coordinate rows with configurable finite coefficients."""
+    ...
+
+def default_candidate_count(n_dimensions: int) -> int:
+    """Return the dimension-based positive candidate count without allocating a candidate pool."""
+    ...
+
+@final
+class BatchCaseLimits:
+    """Set common execution caps while preserving each batch case's declared options."""
+
+    def __new__(cls, *, sample_count: int | None=None, maximum_iterations: int | None=None, maximum_function_evaluations: int | None=None) -> BatchCaseLimits:
+        """Validate optional integer caps; sample counts are positive and other caps can be zero."""
+        ...
+
+    @property
+    def sample_count(self) -> int | None:
+        """Return the common maximum phase sample count when configured."""
+        ...
+
+    @property
+    def maximum_iterations(self) -> int | None:
+        """Return the cap on each resolved phase iteration count."""
+        ...
+
+    @property
+    def maximum_function_evaluations(self) -> int | None:
+        """Return the cap on each case's total model design-row budget."""
+        ...
+
+class CaseLimitsWarning(UserWarning):
+    """Report changed executed settings or newly equalized cases after common limits apply."""
+    ...
+
+def restricted_assignment_schemes(n_variants: Sequence[int], patterns_by_component: Sequence[Sequence[Sequence[bool]]], *, order: Literal['by_groups', 'rgs']='by_groups', evaluation_budget: int | None=None) -> RestrictedAssignmentEnumeration:
+    """Enumerate allowed complete sharing groups under one optional admitted-state budget."""
     ...

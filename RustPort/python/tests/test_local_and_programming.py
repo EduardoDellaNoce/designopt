@@ -10,7 +10,7 @@ from numpy.typing import ArrayLike
 
 from designopt_rust import (
     DesignBox, LinearProgram, QuadraticProgram, limited_memory_bfgs, optimize_gradient,
-    solve_linear_program, solve_quadratic_program, trust_region,
+    solve_linear_program, solve_quadratic_program, trust_region, ackley, branin,
 )
 from designopt_rust.contracts import (
     FloatArray, GradientMethod, GradientOptimizationResult, LocalOptions,
@@ -20,6 +20,31 @@ from designopt_rust.contracts import (
 
 class NativeLocalAndProgrammingBehavior(unittest.TestCase):
     """Check public candidates and independent numerical result evidence."""
+
+    def test_program_pivot_policy_and_preparation_evidence_describe_partial_work(self) -> None:
+        """One pivot exposes the selected rule; a denied repair keeps its supplied start."""
+        program = LinearProgram([-1.0, -2.0], [0.0, 0.0], [1.0, 1.0])
+        pivot_cases: tuple[tuple[Literal["dantzig", "bland"], list[float]], ...] = (
+            ("dantzig", [0.0, 1.0]), ("bland", [1.0, 0.0]),
+        )
+        for rule, point in pivot_cases:
+            result = solve_linear_program(program, options={"max_iterations": 1, "pivot_rule": rule})
+            self.assertEqual(result["status"], "max_iterations")
+            np.testing.assert_allclose(result["point"], point, atol=1e-12)
+        quadratic = QuadraticProgram([[1.0]], [0.0], [-3.0], [3.0],
+            constraints={"inequality_matrix": [[-1.0]], "inequality_rhs": [-1.0]})
+        stopped = solve_quadratic_program(quadratic, [-2.5], options={"feasibility_max_iterations": 0})
+        self.assertEqual(stopped["status"], "max_iterations")
+        self.assertEqual(stopped["n_iterations"], 0)
+        np.testing.assert_allclose(stopped["point"], [-2.5], atol=0.0)
+        self.assertIsNotNone(stopped["preparation_result"])
+
+    def test_benchmark_coefficients_change_values_and_reject_nonfinite_controls(self) -> None:
+        """Explicit coefficients change the landscape while omitted values keep published defaults."""
+        np.testing.assert_allclose(ackley([[1.0, 1.0]], a=10.0), [1.8126924692201816], rtol=1e-14)
+        np.testing.assert_allclose(branin([[0.0, 0.0]], a=2.0), [91.60211264227026], rtol=1e-14)
+        with self.assertRaises(ValueError):
+            ackley([[1.0]], c=np.inf)
 
     def test_local_direction_methods_keep_stationarity_and_work_counts_truthful(self) -> None:
         """Each selected native direction method minimizes the same bounded smooth scalar."""

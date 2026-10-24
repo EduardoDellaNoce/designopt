@@ -2,7 +2,7 @@
 
 use super::{RealArray1, RealArray2, native_error};
 use designopt_point::programming::{
-    ActiveSetOptions, LinearConstraints, LinearProgram, ProgramBounds, ProgramResult,
+    ActiveSetOptions, LinearConstraints, LinearProgram, PivotRule, ProgramBounds, ProgramResult,
     QuadraticProgram, SimplexOptions, solve_linear_program, solve_quadratic_program,
 };
 use numpy::{IntoPyArray, PyArray1, PyArray2};
@@ -197,8 +197,24 @@ pub(super) fn result_to_python<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let dictionary = PyDict::new(py);
     dictionary.set_item("point", result.point.into_pyarray(py))?;
+    dictionary.set_item("initial_point", result.initial_point.into_pyarray(py))?;
+    dictionary.set_item(
+        "preparation_program",
+        result
+            .preparation_program
+            .map(|program| Py::new(py, PyLinearProgram { inner: *program }))
+            .transpose()?,
+    )?;
+    dictionary.set_item(
+        "preparation_result",
+        result
+            .preparation_result
+            .map(|value| result_to_python(py, *value))
+            .transpose()?,
+    )?;
     dictionary.set_item("objective_value", result.objective_value)?;
     dictionary.set_item("status", result.status.as_str())?;
+    dictionary.set_item("solver_status", result.status.as_str())?;
     dictionary.set_item("success", result.success)?;
     dictionary.set_item("feasible", result.feasible)?;
     dictionary.set_item("message", result.message)?;
@@ -330,6 +346,18 @@ pub(super) fn simplex_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<S
         for (key, value) in options {
             let name: String = key.extract()?;
             match name.as_str() {
+                "pivot_rule" => {
+                    let rule: String = value.extract()?;
+                    settings.pivot_rule = match rule.as_str() {
+                        "dantzig" => PivotRule::Dantzig,
+                        "bland" => PivotRule::Bland,
+                        _ => {
+                            return Err(PyValueError::new_err(
+                                "pivot_rule must be 'dantzig' or 'bland'",
+                            ));
+                        }
+                    };
+                }
                 "max_iterations" => {
                     settings.max_iterations = super::scalars::checked_extract(&value)?
                 }
@@ -391,11 +419,56 @@ pub(super) fn active_set_options(
     Ok(settings)
 }
 
-/// Register owned program models and native certificate-retaining solvers.
+/// Evaluate parameterized Ackley values for finite sample-major points with one or more coordinates.
+/// Return one finite scalar per row. Reject nonfinite coefficients and unrepresentable formula values.
+#[pyfunction(name = "ackley", signature = (points, *, a=20.0, b=0.2, c=std::f64::consts::TAU), text_signature = "(points, *, a=20.0, b=0.2, c=6.283185307179586)")]
+fn py_ackley<'py>(
+    py: Python<'py>,
+    points: RealArray2,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] a: f64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] b: f64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] c: f64,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let parameters = designopt_point::benchmarks::AckleyParameters { a, b, c };
+    Ok(
+        designopt_point::benchmarks::ackley_with_parameters(points.as_array(), &parameters)
+            .map_err(native_error)?
+            .into_pyarray(py),
+    )
+}
+
+/// Evaluate parameterized Branin values for finite two-coordinate sample rows.
+/// Return one finite scalar per row. Registry minima apply only to these published default coefficients.
+#[pyfunction(name = "branin", signature = (points, *, a=1.0, b=5.1/(4.0*std::f64::consts::PI*std::f64::consts::PI), c=5.0/std::f64::consts::PI, r=6.0, s=10.0, t=1.0/(8.0*std::f64::consts::PI)), text_signature = "(points, *, a=1.0, b=0.12918450914398066, c=1.5915494309189535, r=6.0, s=10.0, t=0.039788735772973836)")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Expose the published Branin coefficients as independent Python keywords."
+)]
+fn py_branin<'py>(
+    py: Python<'py>,
+    points: RealArray2,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] a: f64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] b: f64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] c: f64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] r: f64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] s: f64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] t: f64,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let parameters = designopt_point::benchmarks::BraninParameters { a, b, c, r, s, t };
+    Ok(
+        designopt_point::benchmarks::branin_with_parameters(points.as_array(), &parameters)
+            .map_err(native_error)?
+            .into_pyarray(py),
+    )
+}
+
+/// Register owned program models, native solvers, and configurable Ackley/Branin functions.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyLinearProgram>()?;
     module.add_class::<PyQuadraticProgram>()?;
     module.add_function(wrap_pyfunction!(py_linear, module)?)?;
     module.add_function(wrap_pyfunction!(py_quadratic, module)?)?;
+    module.add_function(wrap_pyfunction!(py_ackley, module)?)?;
+    module.add_function(wrap_pyfunction!(py_branin, module)?)?;
     Ok(())
 }

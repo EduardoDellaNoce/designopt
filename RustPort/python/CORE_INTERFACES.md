@@ -12,17 +12,39 @@ Each response matrix has one row per planned evaluation point.
 An adapter receives the original Python model and an owned point matrix.
 No native callback reference escapes into a Python object.
 
-The unbounded stencil reconstructs a local interpolation polynomial's derivatives.
-Small steps amplify rounding and noise. Smoothness and sufficient spacing remain caller assumptions.
-The reciprocal condition estimates diagnose the stencil moment system, not derivative accuracy.
-Use `differentiate` for box-restricted, shifted finite-difference stencils.
+The default uses relative steps: `h*max(abs(x), typical_x)`, with `typical_x=1`.
+Set `relative_step=False` for absolute steps.
+Independent lower and upper arrays accept outward infinite bounds. Equal finite bounds fix a coordinate.
+Each free coordinate shifts toward the side with more room, choosing the upper side on a tie.
+The plan then shrinks only when needed. Node, rounding-distortion, and polynomial-moment checks precede callbacks.
+Small steps amplify rounding and noise. Larger physical steps can increase truncation error.
+The reciprocal condition estimates describe the moment system; they do not establish derivative accuracy.
 
 ```python
+class FittedCoordinateStencil(TypedDict):
+    relative_points: FloatArray
+    nodes: FloatArray
+    first_coefficients: FloatArray
+    second_coefficients: FloatArray | None
+    step_size: float
+    evaluation_rows: list[int]
+    reciprocal_condition: float
+    ill_conditioned: bool
+
+class StencilSampleLayout(TypedDict):
+    offset: int
+    size: int
+    base_row: int | None
+    coordinates: list[FittedCoordinateStencil | None]
+
 class StencilOptions(TypedDict, total=False):
     relative_points: ArrayLike
     step_size: ArrayLike | Literal['default', 'automatic'] | None
     relative_step: bool
     retain_evaluation_trace: bool
+    typical_x: ArrayLike | None
+    lower_bound: ArrayLike | None
+    upper_bound: ArrayLike | None
 
 class StencilDerivativeResult(TypedDict):
     jacobian: FloatArray
@@ -45,32 +67,68 @@ class SignalDerivativeResult(TypedDict):
     ill_conditioned: bool
 
 StencilModel: TypeAlias = Callable[[FloatArray], Sequence[ArrayLike]]
+
 StencilAdapter: TypeAlias = Callable[[StencilModel, FloatArray], Sequence[ArrayLike]]
 
 class StencilDifferentiationPlan:
-    def __init__(self, samples: ArrayLike, *, order: Literal['jacobian', 'hessian']='jacobian', options: StencilOptions | None=None) -> None: ...
-    evaluation_points: FloatArray
-    step_sizes: FloatArray
-    relative_points: FloatArray
-    active_relative_points: FloatArray
-    first_coefficients: FloatArray
-    second_coefficients: FloatArray | None
-    has_base_point: bool
-    block_size: int
-    reciprocal_condition: float
-    ill_conditioned: bool
-    def from_function_values(self, values: ArrayLike) -> StencilDerivativeResult: ...
-    def evaluate(self, model: StencilModel, *, adapter: StencilAdapter | None=None) -> list[StencilDerivativeResult]: ...
 
-def differentiate_stencil(samples: ArrayLike, model: StencilModel, *, order: Literal['jacobian', 'hessian']='jacobian', options: StencilOptions | None=None, adapter: StencilAdapter | None=None) -> list[StencilDerivativeResult]: ...
-def finite_differences_coefficients_with_diagnostics(offsets: ArrayLike, order: int, *, threshold: float=1e-12) -> FiniteDifferenceCoefficientResult: ...
-def signal_derivative(values: ArrayLike, spacing: ArrayLike | None=None, *, order: int=1, stencil_width: int=3) -> SignalDerivativeResult: ...
-def gradient_from_function_values(values: ArrayLike, is_base_point_included: bool, active_coefficients: ArrayLike, step_sizes: ArrayLike) -> FloatArray: ...
+    def __new__(cls, samples: ArrayLike, *, order: Literal['jacobian', 'hessian']='jacobian', options: StencilOptions | None=None) -> StencilDifferentiationPlan:
+        ...
+
+    @property
+    def evaluation_points(self) -> FloatArray:
+        ...
+
+    @property
+    def step_sizes(self) -> FloatArray:
+        ...
+
+    @property
+    def relative_points(self) -> FloatArray:
+        ...
+
+    @property
+    def reciprocal_condition(self) -> float:
+        ...
+
+    @property
+    def ill_conditioned(self) -> bool:
+        ...
+
+    def from_function_values(self, values: ArrayLike) -> StencilDerivativeResult:
+        ...
+
+    def evaluate(self, model: StencilModel, *, adapter: StencilAdapter | None=None) -> list[StencilDerivativeResult]:
+        ...
+    @property
+    def sample_layouts(self) -> list[StencilSampleLayout]:
+        ...
+
+def differentiate_stencil(samples: ArrayLike, model: StencilModel, *, order: Literal['jacobian', 'hessian']='jacobian', options: StencilOptions | None=None, adapter: StencilAdapter | None=None) -> list[StencilDerivativeResult]:
+    ...
+
+def finite_differences_coefficients_with_diagnostics(offsets: ArrayLike, order: int, *, threshold: float=1e-12) -> FiniteDifferenceCoefficientResult:
+    ...
+
+def signal_derivative(values: ArrayLike, spacing: ArrayLike | None=None, *, order: int=1, stencil_width: int=3) -> SignalDerivativeResult:
+    ...
+
+def gradient_from_function_values(values: ArrayLike, is_base_point_included: bool, active_coefficients: ArrayLike, step_sizes: ArrayLike) -> FloatArray:
+    ...
 ```
 
 Jacobian axes are base sample, output, coordinate. Hessians append a second coordinate axis.
 Disabled trace retention returns empty evaluation matrices with their original column widths.
-Stored-response reuse calls no model. It requires the plan's sample-first block order.
+Stored-response reuse calls no model. It requires the exact fitted sample layouts.
+`sample_layouts` gives each block's offset, size, optional global base row, and coordinate records.
+Fixed coordinates have no fitted record. Sample block sizes can differ.
+Only exactly nonzero participating weights need probes; mixed probes use nonzero first weights.
+A centered gradient needs two rows per free coordinate and no base row.
+One model call receives the complete planned matrix. All-fixed plans make one zero-row call to declare widths.
+Result offsets and step sizes describe the requested stencil; fitted coordinate records describe actual probes.
+Assembly divides by physical steps sequentially, with the smaller mixed step first.
+Positive finite subnormal spacings remain valid when the final derivative arithmetic is representable.
+Signal windows center on the derivative sample and preserve shifted endpoint decisions.
 
 ## Filters and auxiliary integration outputs
 
@@ -113,29 +171,52 @@ class MahalanobisDistanceParameters(TypedDict):
 EffectiveDistanceMetric: TypeAlias = DirectDistanceParameters | MinkowskiDistanceParameters | StandardizedDistanceParameters | MahalanobisDistanceParameters
 
 class PreparedDistanceMetric:
-    def __init__(self, dimension: int, *, options: DistanceOptions | None=None, degenerate_policy: Literal['error', 'euclidean', 'pseudoinverse']='error') -> None: ...
+
+    def __new__(cls, dimension: int, *, options: DistanceOptions | None=None) -> PreparedDistanceMetric:
+        ...
+
     @staticmethod
-    def from_population(samples: ArrayLike, *, metric: Literal['mahalanobis', 'standardized_euclidean']='mahalanobis', degenerate_policy: Literal['error', 'euclidean', 'pseudoinverse']='error') -> PreparedDistanceMetric: ...
-    dimension: int
-    metric: EffectiveDistanceMetric
-    def pairwise(self, first: ArrayLike, second: ArrayLike) -> FloatArray: ...
-    def distance(self, first: ArrayLike, second: ArrayLike) -> float: ...
+    def from_population(samples: ArrayLike, *, metric: Literal['mahalanobis', 'standardized_euclidean']='mahalanobis') -> PreparedDistanceMetric:
+        ...
+
+    @property
+    def dimension(self) -> int:
+        ...
+
+    @property
+    def metric(self) -> EffectiveDistanceMetric:
+        ...
+
+    def pairwise(self, first: ArrayLike, second: ArrayLike) -> FloatArray:
+        ...
+
+    def distance(self, first: ArrayLike, second: ArrayLike) -> float:
+        ...
 ```
 
 Supplied parameters remain authoritative. Preparation never estimates missing supplied parameters.
 Pooled construction fixes unbiased variance or covariance from the complete supplied population.
-The effective metric property records an explicitly selected native Euclidean fallback.
 Its `metric` name selects the parameter record. Returned array parameters are owned float64 copies.
-Pseudoinverse policy can discard unresolved pooled covariance directions.
-For a supplied positive-semidefinite inverse covariance, it preserves that matrix without another inversion.
-Null directions can have zero distance. Lost nonzero arithmetic remains a native numerical error.
+Singular or ill-conditioned statistics fail. Preparation never replaces the chosen metric.
+Choose Euclidean distance explicitly when statistical scaling is unsuitable.
+Mahalanobis parameters must be finite, symmetric, positive definite, and numerically well-conditioned.
+The reciprocal 1-norm condition number must exceed `100 * float64_epsilon`.
+The symmetry allowance is `100 * spacing(max(abs(matrix)))`.
+An empty coordinate space has empty statistical parameters and zero distance.
+Only the selected metric's variance or inverse-covariance option is read.
+Irrelevant statistical options are ignored without array conversion or validation.
 
 ## Measure policies and finite solver data
 
 ```python
-def box_measure_volume(bounds: DesignBox, useful_fraction: float=1.0, *, weights: ArrayLike | None=None) -> float: ...
-def box_measure_minimum_length(bounds: DesignBox, useful_fraction: float=1.0, *, weights: ArrayLike | None=None) -> float: ...
-def finite_solver_residuals(deficits: ArrayLike, weights: ArrayLike | None=None) -> FloatArray: ...
+def box_measure_volume(bounds: DesignBox, useful_fraction: float=1.0, *, weights: ArrayLike | None=None) -> float:
+    ...
+
+def box_measure_minimum_length(bounds: DesignBox, useful_fraction: float=1.0, *, weights: ArrayLike | None=None) -> float:
+    ...
+
+def finite_solver_residuals(deficits: ArrayLike, weights: ArrayLike | None=None) -> FloatArray:
+    ...
 ```
 
 Volume uses `useful_fraction * product(length_i ** weight_i)`.
@@ -143,7 +224,11 @@ The fraction is finite and lies in `[0,1]`. Weights are finite and positive.
 One weight broadcasts. Otherwise, weights align with box coordinates.
 Minimum length uses `min(length_i / weight_i)` and intentionally ignores the fraction.
 That policy accepts NaN or infinite fractions because the fraction does not enter its computation.
-Both policies preserve true fixed-coordinate zero measures and reject unsupported positive numerical range.
+Both policies preserve true fixed-coordinate zero measures after validating every option.
+The native Rust `box_measure` primitive uses separated binary fractions/exponents and optional reference widths.
+Compensating thin and wide sides can retain a representable complete product.
+The raw primitive returns positive infinity on final overflow and zero on final underflow.
+`DesignBox.measure` rejects nonfinite final values. Workflow measure callbacks retain their stated finite domain.
 
 Finite solver conversion replaces negative and positive infinity with `-1` and `+1`, then applies weights.
 Raw input arrays remain unchanged. Empty groups still validate supplied scalar weights.
@@ -155,11 +240,11 @@ Solver adapters must append an independent unweighted rejection inequality and v
 All points use sample-major finite matrices. Labels use actual Boolean vectors.
 Supplied metric parameters remain authoritative. Pooled metrics estimate one geometry per operation.
 Normalize coordinates before preparing pooled statistics when point options request normalization.
-An explicit pseudoinverse can assign zero distance to distinct points in discarded directions.
+Singular or ill-conditioned statistical geometry returns an input error.
 
 Boundary selection chooses rows nearest to an opposite label. It does not certify a physical boundary.
 The default union uses Euclidean, standardized Euclidean, Manhattan, Chebyshev, and Mahalanobis distances.
-Statistical degeneracy fails by default. Select a fallback explicitly when appropriate.
+Statistical degeneracy fails. Select a different metric explicitly when appropriate.
 The pairwise limit bounds stored matrix entries. It does not cap total distance evaluations.
 
 Farthest-first selection updates nearest distances after each accepted query row.
@@ -169,14 +254,13 @@ Negative or zero signed starts select one native start. Boolean counts are rejec
 The Python signed start control is a 64-bit integer. Native clipping also limits starts to the row count.
 
 ```python
-RegionIndexArray = NDArray[np.uintp]
+RegionIndexArray: TypeAlias = NDArray[np.uintp]
 
 class RegionMetricSource(DistanceOptions, total=False):
     source: Literal['supplied', 'pooled']
 
 class RegionDistanceOptions(TypedDict, total=False):
     metric: RegionMetricSource
-    degenerate_policy: Literal['error', 'euclidean', 'pseudoinverse']
 
 class PointDistanceOptions(TypedDict, total=False):
     normalize_dimensions: bool
@@ -184,7 +268,6 @@ class PointDistanceOptions(TypedDict, total=False):
 
 class BoundarySelectionOptions(TypedDict, total=False):
     metrics: Sequence[RegionMetricSource]
-    degenerate_policy: Literal['error', 'euclidean', 'pseudoinverse']
     maximum_pairwise_distances: int | None
 
 class BoundarySelectionResult(TypedDict):
@@ -209,17 +292,6 @@ class DistancePathResult(TypedDict):
     distance_evaluations: int
     effective_metric: EffectiveDistanceMetric | None
     normalization: DesignBox | None
-    elapsed_seconds: float
-
-class RegionGrowthResult(TypedDict):
-    samples: FloatArray
-    labels: BoolArray
-    positive_centroid: FloatArray
-    outward_steps: FloatArray
-    inward_steps: FloatArray
-    nearest_positive_distances: FloatArray
-    effective_metric: EffectiveDistanceMetric
-    distance_evaluations: int
     elapsed_seconds: float
 
 class RegionLineSearchOptions(TypedDict, total=False):
@@ -249,13 +321,23 @@ class RegionLineSearchResult(TypedDict):
     history: RegionLineSearchHistory | None
     elapsed_seconds: float
 
-def prepare_distance_metric(population: ArrayLike, *, options: RegionDistanceOptions | None=None) -> PreparedDistanceMetric: ...
-def closest_points_with_different_labels(samples: ArrayLike, labels: ArrayLike, *, distance: RegionDistanceOptions | None=None, maximum_pairwise_distances: int | None=1_000_000) -> BoundarySelectionResult: ...
-def boundary_samples(samples: ArrayLike, labels: ArrayLike, *, options: BoundarySelectionOptions | None=None) -> BoundarySelectionResult: ...
-def select_max_distance(reference: ArrayLike, query: ArrayLike, count: int | None=None, *, options: PointDistanceOptions | None=None) -> SelectMaxDistanceResult: ...
-def sort_min_distance(query: ArrayLike, initial_starts: int | None=None, *, options: PointDistanceOptions | None=None) -> DistancePathResult: ...
-def grow_positive_label_region(samples: ArrayLike, labels: ArrayLike, bounds: DesignBox, growth_rate: float, *, distance: RegionDistanceOptions | None=None) -> RegionGrowthResult: ...
-def region_limit_line_search(initial: ArrayLike, directions: ArrayLike, bounds: DesignBox, *, criterion: Callable[[FloatArray], ArrayLike] | CandidateRegion | None=None, options: RegionLineSearchOptions | None=None) -> RegionLineSearchResult: ...
+def prepare_distance_metric(population: ArrayLike, *, options: RegionDistanceOptions | None=None) -> PreparedDistanceMetric:
+    ...
+
+def closest_points_with_different_labels(samples: ArrayLike, labels: ArrayLike, *, distance: RegionDistanceOptions | None=None, maximum_pairwise_distances: int | None=1000000) -> BoundarySelectionResult:
+    ...
+
+def boundary_samples(samples: ArrayLike, labels: ArrayLike, *, options: BoundarySelectionOptions | None=None) -> BoundarySelectionResult:
+    ...
+
+def select_max_distance(reference: ArrayLike, query: ArrayLike, count: int | None=None, *, options: PointDistanceOptions | None=None) -> SelectMaxDistanceResult:
+    ...
+
+def sort_min_distance(query: ArrayLike, initial_starts: int | None=None, *, options: PointDistanceOptions | None=None) -> DistancePathResult:
+    ...
+
+def region_limit_line_search(initial: ArrayLike, directions: ArrayLike, bounds: DesignBox, *, criterion: Callable[[FloatArray], ArrayLike] | CandidateRegion | None=None, options: RegionLineSearchOptions | None=None) -> RegionLineSearchResult:
+    ...
 ```
 
 Use `{'metric': {'source': 'pooled', 'metric': 'mahalanobis'}}` for a pooled distance.
@@ -269,11 +351,16 @@ Bracketing and linear probing can miss multiple crossings or narrow intervals.
 The optional history records actual calls. It does not certify the nearest boundary.
 Every callback receives copied points. Frozen dynamic regions retain their original callback exceptions.
 
-Positive-label growth normalizes physical coordinates to the box.
-It moves original rows radially using native Manhattan-normalized directions around the positive centroid.
-The returned centroid uses unit-box coordinates. Returned samples use physical coordinates.
-Native fixed-metric nearest-positive distances assign the new labels.
-These labels describe the transformation and do not certify physical feasibility.
+For a contained box, `DesignBox.grow(domain, rate)` expands both faces by a fraction of each domain width.
+The rate is finite and nonnegative. The result clips to the domain and preserves fixed domain coordinates.
+The source box stays unchanged.
+
+`CandidateRegion.expanded(rate)` returns independent grown geometry under each region's configured growth policy.
+Pending planar, corner, and hull seeds without evidence grow their envelope faces like a box.
+Truly uninitialized cut and hull regions remain whole-domain geometry with unavailable measure.
+An uninitialized planar region can infer its envelope through `with_evidence(samples)`.
+Planar growth then retains earlier evidence, adds bounded radial copies of in-domain rows, and applies actual geometry labels.
+The source region and input arrays stay unchanged. Labels do not certify unsampled physical feasibility.
 
 ## Distance rounding and decisions
 
@@ -288,3 +375,34 @@ The envelope assumes finite nonnegative library hypot results with relative erro
 This is a qualified platform assumption. Other ranges retain the checked stable path.
 Returned winning distances keep scalar bits. Distance paths retain their existing stable arithmetic.
 The metric parameters, defaults, and logical comparison counts do not change.
+
+## Classification diagnostics and predictor support
+
+Membership diagnostics reduce the sample axis and preserve remaining dimensions.
+They expose accuracy, precision, recall, specificity, F1, balanced accuracy, false-positive rate,
+false-negative rate, and Matthews correlation.
+Undefined populations remain NaN. Matthews correlation uses normalized finite counts to avoid count-product overflow.
+
+```python
+class ClassificationEvaluationArrays(TypedDict):
+    accuracy: FloatArray
+    precision: FloatArray
+    recall: FloatArray
+    specificity: FloatArray
+    f1_score: FloatArray
+    balanced_accuracy: FloatArray
+    false_positive_rate: FloatArray
+    false_negative_rate: FloatArray
+    matthews_correlation: FloatArray
+
+def classification_membership_metrics(false_positive: ArrayLike, false_negative: ArrayLike, true_positive: ArrayLike, true_negative: ArrayLike) -> ClassificationEvaluationArrays:
+    ...
+```
+
+`SurrogateMapping` can restrict each predictor with its own inclusive two-row trusted range.
+NaN is invalid; infinite and reversed intervals are valid.
+Only admitted designs reach that predictor. Skipped means become positive infinity.
+An all-skipped request makes one zero-row width query and keeps model output metadata unavailable.
+Optional skipped-row masks distinguish absent predictors from configured unrestricted predictors.
+A trusted range is a caller support heuristic, not a feasibility certificate.
+See [mapping setup](CORE_MODEL_INTERFACES.md) for its constructor and output records.

@@ -23,6 +23,8 @@ include = [
     { path = "python/**/*.md", format = "sdist" },
 ]
 exclude = [
+    { path = "python/**/__pycache__/**", format = "wheel" },
+    { path = "python/**/*.pyc", format = "wheel" },
     { path = "python/**/*.pdb", format = "sdist" },
     { path = "python/**/*.obj", format = "sdist" },
     { path = "python/**/*.o", format = "sdist" },

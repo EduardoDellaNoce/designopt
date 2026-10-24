@@ -7,7 +7,7 @@ use designopt_surrogate::{
     ClassifierModel, LogisticClassifier, LogisticOptions, RegressionKernel, SvmClassifier,
     SvmClassifierOptions,
 };
-use numpy::{IntoPyArray, PyArray2};
+use numpy::{IntoPyArray, PyArray1, PyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -57,6 +57,10 @@ impl PyClassifier {
                             }
                             "c" => settings.c = checked_extract(&value)?,
                             "gamma" => settings.gamma = checked_extract(&value)?,
+                            "hyperparameter_trials" => {
+                                settings.hyperparameter_trials = checked_extract(&value)?
+                            }
+                            "search_seed" => settings.search_seed = checked_extract(&value)?,
                             "degree" => settings.degree = checked_extract(&value)?,
                             "coefficient" => settings.coefficient = checked_extract(&value)?,
                             "standardize" => settings.standardize = checked_extract(&value)?,
@@ -120,7 +124,7 @@ impl PyClassifier {
     }
 
     /// Fit finite sample-major designs against actual Boolean labels and optional nonnegative row weights.
-    /// Native fitting filters nonfinite design rows with the same label/weight mask and commits only accepted fits.
+    /// SVM rejects nonfinite designs. Logistic fitting filters paired rows. Each family commits only accepted fits.
     #[pyo3(signature=(samples, labels, *, weights=None))]
     fn fit(
         &mut self,
@@ -176,6 +180,18 @@ impl PyClassifier {
                 result.set_item("one_class_label", record.one_class_label)?;
                 result.set_item("gap_history", record.gap_history.clone())?;
                 result.set_item("support_vectors", record.support_vectors)?;
+                result.set_item("box_constraint", record.box_constraint)?;
+                result.set_item("kernel_scale", record.kernel_scale)?;
+                result.set_item("search_score", record.search_score)?;
+                result.set_item("search_trials", record.search_trials)?;
+                result.set_item("estimator_fits", record.estimator_fits)?;
+                result.set_item(
+                    "folds",
+                    record
+                        .folds
+                        .as_ref()
+                        .map(|folds| folds.to_owned().into_pyarray(py)),
+                )?;
             }
             NativeClassifier::Logistic(model) => {
                 let Some(record) = &model.diagnostics else {
@@ -199,6 +215,28 @@ impl PyClassifier {
             NativeClassifier::Svm(model) => model
                 .support_vectors()
                 .map(|array| array.to_owned().into_pyarray(py)),
+            NativeClassifier::Logistic(_) => None,
+        }
+    }
+
+    /// Return the fitted SVM weighted center in original coordinates, or None when unavailable.
+    #[getter]
+    fn center<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray1<f64>>> {
+        match &self.inner {
+            NativeClassifier::Svm(model) => model
+                .center()
+                .map(|values| values.to_owned().into_pyarray(py)),
+            NativeClassifier::Logistic(_) => None,
+        }
+    }
+
+    /// Return the fitted positive SVM scale, or None when unavailable.
+    #[getter]
+    fn scale<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray1<f64>>> {
+        match &self.inner {
+            NativeClassifier::Svm(model) => model
+                .scale()
+                .map(|values| values.to_owned().into_pyarray(py)),
             NativeClassifier::Logistic(_) => None,
         }
     }

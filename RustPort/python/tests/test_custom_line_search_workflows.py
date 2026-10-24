@@ -20,8 +20,8 @@ class Selection(TypedDict):
 class NativeLineSearchBehavior(unittest.TestCase):
     """Check actual work, selected endpoints, optional values, and original callback failures."""
 
-    def test_standalone_search_retains_unevaluated_proposals_and_exact_work(self) -> None:
-        """Disabled final interpolation evaluation remains None in both result and trace."""
+    def test_standalone_search_evaluates_its_final_selection_and_counts_actual_work(self) -> None:
+        """The final interpolation scalar provides selection evidence in both result and trace."""
         calls = 0
 
         def scalar(point: FloatArray) -> float:
@@ -33,15 +33,15 @@ class NativeLineSearchBehavior(unittest.TestCase):
             return value
 
         result = golden_section_search(scalar, [0.0], [1.0], 1.0,
-            options={"evaluate_final_step": False}, starting_value=0.0625)
+            starting_value=0.0625)
         self.assertEqual(result["n_evaluations"], calls)
-        self.assertIsNone(result["objective_value"])
-        self.assertIsNone(result["history"][-1]["objective_value"])
+        self.assertIsNotNone(result["objective_value"])
+        self.assertIsNotNone(result["history"][-1]["objective_value"])
         self.assertEqual(result["history"][-1]["phase"], "quadratic_interpolation")
         for record in result["history"]:
             lower, upper = record["working_interval"]
             self.assertLessEqual(lower, upper)
-        armijo = backtracking_search(scalar, [0.0], [1.0], 1.0, [-0.5])
+        armijo = backtracking_search(scalar, [0.0], [1.0], 1.0, directional_derivative=-0.5)
         self.assertTrue(armijo["converged"])
         armijo_value = armijo["objective_value"]
         assert armijo_value is not None
@@ -83,7 +83,9 @@ class NativeLineSearchBehavior(unittest.TestCase):
         self.assertEqual(line["n_evaluations"], 1)
         self.assertFalse(line["converged"])
         self.assertEqual(line["history"], [])
-        np.testing.assert_allclose(result["point"], [0.575])
+        np.testing.assert_allclose(result["point"], [0.9])
+        self.assertEqual(result["counts"]["objective"], 2)
+        self.assertEqual(result["status"], "no_feasible_step")
 
     def test_custom_generator_errors_and_invalid_probes_do_not_escape_native_validation(self) -> None:
         """Generator send failures keep identity; outside-box requests never reach the objective."""
@@ -119,7 +121,7 @@ class NativeLineSearchBehavior(unittest.TestCase):
             step = min(0.25, maximum_step)
             endpoint = point + step * direction
             yield endpoint.copy()
-            return {"step_size": step, "converged": False, "n_trials": 1, "iterations": [{
+            return {"step_size": step, "converged": True, "n_trials": 1, "iterations": [{
                 "iteration": 7, "phase": "fixture_proposal", "step_size": step,
                 "point": endpoint, "objective_value": None, "working_interval": (0.0, maximum_step),
             }]}
@@ -131,6 +133,8 @@ class NativeLineSearchBehavior(unittest.TestCase):
         assert line is not None
         self.assertEqual(line["n_evaluations"], 1)
         self.assertEqual(len(line["history"]), 1)
+        self.assertEqual(result["counts"]["objective"], 2)
+        np.testing.assert_allclose(result["point"], [0.575])
         record = line["history"][0]
         self.assertEqual(record["phase"], "fixture_proposal")
         self.assertEqual(record["iteration"], 7)

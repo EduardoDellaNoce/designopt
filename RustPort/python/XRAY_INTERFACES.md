@@ -37,7 +37,8 @@ New exports are `XRayInputSnapshot`, `XRaySamplingOutcome`, `XRayJobControl`, `C
 Every callback receives owned array copies.
 Every evidence getter returns fresh arrays and containers.
 Changing those arrays cannot change a native candidate or committed evidence.
-Boolean arrays follow the existing numeric-array contract and convert to float64 values.
+Design, measure, and deficit arrays use the shared float64 conversion boundary.
+Named `numeric_channels` separately preserve supported Boolean/integer/float32/float64 dtype and exact row-major bytes.
 Complex arrays are rejected.
 Numeric scalar controls reject Boolean, complex, string, and nonscalar coercions.
 Integer controls also reject fractional values.
@@ -50,6 +51,8 @@ Zero-column groups are valid.
 Deficits and raw measures reject NaN and retain signed infinity.
 Positive infinity retains the native model-rejection signal.
 Raw measures remain `None` when the evaluator does not provide them.
+Primary deficits retain raw normalized margins. Performance activation affects only performance labels, scores, and markers.
+All physical deficits remain mandatory; positive infinity remains rejection. Duplicate raw-deficit fields have no aliases.
 
 ## Input declarations and clone protocol
 
@@ -106,21 +109,11 @@ from typing import Literal, Protocol, TypeAlias, TypedDict, overload
 from os import PathLike
 from pathlib import Path
 
-XRayJsonValue: TypeAlias = (
-    None | bool | int | float | str
-    | list["XRayJsonValue"] | dict[str, "XRayJsonValue"]
-)
-XRayJobKind: TypeAlias = Literal["projections", "optimization"]
+XRayJsonValue: TypeAlias = None | bool | int | float | str | list['XRayJsonValue'] | dict[str, 'XRayJsonValue']
+
+XRayJobKind: TypeAlias = Literal['projections', 'optimization']
 
 class XRayResourceLimits(TypedDict, total=False):
-    maximum_variables: int
-    maximum_quantities: int
-    maximum_pairs: int
-    maximum_samples_per_pair: int
-    maximum_total_evaluations: int
-    maximum_memory_bytes: int
-    maximum_output_rows: int
-    maximum_output_bytes: int
     maximum_wall_time_seconds: float
 
 class XRayInputRecord(TypedDict):
@@ -166,8 +159,8 @@ class XRayProgress(TypedDict):
     elapsed_seconds: float
     sampling: XRaySamplingDiagnostics
 
-class XRayProjectionResult(TypedDict):
-    projections: list[XRayProjection]
+class XRayProjectionResult(TypedDict, Generic[MetadataT]):
+    projections: list[XRayProjection[MetadataT]]
     configuration_json: str
     producing_configuration: XRayConfigurationStamp
     work_plan: XRayWorkPlan
@@ -178,9 +171,9 @@ class XRayProjectionResult(TypedDict):
     elapsed_seconds: float
     progress: XRayProgress
 
-class XRayProjectionEvidence(TypedDict):
-    kind: Literal["projections"]
-    projections: list[XRayProjection]
+class XRayProjectionEvidence(TypedDict, Generic[MetadataT]):
+    kind: Literal['projections']
+    projections: list[XRayProjection[MetadataT]]
     configuration_json: str
     producing_configuration: XRayConfigurationStamp
     work_plan: XRayWorkPlan
@@ -196,12 +189,11 @@ class XRayOptimizationWorkPlan(TypedDict):
     consolidation_iterations: int
     evaluation_count: int
     largest_batch_size: int
-    memory_estimate_bytes: int
     hard_deadline_enforced: bool
 
 class XRayOptimizationIteration(TypedDict):
     iteration: int
-    phase: Literal["exploration", "consolidation"]
+    phase: Literal['exploration', 'consolidation']
     number_samples: int
     number_acceptable: int
     number_useful: int
@@ -214,7 +206,7 @@ class XRayOptimizationIteration(TypedDict):
     timings: IterationTimings
 
 class XRayOptimizationEvidence(TypedDict):
-    kind: Literal["optimization"]
+    kind: Literal['optimization']
     producing_configuration: XRayConfigurationStamp
     configuration_json: str
     candidate_lower: FloatArray
@@ -225,17 +217,14 @@ class XRayOptimizationEvidence(TypedDict):
     evaluated_rows: int
     evaluation_batches: int
     n_iterations: int
-    termination_reason: Literal[
-        "iteration_limit", "evaluation_limit", "converged", "not_run",
-        "work_limit", "invalid_consolidation_sample", "stopped",
-    ]
+    termination_reason: SsoTerminationReason
     final_measure: float
     elapsed_seconds: float
     iteration_history: list[XRayOptimizationIteration]
     diagnostics: BoxOptimizationResult | None
     progress: XRayProgress | None
 
-XRayResultEvidence: TypeAlias = XRayProjectionEvidence | XRayOptimizationEvidence
+XRayResultEvidence: TypeAlias = XRayProjectionEvidence[MetadataT] | XRayOptimizationEvidence
 
 class XRaySelectedSample(TypedDict):
     projection_index: int
@@ -246,16 +235,23 @@ class XRaySelectedSample(TypedDict):
     performance_measure: FloatArray | None
     physical_measure: FloatArray | None
 
-XRaySampler: TypeAlias = Callable[
-    ["DesignBox", int, int, XRaySamplingPolicy, "XRayJobControl"], "XRaySamplingOutcome"
-]
-XRayInputProvider: TypeAlias = Callable[[], "XRayInputSnapshot"]
-XRayEvaluatorFactory: TypeAlias = Callable[[], XRayEvaluator]
-XRayInputEvaluatorFactory: TypeAlias = Callable[["XRayInputSnapshot"], XRayEvaluator]
+XRaySampler: TypeAlias = Callable[['DesignBox', int, int, XRaySamplingPolicy, 'XRayJobControl'], 'XRaySamplingOutcome']
+
+XRayInputProvider: TypeAlias = Callable[[], 'XRayInputSnapshot']
+
+class XRayEvaluator(Protocol[MetadataT]):
+    """Return design evaluation or X-Ray channels for finite sample-major rows."""
+
+    def __call__(self, samples: FloatArray, /) -> DesignEvaluation | XRayEvaluation[MetadataT]:
+        ...
+
+XRayEvaluatorFactory: TypeAlias = Callable[[], XRayEvaluator[MetadataT]]
+
+XRayInputEvaluatorFactory: TypeAlias = Callable[['XRayInputSnapshot'], XRayEvaluator[MetadataT]]
+
 XRaySamplerFactory: TypeAlias = Callable[[XRaySamplingPolicy], XRaySampler]
-XRayInputSamplerFactory: TypeAlias = Callable[
-    [XRaySamplingPolicy, "XRayInputSnapshot"], XRaySampler
-]
+
+XRayInputSamplerFactory: TypeAlias = Callable[[XRaySamplingPolicy, 'XRayInputSnapshot'], XRaySampler]
 ```
 
 `XRayProjectionResult` remains the baseline free-function result.
@@ -268,8 +264,10 @@ Checking the holder's separate `kind` property does not narrow a later evidence 
 Check optional progress for `None` before reading its counters.
 These checks describe actual native variants and availability; they do not manufacture missing result keys.
 
-Resource count limits are positive integers.
-The wall-time limit is positive, finite, and representable by the native clock.
+`XRayResourceLimits` contains only the cooperative wall-time control, defaulting to 3,600 seconds.
+The deadline must be positive, finite, and representable by the native clock.
+A projection request admits at most 2,000,000 total samples across all pairs before worker submission.
+Configuration remains editable above that request limit.
 Unknown limit keys fail before work.
 Omitted keys retain native defaults.
 Prediction work counts completed predictor rows and calls inside a sampler.
@@ -277,153 +275,355 @@ It stays separate from evaluator work.
 Missing prediction reports aggregate to `None`, including mixtures of known and unknown reports.
 Positive prediction rows require a positive batch count.
 
+## Numeric channel and metadata contracts
+
+`MetadataT` preserves the caller's payload type through evaluations, projections, checked results, sessions, registries, and workers.
+The five runtime wrapper classes support type subscription.
+`XRayDomain` remains nongeneric. Portable restored payloads retain explicit unavailable declarations.
+
+```python
+XRayNumericArray: TypeAlias = NDArray[np.bool_ | np.int8 | np.int16 | np.int32 | np.int64 | np.uint8 | np.uint16 | np.uint32 | np.uint64 | np.float32 | np.float64]
+
+class XRayNumericChannelLayout(TypedDict):
+    name: str
+    columns: int
+    element_bytes: int
+    dtype: str
+
+class XRayUnavailableMetadata(TypedDict):
+    retained_payload_available: Literal[False]
+    portable: XRayJsonValue
+
+class XRayChunkedMetadata(TypedDict, Generic[MetadataT]):
+    chunk_lengths: tuple[int, ...]
+    batch_metadata: tuple[MetadataT | XRayJsonValue | XRayUnavailableMetadata, ...]
+
+class XRayProjection(TypedDict, Generic[MetadataT]):
+    pair: list[int]
+    samples: FloatArray
+    performance_deficit: FloatArray
+    physical_deficit: FloatArray
+    performance_measure: FloatArray | None
+    physical_measure: FloatArray | None
+    score: FloatArray
+    is_good_performance: BoolArray
+    is_physically_feasible: BoolArray
+    is_acceptable: BoolArray
+    is_useful: BoolArray
+    model_rejected: BoolArray
+    violated_requirement: list[int | None]
+    numeric_channels: dict[str, XRayNumericArray]
+    evaluator_output: MetadataT | XRayJsonValue | XRayUnavailableMetadata | XRayChunkedMetadata[MetadataT]
+    performance_active: BoolArray
+
+class XRayWorkPlan(TypedDict):
+    pairs: list[list[int]]
+    samples_per_pair: int
+    sample_count: int
+    evaluation_count: int
+    hard_deadline_enforced: bool
+    figure_count: int
+    numeric_channel_layout: list[XRayNumericChannelLayout]
+    retained_numeric_bytes: int
+
+class XRaySessionInputLimits(TypedDict, total=False):
+    maximum_bytes: int
+
+class XRayEvaluation(Generic[MetadataT]):
+
+    @classmethod
+    def __class_getitem__(cls, _metadata_type: type[MetadataT]) -> type[XRayEvaluation[MetadataT]]:
+        ...
+
+    def __new__(cls, evaluation: DesignEvaluation, *, performance_measure: ArrayLike | None=None, physical_measure: ArrayLike | None=None, numeric_channels: dict[str, ArrayLike] | None=None, metadata: MetadataT | None=None) -> XRayEvaluation[MetadataT]:
+        ...
+```
+
 ## Exact public signatures
 
 ```python
 class XRayDomain:
-    def __init__(self, design_space: DesignBox, solution_box: DesignBox,
-                 performance_quantities: list[str], *,
-                 physical_quantities: list[str] | None = None,
-                 desired_pairs: list[list[int]] | None = None,
-                 samples_per_pair: int = 3000, batch_size: int = 10000,
-                 requirement_space: Literal["omega0", "omega1", "omega2", "omega3"] = "omega2",
-                 evaluator_id: str = "python-callback", evaluator_version: str = "1") -> None: ...
+
+    def __new__(cls, design_space: DesignBox, solution_box: DesignBox, performance_quantities: list[str], *, physical_quantities: list[str] | None=None, desired_pairs: list[list[int]] | None=None, samples_per_pair: int=3000, batch_size: int=10000, requirement_space: Literal['omega0', 'omega1', 'omega2', 'omega3']='omega2', evaluator_id: str='python-callback', evaluator_version: str='1') -> XRayDomain:
+        ...
+
     @staticmethod
-    def from_json(configuration: str) -> XRayDomain: ...
+    def from_json(configuration: str) -> XRayDomain:
+        ...
+
     @property
-    def configuration_json(self) -> str: ...
+    def configuration_json(self) -> str:
+        ...
+
     @property
-    def work_plan(self) -> XRayWorkPlan: ...
+    def work_plan(self) -> XRayWorkPlan:
+        ...
 
 class XRayInputSnapshot:
-    def __init__(self, version: str, inputs: Mapping[str, XRayJsonValue], *, complete: bool) -> None: ...
+
+    def __new__(cls, version: str, inputs: Mapping[str, XRayJsonValue], *, complete: bool) -> XRayInputSnapshot:
+        ...
+
     @property
-    def version(self) -> str: ...
+    def version(self) -> str:
+        ...
+
     @property
-    def inputs(self) -> dict[str, XRayJsonValue]: ...
+    def inputs(self) -> dict[str, XRayJsonValue]:
+        ...
+
     @property
-    def complete(self) -> bool: ...
+    def complete(self) -> bool:
+        ...
 
 class XRaySamplingOutcome:
-    def __init__(self, samples: ArrayLike, *, prediction_work: XRayPredictionWork | None = None) -> None: ...
+
+    def __new__(cls, samples: ArrayLike, *, prediction_work: XRayPredictionWork | None=None) -> XRaySamplingOutcome:
+        ...
+
     @property
-    def samples(self) -> FloatArray: ...
+    def samples(self) -> FloatArray:
+        ...
+
     @property
-    def prediction_work(self) -> XRayPredictionWork | None: ...
+    def prediction_work(self) -> XRayPredictionWork | None:
+        ...
 
 class XRayJobControl:
-    def __init__(self, maximum_seconds: float) -> None: ...
-    def cancel(self) -> None: ...
-    def check(self) -> None: ...
-    @property
-    def progress(self) -> XRayProgress: ...
-    @property
-    def cancellation_requested(self) -> bool: ...
-    @property
-    def maximum_seconds(self) -> float: ...
 
-class CheckedXRayResult:
-    # No public constructor. Native compute/poll produces this holder.
-    @property
-    def kind(self) -> XRayJobKind: ...
-    @property
-    def evidence(self) -> XRayResultEvidence: ...
-    @property
-    def candidate_box(self) -> DesignBox | None: ...
+    def __new__(cls, maximum_seconds: float) -> XRayJobControl:
+        ...
 
-class XRaySession:
-    def __init__(self, domain: XRayDomain, evaluator: XRayEvaluator | None = None, *,
-                 sampler: XRaySampler | None = None,
-                 protocol_version: str = "python-configuration-v1") -> None: ...
-    def bind_evaluator(self, evaluator: XRayEvaluator) -> None: ...
-    def bind_sampler(self, sampler: XRaySampler | None = None) -> None: ...
+    def cancel(self) -> None:
+        ...
+
+    def check(self) -> None:
+        ...
+
     @property
-    def domain(self) -> XRayDomain: ...
-    def replace_configuration_json(self, configuration: str) -> None: ...
-    def set_solution_box(self, bounds: DesignBox) -> None: ...
-    def set_sampling(self, id: str, *, version: str = "1",
-                     options: Mapping[str, XRayJsonValue] | None = None) -> None: ...
-    def set_optimization_options(self, options: BoxSsoOptions) -> None: ...
+    def progress(self) -> XRayProgress:
+        ...
+
     @property
-    def optimization_work_plan(self) -> XRayOptimizationWorkPlan: ...
-    def compute_projections(self, *, seed: int = 0, control: XRayJobControl | None = None,
-                            maximum_seconds: float | None = None) -> CheckedXRayResult: ...
-    def compute_optimization(self, *, seed: int = 0, control: XRayJobControl | None = None,
-                             maximum_seconds: float | None = None) -> CheckedXRayResult: ...
-    def commit(self, result: CheckedXRayResult) -> None: ...
+    def cancellation_requested(self) -> bool:
+        ...
+
     @property
-    def projection_result(self) -> CheckedXRayResult | None: ...
+    def maximum_seconds(self) -> float:
+        ...
+
+class CheckedXRayResult(Generic[MetadataT]):
+
+    @classmethod
+    def __class_getitem__(cls, _metadata_type: type[MetadataT]) -> type[CheckedXRayResult[MetadataT]]:
+        ...
+
     @property
-    def optimization_result(self) -> CheckedXRayResult | None: ...
+    def kind(self) -> XRayJobKind:
+        ...
+
     @property
-    def projections_configuration_status(self) -> XRayConfigurationStatus: ...
+    def evidence(self) -> XRayResultEvidence[MetadataT]:
+        ...
+
     @property
-    def optimization_configuration_status(self) -> XRayConfigurationStatus: ...
+    def candidate_box(self) -> DesignBox | None:
+        ...
+
+class XRaySession(Generic[MetadataT]):
+
+    @classmethod
+    def __class_getitem__(cls, _metadata_type: type[MetadataT]) -> type[XRaySession[MetadataT]]:
+        ...
+
+    def __new__(cls, domain: XRayDomain, evaluator: XRayEvaluator[MetadataT] | None=None, *, sampler: XRaySampler | None=None, protocol_version: str='python-configuration-v1') -> XRaySession[MetadataT]:
+        ...
+
+    def bind_evaluator(self, evaluator: XRayEvaluator[MetadataT]) -> None:
+        ...
+
+    def bind_sampler(self, sampler: XRaySampler | None=None) -> None:
+        ...
+
     @property
-    def projections_current(self) -> bool: ...
+    def domain(self) -> XRayDomain:
+        ...
+
+    def replace_configuration_json(self, configuration: str) -> None:
+        ...
+
+    def set_solution_box(self, bounds: DesignBox) -> None:
+        ...
+
+    def set_sampling(self, id: str, *, version: str='1', options: Mapping[str, XRayJsonValue] | None=None) -> None:
+        ...
+
+    def set_optimization_options(self, options: BoxSsoOptions) -> None:
+        ...
+
     @property
-    def optimization_current(self) -> bool: ...
-    def discard_optimization(self) -> None: ...
-    def select_nearest(self, projection_index: int, x: float, y: float) -> XRaySelectedSample: ...
+    def optimization_work_plan(self) -> XRayOptimizationWorkPlan:
+        ...
+
+    def compute_projections(self, *, seed: int=0, control: XRayJobControl | None=None, maximum_seconds: float | None=None) -> CheckedXRayResult[MetadataT]:
+        ...
+
+    def compute_optimization(self, *, seed: int=0, control: XRayJobControl | None=None, maximum_seconds: float | None=None) -> CheckedXRayResult[MetadataT]:
+        ...
+
+    def commit(self, result: CheckedXRayResult[MetadataT]) -> None:
+        ...
+
     @property
-    def selected(self) -> XRaySelectedSample | None: ...
-    def session_json(self) -> bytes: ...
+    def projection_result(self) -> CheckedXRayResult[MetadataT] | None:
+        ...
+
+    @property
+    def optimization_result(self) -> CheckedXRayResult[MetadataT] | None:
+        ...
+
+    @property
+    def projections_configuration_status(self) -> XRayConfigurationStatus:
+        ...
+
+    @property
+    def optimization_configuration_status(self) -> XRayConfigurationStatus:
+        ...
+
+    @property
+    def projections_current(self) -> bool:
+        ...
+
+    @property
+    def optimization_current(self) -> bool:
+        ...
+
+    def discard_optimization(self) -> None:
+        ...
+
+    def select_nearest(self, projection_index: int, x: float, y: float) -> XRaySelectedSample:
+        ...
+
+    @property
+    def selected(self) -> XRaySelectedSample | None:
+        ...
+
+    def session_json(self) -> bytes:
+        ...
+
     @staticmethod
-    def from_session_json(data: bytes, *, limits: XRayResourceLimits | None = None) -> XRaySession: ...
+    def from_session_json(data: bytes, *, limits: XRayResourceLimits | None=None, input_limits: XRaySessionInputLimits | None=None) -> XRaySession[XRayJsonValue]:
+        ...
+
     @staticmethod
-    def read_session(path: str | PathLike[str], *, limits: XRayResourceLimits | None = None) -> XRaySession: ...
-    def results_csv(self) -> bytes: ...
-    def projection_svg(self, projection_index: int, *, width: int = 720, height: int = 540) -> SvgPlot: ...
-    def export_csv(self, path: str | PathLike[str]) -> None: ...
-    def export_svg(self, path: str | PathLike[str], projection_index: int, *,
-                   width: int = 720, height: int = 540) -> None: ...
-    def export_session(self, path: str | PathLike[str]) -> None: ...
-    def export_bundle(self, path: str | PathLike[str]) -> list[Path]: ...
-    def diagnostic_archive(self) -> RunArchive: ...
-    def diagnostic_archive_bytes(self) -> bytes: ...
-    def export_diagnostics(self, path: str | PathLike[str]) -> None: ...
-    def write_workbook(self, path: str | PathLike[str], *, workbook_limits: WorkbookLimits | None = None) -> None: ...
+    def read_session(path: str | PathLike[str], *, limits: XRayResourceLimits | None=None, input_limits: XRaySessionInputLimits | None=None) -> XRaySession[XRayJsonValue]:
+        ...
 
-def read_xray_workbook(path: str | PathLike[str], evaluator_id: str, evaluator_version: str, *,
-                       limits: XRayResourceLimits | None = None,
-                       workbook_limits: WorkbookLimits | None = None) -> XRayDomain: ...
-def read_xray_diagnostic_archive(path: str | PathLike[str], *,
-                                limits: XRayResourceLimits | None = None) -> RunArchive: ...
+    def results_csv(self) -> bytes:
+        ...
 
-class XRayEvaluatorRegistry:
-    def __init__(self) -> None: ...
-    @overload
-    def register_evaluator_factory(self, id: str, version: str, factory: XRayEvaluatorFactory, *,
-                                    inputs: None = None) -> None: ...
-    @overload
-    def register_evaluator_factory(self, id: str, version: str, factory: XRayInputEvaluatorFactory, *,
-                                    inputs: XRayInputProvider) -> None: ...
-    @overload
-    def register_sampler_factory(self, id: str, version: str, factory: XRaySamplerFactory, *,
-                                  inputs: None = None) -> None: ...
-    @overload
-    def register_sampler_factory(self, id: str, version: str, factory: XRayInputSamplerFactory, *,
-                                  inputs: XRayInputProvider) -> None: ...
-    @property
-    def models(self) -> list[tuple[str, str]]: ...
-    @property
-    def sampler_policies(self) -> list[tuple[str, str]]: ...
-    def bind_session(self, session: XRaySession) -> None: ...
+    def projection_svg(self, projection_index: int, *, width: int=720, height: int=540) -> SvgPlot:
+        ...
 
-class XRayWorker:
-    def __init__(self) -> None: ...
-    def start(self, kind: XRayJobKind, session: XRaySession, registry: XRayEvaluatorRegistry, *,
-               seed: int = 0) -> None: ...
+    def export_csv(self, path: str | PathLike[str]) -> None:
+        ...
+
+    def export_svg(self, path: str | PathLike[str], projection_index: int, *, width: int=720, height: int=540) -> None:
+        ...
+
+    def export_session(self, path: str | PathLike[str]) -> None:
+        ...
+
+    def export_bundle(self, path: str | PathLike[str]) -> list[Path]:
+        ...
+
+    def diagnostic_archive(self) -> RunArchive:
+        ...
+
+    def diagnostic_archive_bytes(self) -> bytes:
+        ...
+
+    def export_diagnostics(self, path: str | PathLike[str]) -> None:
+        ...
+
+    def write_workbook(self, path: str | PathLike[str], *, workbook_limits: WorkbookLimits | None=None) -> None:
+        ...
+
+def read_xray_workbook(path: str | PathLike[str], evaluator_id: str, evaluator_version: str, *, limits: XRayResourceLimits | None=None, workbook_limits: WorkbookLimits | None=None) -> XRayDomain:
+    ...
+
+def read_xray_diagnostic_archive(path: str | PathLike[str], *, limits: ArchiveLimits | None=None) -> RunArchive:
+    ...
+
+class XRayEvaluatorRegistry(Generic[MetadataT]):
+
+    @classmethod
+    def __class_getitem__(cls, _metadata_type: type[MetadataT]) -> type[XRayEvaluatorRegistry[MetadataT]]:
+        ...
+
+    def __new__(cls) -> XRayEvaluatorRegistry[MetadataT]:
+        ...
+
+    @overload
+    def register_evaluator_factory(self, id: str, version: str, factory: XRayEvaluatorFactory[MetadataT], *, inputs: None=None) -> None:
+        ...
+
+    @overload
+    def register_evaluator_factory(self, id: str, version: str, factory: XRayInputEvaluatorFactory[MetadataT], *, inputs: XRayInputProvider) -> None:
+        ...
+
+    @overload
+    def register_sampler_factory(self, id: str, version: str, factory: XRaySamplerFactory, *, inputs: None=None) -> None:
+        ...
+
+    @overload
+    def register_sampler_factory(self, id: str, version: str, factory: XRayInputSamplerFactory, *, inputs: XRayInputProvider) -> None:
+        ...
+
     @property
-    def is_busy(self) -> bool: ...
+    def models(self) -> list[tuple[str, str]]:
+        ...
+
     @property
-    def kind(self) -> XRayJobKind | None: ...
+    def sampler_policies(self) -> list[tuple[str, str]]:
+        ...
+
+    def bind_session(self, session: XRaySession[MetadataT]) -> None:
+        ...
+
+class XRayWorker(Generic[MetadataT]):
+
+    @classmethod
+    def __class_getitem__(cls, _metadata_type: type[MetadataT]) -> type[XRayWorker[MetadataT]]:
+        ...
+
+    def __new__(cls) -> XRayWorker[MetadataT]:
+        ...
+
+    def start(self, kind: XRayJobKind, session: XRaySession[MetadataT], registry: XRayEvaluatorRegistry[MetadataT], *, seed: int=0) -> None:
+        ...
+
     @property
-    def progress(self) -> XRayProgress | None: ...
+    def is_busy(self) -> bool:
+        ...
+
     @property
-    def completion_progress(self) -> XRayProgress | None: ...
-    def cancel(self) -> None: ...
-    def poll(self) -> CheckedXRayResult | None: ...
+    def kind(self) -> XRayJobKind | None:
+        ...
+
+    @property
+    def progress(self) -> XRayProgress | None:
+        ...
+
+    def cancel(self) -> None:
+        ...
+
+    def poll(self) -> CheckedXRayResult[MetadataT] | None:
+        ...
+
+    @property
+    def completion_progress(self) -> XRayProgress | None:
+        ...
 ```
 
 ## Native computation and commit behavior
@@ -447,8 +647,9 @@ Reproducibility also requires deterministic custom callback behavior and unchang
 
 `set_optimization_options` starts from native SSO defaults and applies the supplied dictionary.
 It does not merge unspecified fields from the previous options.
-Native planning enforces declared evaluator-row and library-memory limits.
-Evaluator-internal work and memory remain outside that plan.
+Projection plans report exact pairs, samples, evaluations, figures, numeric channel layout, and retained bytes.
+Optimization plans cap scheduled row bounds independently of iteration limits and retain the largest uncapped batch.
+Plans describe library-owned work; they do not enforce removed memory, evaluator-row, output, or per-panel caps.
 Optimization candidates retain the actual native box SSO result when available.
 Portable JSON does not contain those detailed arrays.
 
@@ -518,20 +719,25 @@ No partial candidate is committed after cancellation or a deadline failure.
 
 ## Persistence and export limits
 
-Portable session JSON uses native schema version 2.
+Portable session JSON uses native schema version 3. Earlier schemas are rejected.
 Restoration loads bounded data only and creates no executable evaluator or sampler.
 Restored declarations are data records, so matching inputs remain unverifiable until a live observer is bound.
 Caller resource-limit changes retain historical producing settings instead of relabeling them current.
 Portable optimization metrics remain available while detailed arrays stay `None`.
+In-memory evaluator metadata retains original batch payloads, chunk lengths, and batch metadata.
+Portable serialization keeps declarations and availability. It does not pickle or recreate opaque Python payloads.
 
 Diagnostic archives retain actual live native optimization arrays and explicit missing metadata.
 They preserve floating-point bit patterns, including signed infinity and signed zero.
+Named numeric channels retain their original supported dtype rather than converting all arrays to float64.
 Historical diagnostics remain exportable and carry historical status.
 Portable-JSON-only restoration cannot recreate those arrays and diagnostic export then raises `ValueError`.
 Diagnostic archives contain no executable model and do not support exact algorithm continuation.
 
 CSV, session, SVG, bundle, diagnostic, and workbook exports refuse existing destination paths.
-Native output limits apply to actual encoded bytes where the native API provides them.
+X-Ray has no encoded-output byte cap. Failed bundle cleanup remains active.
+Portable JSON readers use `input_limits`, defaulting to 200 MiB before deserialization.
+Diagnostic readers use independent `ArchiveLimits`; workbook readers retain `WorkbookLimits`.
 The workbook contains the shared five-sheet schema plus its native configuration extension.
 Workbook loading requires an explicit evaluator ID and version and never loads executable source code.
 All workflows remain headless.

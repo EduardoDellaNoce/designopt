@@ -272,9 +272,21 @@ fn result_to_python<'py>(
             .map(|array| array.to_owned().into_pyarray(py)),
     )?;
     item.set_item("objective_value", result.objective_value)?;
-    item.set_item("feasible", result.feasible)?;
+    item.set_item("qualification_available", result.qualification_available)?;
+    item.set_item(
+        "feasible",
+        result.qualification_available.then_some(result.feasible),
+    )?;
+    item.set_item(
+        "planned_initial_population",
+        result
+            .planned_initial_population
+            .as_ref()
+            .map(|rows| rows.to_owned().into_pyarray(py)),
+    )?;
     item.set_item("success", result.success)?;
     item.set_item("status", result.status.as_str())?;
+    item.set_item("solver_status", result.solver_status.as_str())?;
     item.set_item(
         "best_feasible",
         result
@@ -370,7 +382,7 @@ fn result_to_python<'py>(
 /// native status, and optional history. Objective spread alone cannot make an
 /// infeasible design successful. Explicit sweep sampling records outside-domain
 /// evidence independently of residual feasibility.
-#[pyfunction(signature = (method, objective, bounds, *, initial=None, initial_mean=None, constraints=None, inequality_tolerances=None, equality_tolerances=None, integer_variables=None, seed=0, options=None, feasibility=None, sampling=None, convergence=None, operators=None, direct=None, progress=None))]
+#[pyfunction(signature = (method, objective, bounds, *, initial=None, initial_mean=None, constraints=None, inequality_tolerances=None, equality_tolerances=None, integer_variables=None, seed=0, options=None, feasibility=None, sampling=None, convergence=None, convergence_options=None, velocity_sampling=None, velocity_sampling_options=None, operators=None, direct=None, progress=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Physical domain, model callbacks, variation, and diagnostics are independent public controls."
@@ -391,6 +403,9 @@ fn optimize_population_domain<'py>(
     feasibility: Option<&Bound<'py, PyDict>>,
     sampling: Option<Bound<'py, PyAny>>,
     convergence: Option<Bound<'py, PyAny>>,
+    convergence_options: Option<&Bound<'py, PyDict>>,
+    velocity_sampling: Option<Bound<'py, PyAny>>,
+    velocity_sampling_options: Option<&Bound<'py, PyDict>>,
     operators: Option<&Bound<'py, PyDict>>,
     direct: Option<&Bound<'py, PyDict>>,
     progress: Option<Bound<'py, PyAny>>,
@@ -432,6 +447,34 @@ fn optimize_population_domain<'py>(
             "residual tolerances require constraints",
         ));
     }
+    super::population::validate_velocity_sampling(
+        method,
+        velocity_sampling.as_ref(),
+        velocity_sampling_options,
+    )?;
+    if convergence_options.is_some() && method == "brute_force_sampling" {
+        return Err(PyValueError::new_err(
+            "direct sampling uses threshold or exhaustion, not convergence_options",
+        ));
+    }
+    if convergence_options.is_some()
+        && convergence.is_none()
+        && method == "covariance_matrix_adaptation"
+    {
+        return Err(PyValueError::new_err(
+            "CMA default convergence uses point_tolerance and objective_tolerance",
+        ));
+    }
+    if let Some(arguments) = convergence_options {
+        for (key, _) in arguments {
+            let _: String = key.extract()?;
+        }
+    }
+    let default_tolerance = if convergence.is_none() {
+        super::population::convergence_tolerance(convergence_options)?
+    } else {
+        None
+    };
     let feasibility = feasibility_options(feasibility)?;
     let mut extension = DirectSamplingOptions::default();
     if let Some(dictionary) = direct {
@@ -463,7 +506,7 @@ fn optimize_population_domain<'py>(
             }
         }
     }
-    let (differential, swarm, genetic) = super::population::scalar_options(
+    let (mut differential, mut swarm, mut genetic) = super::population::scalar_options(
         method,
         if matches!(
             method,
@@ -474,6 +517,11 @@ fn optimize_population_domain<'py>(
             None
         },
     )?;
+    if convergence.is_none() && convergence_options.is_some() {
+        differential.population.convergence_tolerance = default_tolerance;
+        swarm.population.convergence_tolerance = default_tolerance;
+        genetic.population.convergence_tolerance = default_tolerance;
+    }
     let covariance = super::population_extra::covariance_options(
         py,
         if method == "covariance_matrix_adaptation" {
@@ -563,7 +611,7 @@ fn optimize_population_domain<'py>(
                 convergence
                     .as_ref()
                     .expect("convergence supplied")
-                    .call1((state,))
+                    .call((state,), convergence_options)
             })
             .and_then(|value| super::scalars::checked_extract::<bool>(&value));
         match result {
@@ -571,7 +619,32 @@ fn optimize_population_domain<'py>(
             Err(error) => callback_failure(&errors, error),
         }
     };
+    let mut velocity_sampler = |limits: &DesignBox, count: usize, rng: &mut dyn RngCore| {
+        let payload = velocity_sampling_options
+            .cloned()
+            .unwrap_or_else(|| PyDict::new(py));
+        let response = velocity_sampling
+            .as_ref()
+            .expect("velocity sampler supplied")
+            .call1((
+                limits.lower().to_owned().into_pyarray(py),
+                limits.upper().to_owned().into_pyarray(py),
+                count,
+                rng.next_u64(),
+                payload,
+            ))
+            .and_then(|value| value.extract::<RealArray2>().map(|rows| rows.0));
+        match response {
+            Ok(rows) => Ok(rows),
+            Err(error) => callback_failure(&errors, error),
+        }
+    };
     let mut callbacks = PopulationCallbacks {
+        velocity_sampling: if velocity_sampling.is_some() {
+            Some(&mut velocity_sampler)
+        } else {
+            None
+        },
         sampling: if sampling.is_some() {
             Some(&mut sampler)
         } else {
@@ -860,7 +933,7 @@ fn pareto_iteration_to_python<'py>(
 /// owned lower/upper vectors, count, and a drawn native seed. Violation ties
 /// affect infeasible ranking only. Return observed and verified archives,
 /// verification rejections/completeness, separate counts, domain policies, and
-/// optional history. Residual-budget exhaustion omits unverified archive rows.
+/// optional history. Final-budget denial retains observed archive rows with unavailable qualification.
 /// Archive stall does not certify front completeness or global optimality.
 #[pyfunction(signature = (objective, bounds, *, initial=None, constraints=None, inequality_tolerances=None, equality_tolerances=None, integer_variables=None, seed=0, options=None, feasibility=None, violation_ties=None, sampling=None, progress=None))]
 #[allow(
@@ -1004,6 +1077,7 @@ fn pareto_search_domain<'py>(
         }
     };
     let mut callbacks = PopulationCallbacks {
+        velocity_sampling: None,
         sampling: if sampling.is_some() {
             Some(&mut sampler)
         } else {
@@ -1063,10 +1137,21 @@ fn pareto_search_domain<'py>(
         "verification_rejections",
         pareto_candidates_to_python(py, &result.verification_rejections)?,
     )?;
-    item.set_item("feasible", result.feasible)?;
+    item.set_item("qualification_available", result.qualification_available)?;
+    item.set_item(
+        "feasible",
+        result.qualification_available.then_some(result.feasible),
+    )?;
+    item.set_item(
+        "planned_initial_population",
+        result
+            .planned_initial_population
+            .as_ref()
+            .map(|rows| rows.to_owned().into_pyarray(py)),
+    )?;
     item.set_item("success", result.success)?;
     item.set_item("status", result.status.as_str())?;
-    item.set_item("search_status", result.search_status.as_str())?;
+    item.set_item("solver_status", result.solver_status.as_str())?;
     item.set_item("objective_count", result.objective_count)?;
     item.set_item("counts", counts_to_python(py, &result.counts)?)?;
     item.set_item("invalid_objectives", result.invalid_objectives)?;

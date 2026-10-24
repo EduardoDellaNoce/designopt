@@ -14,6 +14,70 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::{cell::RefCell, collections::BTreeMap, path::PathBuf};
 
+pyo3::create_exception!(
+    designopt_rust,
+    CaseLimitsWarning,
+    pyo3::exceptions::PyUserWarning
+);
+
+/// Common batch execution limits. Sample counts must be positive; iteration/evaluation caps can be zero.
+#[pyclass(name = "BatchCaseLimits", frozen, module = "designopt_rust")]
+struct PyBatchCaseLimits {
+    inner: BatchCaseLimits,
+}
+
+#[pymethods]
+impl PyBatchCaseLimits {
+    /// Construct checked optional integer limits without accepting Boolean or fractional counts.
+    #[new]
+    #[pyo3(signature = (*, sample_count=None, maximum_iterations=None, maximum_function_evaluations=None))]
+    fn new(
+        #[pyo3(from_py_with = checked_extract)] sample_count: Option<usize>,
+        #[pyo3(from_py_with = checked_extract)] maximum_iterations: Option<usize>,
+        #[pyo3(from_py_with = checked_extract)] maximum_function_evaluations: Option<usize>,
+    ) -> PyResult<Self> {
+        let inner = BatchCaseLimits {
+            sample_count,
+            maximum_iterations,
+            maximum_function_evaluations,
+        };
+        inner.validate().map_err(native_error)?;
+        Ok(Self { inner })
+    }
+    /// Return the common maximum phase sample count, when configured.
+    #[getter]
+    fn sample_count(&self) -> Option<usize> {
+        self.inner.sample_count
+    }
+    /// Return the cap on each resolved phase iteration count.
+    #[getter]
+    fn maximum_iterations(&self) -> Option<usize> {
+        self.inner.maximum_iterations
+    }
+    /// Return the cap on each case's total model row budget.
+    #[getter]
+    fn maximum_function_evaluations(&self) -> Option<usize> {
+        self.inner.maximum_function_evaluations
+    }
+}
+
+/// Warn only about actual changed settings and newly equalized resolved cases.
+fn warn_case_limits(py: Python<'_>, diagnostics: &BatchCaseLimitDiagnostics) -> PyResult<()> {
+    if !diagnostics.changed_cases.is_empty() {
+        py.import("warnings")?.call_method1("warn", (format!("case_limits changed the executed settings of cases {}. executed_options records the settings that ran.", diagnostics.changed_cases.join(", ")), py.get_type::<CaseLimitsWarning>(), 2))?;
+    }
+    if !diagnostics.equalized_cases.is_empty() {
+        let pairs = diagnostics
+            .equalized_cases
+            .iter()
+            .map(|(first, second)| format!("{first} and {second}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        py.import("warnings")?.call_method1("warn", (format!("case_limits made these cases execute equal settings: {pairs}. Their comparison cannot show the effect of their declared differences."), py.get_type::<CaseLimitsWarning>(), 2))?;
+    }
+    Ok(())
+}
+
 /// Read case identity, optional reference, and options; reject unknown case fields before model work.
 fn case_fields<'py>(
     value: &Bound<'py, PyAny>,
@@ -82,7 +146,11 @@ fn batch_error(py: Python<'_>, failure: BatchFailure) -> PyErr {
 /// Run native box comparison cases from cloned generator starts in input order.
 /// Validate all cases before any model work. References identify comparisons; they do not change the algorithm.
 /// Metrics-only retention removes traces after native postprocessing and preserves candidate geometry and actual work.
-#[pyfunction(signature = (evaluator, initial, domain, cases, *, seed=0, retain_optimization_results=true))]
+#[pyfunction(signature = (evaluator, initial, domain, cases, *, seed=0, retain_optimization_results=true, case_limits=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep independent Python keyword controls explicit."
+)]
 fn run_box_batch<'py>(
     py: Python<'py>,
     evaluator: Bound<'py, PyAny>,
@@ -91,8 +159,17 @@ fn run_box_batch<'py>(
     cases: &Bound<'py, PyAny>,
     #[pyo3(from_py_with = checked_extract)] seed: u64,
     #[pyo3(from_py_with = checked_extract)] retain_optimization_results: bool,
+    case_limits: Option<PyRef<'py, PyBatchCaseLimits>>,
 ) -> PyResult<Bound<'py, PyList>> {
     let cases = box_cases(cases)?;
+    if let Some(limits) = &case_limits {
+        warn_case_limits(
+            py,
+            &prepare_box_case_limits(&cases, Some(&limits.inner))
+                .map_err(native_error)?
+                .diagnostics,
+        )?;
+    }
     let errors = RefCell::new(None);
     let mut evaluator = PythonEvaluator {
         py,
@@ -107,6 +184,7 @@ fn run_box_batch<'py>(
         &domain.inner,
         &baseline,
         retain_optimization_results,
+        case_limits.as_ref().map(|limits| &limits.inner),
     )
     .map_err(native_error)?;
     let output = PyList::empty(py);
@@ -133,6 +211,10 @@ fn run_box_batch<'py>(
         )?;
         result.set_item("metrics", to_python(py, &run.result.metrics)?)?;
         result.set_item(
+            "executed_options",
+            super::sso::options_to_python(py, &run.result.executed_options)?,
+        )?;
+        result.set_item(
             "optimization_result",
             run.result
                 .optimization_result
@@ -148,7 +230,7 @@ fn run_box_batch<'py>(
 
 /// Run native component comparison cases with matched random starts and explicit metric/trace retention.
 /// Each case uses native region sampling and optimization. Unavailable metric evidence remains None.
-#[pyfunction(signature = (evaluator, initial_regions, domain, layout, cases, *, seed=0, retain_optimization_results=true))]
+#[pyfunction(signature = (evaluator, initial_regions, domain, layout, cases, *, seed=0, retain_optimization_results=true, case_limits=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Model, product geometry, cases, and retention are distinct controls."
@@ -162,8 +244,17 @@ fn run_component_batch<'py>(
     cases: &Bound<'py, PyAny>,
     #[pyo3(from_py_with = checked_extract)] seed: u64,
     #[pyo3(from_py_with = checked_extract)] retain_optimization_results: bool,
+    case_limits: Option<PyRef<'py, PyBatchCaseLimits>>,
 ) -> PyResult<Bound<'py, PyList>> {
     let cases = component_cases(cases)?;
+    if let Some(limits) = &case_limits {
+        warn_case_limits(
+            py,
+            &prepare_component_case_limits(&cases, Some(&limits.inner))
+                .map_err(native_error)?
+                .diagnostics,
+        )?;
+    }
     let regions = region_values(initial_regions)?;
     let errors = RefCell::new(None);
     let mut evaluator = PythonEvaluator {
@@ -180,6 +271,7 @@ fn run_component_batch<'py>(
         &layout.inner,
         &baseline,
         retain_optimization_results,
+        case_limits.as_ref().map(|limits| &limits.inner),
     );
     let runs = finish_native(runs, &regions)?;
     let output = PyList::empty(py);
@@ -199,6 +291,10 @@ fn run_component_batch<'py>(
             regions_to_python(py, &run.result.solution_space)?,
         )?;
         result.set_item("metrics", to_python(py, &run.result.metrics)?)?;
+        result.set_item(
+            "executed_options",
+            to_python(py, &run.result.executed_options)?,
+        )?;
         result.set_item(
             "optimization_result",
             run.result
@@ -303,6 +399,11 @@ fn py_write_cases(path: PathBuf, cases: &Bound<'_, PyAny>, sheet: Option<String>
 
 /// Register native box/component batches, table preparation, and paired scientific statistics.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<PyBatchCaseLimits>()?;
+    module.add(
+        "CaseLimitsWarning",
+        module.py().get_type::<CaseLimitsWarning>(),
+    )?;
     module.add_function(wrap_pyfunction!(run_box_batch, module)?)?;
     module.add_function(wrap_pyfunction!(run_component_batch, module)?)?;
     module.add_function(wrap_pyfunction!(py_statistics, module)?)?;

@@ -1,6 +1,7 @@
 """Protect bounded callback recovery, grouped evidence, and native program validation signals."""
 
 import unittest
+import warnings
 
 import numpy as np
 
@@ -49,8 +50,15 @@ class NativeCoefficientBehavior(unittest.TestCase):
         self.assertEqual(recovery["objective_evidence"]["counts"]["batches"] +
             validation["objective"]["counts"]["batches"], len(objective_batches))
         assert recovery["constraint_evidence"] is not None
+        qualification = result["final_qualification"]
+        assert qualification is not None
+        self.assertTrue(qualification["feasible"])
         self.assertEqual(recovery["constraint_evidence"]["counts"]["rows"] +
-            validation["constraints"]["counts"]["rows"], sum(constraint_batches))
+            validation["constraints"]["counts"]["rows"] + qualification["counts"]["rows"],
+            sum(constraint_batches))
+        self.assertEqual(result["constraint_counts"]["rows"], sum(constraint_batches))
+        self.assertEqual(result["constraint_counts"]["batches"], len(constraint_batches))
+        self.assertEqual(result["objective_counts"]["rows"], sum(objective_batches))
 
         def quadratic(points: FloatArray) -> FunctionEvaluation:
             """Return a bounded quadratic scalar using the existing no-half native convention."""
@@ -116,6 +124,44 @@ class NativeCoefficientBehavior(unittest.TestCase):
         self.assertEqual(empty["evidence"]["counts"], {"rows": 0, "batches": 0})
         self.assertIsNone(empty["evidence"]["evaluation"])
         self.assertEqual(empty["models"][0].linear.shape, (0, 1))
+
+    def test_unresolved_constant_models_return_warning_and_column_evidence(self) -> None:
+        """A large exact constant remains available and does not hide the other column's slope."""
+        def outputs(points: FloatArray) -> FunctionEvaluation:
+            """Return an unresolved constant and a resolved identity column."""
+            return FunctionEvaluation.single(np.column_stack((np.full(len(points), 1e20), points[:, 0])))
+
+        with warnings.catch_warnings(record=True) as observed:
+            warnings.simplefilter("always", RuntimeWarning)
+            recovered = extract_affine_coefficients(outputs, 1)
+        self.assertTrue(any(issubclass(item.category, RuntimeWarning) for item in observed))
+        self.assertEqual(recovered["evidence"]["unresolved_outputs"], [[0]])
+        np.testing.assert_allclose(recovered["models"][0].linear, [[0.0], [1.0]])
+
+    def test_real_callback_constraints_qualify_the_returned_model_candidate(self) -> None:
+        """The interpolant accepts x=0.8, but its real nonlinear constraint residual is 0.06."""
+        def objective(points: FloatArray) -> FunctionEvaluation:
+            """Return the affine objective -x."""
+            return FunctionEvaluation.single(-points)
+
+        def constraints(points: FloatArray) -> FunctionEvaluation:
+            """Return the nonlinear inequality and an empty equality group."""
+            return FunctionEvaluation([0.1 - (points - 1.0) ** 2, np.empty((len(points), 0))])
+
+        result = solve_linear_program_callbacks(objective, [0.5], [0.0], [1.0],
+            constraints=constraints, options={"validate_model": False})
+        solver = result["solver_result"]
+        qualification = result["final_qualification"]
+        assert solver is not None and qualification is not None
+        self.assertEqual(solver["status"], "infeasible")
+        self.assertFalse(solver["success"])
+        self.assertIs(solver["feasible"], False)
+        np.testing.assert_allclose(qualification["inequality"], [0.06], atol=1e-9)
+        self.assertEqual(result["constraint_counts"], {"rows": 3, "batches": 2})
+        for validate in (True, False):
+            with self.assertRaises(ValueError):
+                solve_linear_program_callbacks(objective, [0.5], [0.0], [1.0],
+                    options={"validate_model": validate, "validation_tolerance": 0.0})
 
 
 if __name__ == "__main__":

@@ -118,7 +118,10 @@ class CoreModelWorkflows(unittest.TestCase):
         missing = SurrogateMapping[None, None]().response(samples)
         self.assertIsNone(missing.performance)
         self.assertIsNone(missing.physical_feasibility)
-        self.assertEqual(missing.metadata, {"performance_output": None, "physical_feasibility_output": None})
+        self.assertEqual(missing.metadata, {
+            "performance_output": None, "physical_feasibility_output": None,
+            "performance_prediction_skipped": None, "physical_feasibility_prediction_skipped": None,
+        })
 
     def test_mapping_facade_callbacks_keep_original_failure_identity(self) -> None:
         """System, separate feasibility, explicit predictor, and callback-surrogate prediction errors retain their original instance."""
@@ -231,6 +234,44 @@ class CoreModelWorkflows(unittest.TestCase):
         with self.assertRaises(TypeError):
             compute_design_space_grid_value(broken_grid, DesignBox([0.0], [1.0]), True)
 
+    def test_trusted_surrogate_ranges_skip_before_prediction_and_keep_masks(self) -> None:
+        """An unsupported design reaches no predictor; an empty range still declares the output width."""
+        from designopt_rust import MappingPrediction, SurrogateMapping
+
+        queries: list[FloatArray] = []
+        marker = ["trusted prediction"]
+
+        def predict(rows: FloatArray) -> MappingPrediction[list[str]]:
+            """Predict only admitted rows and retain their copied input for inspection."""
+            queries.append(rows.copy())
+            if np.any((rows < 0.0) | (rows > 1.0)):
+                raise ValueError("outside trusted range")
+            return MappingPrediction(2.0 * rows, marker)
+
+        trusted_range = np.array([[0.0], [1.0]])
+        mapping = SurrogateMapping[list[str], None](
+            performance_model=predict, performance_trusted_range=trusted_range,
+        )
+        trusted_range[:] = 10.0
+        result = mapping.response([[0.0], [0.5], [1.0], [5.0]])
+        assert result.performance is not None
+        np.testing.assert_array_equal(result.performance, [[0.0], [1.0], [2.0], [np.inf]])
+        np.testing.assert_array_equal(queries[0], [[0.0], [0.5], [1.0]])
+        metadata = result.metadata
+        assert metadata is not None
+        self.assertIs(metadata["performance_output"], marker)
+        np.testing.assert_array_equal(metadata["performance_prediction_skipped"], [False, False, False, True])
+        self.assertIsNone(metadata["physical_feasibility_prediction_skipped"])
+        empty = SurrogateMapping[list[str], None](
+            performance_model=predict, performance_trusted_range=[[np.inf], [-np.inf]],
+        ).response([[0.5]])
+        self.assertEqual(queries[1].shape, (0, 1))
+        assert empty.performance is not None and empty.metadata is not None
+        np.testing.assert_array_equal(empty.performance, [[np.inf]])
+        self.assertIsNone(empty.metadata["performance_output"])
+        with self.assertRaises(ValueError):
+            SurrogateMapping[None, None](performance_trusted_range=[[np.nan], [1.0]])
+
     def test_classification_masks_preserve_axes_and_undefined_ratios(self) -> None:
         """Confusion masks preserve shape; per-test membership scores retain NaN for empty populations."""
         expected = np.array([[True, False], [False, True]])
@@ -246,6 +287,11 @@ class CoreModelWorkflows(unittest.TestCase):
         )
         np.testing.assert_allclose(scores["accuracy"], [1.0, 0.0])
         np.testing.assert_allclose(scores["precision"], [1.0, 0.0])
+        np.testing.assert_allclose(scores["balanced_accuracy"], [1.0, 0.0])
+        np.testing.assert_allclose(scores["false_positive_rate"], [0.0, 1.0])
+        np.testing.assert_allclose(scores["false_negative_rate"], [0.0, 1.0])
+        np.testing.assert_allclose(scores["matthews_correlation"], [1.0, -1.0])
+        self.assertEqual(classification_evaluation_metrics(1e200, 1e200, 1e200, 1e200)["matthews_correlation"], 0.0)
         self.assertTrue(np.isnan(classification_evaluation_metrics(0.0, 0.0, 0.0, 0.0)["accuracy"]))
         with self.assertRaises(TypeError):
             classification_metrics([[1, 0]], [[1, 0]])
