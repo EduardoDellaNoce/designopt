@@ -5,8 +5,13 @@ Native numerical crates run without a Python runtime.
 Optional Python bindings expose selected Rust workflows to Python users.
 
 The port is under active development. Feature parity is not yet established.
-The Python implementation under `../PythonPort` defines the behavior being ported.
+The current alignment uses Python commit `fe61e1b8669cb93d2516c9e2b9a7859c1d39e2c2`.
+Its split reference is `6ff130540d7e6ae49444d41c0bc13cf409e350ca`.
+The live `../PythonPort` tree remains separate from these pinned reference snapshots.
 Each implemented method documents its algorithm, numerical domain, and result signals.
+The applicable source changes are integrated and locally qualified with native and fresh-wheel behavior checks.
+Performance comparisons distinguish unchanged work from changed algorithms and unavailable comparisons.
+These checks do not establish complete Python parity. Historical timings do not qualify the changed source.
 
 ## Choose a component
 
@@ -55,6 +60,8 @@ Crate archives and local builds do not establish registry publication readiness.
 Design and response matrices store one sample per row.
 Numerical values use `f64`, Rust's double-precision floating-point type.
 Shared `DesignBox` and evaluation records check dimensions and invalid data at boundaries.
+`DesignBox` provides finite sampling geometry. Point methods that accept `PointBounds` also permit outward infinite endpoints.
+Methods that require a finite sampling box still reject unbounded geometry.
 Mutable callback traits support counters, caches, and external models without universal thread requirements.
 
 `Result::Ok` means that a method returned an outcome. It does not imply convergence or feasibility.
@@ -66,6 +73,13 @@ Finite samples provide evidence. They do not prove requirements throughout a con
 Stochastic methods receive explicit generators or seeds.
 Native ChaCha8 seeds do not produce NumPy's samples.
 History and retained-array controls do not change actual work counts.
+Point evaluation budgets count actual objective and constraint rows. Callback batches remain separate from rows.
+Each real constrained endpoint admits its objective first, then its combined constraint callback.
+Complete numerical stencil batches reserve each channel separately, in that order.
+Late constraint denial preserves invoked objective work and the prior accepted observation.
+Final feasibility can be unavailable when qualification work is denied; inspect `solver_status` and qualified status together.
+Completed physical infeasibility changes nominal convergence or optimality to `Infeasible` in both status fields.
+Budget denial preserves the nominal solver status and prevents success.
 Reduced searches can change selected geometry or solution quality. Their options state this tradeoff.
 
 ## Development

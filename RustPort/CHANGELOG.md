@@ -1,10 +1,79 @@
 # Changelog
 
+## dev-del alignment
+
+- Align statistical distance preparation with strict positive-definite and conditioning checks.
+  Remove the degenerate-distance policy while retaining the optimized distance kernels.
+
 ## Performance continuation
 
 - Reuse exact metric lanes, refine nearest-distance winners, and reduce guarded radial and Gaussian fitting work without changing search defaults.
 
 ## Unreleased
+
+### Final geometry and family integration
+
+- Add evidence-defined envelopes, pending hull lifecycle, local facet tolerance/scoring, cadence-controlled pruning,
+  optional cached measures, and rounded comparison resolution with separate reconstruction admission.
+- Apply declared family product domains, independently qualify starts/final proposals, retain call-local conclusive summaries,
+  requested-entry counts, and executed batch options. Remove persistent-cache and collector-cap interfaces.
+- Keep nested merit row/batch limits separate from physical callback accounting and preserve late objective work.
+
+### Numerical behavior and result evidence
+
+- Use relative custom-stencil steps by default. Add coordinate scales, independent bounds, fitted per-sample layouts,
+  exact nonzero-weight probe selection, and sequential derivative scaling. Preserve undefined classification metrics as NaN.
+- Screen surrogate mapping models with independent trusted ranges and explicit skipped-row masks.
+  Correct sign-dependent worst-case weighting without changing deficit labels.
+- Add outward-infinite point bounds, total-row budgets, per-channel stencil admission, separate callback batches, and observation witnesses.
+  Admit real endpoint objectives before combined constraints; retain objective work after later residual denial.
+  Completed physical infeasibility changes nominal Converged/Optimal to Infeasible in both status and solver_status.
+  Budget denial preserves the nominal solver stop and prevents success.
+- Update local derivative and line-search decisions, Powell-damped BFGS, elastic SLP, shifted-curvature SQP,
+  and the artificial-variable moving-asymptotes solver. Preserve method-specific numerical evidence.
+- Adopt target population defaults and reuse decisions. Retain planned/evaluated population availability and final archive qualification.
+- Retain explicit Bland pivots for internal geometry distance LPs independently of the public Dantzig default.
+  Keep endpoint certificates and work limits unchanged. Preserve unavailable capped leanness measures and primary NotRun evidence.
+- Separate SSO stopping facts, retained evidence, growth-update reasons, optional geometry changes, and independent purity estimates.
+  Add verified family decisions and observable batch case limits.
+
+### Constrained endpoint repairs
+
+- Honor true custom MMA stops at completed infeasible endpoints; retain feasibility in the default objective-change rule.
+- Separate finite pole-interior MMA callback probes from returned selections constrained by move and artificial-variable bounds.
+- Return NoRepresentableProgress for rounded pole/move-bound collisions before constructing a subproblem.
+- Reserve recovery's required final residual row and allow later restarts after inner merit limits when physical capacity remains.
+  A recovery-satisfying observed probe stops further restarts, including after a custom inner own-limit error.
+- Return NumericalError at the accepted endpoint when internal physical derivative evidence is unavailable. Preserve callback exceptions.
+- Keep accepted objective and residual witnesses during fresh final feasibility queries.
+  Require accepted-witness and fresh feasibility together; either infeasible verdict prevents success.
+  This conservative stateful-callback rule explicitly extends the target's fresh-only feasibility field.
+
+### Predictive models and learning
+
+- Fit Gaussian outputs independently with default kernel/trend selection, profiled trends, original-unit standard deviations,
+  unconstrained log-coordinate BFGS, complete reduced-family recovery, and actual per-output fitting evidence.
+- Require strict GP likelihood decrease and full-step convergence evidence; check the last accepted gradient.
+  Use response-unit variance tolerances, mean-only family scoring, observed-start reuse, and truthful undecodable-candidate counts/failures.
+  Document up to 60 trial likelihood calls per stalled iteration. Keep the amplitude-aware prediction extension disabled.
+- Replace feature-count stepwise selection with hierarchical partial F-tests.
+  Add epsilon-insensitive random-feature regression and explicit automatic regression-factory search.
+- Add polynomial feature-byte admission, roundoff-tolerant generalized weights, and scaled regression metrics.
+- Use predicate-aware classifier resume, default SVM search, independent pre-update model snapshots,
+  productive-update counts, route-specific empty-round policies, and dimension-based omitted regional sample counts.
+  Remove obsolete learning caps and mutable acquisition-state interfaces.
+
+### Applications and numerical display
+
+- Apply configurable quadrotor voltage speed bounds and retain compact speed decisions.
+  Reject finite invalid truss design properties by row while preserving call-level malformed-input errors.
+- Add continuous-area stiffness studies, signed cycloid endpoint errors, analytic crash boxes, and independently qualified UAV seeds.
+- Keep raw primary X-Ray deficits, typed numeric channels, schema-3 sessions, exact work plans, and independent input limits.
+  Remove obsolete execution/output caps. Keep the two-million-row projection-request admission and cooperative deadline.
+- Add candidate-region slices with explicit grid admission, authoritative membership labels, and documented interpolation limits.
+
+Local native, fresh-wheel behavior, static, and package checks qualify this integrated source separately.
+Performance evidence distinguishes unchanged work from changed algorithms and unavailable comparisons.
 
 ### Performance
 
@@ -40,7 +109,7 @@
 - Independent training and diagnostic validation weights, including direct quadratic residual matrices,
   two-axis observation filtering, and explicit generalized-fitting support for trainable models.
 - Direct BFGS Hessian updates and scale-aware negligible-step diagnostics.
-- Prepared family assignments, controlled continuous-search adapters, explicit reusable caches,
+- Prepared family assignments, controlled continuous-search adapters, call-local conclusive summaries,
   and native CSV/XLSX batch configuration.
 - Bounded spreadsheet literals, paired training-workbook import, staged export rollback,
   layered scientific graphics, sampled level geometry, and 3D scene/truss views.
@@ -84,8 +153,8 @@
 
 - Reject reused live callback and estimator models across cloned and reentrant fits,
   preserving retained validation models and their recorded training data.
-- Keep exact positive-sample centroids stationary during radial region growth.
-  Form exact binary offset numerators before normalization, preserving small real directions without tolerance cutoffs.
+- Retire the positive-label radial growth helper and its centroid/step result interface.
+  Use the supported region evidence and expansion lifecycle in maintained callers.
 - Require exact nominal evidence before reporting zero convex distance or complete containment.
   Unsupported planar model conversion returns unavailable arithmetic instead of a false geometric proof.
 - Reject finite response-margin overflow before surrogate candidate fallback ranking.
@@ -102,6 +171,9 @@
 - Keep overflow-safe box convergence checks and post-leanness trimming evidence truthful.
 - Preserve bound-feasibility evidence at extreme scales and reject uncertain QP recession certificates.
 - Attempt representable small Newton steps when endpoint optimality checks fail.
+- Qualify a stalled quadratic-program endpoint with the existing original-model KKT checks.
+  Require no proposed recession ray, an unchanged full tangent step, and no material multiplier release.
+  Keep tolerance values and completed-step counts unchanged. Failed guards retain `NoRepresentableProgress`.
 - Omit fixed coordinates from moving-asymptotes reciprocal arithmetic and pole checks.
 - Preserve small planar projections, family constraint tolerances, and translated batch variance.
 - Retain numerical candidate failures during model selection and use stable large-alpha GP covariance.
@@ -113,6 +185,8 @@
 - Preserve exact constant-target validation scores and exclude zero-weight rows from constant detection.
 - Report unavailable component change arithmetic and initial geometry work limits without false zero measures.
 - Preserve missing component measures through batch summaries and maintained tutorial output.
+- Keep default family SQP refinement available when exact box bounds are the only constraints.
+  Use genuine empty nonlinear channels and retain independent raw-cost and physical qualification.
 
 ### Further numerical performance
 
