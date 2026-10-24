@@ -48,7 +48,7 @@ fn narrow_wedge_model_loss_cannot_supply_complete_zero_convergence_evidence() {
         &wedge(0.0),
         &wedge(epsilon),
         &GeometryWorkPolicy {
-            maximum_cells: Some(0),
+            maximum_combinations: Some(1),
             ..Default::default()
         },
     )

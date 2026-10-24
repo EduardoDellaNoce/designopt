@@ -84,6 +84,8 @@ pub struct ComponentExternalWork {
 pub enum ComponentMembershipOperation {
     /// Explicit classification of prepared rows.
     Classification,
+    /// Native proposal-mask classification, admitted before direction masks are evaluated.
+    ProposalMasks,
     /// Evidence attachment, including hull vertices.
     EvidenceAttachment,
     /// Native cut application, including stored-definition refreshes.
@@ -203,10 +205,29 @@ pub struct ComponentCutDiagnostic<'a> {
     pub component_excluded_removed: usize,
     /// Nonexcluded rows inside this component alone.
     pub component_nonexcluded_inside: usize,
+    viable_samples: ArrayView2<'a, f64>,
+    viable_rows: Array1<bool>,
+    viable_volume_cache: Option<Result<f64>>,
     load: &'a mut dyn FnMut() -> ComponentStrategyResult<ComponentStrategyMeasures>,
 }
 
 impl ComponentCutDiagnostic<'_> {
+    /// Estimate retained viable volume from full-design sample rows, once per diagnostic.
+    /// Return the viable bounding-box volume times its sampled viable fraction; no geometry call is made.
+    pub fn viable_volume(&mut self) -> ComponentStrategyResult<f64> {
+        if self.viable_volume_cache.is_none() {
+            self.viable_volume_cache = Some(crate::components::viable_box_volume(
+                self.viable_samples,
+                &self.viable_rows,
+            ));
+        }
+        self.viable_volume_cache
+            .as_ref()
+            .expect("viable volume initialized")
+            .clone()
+            .map_err(ComponentStrategyError::Callback)
+    }
+
     /// Return this trial's finite nonnegative component measure; calculate it on first access only.
     pub fn component_measure(&mut self) -> ComponentStrategyResult<f64> {
         Ok((self.load)()?.component)
@@ -252,10 +273,29 @@ pub struct ComponentPassDiagnostic<'a> {
     pub regions: &'a [Region],
     /// Accepted cuts for this candidate pass, in application order.
     pub cuts: &'a [ComponentPassCut],
+    viable_samples: ArrayView2<'a, f64>,
+    viable_rows: Array1<bool>,
+    viable_volume_cache: Option<Result<f64>>,
     load: &'a mut dyn FnMut() -> ComponentStrategyResult<ComponentStrategyMeasures>,
 }
 
 impl ComponentPassDiagnostic<'_> {
+    /// Estimate retained viable volume from full-design sample rows, once per diagnostic.
+    /// Return the viable bounding-box volume times its sampled viable fraction; no geometry call is made.
+    pub fn viable_volume(&mut self) -> ComponentStrategyResult<f64> {
+        if self.viable_volume_cache.is_none() {
+            self.viable_volume_cache = Some(crate::components::viable_box_volume(
+                self.viable_samples,
+                &self.viable_rows,
+            ));
+        }
+        self.viable_volume_cache
+            .as_ref()
+            .expect("viable volume initialized")
+            .clone()
+            .map_err(ComponentStrategyError::Callback)
+    }
+
     /// Return the finite nonnegative measure of this pass's concrete region product, once per pass.
     pub fn total_measure(&mut self) -> ComponentStrategyResult<f64> {
         Ok((self.load)()?.total)
@@ -451,6 +491,34 @@ pub fn trim_components_with_strategies(
     validate_input(input, options)?;
     let exclude = input.acceptable.mapv(|value| !value);
     let orders = trimming_order_with(exclude.view(), input.scores, options.order, rng, ordering)?;
+    let mut tracker = Tracker::new(options, &strategies.limits);
+    let mut prepared_regions = Vec::with_capacity(input.regions.len());
+    for (component, region) in input.regions.iter().enumerate() {
+        let prepared = if region.needs_initial_evidence() {
+            let local = input
+                .samples
+                .select(Axis(1), &input.layout.indices()[component]);
+            tracker.attach_evidence(region, local.view())
+        } else {
+            Ok(region.clone())
+        };
+        match prepared {
+            Ok(region) => prepared_regions.push(region),
+            Err(ComponentStrategyError::Callback(error)) => return Err(error),
+            Err(ComponentStrategyError::GeometryUnavailable(status)) => {
+                tracker.note(status);
+                return Ok(ComponentStrategyOutcome {
+                    trimming: None,
+                    component_measures: None,
+                    work: tracker.work,
+                });
+            }
+        }
+    }
+    let input = ComponentTrimmingInput {
+        regions: &prepared_regions,
+        ..input
+    };
     // Reborrow array views for this synchronous request. The caller's longer data lifetime must
     // not force the locally generated order array to outlive this invocation.
     let scoped_input = ComponentTrimmingInput {
@@ -466,7 +534,6 @@ pub fn trim_components_with_strategies(
         input: scoped_input,
         orders: &orders,
     };
-    let mut tracker = Tracker::new(options, &strategies.limits);
     let initial = match memberships(input.regions, input, &mut tracker) {
         Ok(value) => value,
         Err(ComponentStrategyError::Callback(error)) => return Err(error),
@@ -589,11 +656,18 @@ pub fn trim_components_with_strategies(
     } else {
         ComponentTrimStatus::Complete
     };
+    let viable_volume = crate::components::viable_box_volume(
+        input.samples,
+        &Array1::from_shape_fn(input.samples.nrows(), |row| {
+            selected.inside[row] && input.acceptable[row] && input.useful[row]
+        }),
+    )?;
     let result = ComponentTrimResult {
         candidate_regions: selected.regions,
         is_inside: selected.inside,
         measure,
         retained_viable: counts.viable,
+        viable_volume: Some(viable_volume),
         residual_exclusions: counts.residual,
         passes_completed: tracker.work.passes_completed,
         candidates_evaluated: tracker.work.trial_regions + tracker.work.final_regions,
@@ -717,13 +791,11 @@ impl Tracker {
         region: &Region,
         samples: ArrayView2<'_, f64>,
     ) -> ComponentStrategyResult<Region> {
-        let attachment_rows = samples
-            .nrows()
-            .checked_add(match region {
-                Region::ConvexHull(hull) => hull.vertices().nrows(),
-                _ => 0,
-            })
-            .ok_or_else(|| missing(GeometryStatus::WorkLimit))?;
+        let attachment_rows = if region.as_dynamic().is_some() {
+            samples.nrows()
+        } else {
+            region.evidence_classification_rows(samples)?
+        };
         let admission = self.admit_membership(
             region,
             ComponentMembershipOperation::EvidenceAttachment,
@@ -751,30 +823,18 @@ impl Tracker {
         {
             return Err(missing(GeometryStatus::WorkLimit));
         }
-        // Planar and corner cuts refresh the old definition inside with_cut, then classify new evidence.
-        // Box and hull fits retain supplied labels; their geometric algebra adds no classification rows.
-        let refreshes_definition = matches!(
-            (source, cut),
-            (Region::Planar(_), RegionCut::Planar(_))
-                | (Region::CornerRemoval(_), RegionCut::Corner(_))
-        );
-        let rows = if refreshes_definition {
-            samples
-                .nrows()
-                .checked_add(
-                    source
-                        .definition()
-                        .map_or(0, |value| value.samples().nrows()),
-                )
-                .ok_or_else(|| missing(GeometryStatus::WorkLimit))?
-        } else {
+        let rows = if source.as_dynamic().is_some() {
             0
-        };
-        let calls = if refreshes_definition {
-            1 + usize::from(source.definition().is_some())
         } else {
-            0
+            source.trimming_classification_rows(
+                samples,
+                retained,
+                std::slice::from_ref(cut),
+                trial,
+                &self.options.geometry_work,
+            )?
         };
+        let calls = usize::from(rows > 0);
         let admission = if source.as_dynamic().is_some() {
             // Opaque application has no known coordinator classification. Its private work stays optional.
             self.query(source)?;
@@ -805,6 +865,57 @@ impl Tracker {
         }
         Ok(result)
     }
+    /// Admit native proposal masks before classification; dynamic proposal work remains provider evidence.
+    /// Return the region's proposals without changing direction order or provider invocation counts.
+    fn propose(
+        &mut self,
+        region: &Region,
+        samples: ArrayView2<'_, f64>,
+        target: usize,
+        keep: ArrayView1<'_, bool>,
+    ) -> ComponentStrategyResult<Vec<designopt_regions::TrimmingProposal>> {
+        let rows = if region.as_dynamic().is_some() {
+            0
+        } else {
+            region.proposal_classification_rows(
+                samples,
+                target,
+                keep,
+                &self.options.planar,
+                &self.options.corner,
+                &self.options.geometry_work,
+            )?
+        };
+        let calls = if samples.nrows() == 0 {
+            0
+        } else {
+            rows / samples.nrows()
+        };
+        let admission = if region.as_dynamic().is_some() {
+            self.query(region)?;
+            None
+        } else {
+            Some(self.admit_membership(
+                region,
+                ComponentMembershipOperation::ProposalMasks,
+                rows,
+                calls,
+            )?)
+        };
+        let result = region.propose_trimming(
+            samples,
+            target,
+            keep,
+            &self.options.planar,
+            &self.options.corner,
+            &self.options.geometry_work,
+        )?;
+        if let Some(index) = admission {
+            self.complete_membership(index, rows, calls);
+            self.work.classification_calls += calls;
+        }
+        Ok(result)
+    }
     /// Request one finite measure with a remaining-row cap. Exact measures still work with zero row budget.
     fn measure(
         &mut self,
@@ -812,6 +923,11 @@ impl Tracker {
         trial: bool,
     ) -> ComponentStrategyResult<MeasureEstimate> {
         let mut options = self.options.measure.clone();
+        // Resolve evidence-derived defaults before reserving rows or invoking a provider.
+        let sample_count = options
+            .number_samples
+            .unwrap_or_else(|| region.default_measure_samples());
+        options.number_samples = Some(sample_count);
         if let Some(cap) = self.limits.maximum_membership_evaluations {
             let remaining = cap
                 .saturating_sub(self.work.membership_evaluations)
@@ -830,9 +946,9 @@ impl Tracker {
         let fallback_rows = if generic
             && options
                 .maximum_evaluations
-                .is_none_or(|cap| options.number_samples <= cap)
+                .is_none_or(|cap| sample_count <= cap)
         {
-            options.number_samples
+            sample_count
         } else {
             0
         };
@@ -851,7 +967,7 @@ impl Tracker {
         self.work.trial_measure_requests += usize::from(trial);
         let value = estimate_measure(region, &options, &self.options.geometry_work)?;
         if let Some(index) = admission {
-            let calls = usize::from(!value.exact);
+            let calls = usize::from(!value.exact && !value.cache_hit && value.evaluations > 0);
             self.complete_membership(index, value.evaluations, calls);
             self.work.classification_calls += calls;
         } else {
@@ -862,7 +978,10 @@ impl Tracker {
             })?;
             self.work.membership_evaluations += value.evaluations;
         }
-        if !value.value.is_finite() || value.value < 0.0 {
+        let numeric = value
+            .value
+            .ok_or_else(|| missing(GeometryStatus::CapabilityUnavailable))?;
+        if !numeric.is_finite() || numeric < 0.0 {
             return Err(missing(GeometryStatus::ArithmeticUnavailable));
         }
         Ok(value)
@@ -959,6 +1078,7 @@ impl Counts {
 
 /// One proposal and its per-trial-only lazy caches. No snapshot identifier enables cross-trial reuse.
 struct Candidate {
+    keeps_anchor: bool,
     component: usize,
     target: usize,
     anchor: Option<usize>,
@@ -1100,17 +1220,12 @@ fn native_trim_with_initial(
                     let members = local.select(Axis(0), &indices);
                     let keep =
                         Array1::from_iter(indices.iter().map(|&i| state.inside[i] && viable[i]));
-                    let proposals = match (|| {
-                        tracker.query(&state.regions[component])?;
-                        Ok::<_, ComponentStrategyError>(state.regions[component].propose_trimming(
-                            members.view(),
-                            target_local,
-                            keep.view(),
-                            &options.planar,
-                            &options.corner,
-                            &options.geometry_work,
-                        )?)
-                    })() {
+                    let proposals = match tracker.propose(
+                        &state.regions[component],
+                        members.view(),
+                        target_local,
+                        keep.view(),
+                    ) {
                         Ok(value) => value,
                         Err(error) => {
                             unavailable_or_error(error, tracker)?;
@@ -1135,6 +1250,7 @@ fn native_trim_with_initial(
                             Array1::from_shape_fn(rows, |i| state.inside[i] && retained[i]);
                         let counts = Counts::new(input, &product, &retained);
                         let mut candidate = Candidate {
+                            keeps_anchor: false,
                             component,
                             target,
                             anchor,
@@ -1172,7 +1288,10 @@ fn native_trim_with_initial(
                                 }
                             }
                         }
-                        if !safe_membership(input, &candidate.inside, target, anchor) {
+                        candidate.keeps_anchor = anchor.is_none_or(|row| {
+                            !component_members[row] || candidate.component_inside[row]
+                        });
+                        if !safe_membership(input, &candidate.inside, target, None) {
                             continue;
                         }
                         let rank = match rank_cut(
@@ -1189,7 +1308,10 @@ fn native_trim_with_initial(
                                 continue;
                             }
                         };
-                        if selected.as_ref().is_none_or(|(old, _)| rank > *old) {
+                        if selected.as_ref().is_none_or(|(old, previous)| {
+                            (candidate.keeps_anchor & !previous.keeps_anchor)
+                                || (candidate.keeps_anchor == previous.keeps_anchor && rank > *old)
+                        }) {
                             selected = Some((rank, candidate));
                         }
                     }
@@ -1210,7 +1332,10 @@ fn native_trim_with_initial(
                 while !choices.is_empty() {
                     let mut index = 0;
                     for i in 1..choices.len() {
-                        if choices[i].0 > choices[index].0 {
+                        if (choices[i].1.keeps_anchor & !choices[index].1.keeps_anchor)
+                            || (choices[i].1.keeps_anchor == choices[index].1.keeps_anchor
+                                && choices[i].0 > choices[index].0)
+                        {
                             index = i;
                         }
                     }
@@ -1232,7 +1357,9 @@ fn native_trim_with_initial(
                             local_inside[component][i] && labels[i]
                         });
                         let product = Array1::from_shape_fn(rows, |i| state.inside[i] && local[i]);
-                        if !safe_membership(input, &product, target, anchor) {
+                        let required_anchor = anchor
+                            .filter(|&row| candidate.keeps_anchor && local_inside[component][row]);
+                        if !safe_membership(input, &product, target, required_anchor) {
                             return Ok(None);
                         }
                         Ok::<_, ComponentStrategyError>(Some((region, local, product)))
@@ -1273,6 +1400,14 @@ fn native_trim_with_initial(
                                     anchor,
                                     retained_viable: counts.viable,
                                     residual_exclusions: counts.residual,
+                                    viable_volume: Some(crate::components::viable_box_volume(
+                                        input.samples,
+                                        &Array1::from_shape_fn(rows, |row| {
+                                            state.inside[row]
+                                                && input.acceptable[row]
+                                                && input.useful[row]
+                                        }),
+                                    )?),
                                     weighted_measure: measure,
                                     measure_status: status,
                                 });
@@ -1313,6 +1448,11 @@ fn native_trim_with_initial(
                     is_inside: state.inside.view(),
                     regions: &state.regions,
                     cuts: &state.cuts,
+                    viable_samples: input.samples,
+                    viable_rows: Array1::from_shape_fn(rows, |row| {
+                        state.inside[row] && input.acceptable[row] && input.useful[row]
+                    }),
+                    viable_volume_cache: None,
                     load: &mut load,
                 };
                 let ranked = ranker(&mut diagnostic).and_then(validate_rank);
@@ -1371,6 +1511,9 @@ fn rank_cut(
         let counts = candidate.counts.clone();
         let cut = candidate.cut.clone();
         let (component, target, anchor) = (candidate.component, candidate.target, candidate.anchor);
+        let viable_rows = Array1::from_shape_fn(input.samples.nrows(), |row| {
+            candidate.inside[row] && input.acceptable[row] && input.useful[row]
+        });
         let mut load = || candidate.measured(current, input, tracker);
         let mut diagnostic = ComponentCutDiagnostic {
             component,
@@ -1384,6 +1527,9 @@ fn rank_cut(
             component_viable_inside: counts.local_viable,
             component_excluded_removed: counts.local_removed,
             component_nonexcluded_inside: counts.local_nonexcluded,
+            viable_samples: input.samples,
+            viable_rows,
+            viable_volume_cache: None,
             load: &mut load,
         };
         let ranked = ranker(&mut diagnostic).and_then(validate_rank);
@@ -1429,7 +1575,7 @@ fn validate_input(
             .any(|value| value.is_nan() || *value == f64::NEG_INFINITY)
         || input.protected.is_some_and(|value| value.len() != n)
         || options.maximum_passes == Some(0)
-        || options.measure.number_samples == 0
+        || options.measure.number_samples == Some(0)
     {
         return Err(invalid(
             "component strategy inputs must align, with finite designs and valid trim controls",
@@ -1613,19 +1759,7 @@ fn summarize_measures(
     inside: &Array1<bool>,
     component: Option<usize>,
 ) -> ComponentStrategyResult<ComponentStrategyMeasures> {
-    let total = if values.iter().any(|value| value.value == 0.0) {
-        0.0
-    } else {
-        let value = values
-            .iter()
-            .map(|value| value.value.ln())
-            .sum::<f64>()
-            .exp();
-        if !value.is_finite() || value <= 0.0 {
-            return Err(missing(GeometryStatus::ArithmeticUnavailable));
-        }
-        value
-    };
+    let total = crate::components::product_measure(values)?;
     let count = inside.iter().filter(|&&value| value).count();
     let useful = (0..inside.len())
         .filter(|&i| inside[i] && input.useful[i])
@@ -1640,7 +1774,13 @@ fn summarize_measures(
         return Err(missing(GeometryStatus::ArithmeticUnavailable));
     }
     Ok(ComponentStrategyMeasures {
-        component: component.map_or(total, |i| values[i].value),
+        component: if let Some(index) = component {
+            values[index]
+                .value
+                .ok_or_else(|| missing(GeometryStatus::CapabilityUnavailable))?
+        } else {
+            total
+        },
         total,
         weighted,
     })

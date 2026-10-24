@@ -8,6 +8,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use crate::models::{GrowthRateUpdate, SsoTerminationReason, TerminationFacts};
 use crate::{
     BoxGrowthAdaptation, BoxOrdering, BoxSampler, DesignLabels, GrowthAdaptation, LabelScorers,
     LeannessPolicy, OptimizationPhase, RandomProvenance, RequirementSpace, TrimmingOrderMode,
@@ -296,6 +297,8 @@ pub struct ComponentCutRecord {
     pub residual_exclusions: usize,
     /// Product measure after the cut, weighted by sampled usefulness. None means an optional measure was unavailable.
     pub weighted_measure: Option<f64>,
+    /// Viable bounding-box volume weighted by its sampled viable fraction.
+    pub viable_volume: Option<f64>,
     /// Unavailable optional diagnostic measure. This does not change the count-ranked search.
     pub measure_status: Option<GeometryStatus>,
 }
@@ -311,6 +314,8 @@ pub struct ComponentTrimResult {
     pub measure: Option<f64>,
     /// Jointly acceptable/useful rows retained by the selected product.
     pub retained_viable: usize,
+    /// Sample-weighted bounding-box volume of retained viable rows.
+    pub viable_volume: Option<f64>,
     /// Rejected sample rows still inside, including rows on retained boundaries.
     pub residual_exclusions: usize,
     /// Actual complete order/anchor passes executed.
@@ -380,6 +385,20 @@ pub fn trim_components_with_ordering(
             "component trim arrays must align and maximum_passes must be positive".into(),
         ));
     }
+    // Generate only native inputs without an explicit seed. Explicit envelopes remain authoritative.
+    let prepared_regions = regions
+        .iter()
+        .enumerate()
+        .map(|(component, region)| {
+            if region.needs_initial_evidence() {
+                let local = samples.select(Axis(1), &layout.indices[component]);
+                region.with_evidence(local.view()).map_err(region_error)
+            } else {
+                Ok(region.clone())
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let regions = prepared_regions.as_slice();
     let viable = Array1::from_iter(acceptable.iter().zip(useful).map(|(&a, &u)| a && u));
     let exclude = acceptable.mapv(|v| !v);
     let orders = trimming_order_with(exclude.view(), scores, options.order, rng, ordering)?;
@@ -401,6 +420,10 @@ pub fn trim_components_with_ordering(
         is_inside: initial_inside.clone(),
         measure: Some(initial_stats.weighted_measure),
         retained_viable: initial_stats.viable,
+        viable_volume: Some(viable_box_volume(
+            samples,
+            &Array1::from_iter((0..samples.nrows()).map(|row| initial_inside[row] && viable[row])),
+        )?),
         residual_exclusions: initial_stats.residual,
         passes_completed: 0,
         candidates_evaluated: 0,
@@ -542,7 +565,7 @@ pub fn trim_components_with_ordering(
                         let trial_inside = Array1::from_iter(
                             (0..samples.nrows()).map(|i| inside[i] && local_inside[i]),
                         );
-                        if trial_inside[target] || anchor.is_some_and(|i| !trial_inside[i]) {
+                        if trial_inside[target] {
                             continue;
                         }
                         let retained_viable = (0..samples.nrows())
@@ -590,10 +613,16 @@ pub fn trim_components_with_ordering(
                         statistics.local_nonexcluded = (0..samples.nrows())
                             .filter(|&i| local_inside[i] && !exclude[i])
                             .count();
+                        let keeps_anchor = anchor.is_none_or(|index| {
+                            !component_inside[component][index] || local_inside[index]
+                        });
                         if selected.as_ref().is_none_or(|old| {
-                            better_cut(&statistics, &old.statistics, options.ranking)
+                            (keeps_anchor & !old.keeps_anchor)
+                                || (keeps_anchor == old.keeps_anchor
+                                    && better_cut(&statistics, &old.statistics, options.ranking))
                         }) {
                             selected = Some(SelectedCut {
+                                keeps_anchor,
                                 component,
                                 cut: proposal.cut,
                                 region: trial,
@@ -612,11 +641,16 @@ pub fn trim_components_with_ordering(
                 while !component_choices.is_empty() {
                     let mut best_index = 0;
                     for index in 1..component_choices.len() {
-                        if better_cut(
-                            &component_choices[index].statistics,
-                            &component_choices[best_index].statistics,
-                            options.ranking,
-                        ) {
+                        if (component_choices[index].keeps_anchor
+                            & !component_choices[best_index].keeps_anchor)
+                            || (component_choices[index].keeps_anchor
+                                == component_choices[best_index].keeps_anchor
+                                && better_cut(
+                                    &component_choices[index].statistics,
+                                    &component_choices[best_index].statistics,
+                                    options.ranking,
+                                ))
+                        {
                             best_index = index;
                         }
                     }
@@ -661,7 +695,9 @@ pub fn trim_components_with_ordering(
                         let product =
                             Array1::from_shape_fn(samples.nrows(), |i| inside[i] && local[i]);
                         if product[target]
-                            || anchor.is_some_and(|i| !product[i])
+                            || (candidate.keeps_anchor
+                                && anchor
+                                    .is_some_and(|i| component_inside[component][i] && !local[i]))
                             || !(0..samples.nrows()).any(|i| product[i] && viable[i])
                         {
                             continue;
@@ -684,6 +720,7 @@ pub fn trim_components_with_ordering(
                     break;
                 }
                 if let Some(SelectedCut {
+                    keeps_anchor: _,
                     component,
                     cut: _,
                     region: trial,
@@ -738,6 +775,12 @@ pub fn trim_components_with_ordering(
                             anchor,
                             retained_viable: statistics.viable,
                             residual_exclusions: statistics.residual,
+                            viable_volume: Some(viable_box_volume(
+                                samples,
+                                &Array1::from_iter(
+                                    (0..samples.nrows()).map(|row| inside[row] && viable[row]),
+                                ),
+                            )?),
                             weighted_measure: diagnostic_measure_status
                                 .is_none()
                                 .then_some(statistics.weighted_measure),
@@ -827,6 +870,10 @@ pub fn trim_components_with_ordering(
             note_unavailable(&mut best, status);
         }
     }
+    best.viable_volume = Some(viable_box_volume(
+        samples,
+        &Array1::from_iter((0..samples.nrows()).map(|row| best.is_inside[row] && viable[row])),
+    )?);
     Ok(best)
 }
 
@@ -1449,6 +1496,15 @@ pub fn make_components_lean_with_ordering(
                     residual_exclusions: (0..remove.len())
                         .filter(|&i| remove[i] && result.is_inside[i])
                         .count(),
+                    viable_volume: Some(viable_box_volume(
+                        data.samples.view(),
+                        &Array1::from_shape_fn(data.samples.nrows(), |row| {
+                            result.is_inside[row]
+                                && data.acceptable[row]
+                                && data.useful[row]
+                                && !data.is_auxiliary[row]
+                        }),
+                    )?),
                     weighted_measure: measure,
                     measure_status: status,
                 });
@@ -1463,8 +1519,10 @@ pub fn make_components_lean_with_ordering(
         &result.candidate_regions,
         &options.measure,
         &options.geometry_work,
-    ) {
-        Ok(values) => result.measure = Some(product_measure(&values).map_err(region_error)?),
+    )
+    .and_then(|values| product_measure(&values))
+    {
+        Ok(value) => result.measure = Some(value),
         Err(error @ RegionError::CallbackFailure { .. }) => return Err(region_error(error)),
         Err(RegionError::InvalidInput(message)) => {
             return Err(DesignOptError::InvalidInput(message));
@@ -1544,6 +1602,8 @@ pub enum ComponentGeometryChangeStatus {
     HullConsistency,
     /// An optional custom comparison has no provider or no supported proof.
     CapabilityUnavailable,
+    /// Positive membership tolerance changes the accepted set beyond its nominal boundary description.
+    MembershipTolerance,
 }
 
 /// Compact comparison evidence. Actual work remains available without dense solver histories.
@@ -1605,6 +1665,9 @@ pub fn component_geometry_change_with_policy(
         Some(GeometryStatus::CapabilityUnavailable) => {
             ComponentGeometryChangeStatus::CapabilityUnavailable
         }
+        Some(GeometryStatus::MembershipTolerance) => {
+            ComponentGeometryChangeStatus::MembershipTolerance
+        }
     };
     Ok(ComponentGeometryEvidence {
         change: evidence.change,
@@ -1648,6 +1711,8 @@ pub struct ComponentSsoOptions {
     pub fixed_exploration_iterations: bool,
     /// Disable sampled consolidation early stopping when true. Source default true.
     pub fixed_consolidation_iterations: bool,
+    /// Retain exploration geometry comparisons under fixed iteration counts.
+    pub save_geometry_change: bool,
     /// Accept suitable consolidation samples before trimming at this purity in `[0,1]`. Default 1.
     pub consolidation_purity: f64,
     /// Required sampled acceptability for exploration convergence. Default 0.95.
@@ -1702,7 +1767,7 @@ pub struct ComponentSsoOptions {
     pub physical_weights: Option<Array1<f64>>,
     /// Positive full-design samples per iteration. Default 100.
     pub number_samples: usize,
-    /// Optional total iteration allowance. None resolves to 40 when no row budget allocates missing phases.
+    /// Optional total iteration allowance. None resolves to 40 when a phase limit is missing.
     pub maximum_iterations: Option<usize>,
     /// Explicit exploration iterations, each with growth. None allocates the missing count automatically.
     pub maximum_exploration_iterations: Option<usize>,
@@ -1712,7 +1777,7 @@ pub struct ComponentSsoOptions {
     pub maximum_function_evaluations: Option<usize>,
     /// Initial domain-scaled region growth fraction. Default 0.1.
     pub growth_rate: f64,
-    /// Adapt after the first exploration iteration using the selected explicit growth policy.
+    /// Adapt the next exploration rate after each outcome using the selected growth policy.
     pub adaptive_growth: bool,
     /// Smallest source adapted rate. Default zero.
     pub minimum_growth_rate: f64,
@@ -1755,6 +1820,7 @@ impl Default for ComponentSsoOptions {
             maximum_consolidation_evaluations: None,
             fixed_exploration_iterations: true,
             fixed_consolidation_iterations: true,
+            save_geometry_change: false,
             consolidation_purity: 1.0,
             exploration_purity: 0.95,
             exploration_geometry_tolerance: 0.01,
@@ -1837,11 +1903,10 @@ impl ComponentSsoOptions {
         Ok(value)
     }
 
-    /// Allocate nonnegative phase counts from explicit limits, row budgets, or a total iteration allowance.
-    /// Two explicit counts take precedence. Otherwise a row budget allocates missing counts from complete batches.
-    /// With no explicit phase, split the row budget in half. With one explicit phase, subtract its scheduled rows.
-    /// Without a row budget, use maximum_iterations or 40. Schedules repeat their last entry without tail iteration.
-    /// Return an input error for conflicting allocation sources. Runtime phase and total row caps still apply.
+    /// Allocate nonnegative phase counts from explicit limits and the total iteration allowance.
+    /// Two explicit limits take precedence. Otherwise use maximum_iterations or the default total of 40.
+    /// Subtract one explicit phase with saturation, or split the total evenly when neither phase is explicit.
+    /// Evaluation caps admit complete scheduled batches at runtime. They never allocate phase counts.
     pub fn phase_iterations(&self) -> Result<(usize, usize)> {
         self.validate()?;
         let (exploration, consolidation) = (
@@ -1850,36 +1915,6 @@ impl ComponentSsoOptions {
         );
         if let (Some(first), Some(second)) = (exploration, consolidation) {
             return Ok((first, second));
-        }
-        if let Some(budget) = self.maximum_function_evaluations {
-            return Ok(match (exploration, consolidation) {
-                (None, None) => (
-                    self.iterations_in_budget(OptimizationPhase::Exploration, budget / 2),
-                    self.iterations_in_budget(
-                        OptimizationPhase::Consolidation,
-                        budget - budget / 2,
-                    ),
-                ),
-                (Some(first), None) => (
-                    first,
-                    self.iterations_in_budget(
-                        OptimizationPhase::Consolidation,
-                        budget.saturating_sub(
-                            self.scheduled_rows(OptimizationPhase::Exploration, first),
-                        ),
-                    ),
-                ),
-                (None, Some(second)) => (
-                    self.iterations_in_budget(
-                        OptimizationPhase::Exploration,
-                        budget.saturating_sub(
-                            self.scheduled_rows(OptimizationPhase::Consolidation, second),
-                        ),
-                    ),
-                    second,
-                ),
-                _ => unreachable!(),
-            });
         }
         let total = self.maximum_iterations.unwrap_or(40);
         Ok(match (exploration, consolidation) {
@@ -1899,43 +1934,6 @@ impl ComponentSsoOptions {
         })
         .as_ref()
         .or(self.sample_schedule.as_ref())
-    }
-
-    /// Sum validated positive scheduled rows for allocation only. Saturation means every usize row budget is exhausted.
-    fn scheduled_rows(&self, phase: OptimizationPhase, iterations: usize) -> usize {
-        match self.phase_schedule(phase) {
-            None => self.number_samples.saturating_mul(iterations),
-            Some(ComponentCountSchedule::Fixed(count)) => count.saturating_mul(iterations),
-            Some(ComponentCountSchedule::Values(values)) => {
-                let specified = values.len().min(iterations);
-                values
-                    .iter()
-                    .take(specified)
-                    .fold(0usize, |sum, &count| sum.saturating_add(count))
-                    .saturating_add(
-                        iterations
-                            .saturating_sub(specified)
-                            .saturating_mul(*values.last().unwrap()),
-                    )
-            }
-        }
-    }
-
-    /// Count whole validated positive batches fitting a row budget, using division for the repeated tail.
-    fn iterations_in_budget(&self, phase: OptimizationPhase, mut budget: usize) -> usize {
-        match self.phase_schedule(phase) {
-            None => budget / self.number_samples,
-            Some(ComponentCountSchedule::Fixed(count)) => budget / count,
-            Some(ComponentCountSchedule::Values(values)) => {
-                for (index, &count) in values.iter().enumerate() {
-                    if count > budget {
-                        return index;
-                    }
-                    budget -= count;
-                }
-                values.len() + budget / values.last().unwrap()
-            }
-        }
     }
 
     /// Resolve nonnegative minimum and optional maximum padding for a zero-based phase iteration.
@@ -1971,31 +1969,6 @@ impl ComponentSsoOptions {
         }
         self.trimming.planar.validate().map_err(region_error)?;
         self.trimming.corner.validate().map_err(region_error)?;
-        if let Some(total) = self.maximum_iterations {
-            match (
-                self.maximum_exploration_iterations,
-                self.maximum_consolidation_iterations,
-            ) {
-                (Some(first), Some(second)) if first.checked_add(second) != Some(total) => {
-                    return Err(DesignOptError::InvalidInput(
-                        "total iterations must equal both explicit phase counts".into(),
-                    ));
-                }
-                (Some(_), Some(_)) => (),
-                _ if self.maximum_function_evaluations.is_some() => {
-                    return Err(DesignOptError::InvalidInput(
-                        "total iterations conflicts with row-budget allocation of a missing phase"
-                            .into(),
-                    ));
-                }
-                (first, second) if first.or(second).is_some_and(|count| count > total) => {
-                    return Err(DesignOptError::InvalidInput(
-                        "explicit phase count must not exceed total iterations".into(),
-                    ));
-                }
-                _ => (),
-            }
-        }
         for schedule in [
             &self.sample_schedule,
             &self.exploration_samples,
@@ -2065,7 +2038,7 @@ impl ComponentSsoOptions {
             || !self.minimum_purity_reset.is_finite()
             || !(0.0..=1.0).contains(&self.minimum_purity_reset)
             || self.trimming.maximum_passes == Some(0)
-            || self.trimming.measure.number_samples == 0
+            || self.trimming.measure.number_samples == Some(0)
         {
             return Err(DesignOptError::InvalidInput(
                 "component SSO sample counts, growth bounds, or purity controls are invalid".into(),
@@ -2079,21 +2052,27 @@ impl ComponentSsoOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ComponentTerminationReason {
-    /// Configured fixed phase iterations ended.
-    IterationLimit,
-    /// A complete next model batch would exceed the row cap.
-    EvaluationLimit,
-    /// The active phase satisfied its sampled purity and any required complete geometry comparison.
-    Converged,
-    /// No phase iterations were requested.
+    /// No evaluator batch completed.
     NotRun,
-    /// Sampling, trimming, or geometry work reached its explicit cap.
+    /// No useful accepted evaluated witness remains, or consolidation was invalid.
+    NoValidSample,
+    /// The last consolidation batch met its purity target.
+    ConsolidationComplete,
+    /// Exploration converged without a configured consolidation phase.
+    ExplorationConverged,
+    /// A model, sampler, trimming, or geometry work cap stopped requested work.
     WorkLimit,
-    /// A required region growth, measure, or trimming geometry was numerically unavailable.
+    /// Required geometry was unavailable.
     GeometryUnavailable,
-    /// Consolidation supplied no jointly acceptable/useful sample evidence.
-    InvalidConsolidationSample,
-    /// A progress callback requested an ordinary stop.
+    /// The total evaluator row cap was reached or refused a batch.
+    EvaluationLimit,
+    /// The consolidation evaluator cap was reached or refused a batch.
+    ConsolidationEvaluationLimit,
+    /// The exploration-only evaluator cap was reached or refused a batch.
+    ExplorationEvaluationLimit,
+    /// No higher-priority stopping fact applies.
+    IterationLimit,
+    /// A native progress callback stopped the run.
     Stopped,
 }
 
@@ -2169,6 +2148,10 @@ pub struct ComponentIterationRecord {
     pub purity: f64,
     /// Domain-scaled growth rate, or None for consolidation.
     pub growth_rate: Option<f64>,
+    /// Next exploration-rate decision; None during consolidation.
+    pub growth_rate_update: Option<GrowthRateUpdate>,
+    /// Reduced next rate after rollback, otherwise None.
+    pub growth_rate_after_rollback: Option<f64>,
     /// True when insufficient sampled evidence kept the prior accepted regions.
     pub rolled_back: bool,
     /// Per-component pre-trim exact/estimated measures, including estimation uncertainty.
@@ -2247,9 +2230,13 @@ pub struct ComponentOptimizationResult {
     pub sampler_proposals: usize,
     /// Run stop reason. No value certifies unsampled feasibility.
     pub termination_reason: ComponentTerminationReason,
-    /// First geometry failure status when the run stopped on unavailable geometry.
+    /// All applicable stopping facts in priority order.
+    pub termination_reasons: Vec<ComponentTerminationReason>,
+    /// A useful accepted evaluated row remains inside every returned region.
+    pub has_useful_retained_evidence: bool,
+    /// Retained unavailable geometry status, including incomplete searches that allowed later iterations.
     pub geometry_status: Option<GeometryStatus>,
-    /// Product of final exact/estimated component measures. None means initial measurement was unavailable.
+    /// Product of defined final component measures. None means geometry or its measure remains unavailable.
     pub final_measure: Option<f64>,
     /// Per-component final measure estimates and uncertainty. Empty when initial measurement was unavailable.
     pub final_component_measures: Vec<MeasureEstimate>,
@@ -2608,8 +2595,10 @@ pub fn optimize_components_with_callbacks(
         &options.trimming.measure,
         &options.trimming.geometry_work,
     )
-    .and_then(|values| product_measure(&values).map(|product| (values, product)));
-    let (mut measures, initial_measure) = match initial_measurement {
+    .and_then(|values| {
+        proposal_product_measure(&regions, &values).map(|product| (values, product))
+    });
+    let (mut measures, _initial_measure) = match initial_measurement {
         Ok(value) => value,
         Err(error @ RegionError::CallbackFailure { .. }) => return Err(region_error(error)),
         Err(RegionError::InvalidInput(message)) => {
@@ -2636,7 +2625,12 @@ pub fn optimize_components_with_callbacks(
                 evaluated_rows: 0,
                 evaluation_batches: 0,
                 sampler_proposals: 0,
-                termination_reason: geometry_termination(status),
+                termination_reason: ComponentTerminationReason::NotRun,
+                termination_reasons: vec![
+                    ComponentTerminationReason::NotRun,
+                    geometry_termination(status),
+                ],
+                has_useful_retained_evidence: false,
                 geometry_status: Some(status),
                 final_measure: None,
                 final_component_measures: Vec::new(),
@@ -2651,10 +2645,15 @@ pub fn optimize_components_with_callbacks(
     let mut n_iterations = 0usize;
     let mut termination = ComponentTerminationReason::NotRun;
     let mut geometry_status = None;
-    let mut rate = options.growth_rate;
-    let mut previous_purity = 1.0;
-    let mut previous_grown_measure = initial_measure;
-    let mut previous_pre_growth_measure = previous_grown_measure;
+    let mut rate = if options.adaptive_growth {
+        options
+            .growth_rate
+            .clamp(options.minimum_growth_rate, options.maximum_growth_rate)
+    } else {
+        options.growth_rate
+    };
+    let mut facts = TerminationFacts::default();
+
     let mut previous_evaluated: Option<ComponentTrimData> = None;
     let mut last_trimming_data: Option<ComponentTrimData> = None;
     let mut geometry_linear_programs = 0usize;
@@ -2665,14 +2664,7 @@ pub fn optimize_components_with_callbacks(
     let mut leanness_candidates = 0usize;
     let mut leanness_cuts = 0usize;
     let (exploration_iterations, consolidation_iterations) = options.phase_iterations()?;
-    if exploration_iterations == 0
-        && consolidation_iterations == 0
-        && options.maximum_function_evaluations.is_some()
-        && (options.maximum_exploration_iterations.is_none()
-            || options.maximum_consolidation_iterations.is_none())
-    {
-        termination = ComponentTerminationReason::EvaluationLimit;
-    }
+    facts.has_consolidation = consolidation_iterations > 0;
     'phases: for (phase, maximum) in [
         (OptimizationPhase::Exploration, exploration_iterations),
         (OptimizationPhase::Consolidation, consolidation_iterations),
@@ -2683,40 +2675,34 @@ pub fn optimize_components_with_callbacks(
         } else {
             options.maximum_consolidation_evaluations
         };
+        let phase_index = if phase == OptimizationPhase::Exploration {
+            0
+        } else {
+            1
+        };
         for iteration in 0..maximum {
+            let executed_rate = rate;
             let requested = options.sample_count(phase, iteration)?;
             let (minimum_padding, maximum_padding) = options.padding_limits(iteration)?;
             if phase_cap.is_some_and(|cap| requested > cap.saturating_sub(phase_evaluations)) {
-                termination = ComponentTerminationReason::EvaluationLimit;
+                facts.phase_refused[phase_index] = true;
                 break;
             }
             if options
                 .maximum_function_evaluations
                 .is_some_and(|cap| requested > cap.saturating_sub(evaluated_rows))
             {
-                termination = ComponentTerminationReason::EvaluationLimit;
+                facts.total_refused = true;
                 if options.phase_policy == ComponentPhasePolicy::Native {
                     break 'phases;
                 }
                 break;
             }
             let prior_regions = regions.clone();
-            let pre_growth_measure = product_measure(&measures).map_err(region_error)?;
+            let pre_growth_measure =
+                proposal_product_measure(&regions, &measures).map_err(region_error)?;
             let iteration_start = Instant::now();
             let mut timings = ComponentIterationTimings::default();
-            if phase == OptimizationPhase::Exploration && iteration > 0 && options.adaptive_growth {
-                let stage = Instant::now();
-                rate = adapt_component_growth_with(
-                    rate,
-                    previous_purity,
-                    previous_grown_measure,
-                    previous_pre_growth_measure,
-                    layout.dimension,
-                    options,
-                    &mut callbacks.growth_adaptation,
-                )?;
-                timings.adapt_growth = stage.elapsed().as_secs_f64();
-            }
             let stage = Instant::now();
             let before = if phase == OptimizationPhase::Exploration {
                 match regions
@@ -2824,6 +2810,7 @@ pub fn optimize_components_with_callbacks(
             let evaluation = evaluator.evaluate(sampled.samples.view())?;
             evaluated_rows += sampled.samples.nrows();
             phase_evaluations += sampled.samples.nrows();
+            facts.phase_rows[phase_index] = phase_evaluations;
             calls += 1;
             timings.evaluate = stage.elapsed().as_secs_f64();
             if evaluation.n_samples() != sampled.samples.nrows() {
@@ -2871,9 +2858,38 @@ pub fn optimize_components_with_callbacks(
             let purity_satisfied = phase == OptimizationPhase::Consolidation
                 && !rollback
                 && purity >= options.consolidation_purity;
+            if phase == OptimizationPhase::Consolidation {
+                facts.consolidation_pure = purity_satisfied;
+            }
+            let mut next_rate = rate;
+            let mut growth_rate_update = None;
+            let mut growth_rate_after_rollback = None;
+            if phase == OptimizationPhase::Exploration {
+                let stage = Instant::now();
+                let grown =
+                    proposal_product_measure(&before, &measures_before).map_err(region_error)?;
+                let (next, update) = update_component_growth(
+                    rate,
+                    rollback,
+                    purity,
+                    grown,
+                    pre_growth_measure,
+                    layout.dimension,
+                    options,
+                    &mut callbacks.growth_adaptation,
+                )?;
+                next_rate = next;
+                growth_rate_update = Some(update);
+                if update == GrowthRateUpdate::ReducedAfterRollback {
+                    growth_rate_after_rollback = Some(next);
+                }
+                timings.adapt_growth = stage.elapsed().as_secs_f64();
+            }
+            let mut pure_reused = 0;
+
             if rollback {
                 if phase == OptimizationPhase::Consolidation {
-                    termination = ComponentTerminationReason::InvalidConsolidationSample;
+                    facts.invalid_sample = true;
                     stop_after = true;
                 }
             } else if (options.phase_policy == ComponentPhasePolicy::Source && purity_satisfied)
@@ -2884,11 +2900,65 @@ pub fn optimize_components_with_callbacks(
             {
                 regions = before.clone();
                 measures = measures_before.clone();
-                last_trimming_data = Some(evaluated_evidence(sampled.samples.view(), &labels));
+                let fresh = evaluated_evidence(sampled.samples.view(), &labels);
+                let considered = if options.reuse_previous_samples
+                    && let Some(previous) = &previous_evaluated
+                {
+                    append_trim_data(previous, &fresh)?
+                } else {
+                    fresh
+                };
+                pure_reused = considered.samples.nrows() - sampled.samples.nrows();
+                if options.reuse_previous_samples {
+                    previous_evaluated = Some(considered.clone());
+                }
+                last_trimming_data = Some(considered.clone());
+                if options.apply_leanness == LeannessPolicy::Always {
+                    let stage = Instant::now();
+                    let lean = make_components_lean_with_ordering(
+                        &regions,
+                        layout,
+                        &considered,
+                        &options.trimming,
+                        rng,
+                        callbacks
+                            .ordering
+                            .as_mut()
+                            .map(|ordering| &mut **ordering as &mut dyn BoxOrdering),
+                    )?;
+                    leanness_candidates += lean.candidates_evaluated;
+                    leanness_cuts += lean.cuts_applied;
+                    if lean.search_complete {
+                        regions = lean.candidate_regions.clone();
+                        measures = measure_regions(
+                            &regions,
+                            &options.trimming.measure,
+                            &options.trimming.geometry_work,
+                        )
+                        .map_err(region_error)?;
+                    } else {
+                        let failure = if lean.status == ComponentTrimStatus::WorkLimit {
+                            SsoTerminationReason::WorkLimit
+                        } else {
+                            SsoTerminationReason::GeometryUnavailable
+                        };
+                        if facts.incomplete_trim != Some(SsoTerminationReason::GeometryUnavailable)
+                        {
+                            facts.incomplete_trim = Some(failure);
+                        }
+                        geometry_status = geometry_status.or(lean.geometry_status);
+                    }
+                    timings.leanness = stage.elapsed().as_secs_f64();
+                    lean_result = Some(lean);
+                }
                 phase_converged = options.phase_policy == ComponentPhasePolicy::Native
                     || !options.fixed_consolidation_iterations;
                 if phase_converged {
-                    termination = ComponentTerminationReason::Converged;
+                    termination = if phase == OptimizationPhase::Consolidation {
+                        ComponentTerminationReason::ConsolidationComplete
+                    } else {
+                        ComponentTerminationReason::ExplorationConverged
+                    };
                 }
             } else {
                 let stage = Instant::now();
@@ -2912,7 +2982,7 @@ pub fn optimize_components_with_callbacks(
                     break 'phases;
                 }
                 let stage = Instant::now();
-                let selected = if callbacks.trimming.is_configured() {
+                let mut selected = if callbacks.trimming.is_configured() {
                     let outcome = crate::component_strategies::trim_components_with_strategies(
                         crate::component_strategies::ComponentTrimmingInput {
                             regions: &before,
@@ -2963,9 +3033,7 @@ pub fn optimize_components_with_callbacks(
                 if phase == OptimizationPhase::Consolidation && options.reuse_previous_samples {
                     previous_evaluated = Some(prepared.considered.clone());
                 }
-                if (selected.search_complete && selected.status == ComponentTrimStatus::Complete)
-                    || selected.status == ComponentTrimStatus::CompletionUnavailable
-                {
+                if selected.geometry_status.is_none() {
                     regions = selected.candidate_regions.clone();
                     for (component, region) in regions
                         .iter_mut()
@@ -2996,9 +3064,20 @@ pub fn optimize_components_with_callbacks(
                         if lean.search_complete {
                             regions = lean.candidate_regions.clone();
                         } else {
-                            termination = leanness_termination(termination, &lean);
-                            geometry_status = lean.geometry_status;
-                            stop_after = true;
+                            selected.search_complete = false;
+                            selected.status = lean.status;
+                            selected.geometry_status = lean.geometry_status;
+                            let failure = if lean.status == ComponentTrimStatus::WorkLimit {
+                                SsoTerminationReason::WorkLimit
+                            } else {
+                                SsoTerminationReason::GeometryUnavailable
+                            };
+                            if facts.incomplete_trim
+                                != Some(SsoTerminationReason::GeometryUnavailable)
+                            {
+                                facts.incomplete_trim = Some(failure);
+                            }
+                            geometry_status = geometry_status.or(lean.geometry_status);
                         }
                         timings.leanness = stage.elapsed().as_secs_f64();
                         lean_result = Some(lean);
@@ -3017,13 +3096,17 @@ pub fn optimize_components_with_callbacks(
                         .map_err(region_error)?
                     };
                 } else {
-                    termination = if selected.status == ComponentTrimStatus::WorkLimit {
-                        ComponentTerminationReason::WorkLimit
-                    } else {
-                        ComponentTerminationReason::GeometryUnavailable
-                    };
                     geometry_status = selected.geometry_status;
-                    stop_after = true;
+                }
+                if !selected.search_complete {
+                    let failure = if selected.status == ComponentTrimStatus::WorkLimit {
+                        SsoTerminationReason::WorkLimit
+                    } else {
+                        SsoTerminationReason::GeometryUnavailable
+                    };
+                    if facts.incomplete_trim != Some(SsoTerminationReason::GeometryUnavailable) {
+                        facts.incomplete_trim = Some(failure);
+                    }
                 }
                 preparation = Some(prepared);
                 trim = Some(selected);
@@ -3031,10 +3114,12 @@ pub fn optimize_components_with_callbacks(
             let stage = Instant::now();
             let geometry_evidence = if options.phase_policy == ComponentPhasePolicy::Source
                 && phase == OptimizationPhase::Exploration
-                && !options.fixed_exploration_iterations
-                && !stop_after
-                && trim.as_ref().is_some_and(|value| value.search_complete)
-                && purity >= options.exploration_purity
+                && trim.is_some()
+                && (options.save_geometry_change
+                    || (!options.fixed_exploration_iterations
+                        && !stop_after
+                        && trim.as_ref().is_some_and(|value| value.search_complete)
+                        && purity >= options.exploration_purity))
             {
                 prior_regions
                     .iter()
@@ -3058,7 +3143,11 @@ pub fn optimize_components_with_callbacks(
                 geometry_linear_program_iterations += evidence.linear_program_iterations;
                 geometry_cells += evidence.geometry_cells;
             }
-            if !geometry_evidence.is_empty()
+            if !options.fixed_exploration_iterations
+                && !stop_after
+                && trim.as_ref().is_some_and(|value| value.search_complete)
+                && purity >= options.exploration_purity
+                && !geometry_evidence.is_empty()
                 && geometry_evidence.iter().all(|value| {
                     value.complete
                         && value
@@ -3067,12 +3156,17 @@ pub fn optimize_components_with_callbacks(
                 })
             {
                 phase_converged = true;
-                termination = ComponentTerminationReason::Converged;
+                termination = if phase == OptimizationPhase::Consolidation {
+                    ComponentTerminationReason::ConsolidationComplete
+                } else {
+                    ComponentTerminationReason::ExplorationConverged
+                };
             }
             timings.convergence = stage.elapsed().as_secs_f64();
-            previous_purity = purity;
-            previous_pre_growth_measure = pre_growth_measure;
-            previous_grown_measure = product_measure(&measures_before).map_err(region_error)?;
+            rate = next_rate;
+            if phase_converged && phase == OptimizationPhase::Exploration {
+                facts.exploration_converged = true;
+            }
             n_iterations += 1;
             if !stop_after && !phase_converged {
                 termination = ComponentTerminationReason::IterationLimit;
@@ -3085,7 +3179,9 @@ pub fn optimize_components_with_callbacks(
                 generated_padding: sampled.padding_samples.nrows(),
                 used_padding: preparation.as_ref().map_or(0, |value| value.padding_used),
                 shape_samples_count: preparation.as_ref().map_or(0, |value| value.shapes.nrows()),
-                reused_samples: preparation.as_ref().map_or(0, |value| value.reused),
+                reused_samples: preparation
+                    .as_ref()
+                    .map_or(pure_reused, |value| value.reused),
                 padding_samples: options
                     .retain_padding_samples
                     .then_some(sampled.padding_samples),
@@ -3116,12 +3212,10 @@ pub fn optimize_components_with_callbacks(
                 number_useful: useful,
                 number_joint: jointly,
                 purity,
-                growth_rate: (phase == OptimizationPhase::Exploration).then_some(rate),
-                rolled_back: rollback
-                    || trim.as_ref().is_some_and(|value| {
-                        !value.search_complete
-                            && value.status != ComponentTrimStatus::CompletionUnavailable
-                    }),
+                growth_rate: (phase == OptimizationPhase::Exploration).then_some(executed_rate),
+                growth_rate_update,
+                growth_rate_after_rollback,
+                rolled_back: rollback,
                 measures_before,
                 measures_after: measures.clone(),
                 regions_before: options.retain_regions.then(|| before.clone()),
@@ -3200,7 +3294,41 @@ pub fn optimize_components_with_callbacks(
         }
         final_leanness = Some(lean);
     }
-    let final_measure = Some(product_measure(&measures).map_err(region_error)?);
+    if let Some(data) = &last_trimming_data {
+        let local =
+            component_membership(&regions, layout, data.samples.view()).map_err(region_error)?;
+        let inside = intersect_membership(&local, data.samples.nrows());
+        facts.useful_witness = (0..inside.len()).any(|row| {
+            inside[row] && data.acceptable[row] && data.useful[row] && !data.is_auxiliary[row]
+        });
+    }
+    facts.work_stop = match termination {
+        ComponentTerminationReason::WorkLimit => Some(SsoTerminationReason::WorkLimit),
+        ComponentTerminationReason::GeometryUnavailable => {
+            Some(SsoTerminationReason::GeometryUnavailable)
+        }
+        _ => None,
+    };
+    facts.stopped = termination == ComponentTerminationReason::Stopped;
+    let termination_reasons: Vec<ComponentTerminationReason> = facts
+        .classify(
+            options.maximum_function_evaluations,
+            [
+                options.maximum_exploration_evaluations,
+                options.maximum_consolidation_evaluations,
+            ],
+        )
+        .into_iter()
+        .map(component_stop_reason)
+        .collect();
+    let final_measure = match product_measure(&measures) {
+        Ok(value) => Some(value),
+        Err(RegionError::GeometryUnavailable {
+            status: GeometryStatus::CapabilityUnavailable,
+            ..
+        }) => None,
+        Err(error) => return Err(region_error(error)),
+    };
     Ok(ComponentOptimizationResult {
         trimming_strategy_work,
         final_leanness_status: final_leanness.as_ref().map(|value| value.status),
@@ -3225,7 +3353,9 @@ pub fn optimize_components_with_callbacks(
         evaluated_rows,
         evaluation_batches: calls,
         sampler_proposals,
-        termination_reason: termination,
+        termination_reason: termination_reasons[0],
+        termination_reasons,
+        has_useful_retained_evidence: facts.useful_witness,
         geometry_status,
         final_measure,
         final_component_measures: measures,
@@ -3290,6 +3420,9 @@ pub fn adapt_component_growth_with(
         options.maximum_purity_for_adaptation,
     );
     let increase = grown - previous;
+    if increase <= 0.0 {
+        return Ok(rate);
+    }
     let accepted = if increase == 0.0 {
         f64::NAN
     } else {
@@ -3512,6 +3645,7 @@ struct TrimStatistics {
 
 /// A candidate selected from explicit concrete region trials for one rejected design.
 struct SelectedCut {
+    keeps_anchor: bool,
     component: usize,
     cut: RegionCut,
     region: Region,
@@ -3666,31 +3800,38 @@ fn measure_regions(
 }
 
 /// Multiply nonnegative component measures in logarithmic coordinates and reject unrepresentable positive products.
-fn product_measure(measures: &[MeasureEstimate]) -> RegionResult<f64> {
-    if measures
+pub(crate) fn product_measure(measures: &[MeasureEstimate]) -> RegionResult<f64> {
+    let values = measures
         .iter()
-        .any(|value| !value.value.is_finite() || value.value < 0.0)
+        .map(|estimate| {
+            estimate
+                .value
+                .ok_or_else(|| RegionError::GeometryUnavailable {
+                    status: GeometryStatus::CapabilityUnavailable,
+                    message: "component measure is unavailable".into(),
+                })
+        })
+        .collect::<RegionResult<Vec<_>>>()?;
+    if values
+        .iter()
+        .any(|value| !value.is_finite() || *value < 0.0)
     {
         return Err(RegionError::GeometryUnavailable {
             status: GeometryStatus::ArithmeticUnavailable,
             message: "component measure is invalid".into(),
         });
     }
-    if measures.iter().any(|value| value.value == 0.0) {
+    if values.contains(&0.0) {
         return Ok(0.0);
     }
-    let result = measures
-        .iter()
-        .map(|value| value.value.ln())
-        .sum::<f64>()
-        .exp();
-    if !result.is_finite() || result <= 0.0 {
+    let product = values.iter().map(|value| value.ln()).sum::<f64>().exp();
+    if !product.is_finite() || product <= 0.0 {
         return Err(RegionError::GeometryUnavailable {
             status: GeometryStatus::ArithmeticUnavailable,
             message: "component product measure is unrepresentable".into(),
         });
     }
-    Ok(result)
+    Ok(product)
 }
 
 /// Calculate selected viable/residual counts and sampled-usefulness-weighted product measure.
@@ -3800,4 +3941,153 @@ fn geometry_termination(status: GeometryStatus) -> ComponentTerminationReason {
     } else {
         ComponentTerminationReason::GeometryUnavailable
     }
+}
+
+/// Convert shared stopping facts into the component result enum without losing any reason.
+fn component_stop_reason(reason: SsoTerminationReason) -> ComponentTerminationReason {
+    match reason {
+        SsoTerminationReason::NotRun => ComponentTerminationReason::NotRun,
+        SsoTerminationReason::NoValidSample => ComponentTerminationReason::NoValidSample,
+        SsoTerminationReason::ConsolidationComplete => {
+            ComponentTerminationReason::ConsolidationComplete
+        }
+        SsoTerminationReason::ExplorationConverged => {
+            ComponentTerminationReason::ExplorationConverged
+        }
+        SsoTerminationReason::WorkLimit => ComponentTerminationReason::WorkLimit,
+        SsoTerminationReason::GeometryUnavailable => {
+            ComponentTerminationReason::GeometryUnavailable
+        }
+        SsoTerminationReason::EvaluationLimit => ComponentTerminationReason::EvaluationLimit,
+        SsoTerminationReason::ConsolidationEvaluationLimit => {
+            ComponentTerminationReason::ConsolidationEvaluationLimit
+        }
+        SsoTerminationReason::ExplorationEvaluationLimit => {
+            ComponentTerminationReason::ExplorationEvaluationLimit
+        }
+        SsoTerminationReason::IterationLimit => ComponentTerminationReason::IterationLimit,
+        SsoTerminationReason::Stopped => ComponentTerminationReason::Stopped,
+    }
+}
+
+/// Update component growth from rollback, purity, and measured product increase.
+/// Inputs have the same domains as adapt_component_growth_with; output includes its decision.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep rollback, purity, measured product sizes, dimension, and the mutable growth policy explicit."
+)]
+fn update_component_growth(
+    rate: f64,
+    rollback: bool,
+    purity: f64,
+    grown: f64,
+    previous: f64,
+    dimension: usize,
+    options: &ComponentSsoOptions,
+    custom: &mut Option<&mut BoxGrowthAdaptation<'_>>,
+) -> Result<(f64, GrowthRateUpdate)> {
+    if !options.adaptive_growth {
+        return Ok((rate, GrowthRateUpdate::NotAdaptive));
+    }
+    if rollback {
+        return Ok((
+            (rate * crate::workflow::rollback_growth_factor(options.minimum_growth_factor))
+                .clamp(options.minimum_growth_rate, options.maximum_growth_rate),
+            GrowthRateUpdate::ReducedAfterRollback,
+        ));
+    }
+    if purity >= 1.0 && options.do_not_adapt_on_full_purity {
+        return Ok((rate, GrowthRateUpdate::SkippedFullPurity));
+    }
+    if !(grown - previous).is_finite() {
+        return Ok((rate, GrowthRateUpdate::SkippedUnavailableMeasure));
+    }
+    if grown <= previous {
+        return Ok((rate, GrowthRateUpdate::SkippedNoMeasuredIncrease));
+    }
+    Ok((
+        adapt_component_growth_with(rate, purity, grown, previous, dimension, options, custom)?,
+        GrowthRateUpdate::Adapted,
+    ))
+}
+
+impl ComponentSsoOptions {
+    /// Validate a numeric seed before converting it into explicit region objects.
+    /// A flat seed requires positive effective growth when exploration is enabled.
+    /// Explicit region inputs must bypass this numeric-input check.
+    pub fn validate_numeric_seed(&self, initial: &DesignBox) -> Result<()> {
+        let (exploration, _) = self.phase_iterations()?;
+        let rate = if self.adaptive_growth {
+            self.growth_rate
+                .clamp(self.minimum_growth_rate, self.maximum_growth_rate)
+        } else {
+            self.growth_rate
+        };
+        if exploration > 0
+            && rate == 0.0
+            && initial
+                .lower()
+                .iter()
+                .zip(initial.upper())
+                .any(|(lower, upper)| lower == upper)
+        {
+            return Err(DesignOptError::InvalidInput("a numeric initial design with a zero-width interval needs positive effective growth".into()));
+        }
+        Ok(())
+    }
+}
+
+/// Estimate viable volume from a retained full-design sample mask.
+/// Return viable count divided by all rows in their bounding box, times its volume.
+/// Empty or single-point viable sets have zero volume. The core measure can return final overflow or underflow.
+pub(crate) fn viable_box_volume(
+    samples: ArrayView2<'_, f64>,
+    retained: &Array1<bool>,
+) -> Result<f64> {
+    if retained.len() != samples.nrows() {
+        return Err(DesignOptError::InvalidInput(
+            "viable volume mask must align with samples".into(),
+        ));
+    }
+    let indices: Vec<usize> = retained
+        .iter()
+        .enumerate()
+        .filter_map(|(row, keep)| keep.then_some(row))
+        .collect();
+    if indices.is_empty() {
+        return Ok(0.0);
+    }
+    let mut lower = samples.row(indices[0]).to_owned();
+    let mut upper = lower.clone();
+    for &row in &indices[1..] {
+        for column in 0..samples.ncols() {
+            lower[column] = lower[column].min(samples[[row, column]]);
+            upper[column] = upper[column].max(samples[[row, column]]);
+        }
+    }
+    let bounds = DesignBox::new(lower, upper)?;
+    let count = bounds
+        .contains(samples)?
+        .iter()
+        .filter(|inside| **inside)
+        .count();
+    designopt_core::box_measure(&bounds, indices.len() as f64 / count as f64, None, None)
+}
+
+/// Size optimizer proposals using actual measures or the explicit sampling-box convention.
+/// Missing geometric estimates stay None in retained records. This temporary numeric size
+/// supports growth and sampling only; it does not assert a measured or certified region volume.
+fn proposal_product_measure(regions: &[Region], measures: &[MeasureEstimate]) -> RegionResult<f64> {
+    let mut sizing = Vec::with_capacity(measures.len());
+    for (region, estimate) in regions.iter().zip(measures) {
+        let mut temporary = estimate.clone();
+        if temporary.value.is_none() {
+            temporary.value = Some(
+                designopt_core::box_measure(region.sampling_box(), 1.0, None, None)
+                    .map_err(|error| RegionError::InvalidInput(error.to_string()))?,
+            );
+        }
+        sizing.push(temporary);
+    }
+    product_measure(&sizing)
 }

@@ -14,12 +14,15 @@ pub mod batch;
 pub mod component_strategies;
 pub mod components;
 pub mod family;
+pub mod purity;
+
+pub use purity::{PurityRegion, SolutionSpacePurityEstimate, estimate_solution_space_purity};
 
 pub use models::*;
 pub use trimming::{
     box_measure_minimum_length, box_measure_minimum_length_with_weights, box_measure_volume,
-    box_measure_volume_with_weights, make_box_lean, trim_box, trim_box_with_measure,
-    trimming_order, trimming_order_with,
+    box_measure_volume_with_reference, box_measure_volume_with_weights, make_box_lean, trim_box,
+    trim_box_with_measure, trimming_order, trimming_order_with,
 };
 pub use workflow::{
     growth_rate_multiplier, label_evaluation, label_evaluation_with_callbacks,

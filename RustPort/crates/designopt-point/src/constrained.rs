@@ -449,6 +449,21 @@ impl<'a> NonlinearConstraints<'a> {
         })
     }
 
+    /// Bind an empty nonlinear channel for a bound-only sequential quadratic programming problem.
+    ///
+    /// The callback receives finite design vectors and must return two empty residual vectors.
+    /// The solver's point bounds remain physical constraints. No artificial inequality is added.
+    /// Callback errors and unexpected residual widths remain errors at evaluation time.
+    pub fn bound_only(callback: &'a mut dyn ConstraintCallback) -> Self {
+        Self {
+            callback,
+            tolerances: ConstraintTolerances {
+                inequality: Array1::zeros(0),
+                equality: Array1::zeros(0),
+            },
+        }
+    }
+
     /// Evaluate one finite design and validate residual dimensions and NaN values.
     ///
     /// This standalone call has no budget. Solver-owned calls add exact callback accounting.
@@ -1676,7 +1691,7 @@ fn validate_problem(
     validate_problem_with_empty(initial_point, bounds, constraints, options, false)
 }
 
-/// Validate a physical domain, permitting absent residuals only for standalone reciprocal models.
+/// Validate a physical domain, permitting absent residuals only for explicitly supported solver routes.
 fn validate_problem_with_empty(
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
@@ -4093,7 +4108,8 @@ fn sqp_impl(
     options.validate()?;
     callbacks.validate()?;
     let controls = &options.common;
-    validate_problem(initial_point, bounds, constraints, controls)?;
+    // An empty nonlinear channel leaves the same SQP model constrained by its point bounds.
+    validate_problem_with_empty(initial_point, bounds, constraints, controls, true)?;
     let start = Instant::now();
     let mut lambda = multiplier_seed(
         options.initial_inequality_multipliers.as_ref(),
@@ -4527,6 +4543,7 @@ pub fn sequential_linear_programming(
 ///
 /// Supply a finite initial point, possibly infinite point bounds, physical callbacks, and curvature controls.
 /// Return accepted endpoints, curvature/search diagnostics, failed subproblem evidence, counts, and optional history.
+/// Empty nonlinear channels select the same bound-only SQP model; no residual row is synthesized.
 /// Solve full displacement models with hard affine residual constraints. Apply the chosen curvature policy.
 /// Damped BFGS is optional. Both secant gradients use the newest multipliers.
 /// Explicit line-search rejection retains the design. A final feasible-direction LP qualifies a stopping claim.

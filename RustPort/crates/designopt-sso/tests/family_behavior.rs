@@ -38,7 +38,7 @@ fn three_regions() -> std::result::Result<Vec<BoundingBoxRegion>, Box<dyn std::e
 /// Enumerate each small set partition once and prune only groups that cannot match an allowed pattern.
 #[test]
 fn canonical_partitions_are_lazy_complete_and_restricted_by_whole_group_patterns() -> Result<()> {
-    let schemes = all_assignment_schemes(3, AssignmentOrder::ByGroups, Some(5))?;
+    let schemes = all_assignment_schemes(3, AssignmentOrder::ByGroups)?;
     assert_eq!(
         schemes
             .iter()
@@ -55,7 +55,10 @@ fn canonical_partitions_are_lazy_complete_and_restricted_by_whole_group_patterns
     assert_eq!(bell_number(0)?, 1);
     assert_eq!(bell_number(3)?, 5);
     assert_eq!(stirling_numbers(3)?, vec![0, 1, 3, 1]);
-    assert!(all_assignment_schemes(3, AssignmentOrder::ByGroups, Some(4)).is_err());
+    assert_eq!(
+        all_assignment_schemes(3, AssignmentOrder::ByGroups)?.len(),
+        5
+    );
     let prefix = AssignmentIter::new(80, AssignmentOrder::ByGroups)
         .take(2)
         .collect::<Vec<_>>();
@@ -87,7 +90,7 @@ fn canonical_partitions_are_lazy_complete_and_restricted_by_whole_group_patterns
 /// Preserve Boolean-product pattern order and map row values to canonical shared-group blocks.
 #[test]
 fn commonality_patterns_and_packed_group_values_preserve_member_order() -> Result<()> {
-    let patterns = all_commonality_patterns(3, false, Some(7))?;
+    let patterns = all_commonality_patterns(3, false)?;
     assert_eq!(
         patterns,
         vec![
@@ -108,7 +111,7 @@ fn commonality_patterns_and_packed_group_values_preserve_member_order() -> Resul
             vec![false, true, true]
         ]
     );
-    assert!(all_commonality_patterns(1, true, Some(0))?.is_empty());
+    assert!(all_commonality_patterns(1, true,)?.is_empty());
     let assignment = AssignmentScheme::new(vec![0, 0, 1])?;
     let values = array![[30.0], [21.0], [22.0], [23.0], [10.0], [11.0], [12.0]];
     assert_eq!(
@@ -231,13 +234,13 @@ fn grouping_methods_return_verified_covers_and_explicit_unresolved_variants()
     let mut settings = CommonDesignOptions::default();
     settings.search.stop_when_feasible = true;
     let mut rng = ChaCha8Rng::seed_from_u64(4);
-    let result = score_compatible_groups(
+    let result = clique_compatible_groups(
         &queries,
-        ScoreGroupingMethod::Exhaustive,
+        CliqueSelectionMethod::RepeatSearch,
         &settings,
         &GroupingOptions::default(),
         &mut rng,
-        None,
+        &mut GroupingExecution::default(),
         None,
     )?;
     assert_eq!(result.assignment.groups(), &[0, 0, 1]);
@@ -252,7 +255,7 @@ fn grouping_methods_return_verified_covers_and_explicit_unresolved_variants()
             &settings,
             &GroupingOptions::default(),
             &mut rng,
-            None,
+            &mut GroupingExecution::default(),
             None,
         )?;
         assert!(cover.complete());
@@ -266,16 +269,16 @@ fn grouping_methods_return_verified_covers_and_explicit_unresolved_variants()
             );
         }
     }
-    let capped = score_compatible_groups(
+    let capped = clique_compatible_groups(
         &queries,
-        ScoreGroupingMethod::Exhaustive,
+        CliqueSelectionMethod::RepeatSearch,
         &settings,
         &GroupingOptions {
-            maximum_common_design_searches: Some(0),
+            evaluation_budget: Some(0),
             ..GroupingOptions::default()
         },
         &mut rng,
-        None,
+        &mut GroupingExecution::default(),
         None,
     )?;
     assert_eq!(capped.unresolved_variants, vec![0, 1, 2]);
@@ -289,6 +292,7 @@ fn grouping_methods_return_verified_covers_and_explicit_unresolved_variants()
             ..RandomGroupingOptions::default()
         },
         &mut rng,
+        &mut RandomGroupingExecution::default(),
         None,
     )?;
     assert!(sampled.complete());
@@ -342,7 +346,7 @@ fn exhaustive_family_cost_search_finds_analytic_shared_design_and_counts_real_ca
         },
         None,
         &FamilyOptimizationOptions {
-            maximum_assignments: Some(1),
+            evaluation_budget: Some(1),
             ..options
         },
         &mut rng,
@@ -457,134 +461,61 @@ fn differential_evolution_replays_and_caps_real_candidate_evaluations() -> Resul
     Ok(())
 }
 
-/// Apply user residuals per canonical group and never let score-only evidence hide membership rejection.
+/// Group coverage columns precede the raw physical inequalities, with no equality flattening.
 #[test]
-fn component_constraint_columns_keep_strict_inequalities_and_explicit_equality_tolerance()
+fn component_constraint_columns_keep_coverage_before_raw_physical_inequalities()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     let regions = three_regions()?;
-    let queries = regions
+    let refs = regions
         .iter()
         .map(|region| region as &dyn CandidateRegion)
         .collect::<Vec<_>>();
     let assignment = AssignmentScheme::new(vec![0, 0, 1])?;
-    let mut residuals = |point: ArrayView1<'_, f64>| -> Result<FamilyConstraints> {
-        Ok(FamilyConstraints {
-            inequalities: vec![point[0] - 2.0],
-            equalities: vec![point[0] - 0.5],
-        })
-    };
+    let mut physical = |point: ArrayView1<'_, f64>| Ok(vec![point[0] - 2.0]);
     let values = component_product_family_constraints(
-        array![[0.5, 2.5], [0.2, 2.5]].view(),
-        &queries,
+        array![[0.75, 2.5], [0.25, 2.5]].view(),
+        &refs,
         &assignment,
         true,
-        1e-8,
-        Some(&mut residuals),
+        Some(&mut physical),
     )?;
-    assert_eq!(values.dim(), (2, 6));
-    assert!(values[[0, 0]] <= 0.0);
-    assert!(values[[0, 1]] <= 0.0);
-    assert_eq!(values[[0, 2]], -1.5);
-    assert_eq!(values[[0, 3]], -1e-8);
-    assert_eq!(values[[0, 4]], 0.5);
+    assert_eq!(values.dim(), (2, 4));
+    assert!(values[[0, 0]] <= 0.0 && values[[0, 1]] <= 0.0);
+    assert_eq!(values[[0, 2]], -1.25);
+    assert_eq!(values[[0, 3]], 0.5);
     assert!(values[[1, 0]] > 0.0);
-    let mut rng = ChaCha8Rng::seed_from_u64(2);
-    let common = CommonDesignOptions {
-        known_designs: vec![array![0.5]],
-        search: ContinuousSearchOptions {
-            maximum_evaluations: Some(1),
-            ..ContinuousSearchOptions::default()
-        },
-        ..CommonDesignOptions::default()
-    };
-    let witness = find_common_design(&queries[..2], &common, &mut rng, Some(&mut residuals), None)?;
-    assert_eq!(witness.outcome, SearchOutcome::Feasible);
-    assert_eq!(witness.diagnostics.constraint_evaluations, 1);
     Ok(())
 }
 
-/// Prepare component witnesses under the same family tolerances used by exact-box and final cost qualification.
+/// Restricted enumeration returns a truthful state-budget prefix shared by independent component types.
 #[test]
-fn family_witness_preparation_uses_family_tolerances_without_relaxing_public_common_design()
--> std::result::Result<(), Box<dyn std::error::Error>> {
-    let bounds = interval_box(0.0, 1.0)?;
-    let region = BoundingBoxRegion::new(bounds.clone())?;
-    let regions: Vec<&dyn CandidateRegion> = vec![&region];
-    let boxes = vec![bounds];
-    let search = ContinuousSearchOptions {
-        method: ContinuousSearchMethod::CoordinatePoll,
-        maximum_iterations: 1,
-        maximum_evaluations: Some(4),
-        ..ContinuousSearchOptions::default()
-    };
-    // Family equality tolerance must override the nested setting in both directions.
-    for (inequality, equality, family_inequality, family_equality, common_equality, expected) in [
-        (5e-9, 0.0, 1e-8, 1e-8, 1e-8, true),
-        (5e-9, 0.0, 0.0, 1e-8, 1e-8, false),
-        (0.0, 5e-5, 1e-8, 1e-4, 1e-8, true),
-        (0.0, 5e-9, 1e-8, 1e-10, 1e-4, false),
-    ] {
-        let options = FamilyOptimizationOptions {
-            inequality_tolerance: family_inequality,
-            equality_tolerance: family_equality,
-            continuous: search.clone(),
-            common_design: CommonDesignOptions {
-                equality_tolerance: common_equality,
-                search: search.clone(),
-                ..CommonDesignOptions::default()
-            },
-            ..FamilyOptimizationOptions::default()
-        };
-        let mut constraint = |_point: ArrayView1<'_, f64>| -> Result<FamilyConstraints> {
-            Ok(FamilyConstraints {
-                inequalities: vec![inequality],
-                equalities: vec![equality],
-            })
-        };
-        let mut rng = ChaCha8Rng::seed_from_u64(4);
-        let direct = find_common_design(
-            &regions,
-            &options.common_design,
-            &mut rng,
-            Some(&mut constraint),
-            None,
-        )?;
-        assert_eq!(
-            direct.outcome == SearchOutcome::Feasible,
-            inequality <= 0.0 && equality.abs() <= common_equality
-        );
-        let component = optimize_product_family(
-            FamilyGeometry::Components { regions: &regions },
-            None,
-            &options,
-            &mut rng,
-            |_, _| Ok(1.0),
-            Some(&mut constraint),
-            None,
-        )?;
-        let boxed = optimize_product_family(
-            FamilyGeometry::Boxes {
-                boxes: &boxes,
-                coordinates: &[0],
-            },
-            None,
-            &options,
-            &mut rng,
-            |_, _| Ok(1.0),
-            Some(&mut constraint),
-            None,
-        )?;
-        assert_eq!(
-            component.best.is_some(),
-            expected,
-            "component residuals ({inequality}, {equality})"
-        );
-        assert_eq!(
-            boxed.best.is_some(),
-            expected,
-            "box residuals ({inequality}, {equality})"
-        );
-        assert_eq!(component.diagnostics.objective_evaluations > 0, expected);
-    }
+fn restricted_state_budget_is_shared_and_reports_the_next_unadmitted_search() -> Result<()> {
+    let eye = (0..8)
+        .map(|i| (0..8).map(|j| i == j).collect())
+        .collect::<Vec<Vec<bool>>>();
+    let complete = restricted_assignment_schemes(
+        &[8],
+        std::slice::from_ref(&eye),
+        AssignmentOrder::ByGroups,
+        None,
+    )?;
+    assert_eq!(complete.visited_states, 8);
+    assert!(complete.complete);
+    let partial = restricted_assignment_schemes(&[8], &[eye], AssignmentOrder::ByGroups, Some(7))?;
+    assert_eq!(partial.visited_states, 7);
+    assert!(!partial.complete);
+    assert!(partial.schemes_by_component[0].is_empty());
+    let second = (0..3)
+        .map(|i| (0..3).map(|j| i == j).collect())
+        .collect::<Vec<Vec<bool>>>();
+    let shared = restricted_assignment_schemes(
+        &[8, 3],
+        &[vec![vec![true; 8]], second],
+        AssignmentOrder::ByGroups,
+        Some(8),
+    )?;
+    assert_eq!(shared.schemes_by_component[0][0].groups(), &[0; 8]);
+    assert!(shared.schemes_by_component[1].is_empty());
+    assert_eq!(shared.visited_states, 8);
     Ok(())
 }

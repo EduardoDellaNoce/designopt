@@ -1,4 +1,4 @@
-//! Automatic component phase allocation from repeat-last schedules and whole-batch row budgets.
+//! Component iteration precedence and independent whole-batch row caps.
 
 use designopt_core::{DesignBox, DesignEvaluation};
 use designopt_regions::{BoundingBoxRegion, Region};
@@ -8,7 +8,7 @@ use ndarray::{Array2, ArrayView2, array};
 
 /// Missing phase limits use the source allocation priority and repeat scheduled tails without iteration.
 #[test]
-fn automatic_phase_counts_follow_explicit_budget_and_total_allocation_rules() {
+fn phase_counts_depend_only_on_iteration_options() {
     assert_eq!(
         ComponentSsoOptions::default().phase_iterations().unwrap(),
         (20, 20)
@@ -33,7 +33,7 @@ fn automatic_phase_counts_follow_explicit_budget_and_total_allocation_rules() {
         sample_schedule: Some(ComponentCountSchedule::Values(vec![2, 3])),
         ..Default::default()
     };
-    assert_eq!(divided.phase_iterations().unwrap(), (3, 3));
+    assert_eq!(divided.phase_iterations().unwrap(), (20, 20));
     let mut scheduled = ComponentSsoOptions {
         maximum_function_evaluations: Some(23),
         maximum_exploration_iterations: Some(2),
@@ -41,50 +41,35 @@ fn automatic_phase_counts_follow_explicit_budget_and_total_allocation_rules() {
         consolidation_samples: Some(ComponentCountSchedule::Values(vec![3, 4])),
         ..Default::default()
     };
-    assert_eq!(scheduled.phase_iterations().unwrap(), (2, 4));
+    assert_eq!(scheduled.phase_iterations().unwrap(), (2, 38));
     scheduled.maximum_exploration_iterations = None;
     scheduled.maximum_consolidation_iterations = Some(3);
-    assert_eq!(scheduled.phase_iterations().unwrap(), (3, 3));
+    assert_eq!(scheduled.phase_iterations().unwrap(), (37, 3));
     let largest = ComponentSsoOptions {
         number_samples: 1,
         maximum_function_evaluations: Some(usize::MAX),
         ..Default::default()
     };
-    assert_eq!(
-        largest.phase_iterations().unwrap(),
-        (usize::MAX / 2, usize::MAX - usize::MAX / 2)
-    );
+    assert_eq!(largest.phase_iterations().unwrap(), (20, 20));
 }
 
-/// Competing allocation sources and unrepresentable explicit sums are invalid before model work starts.
+/// Explicit phase limits override a disagreeing total; evaluation caps never allocate phases.
 #[test]
-fn phase_count_conflicts_return_input_errors() {
-    for options in [
-        ComponentSsoOptions {
-            maximum_iterations: Some(8),
-            maximum_exploration_iterations: Some(3),
-            maximum_consolidation_iterations: Some(4),
-            ..Default::default()
-        },
-        ComponentSsoOptions {
-            maximum_iterations: Some(8),
-            maximum_exploration_iterations: Some(3),
+fn explicit_phase_counts_override_other_allocation_options() {
+    for (total, exploration, consolidation, expected) in [
+        (8, Some(3), Some(4), (3, 4)),
+        (8, Some(3), None, (3, 5)),
+        (8, None, Some(9), (0, 9)),
+        (usize::MAX, Some(usize::MAX), Some(1), (usize::MAX, 1)),
+    ] {
+        let options = ComponentSsoOptions {
+            maximum_iterations: Some(total),
+            maximum_exploration_iterations: exploration,
+            maximum_consolidation_iterations: consolidation,
             maximum_function_evaluations: Some(20),
             ..Default::default()
-        },
-        ComponentSsoOptions {
-            maximum_iterations: Some(8),
-            maximum_consolidation_iterations: Some(9),
-            ..Default::default()
-        },
-        ComponentSsoOptions {
-            maximum_iterations: Some(usize::MAX),
-            maximum_exploration_iterations: Some(usize::MAX),
-            maximum_consolidation_iterations: Some(1),
-            ..Default::default()
-        },
-    ] {
-        assert!(options.phase_iterations().is_err());
+        };
+        assert_eq!(options.phase_iterations().unwrap(), expected);
     }
     let explicit = ComponentSsoOptions {
         maximum_iterations: Some(7),
@@ -124,19 +109,15 @@ fn planned_phase_work_uses_only_funded_complete_batches() {
     };
     let result =
         optimize_components_seeded(&mut model, &initial, &domain, &layout, &options, 31).unwrap();
-    assert_eq!(result.evaluated_rows, 7);
-    assert_eq!(result.n_iterations, 3);
+    assert_eq!(result.evaluated_rows, 10);
+    assert_eq!(result.n_iterations, 5);
     assert_eq!(
         result
             .iterations
             .iter()
             .map(|r| (r.phase, r.number_samples))
             .collect::<Vec<_>>(),
-        vec![
-            (OptimizationPhase::Exploration, 2),
-            (OptimizationPhase::Exploration, 2),
-            (OptimizationPhase::Consolidation, 3)
-        ]
+        vec![(OptimizationPhase::Exploration, 2); 5]
     );
     let zero_funded = ComponentSsoOptions {
         maximum_function_evaluations: Some(1),
@@ -147,7 +128,14 @@ fn planned_phase_work_uses_only_funded_complete_batches() {
             .unwrap();
     assert_eq!(
         result.termination_reason,
-        ComponentTerminationReason::EvaluationLimit
+        ComponentTerminationReason::NotRun
+    );
+    assert_eq!(
+        result.termination_reasons,
+        vec![
+            ComponentTerminationReason::NotRun,
+            ComponentTerminationReason::EvaluationLimit
+        ]
     );
     assert_eq!(result.evaluated_rows, 0);
     let explicit_zero = ComponentSsoOptions {

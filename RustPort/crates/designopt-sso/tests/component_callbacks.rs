@@ -89,7 +89,14 @@ fn candidate_preflight_prevents_hidden_work() {
     .unwrap();
     assert_eq!(
         result.termination_reason,
-        ComponentTerminationReason::WorkLimit
+        ComponentTerminationReason::NotRun
+    );
+    assert_eq!(
+        result.termination_reasons,
+        vec![
+            ComponentTerminationReason::NotRun,
+            ComponentTerminationReason::WorkLimit
+        ]
     );
     assert_eq!(result.sampler_proposals, 0);
     assert_eq!(result.evaluated_rows, 0);

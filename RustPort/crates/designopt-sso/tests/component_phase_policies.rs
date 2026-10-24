@@ -49,7 +49,7 @@ fn fixed_pure_consolidation_skips_trimming_and_repeats_schedules() {
     assert_eq!(result.evaluated_rows, 8);
     assert_eq!(
         result.termination_reason,
-        ComponentTerminationReason::IterationLimit
+        ComponentTerminationReason::ConsolidationComplete
     );
     assert_eq!(
         result
@@ -116,7 +116,7 @@ fn consolidation_threshold_skips_rejected_rows_without_claiming_continuous_feasi
     assert_eq!(result.evaluated_rows, 5);
     assert_eq!(
         result.termination_reason,
-        ComponentTerminationReason::Converged
+        ComponentTerminationReason::ConsolidationComplete
     );
     assert_eq!(result.iterations[0].purity, 0.8);
     assert!(result.iterations[0].trimming_status.is_none());
@@ -154,7 +154,7 @@ fn phase_budgets_preserve_whole_batches_and_allow_consolidation() {
     );
     assert_eq!(
         result.termination_reason,
-        ComponentTerminationReason::EvaluationLimit
+        ComponentTerminationReason::ConsolidationComplete
     );
 }
 
@@ -163,7 +163,8 @@ fn phase_budgets_preserve_whole_batches_and_allow_consolidation() {
 fn complete_geometry_convergence_transitions_into_consolidation() {
     let (domain, layout) = scalar_fixture();
     let initial = vec![Region::Planar(
-        PlanarRegion::new(domain.clone(), Vec::new()).unwrap(),
+        // This fixture requires an explicit envelope independent of later sample evidence.
+        PlanarRegion::from_box(domain.clone(), domain.clone(), Vec::new()).unwrap(),
     )];
     let options = ComponentSsoOptions {
         number_samples: 4,

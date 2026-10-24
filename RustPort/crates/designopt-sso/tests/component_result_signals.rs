@@ -7,9 +7,9 @@ use designopt_regions::{
 use designopt_sso::components::*;
 use ndarray::{Array2, ArrayView2, array};
 
-/// A nonzero face displacement cannot become complete zero-change evidence after normalization underflow.
+/// Rounded component descriptions can coincide while the raw endpoint metric retains its underflow guard.
 #[test]
-fn unrepresentable_normalized_box_change_remains_unavailable() {
+fn rounded_component_geometry_keeps_the_raw_endpoint_underflow_guard_separate() {
     let domain = DesignBox::new(array![-5e307], array![5e307]).unwrap();
     let first = Region::BoundingBox(
         BoundingBoxRegion::from_box(
@@ -22,13 +22,19 @@ fn unrepresentable_normalized_box_change_remains_unavailable() {
         BoundingBoxRegion::from_box(domain, DesignBox::new(array![0.0], array![2e-100]).unwrap())
             .unwrap(),
     );
-    let evidence = component_geometry_change(&first, &second).unwrap();
-    assert_eq!(evidence.change, None);
-    assert!(!evidence.complete);
-    assert_eq!(
-        evidence.status,
-        ComponentGeometryChangeStatus::ArithmeticUnavailable
+    assert!(
+        designopt_core::box_relative_change(
+            first.sampling_box(),
+            second.sampling_box(),
+            first.bounds(),
+        )
+        .is_err()
     );
+    let evidence = component_geometry_change(&first, &second).unwrap();
+    // Target precision_digits=12 intentionally compares rounded normalized descriptions.
+    assert_eq!(evidence.change, Some(0.0));
+    assert!(evidence.complete);
+    assert_eq!(evidence.status, ComponentGeometryChangeStatus::Complete);
     let identical = component_geometry_change(&first, &first).unwrap();
     assert_eq!(identical.change, Some(0.0));
     assert!(identical.complete);
@@ -48,7 +54,7 @@ fn initial_measure_failure_preserves_regions_and_typed_empty_work_evidence() {
         trimming: ComponentTrimmingOptions {
             measure: MeasureOptions {
                 prefer_exact: false,
-                number_samples: 4,
+                number_samples: Some(4),
                 maximum_evaluations: Some(0),
                 ..Default::default()
             },
@@ -68,7 +74,7 @@ fn initial_measure_failure_preserves_regions_and_typed_empty_work_evidence() {
         optimize_components_seeded(&mut model, &initial, &domain, &layout, &options, 18).unwrap();
     assert_eq!(
         result.termination_reason,
-        ComponentTerminationReason::WorkLimit
+        ComponentTerminationReason::NotRun
     );
     assert_eq!(result.geometry_status, Some(GeometryStatus::WorkLimit));
     assert_eq!(result.final_measure, None);
@@ -108,7 +114,7 @@ fn initial_measure_failure_preserves_regions_and_typed_empty_work_evidence() {
     .unwrap();
     assert_eq!(
         unavailable.termination_reason,
-        ComponentTerminationReason::GeometryUnavailable
+        ComponentTerminationReason::NotRun
     );
     assert_eq!(
         unavailable.geometry_status,

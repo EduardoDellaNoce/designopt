@@ -1,7 +1,7 @@
 //! Real changed-set comparison in component exploration and work evidence without stored histories.
 
 use designopt_core::{DesignBox, DesignEvaluation};
-use designopt_regions::{GeometryWorkPolicy, Region};
+use designopt_regions::{GeometryWorkPolicy, PlanarCut, PlanarRegion, Region};
 use designopt_sso::LeannessPolicy;
 use designopt_sso::components::*;
 use ndarray::{Array2, ArrayView2, array};
@@ -68,14 +68,16 @@ fn comparison_work_caps_do_not_become_false_convergence_or_lost_counters() {
     let domain = DesignBox::new(array![0.0], array![1.0]).unwrap();
     let seed = DesignBox::new(array![0.2], array![0.4]).unwrap();
     let layout = ComponentLayout::new(vec![vec![0]], 1).unwrap();
-    let initial = initialize_component_regions(
-        &seed,
-        &domain,
-        &layout,
-        &[ComponentRegionKind::Planar],
-        &GeometryWorkPolicy::default(),
-    )
-    .unwrap();
+    // An uncut planar region uses the target box shortcut and needs no linear program.
+    // This genuine cut keeps the comparison on the convex linear-program path.
+    let initial = vec![Region::Planar(
+        PlanarRegion::from_box(
+            domain.clone(),
+            seed,
+            vec![PlanarCut::new(array![0.3], array![-1.0], array![1.0]).unwrap()],
+        )
+        .unwrap(),
+    )];
     let options = ComponentSsoOptions {
         number_samples: 4,
         maximum_exploration_iterations: Some(3),

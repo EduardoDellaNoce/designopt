@@ -22,6 +22,9 @@
 - Replace fixed constrained descriptions with feasible-direction stationarity, elastic SLP ratio acceptance,
   shifted-curvature SQP, and the artificial-variable MMA subproblem.
   Retain rejected searches, curvature changes, and failed subproblem evidence. Remove obsolete schemas without aliases.
+- Accept genuine bound-only native SQP models through `NonlinearConstraints::bound_only`.
+  Keep the same bound quadratic program and final stationarity verification without adding a residual row.
+  Preserve the nonempty admission rules of the other constrained methods.
 - Honor true custom MMA stops at infeasible completed endpoints. Keep default stopping feasibility requirements.
 - Separate pole-interior MMA callback probes from bounded returned selections, including artificial-variable bounds.
 - Return NoRepresentableProgress for rounded move/pole collisions before constructing a subproblem.

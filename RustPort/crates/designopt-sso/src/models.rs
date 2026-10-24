@@ -33,7 +33,7 @@ pub enum TrimmingPasses {
     /// Also examine each initially viable anchor. This remains a greedy search.
     #[default]
     Full,
-    /// Stop when one anchor group collectively retains all initially viable anchors.
+    /// Visit only anchors not covered by earlier best group results.
     Reduced,
 }
 
@@ -84,23 +84,116 @@ pub enum OptimizationPhase {
     Consolidation,
 }
 
-/// Explain termination without certifying unsampled feasibility or global optimality.
+/// Explain the highest-priority stopping fact without certifying continuous feasibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum SsoTerminationReason {
-    /// The configured iteration schedule ended.
-    IterationLimit,
-    /// A complete next evaluation batch would exceed a configured row budget.
-    EvaluationLimit,
-    /// The configured sampled phase convergence condition was satisfied.
-    Converged,
-    /// No iteration was requested.
+    /// No full evaluator batch completed.
     NotRun,
-    /// At least one trimming search did not complete before its pass cap.
+    /// No accepted useful evaluated witness remains in the returned geometry, or consolidation was invalid.
+    NoValidSample,
+    /// The last evaluated consolidation batch met its purity target.
+    ConsolidationComplete,
+    /// Exploration converged and no consolidation phase was configured.
+    ExplorationConverged,
+    /// Model, sampler, or trimming work did not complete within its cap.
     WorkLimit,
-    /// A consolidation sample lacked acceptable, useful, or jointly viable evidence.
-    InvalidConsolidationSample,
-    /// A progress callback requested termination.
+    /// A required geometry calculation was unavailable.
+    GeometryUnavailable,
+    /// The total evaluator row cap was reached or refused a batch.
+    EvaluationLimit,
+    /// The consolidation row cap was reached or refused a batch.
+    ConsolidationEvaluationLimit,
+    /// The exploration-only row cap was reached or refused a batch.
+    ExplorationEvaluationLimit,
+    /// No higher-priority stopping fact applies.
+    IterationLimit,
+    /// A native progress callback explicitly stopped the run.
     Stopped,
+}
+
+/// Explain the next exploration rate after the current sampled outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GrowthRateUpdate {
+    /// The caller disabled adaptation.
+    NotAdaptive,
+    /// Unsuitable evidence reduced the next rate before any purity bypass.
+    ReducedAfterRollback,
+    /// Positive measured growth allowed the configured policy to run.
+    Adapted,
+    /// Full purity bypassed the policy.
+    SkippedFullPurity,
+    /// Growth size was unavailable.
+    SkippedUnavailableMeasure,
+    /// Growth did not increase the measured size.
+    SkippedNoMeasuredIncrease,
+}
+
+/// Accumulate stopping facts independently of optional history retention.
+#[derive(Default)]
+pub(crate) struct TerminationFacts {
+    pub phase_rows: [usize; 2],
+    pub has_consolidation: bool,
+    pub invalid_sample: bool,
+    pub useful_witness: bool,
+    pub consolidation_pure: bool,
+    pub exploration_converged: bool,
+    pub work_stop: Option<SsoTerminationReason>,
+    pub incomplete_trim: Option<SsoTerminationReason>,
+    pub total_refused: bool,
+    pub phase_refused: [bool; 2],
+    pub stopped: bool,
+}
+
+impl TerminationFacts {
+    /// Return all applicable reasons in target priority using optional total and phase row caps.
+    /// Counts include completed evaluator rows; refused batches contribute no evaluator rows.
+    pub fn classify(
+        &self,
+        total_cap: Option<usize>,
+        phase_caps: [Option<usize>; 2],
+    ) -> Vec<SsoTerminationReason> {
+        use SsoTerminationReason::*;
+        let total = self.phase_rows[0].saturating_add(self.phase_rows[1]);
+        let mut reasons = Vec::new();
+        if self.stopped {
+            reasons.push(Stopped);
+        }
+        if total == 0 {
+            reasons.push(NotRun);
+        }
+        if self.invalid_sample || (total > 0 && !self.useful_witness) {
+            reasons.push(NoValidSample);
+        }
+        if self.consolidation_pure {
+            reasons.push(ConsolidationComplete);
+        }
+        if self.exploration_converged && !self.has_consolidation {
+            reasons.push(ExplorationConverged);
+        }
+        for reason in [self.work_stop, self.incomplete_trim].into_iter().flatten() {
+            if !reasons.contains(&reason) {
+                reasons.push(reason);
+            }
+        }
+        if total_cap.is_some_and(|cap| self.total_refused || total >= cap) {
+            reasons.push(EvaluationLimit);
+        }
+        if self.has_consolidation {
+            if phase_caps[1].is_some_and(|cap| self.phase_refused[1] || self.phase_rows[1] >= cap) {
+                reasons.push(ConsolidationEvaluationLimit);
+            }
+        } else if phase_caps[0]
+            .is_some_and(|cap| self.phase_refused[0] || self.phase_rows[0] >= cap)
+        {
+            reasons.push(ExplorationEvaluationLimit);
+        }
+        if reasons.is_empty() {
+            reasons.push(IterationLimit);
+        }
+        reasons
+    }
 }
 
 /// Controls for a finite, greedy trimming search on finite samples.
@@ -190,7 +283,7 @@ pub struct BoxSsoOptions {
     pub exploration_samples: Vec<usize>,
     /// Optional consolidation schedule. Its final entry repeats. Empty uses number_samples.
     pub consolidation_samples: Vec<usize>,
-    /// Total iteration allocation when phase limits and evaluation budgets are absent. Default 40.
+    /// Total iteration allocation when at least one phase limit is absent. Default 40.
     pub maximum_iterations: Option<usize>,
     /// Optional explicit exploration limit.
     pub maximum_exploration_iterations: Option<usize>,
@@ -204,7 +297,7 @@ pub struct BoxSsoOptions {
     pub maximum_consolidation_evaluations: Option<usize>,
     /// Initial face motion as a fraction of domain side length.
     pub growth_rate: f64,
-    /// Adapt from prior purity and growth evidence.
+    /// Adapt the next rate from the current purity and measured growth evidence.
     pub adaptive_growth: bool,
     /// Leave the growth rate unchanged after a fully acceptable sample.
     pub do_not_adapt_on_full_purity: bool,
@@ -236,6 +329,8 @@ pub struct BoxSsoOptions {
     pub fixed_exploration_iterations: bool,
     /// Disable purity convergence stops in consolidation.
     pub fixed_consolidation_iterations: bool,
+    /// Retain exploration geometry comparisons even under fixed iteration counts.
+    pub save_geometry_change: bool,
     /// Rejected-sample ordering strategy.
     pub trimming_order: TrimmingOrderMode,
     /// Interpolation, pass policy, and optional cap.
@@ -291,6 +386,7 @@ impl Default for BoxSsoOptions {
             consolidation_purity: 1.0,
             fixed_exploration_iterations: true,
             fixed_consolidation_iterations: true,
+            save_geometry_change: false,
             trimming_order: TrimmingOrderMode::Both,
             trimming: TrimOptions::default(),
             apply_leanness: LeannessPolicy::Always,
@@ -379,7 +475,7 @@ impl BoxSsoOptions {
         }
     }
 
-    /// Allocate missing phase limits from a row budget, or from the total iteration limit.
+    /// Allocate missing phase limits from total iterations only; row caps never allocate phases.
     /// Explicit limits for both phases take precedence. Whole batches remain subject to all caps.
     pub fn phase_iterations(&self) -> Result<(usize, usize)> {
         self.validate()?;
@@ -390,35 +486,6 @@ impl BoxSsoOptions {
         if let (Some(a), Some(b)) = (exploration, consolidation) {
             return Ok((a, b));
         }
-        if let Some(budget) = self.maximum_function_evaluations {
-            return Ok(match (exploration, consolidation) {
-                (None, None) => (
-                    self.iterations_in_budget(OptimizationPhase::Exploration, budget / 2),
-                    self.iterations_in_budget(
-                        OptimizationPhase::Consolidation,
-                        budget - budget / 2,
-                    ),
-                ),
-                (Some(a), None) => (
-                    a,
-                    self.iterations_in_budget(
-                        OptimizationPhase::Consolidation,
-                        budget
-                            .saturating_sub(self.scheduled_rows(OptimizationPhase::Exploration, a)),
-                    ),
-                ),
-                (None, Some(b)) => (
-                    self.iterations_in_budget(
-                        OptimizationPhase::Exploration,
-                        budget.saturating_sub(
-                            self.scheduled_rows(OptimizationPhase::Consolidation, b),
-                        ),
-                    ),
-                    b,
-                ),
-                _ => unreachable!(),
-            });
-        }
         let total = self.maximum_iterations.unwrap_or(40);
         Ok(match (exploration, consolidation) {
             (None, None) => (total / 2, total - total / 2),
@@ -427,46 +494,6 @@ impl BoxSsoOptions {
             _ => unreachable!(),
         })
     }
-
-    /// Sum a phase schedule with saturating arithmetic for allocation only.
-    fn scheduled_rows(&self, phase: OptimizationPhase, iterations: usize) -> usize {
-        let schedule = match phase {
-            OptimizationPhase::Exploration => &self.exploration_samples,
-            OptimizationPhase::Consolidation => &self.consolidation_samples,
-        };
-        if schedule.is_empty() {
-            return iterations.saturating_mul(self.number_samples);
-        }
-        let explicit = iterations.min(schedule.len());
-        schedule[..explicit]
-            .iter()
-            .fold(0usize, |a, b| a.saturating_add(*b))
-            .saturating_add(
-                iterations
-                    .saturating_sub(explicit)
-                    .saturating_mul(*schedule.last().unwrap()),
-            )
-    }
-
-    /// Count complete scheduled batches in a budget without iterating repeated tails.
-    fn iterations_in_budget(&self, phase: OptimizationPhase, mut budget: usize) -> usize {
-        let schedule = match phase {
-            OptimizationPhase::Exploration => &self.exploration_samples,
-            OptimizationPhase::Consolidation => &self.consolidation_samples,
-        };
-        if schedule.is_empty() {
-            return budget / self.number_samples;
-        }
-        for (index, count) in schedule.iter().enumerate() {
-            if budget < *count {
-                return index;
-            }
-            budget -= count;
-        }
-        schedule
-            .len()
-            .saturating_add(budget / schedule.last().unwrap())
-    }
 }
 
 /// Measured seconds for the defining stages of one iteration.
@@ -474,6 +501,8 @@ impl BoxSsoOptions {
 pub struct IterationTimings {
     /// Sampling elapsed seconds.
     pub generate: f64,
+    /// Growth adaptation elapsed seconds.
+    pub adapt_growth: f64,
     /// Evaluator elapsed seconds.
     pub evaluate: f64,
     /// Label construction elapsed seconds.
@@ -503,6 +532,12 @@ pub struct BoxIterationRecord {
     pub purity: f64,
     /// Exploration rate, or None during consolidation.
     pub growth_rate: Option<f64>,
+    /// Next-rate decision, or None during consolidation.
+    pub growth_rate_update: Option<GrowthRateUpdate>,
+    /// Reduced next rate after rollback, otherwise None.
+    pub growth_rate_after_rollback: Option<f64>,
+    /// Requested exploration geometry comparison, otherwise None.
+    pub geometry_change: Option<f64>,
     /// Whether prior geometry was retained after an unsuitable sample.
     pub rolled_back: bool,
     /// Pre-trim weighted geometric measure.
@@ -555,6 +590,10 @@ pub struct BoxOptimizationResult {
     pub evaluation_batches: usize,
     /// Logical reason for termination.
     pub termination_reason: SsoTerminationReason,
+    /// Every applicable stopping fact, in priority order.
+    pub termination_reasons: Vec<SsoTerminationReason>,
+    /// At least one accepted useful evaluated row remains inside final geometry.
+    pub has_useful_retained_evidence: bool,
     /// Final geometric measure with useful fraction one.
     pub final_measure: f64,
     /// Full elapsed wall time in seconds.
@@ -614,7 +653,7 @@ pub trait BoxTrimmer {
 }
 
 /// Custom growth multiplier from clipped purity, target, dimension, and accepted added-volume fraction.
-/// A nonfinite added-volume fraction means that volume evidence is unavailable.
+/// The workflow calls this policy only after positive measured growth, with a finite added-volume fraction.
 pub type BoxGrowthAdaptation<'a> = dyn FnMut(f64, f64, usize, f64) -> Result<f64> + 'a;
 
 /// Optional mutable score callbacks for each deficit group. Missing callbacks use built-in policies.
@@ -651,6 +690,8 @@ where
 /// Optional native strategy callbacks. Missing controls select built-in behavior.
 #[derive(Default)]
 pub struct BoxSsoCallbacks<'a> {
+    /// Replace the exploration geometry comparison with a finite nonnegative scalar.
+    pub geometry_change: Option<&'a mut BoxGeometryChange<'a>>,
     /// Replace usefulness-weighted volume with a checked custom measure.
     pub measure: Option<&'a BoxMeasure<'a>>,
     /// Observe every completed iteration even when history retention is disabled.
@@ -666,3 +707,6 @@ pub struct BoxSsoCallbacks<'a> {
     /// Optional complete local exclusion permutations for trimming and leanness.
     pub ordering: Option<&'a mut dyn BoxOrdering>,
 }
+
+/// Mutable comparison of two same-domain boxes, returning a finite nonnegative geometry change.
+pub type BoxGeometryChange<'a> = dyn FnMut(&DesignBox, &DesignBox) -> Result<f64> + 'a;

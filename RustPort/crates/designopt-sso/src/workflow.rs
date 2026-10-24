@@ -133,7 +133,7 @@ fn leanness_order(
 }
 
 /// Compute a growth multiplier from clipped purity, target, dimension and accepted added-volume fraction.
-/// A nonfinite added-volume fraction selects the documented dimension-independent fallback.
+/// Volume policies require finite added-volume evidence; no unavailable-measure fallback is used.
 pub fn growth_rate_multiplier(
     purity: f64,
     target: f64,
@@ -155,12 +155,6 @@ pub fn growth_rate_multiplier(
     }
     let multiplier = if strategy == GrowthAdaptation::Linear {
         purity / target
-    } else if !accepted_increase.is_finite() {
-        if purity <= target {
-            (1.0 - target) / (1.0 - purity)
-        } else {
-            purity / target
-        }
     } else {
         let exponent = dimension as f64 - (dimension as f64 - 1.0) * accepted_increase;
         let ratio = match strategy {
@@ -197,6 +191,9 @@ fn adapt_growth(
         options.maximum_purity_for_adaptation,
     );
     let increase = grown - previous;
+    if !increase.is_finite() || increase <= 0.0 {
+        return Ok(rate);
+    }
     let fraction = if increase == 0.0 {
         f64::NAN
     } else {
@@ -346,28 +343,24 @@ where
     let measure: &BoxMeasure<'_> = callbacks.measure.unwrap_or(&box_measure_volume);
     let mut current = initial.clone();
     let mut current_measure = checked_measure(measure(&current, 1.0)?)?;
-    let mut rate = options.growth_rate;
-    let mut previous_purity = 1.0;
-    let mut previous_grown_measure = current_measure;
-    let mut previous_pre_growth_measure = current_measure;
+    let mut rate = if options.adaptive_growth {
+        options
+            .growth_rate
+            .clamp(options.minimum_growth_rate, options.maximum_growth_rate)
+    } else {
+        options.growth_rate
+    };
     let mut history = vec![];
     let mut reason = SsoTerminationReason::NotRun;
     let mut total_rows = 0usize;
     let mut total_iterations = 0usize;
     let mut evaluation_batches = 0usize;
     let mut partial_evaluation = vec![];
-    let mut completed_by_phase = [0usize; 2];
+    let mut facts = TerminationFacts::default();
     let mut incomplete_trim = false;
     let mut last_valid: Option<(ndarray::Array2<f64>, DesignLabels)> = None;
     let (exploration, consolidation) = options.phase_iterations()?;
-    if exploration == 0
-        && consolidation == 0
-        && options.maximum_function_evaluations.is_some()
-        && (options.maximum_exploration_iterations.is_none()
-            || options.maximum_consolidation_iterations.is_none())
-    {
-        reason = SsoTerminationReason::EvaluationLimit;
-    }
+    facts.has_consolidation = consolidation > 0;
     'phases: for (phase_index, phase, maximum) in [
         (0usize, OptimizationPhase::Exploration, exploration),
         (1usize, OptimizationPhase::Consolidation, consolidation),
@@ -381,31 +374,22 @@ where
         for iteration in 0..maximum {
             let start_iteration = Instant::now();
             let mut timings = IterationTimings::default();
-            if phase == OptimizationPhase::Exploration && iteration > 0 && options.adaptive_growth {
-                rate = adapt_growth(
-                    rate,
-                    previous_purity,
-                    previous_grown_measure,
-                    previous_pre_growth_measure,
-                    current.dimension(),
-                    options,
-                    &mut callbacks.growth_adaptation,
-                )?;
+            let requested = options.sample_count(phase, iteration);
+            let phase_refused =
+                phase_cap.is_some_and(|cap| requested > cap.saturating_sub(phase_rows));
+            let total_refused = options
+                .maximum_function_evaluations
+                .is_some_and(|cap| requested > cap.saturating_sub(total_rows));
+            if phase_refused || total_refused {
+                facts.phase_refused[phase_index] |= phase_refused;
+                facts.total_refused |= total_refused;
+                break;
             }
             let before = if phase == OptimizationPhase::Exploration {
                 current.grow(domain, rate)?
             } else {
                 current.clone()
             };
-            let requested = options.sample_count(phase, iteration);
-            if phase_cap.is_some_and(|cap| requested > cap.saturating_sub(phase_rows))
-                || options
-                    .maximum_function_evaluations
-                    .is_some_and(|cap| requested > cap.saturating_sub(total_rows))
-            {
-                reason = SsoTerminationReason::EvaluationLimit;
-                break;
-            }
             let stage = Instant::now();
             let samples = if let Some(sampler) = callbacks.sampler.as_mut() {
                 sampler.sample(&before, requested, rng)?
@@ -449,7 +433,7 @@ where
             phase_rows = phase_rows
                 .checked_add(requested)
                 .ok_or_else(|| DesignOptError::Numerical("phase row count overflow".into()))?;
-            reason = SsoTerminationReason::IterationLimit;
+            facts.phase_rows[phase_index] = phase_rows;
             let stage = Instant::now();
             let labels = label_evaluation_with_callbacks(
                 &evaluation,
@@ -489,6 +473,31 @@ where
             let purity_satisfied = phase == OptimizationPhase::Consolidation
                 && purity >= options.consolidation_purity
                 && !rollback;
+            if phase == OptimizationPhase::Consolidation {
+                facts.consolidation_pure = purity_satisfied;
+            }
+            let mut next_rate = rate;
+            let mut growth_rate_update = None;
+            let mut growth_rate_after_rollback = None;
+            if phase == OptimizationPhase::Exploration {
+                let stage = Instant::now();
+                let (next, update) = update_box_growth(
+                    rate,
+                    rollback,
+                    purity,
+                    &before,
+                    &current,
+                    domain,
+                    options,
+                    &mut callbacks.growth_adaptation,
+                )?;
+                next_rate = next;
+                growth_rate_update = Some(update);
+                if update == GrowthRateUpdate::ReducedAfterRollback {
+                    growth_rate_after_rollback = Some(next);
+                }
+                timings.adapt_growth = stage.elapsed().as_secs_f64();
+            }
             let stage = Instant::now();
             let mut trimming = None;
             let mut after = current.clone();
@@ -496,6 +505,40 @@ where
             if !rollback {
                 if purity_satisfied {
                     measure_after = measure_before;
+                    if options.apply_leanness == LeannessPolicy::Always {
+                        let excluded = labels.is_useful.mapv(|value| !value);
+                        let order = leanness_order(
+                            excluded.view(),
+                            labels.score.view(),
+                            rng,
+                            callbacks
+                                .ordering
+                                .as_mut()
+                                .map(|callback| &mut **callback as &mut dyn BoxOrdering),
+                        )?;
+                        after = make_box_lean(
+                            samples.view(),
+                            joint.view(),
+                            &order,
+                            &after,
+                            options.trimming.slack,
+                        )?;
+                        let inside = after.contains(samples.view())?;
+                        let count = inside.iter().filter(|inside| **inside).count();
+                        let useful = inside
+                            .iter()
+                            .zip(&labels.is_useful)
+                            .filter(|(inside, useful)| **inside && **useful)
+                            .count();
+                        measure_after = checked_measure(measure(
+                            &after,
+                            if count == 0 {
+                                0.0
+                            } else {
+                                useful as f64 / count as f64
+                            },
+                        )?)?;
+                    }
                 } else {
                     let excluded = labels.is_acceptable.mapv(|v| !v);
                     let orders = trimming_order_with(
@@ -605,19 +648,36 @@ where
                         }
                     }
                 }
-                if options.apply_leanness != LeannessPolicy::Never {
-                    last_valid = Some((samples.clone(), labels.clone()));
-                }
+                last_valid = Some((samples.clone(), labels.clone()));
             }
             timings.trim = stage.elapsed().as_secs_f64();
+            let geometry_change = if phase == OptimizationPhase::Exploration
+                && !rollback
+                && (!options.fixed_exploration_iterations || options.save_geometry_change)
+            {
+                let change = if let Some(callback) = callbacks.geometry_change.as_mut() {
+                    callback(&current, &after)?
+                } else {
+                    box_relative_change(&current, &after, domain)?
+                };
+                if !change.is_finite() || change < 0.0 {
+                    return Err(DesignOptError::InvalidInput(
+                        "geometry_change must return a finite nonnegative scalar".into(),
+                    ));
+                }
+                Some(change)
+            } else {
+                None
+            };
             let successful = !rollback && trimming.as_ref().is_none_or(|trim| trim.search_complete);
             let converged = successful
                 && match phase {
                     OptimizationPhase::Exploration => {
                         !options.fixed_exploration_iterations
                             && purity >= options.exploration_purity
-                            && box_relative_change(&current, &after, domain)?
-                                <= options.exploration_geometry_tolerance
+                            && geometry_change.is_some_and(|change| {
+                                change <= options.exploration_geometry_tolerance
+                            })
                     }
                     OptimizationPhase::Consolidation => {
                         !options.fixed_consolidation_iterations
@@ -638,6 +698,9 @@ where
                 } else {
                     None
                 },
+                growth_rate_update,
+                growth_rate_after_rollback,
+                geometry_change,
                 rolled_back: rollback,
                 measure_before,
                 measure_after,
@@ -654,7 +717,7 @@ where
                 trimming,
             };
             total_iterations += 1;
-            completed_by_phase[phase_index] += 1;
+
             let requested_stop = callbacks
                 .progress
                 .as_mut()
@@ -662,42 +725,30 @@ where
             if options.retain_history {
                 history.push(record);
             }
-            previous_purity = purity;
-            previous_pre_growth_measure = current_measure;
-            previous_grown_measure = measure_before;
+            rate = next_rate;
             if !rollback {
                 current = after;
                 current_measure = measure_after;
             }
             if requested_stop {
-                reason = SsoTerminationReason::Stopped;
+                facts.stopped = true;
                 break 'phases;
             }
             if converged {
-                reason = SsoTerminationReason::Converged;
+                facts.exploration_converged = phase == OptimizationPhase::Exploration;
                 break;
             }
             if rollback && phase == OptimizationPhase::Consolidation {
-                reason = SsoTerminationReason::InvalidConsolidationSample;
+                facts.invalid_sample = true;
                 break;
             }
         }
     }
-    if matches!(
-        reason,
-        SsoTerminationReason::IterationLimit | SsoTerminationReason::EvaluationLimit
-    ) && incomplete_trim
-    {
-        reason = SsoTerminationReason::WorkLimit;
-    } else if reason == SsoTerminationReason::IterationLimit
-        && let Some(cap) = options.maximum_function_evaluations
-    {
-        let next = options
-            .sample_count(OptimizationPhase::Exploration, completed_by_phase[0])
-            .min(options.sample_count(OptimizationPhase::Consolidation, completed_by_phase[1]));
-        if cap.saturating_sub(total_rows) < next {
-            reason = SsoTerminationReason::EvaluationLimit;
-        }
+    if reason == SsoTerminationReason::WorkLimit {
+        facts.work_stop = Some(reason);
+    }
+    if incomplete_trim {
+        facts.incomplete_trim = Some(SsoTerminationReason::WorkLimit);
     }
     if options.apply_leanness != LeannessPolicy::Never
         && let Some((samples, labels)) = &last_valid
@@ -727,6 +778,18 @@ where
             options.trimming.slack,
         )?;
     }
+    if let Some((samples, labels)) = &last_valid {
+        let inside = current.contains(samples.view())?;
+        facts.useful_witness = (0..samples.nrows())
+            .any(|row| inside[row] && labels.is_acceptable[row] && labels.is_useful[row]);
+    }
+    let termination_reasons = facts.classify(
+        options.maximum_function_evaluations,
+        [
+            options.maximum_exploration_evaluations,
+            options.maximum_consolidation_evaluations,
+        ],
+    );
     let final_measure = checked_measure(measure(&current, 1.0)?)?;
     Ok(BoxOptimizationResult {
         initial_design: initial.clone(),
@@ -737,11 +800,87 @@ where
         n_iterations: total_iterations,
         evaluated_rows: total_rows,
         evaluation_batches,
-        termination_reason: reason,
+        termination_reason: termination_reasons[0],
+        termination_reasons,
+        has_useful_retained_evidence: facts.useful_witness,
         final_measure,
         elapsed_seconds: start_run.elapsed().as_secs_f64(),
         random_provenance: None,
         model_work: None,
         partial_evaluation,
     })
+}
+
+/// Update the next rate from rollback first, then sampled purity and normalized geometric growth.
+/// Return the finite nonnegative next rate and its diagnostic decision. Custom measures never enter this calculation.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep rollback, purity, both boxes, the reference domain, and the mutable growth policy explicit."
+)]
+fn update_box_growth(
+    rate: f64,
+    rollback: bool,
+    purity: f64,
+    grown: &DesignBox,
+    previous: &DesignBox,
+    domain: &DesignBox,
+    options: &BoxSsoOptions,
+    custom: &mut Option<&mut BoxGrowthAdaptation<'_>>,
+) -> Result<(f64, GrowthRateUpdate)> {
+    if !options.adaptive_growth {
+        return Ok((rate, GrowthRateUpdate::NotAdaptive));
+    }
+    if rollback {
+        let factor = rollback_growth_factor(options.minimum_growth_factor);
+        return Ok((
+            (rate * factor).clamp(options.minimum_growth_rate, options.maximum_growth_rate),
+            GrowthRateUpdate::ReducedAfterRollback,
+        ));
+    }
+    if purity >= 1.0 && options.do_not_adapt_on_full_purity {
+        return Ok((rate, GrowthRateUpdate::SkippedFullPurity));
+    }
+    let volume = |bounds: &DesignBox| -> Result<f64> {
+        if domain
+            .lower()
+            .iter()
+            .zip(domain.upper())
+            .any(|(lower, upper)| lower == upper)
+        {
+            return Ok(0.0);
+        }
+        crate::trimming::box_measure_volume_with_reference(
+            bounds,
+            1.0,
+            ndarray::ArrayView1::from(&[1.0][..]),
+            domain,
+        )
+    };
+    let before = volume(previous)?;
+    let after = volume(grown)?;
+    if !(after - before).is_finite() {
+        return Ok((rate, GrowthRateUpdate::SkippedUnavailableMeasure));
+    }
+    if after <= before {
+        return Ok((rate, GrowthRateUpdate::SkippedNoMeasuredIncrease));
+    }
+    Ok((
+        adapt_growth(
+            rate,
+            purity,
+            after,
+            before,
+            domain.dimension(),
+            options,
+            custom,
+        )?,
+        GrowthRateUpdate::Adapted,
+    ))
+}
+
+/// Return the rollback multiplier for a finite nonnegative minimum factor.
+/// A zero configured minimum still reduces the rate by one half, rather than stopping growth.
+pub(crate) fn rollback_growth_factor(minimum: f64) -> f64 {
+    let factor = minimum.min(0.5);
+    if factor == 0.0 { 0.5 } else { factor }
 }

@@ -55,7 +55,8 @@ fn native_constrained_default_uses_actual_custom_scores_and_retains_solver_evide
     );
     assert_eq!(row.number_of_evaluations, context.summary().total_rows);
     let solver = row.solver_evidence.as_ref().unwrap()[0].as_ref().unwrap();
-    assert!(solver.feasible && solver.final_checked);
+    assert_eq!(solver.feasible, Some(true));
+    assert!(solver.final_checked);
     assert!(solver.objective_calls > 0 && solver.constraint_calls > 0);
     assert_eq!(
         row.search_outputs.as_ref().unwrap()[0].termination,
@@ -111,7 +112,8 @@ fn native_constrained_rejection_cannot_become_successful_compensation() {
         let row = &evaluator.diagnostics().unwrap().samples[0];
         assert_eq!(row.performance_score, Some(f64::INFINITY));
         let evidence = row.solver_evidence.as_ref().unwrap()[0].as_ref().unwrap();
-        assert!(!evidence.feasible && !evidence.converged);
+        assert_eq!(evidence.feasible, Some(false));
+        assert!(!evidence.converged);
     }
 }
 
@@ -189,9 +191,10 @@ fn native_callback_cache_respects_explicit_noisy_repeats() -> Result<()> {
                 &CompensationSearchOptions::default(),
             )
             .unwrap();
-        assert_eq!(objective.rows, if noisy { 5 } else { 1 });
+        // Unlimited qualification refreshes residuals without repeating the scalar objective.
+        assert_eq!(objective.rows, if noisy { 4 } else { 1 });
         let result = optimizer.last_result().unwrap();
-        assert_eq!(result.counts.objective, 2);
+        assert_eq!(result.counts.objective, 1);
         assert_eq!(result.counts.constraints, 2);
         assert!(!result.converged);
     }

@@ -58,7 +58,7 @@ fn component_workflows_evaluate_real_designs_and_preserve_diagnostics() {
             retain_regions: true,
             trimming: ComponentTrimmingOptions {
                 measure: MeasureOptions {
-                    number_samples: 200,
+                    number_samples: Some(200),
                     ..MeasureOptions::default()
                 },
                 ..ComponentTrimmingOptions::default()
@@ -121,7 +121,7 @@ fn component_trimming_reports_actual_product_membership() {
     let options = ComponentTrimmingOptions {
         retain_diagnostics: true,
         measure: MeasureOptions {
-            number_samples: 500,
+            number_samples: Some(500),
             ..MeasureOptions::default()
         },
         ..ComponentTrimmingOptions::default()
@@ -203,7 +203,7 @@ fn component_work_limits_preserve_last_accepted_regions_and_counts() {
         optimize_components_seeded(&mut evaluator, &regions, &domain, &layout, &capped, 0).unwrap();
     assert_eq!(
         result.termination_reason,
-        ComponentTerminationReason::EvaluationLimit
+        ComponentTerminationReason::NotRun
     );
     assert_eq!(result.evaluated_rows, 0);
     assert_eq!(result.n_iterations, 0);
@@ -233,7 +233,7 @@ fn component_work_limits_preserve_last_accepted_regions_and_counts() {
     .unwrap();
     assert_eq!(
         result.termination_reason,
-        ComponentTerminationReason::WorkLimit
+        ComponentTerminationReason::NotRun
     );
     assert_eq!(result.evaluated_rows, 0);
     assert_eq!(result.sampler_proposals, 0);
@@ -263,7 +263,7 @@ fn component_work_limits_preserve_last_accepted_regions_and_counts() {
         ComponentTerminationReason::WorkLimit
     );
     assert_eq!(result.evaluated_rows, 20);
-    assert!(result.iterations[0].rolled_back);
+    assert!(!result.iterations[0].rolled_back);
     assert!(
         !result.iterations[0]
             .trimming

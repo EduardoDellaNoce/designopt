@@ -3,9 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{
-    DegenerateDistancePolicy, DesignEvaluation, DistanceMetric, Result, StatisticalDistance,
-};
+use designopt_core::{DesignEvaluation, DistanceMetric, Result, StatisticalDistance};
 use designopt_sso::{LabelScorers, evaluation::*, model_work::*};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 
@@ -60,7 +58,6 @@ fn pooled_path_variance_remains_fixed_across_all_segments() {
         },
         distance: CompensationDistancePolicy::Pooled {
             metric: StatisticalDistance::StandardizedEuclidean,
-            degenerate_policy: DegenerateDistancePolicy::Error,
         },
         retention: CompensationRetention {
             path: true,
@@ -97,24 +94,19 @@ fn pooled_path_variance_remains_fixed_across_all_segments() {
 }
 
 #[test]
-/// Keep singular statistical geometry an error unless an explicit Euclidean or Mahalanobis pseudoinverse policy permits it.
-fn singular_metric_policies_remain_explicit_and_precede_model_work() {
-    for policy in [
-        DegenerateDistancePolicy::Error,
-        DegenerateDistancePolicy::Euclidean,
-        DegenerateDistancePolicy::Pseudoinverse,
-    ] {
+/// Singular statistics fail before model work; an explicit Euclidean metric remains usable.
+fn singular_statistics_require_an_explicit_usable_metric() {
+    for statistical in [true, false] {
         let space =
             CompensationSpace::new(vec![true, true, false], array![0.0], array![1.0]).unwrap();
         let options = CompensationOptions {
             use_closest: false,
-            distance: CompensationDistancePolicy::Pooled {
-                metric: StatisticalDistance::Mahalanobis,
-                degenerate_policy: policy,
-            },
-            retention: CompensationRetention {
-                path: true,
-                ..Default::default()
+            distance: if statistical {
+                CompensationDistancePolicy::Pooled {
+                    metric: StatisticalDistance::Mahalanobis,
+                }
+            } else {
+                CompensationDistancePolicy::Supplied(DistanceMetric::Euclidean)
             },
             ..Default::default()
         };
@@ -125,21 +117,12 @@ fn singular_metric_policies_remain_explicit_and_precede_model_work() {
             array![[0.0, 0.0], [1.0, 1.0]].view(),
             ModelWorkPolicy::default(),
         );
-        if policy == DegenerateDistancePolicy::Error {
+        if statistical {
             assert!(operation.result.is_err());
             assert_eq!(operation.model_work.total_rows, 0);
         } else {
             operation.result.unwrap();
             assert_eq!(operation.model_work.total_rows, 2);
-            assert!(
-                evaluator
-                    .diagnostics()
-                    .unwrap()
-                    .a_space_path_distance
-                    .as_ref()
-                    .unwrap()[1]
-                    .is_finite()
-            );
         }
     }
 }
@@ -228,10 +211,17 @@ fn later_distance_failure_retains_completed_rows_without_fabricating_rejection()
     };
     let mut evaluator =
         CompensationEvaluator::new(LeafEvaluator::new(satisfying), space, options).unwrap();
+    // A single witness bypasses distances. Two witnesses exercise the actual callback path.
+    evaluator
+        .set_precomputed_designs(array![[0.0, 0.25], [0.5, 0.75]].view())
+        .unwrap();
     let mut calls = 0;
-    let mut distance = |_: ArrayView1<'_, f64>, _: ArrayView1<'_, f64>| {
+    let mut distance_trace = Vec::new();
+    let mut distance = |first: ArrayView1<'_, f64>, second: ArrayView1<'_, f64>| {
         calls += 1;
-        if calls == 1 {
+        distance_trace.push((first[0], second[0]));
+        // One input-order path distance precedes the two first-row witness distances.
+        if calls <= 3 {
             Ok(1.0)
         } else {
             Err(designopt_core::DesignOptError::Evaluation(
@@ -253,6 +243,11 @@ fn later_distance_failure_retains_completed_rows_without_fabricating_rejection()
     assert!(failure.work_limit().is_none());
     assert!(matches!(failure.reason, EvaluationFailureReason::Model(_)));
     assert_eq!(context.summary().total_rows, 1);
+    assert_eq!(calls, 4);
+    assert_eq!(
+        distance_trace,
+        vec![(0.0, 1.0), (0.0, 0.0), (0.0, 0.5), (1.0, 0.0)]
+    );
     let frame = failure.partial_evidence.last().unwrap();
     assert_eq!(frame.sample_indices, vec![0]);
     assert_eq!(frame.finalized, vec![true]);

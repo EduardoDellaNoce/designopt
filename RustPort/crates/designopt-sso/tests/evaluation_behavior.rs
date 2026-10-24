@@ -312,8 +312,8 @@ fn uncertainty_thresholds_preserve_missing_and_zero_semantics() {
 }
 
 #[test]
-/// Use core conversion and preserve raw deficits when a prediction leaves its satisfying-training coordinate range.
-fn prediction_range_rejection_preserves_raw_converted_evidence() {
+/// Screen predictions before model work and retain effective measures with their trusted-range mask.
+fn prediction_range_screening_preserves_only_available_evidence() {
     let conversion = DeficitConversionPolicy::default();
     let range = PredictionRange::from_training(
         array![[0.0], [1.0]].view(),
@@ -339,15 +339,15 @@ fn prediction_range_rejection_preserves_raw_converted_evidence() {
         &array![[-4.0], [f64::INFINITY]]
     );
     assert_eq!(
-        evaluator.diagnostics().unwrap().raw_performance_deficit,
-        array![[-4.0], [-4.0]]
+        evaluator.diagnostics().unwrap().performance_measure,
+        array![[-4.0], [f64::INFINITY]]
     );
     assert_eq!(
         evaluator
             .diagnostics()
             .unwrap()
             .performance_prediction_range_valid,
-        array![true, false]
+        Some(array![true, false])
     );
     assert!(
         PredictionRange::from_training(

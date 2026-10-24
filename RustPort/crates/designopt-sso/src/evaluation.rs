@@ -7,6 +7,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use designopt_point::PointBounds;
 use designopt_point::constrained::{
     ConstrainedOptimizationResult, ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
     SequentialOptions, sequential_quadratic_programming,
@@ -15,10 +16,10 @@ use std::{cell::RefCell, cmp::Ordering, time::Instant};
 
 use crate::LabelScorers;
 use designopt_core::{
-    DeficitConversionPolicy, DeficitScore, DeficitScoringPolicy, DegenerateDistancePolicy,
-    DesignBox, DesignEvaluation, DesignEvaluator, DesignOptError, DistanceMetric,
-    PreparedDistanceMetric, Result, StatisticalDistance, measure_to_deficit,
-    score_deficits_with_callbacks, score_deficits_with_policy,
+    DeficitConversionPolicy, DeficitScore, DeficitScoringPolicy, DesignBox, DesignEvaluation,
+    DesignEvaluator, DesignOptError, DistanceMetric, PreparedDistanceMetric, Result,
+    StatisticalDistance, measure_to_deficit, score_deficits_with_callbacks,
+    score_deficits_with_policy,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice};
 use serde::{Deserialize, Serialize};
@@ -465,6 +466,13 @@ pub enum PredictionRange {
     Unrestricted,
     /// Trust predictions only inside inclusive coordinate ranges of satisfying training rows.
     TrainingBox(DesignBox),
+    /// Inclusive explicit bounds. Infinity and reversed empty intervals are valid; NaN is not.
+    TrustedBox {
+        /// Lower coordinate bounds.
+        lower: Array1<f64>,
+        /// Upper coordinate bounds.
+        upper: Array1<f64>,
+    },
     /// Keep the training schema and its satisfying design box, including an explicitly empty trusted subset.
     TrainingData {
         /// Satisfying training-coordinate bounds, or `None` when no training row satisfies every requirement.
@@ -479,6 +487,20 @@ pub enum PredictionRange {
 }
 
 impl PredictionRange {
+    /// Construct explicit inclusive bounds, allowing infinity and reversed empty intervals.
+    /// Inputs have equal positive widths and no NaN. Return a trusted range or an input error.
+    pub fn from_bounds(lower: Array1<f64>, upper: Array1<f64>) -> Result<Self> {
+        if lower.is_empty()
+            || lower.len() != upper.len()
+            || lower.iter().chain(upper.iter()).any(|value| value.is_nan())
+        {
+            return Err(DesignOptError::InvalidInput(
+                "trusted prediction bounds need equal positive widths without NaN".into(),
+            ));
+        }
+        Ok(Self::TrustedBox { lower, upper })
+    }
+
     /// Derive an inclusive coordinate box from training designs whose converted measures satisfy every requirement.
     /// Training matrices must have equal positive row counts and finite values. Policies use core conversion.
     /// No satisfying row raises an error unless `RejectAll` was explicitly selected.
@@ -548,6 +570,23 @@ impl PredictionRange {
         match self {
             Self::Unrestricted => Ok(Array1::from_elem(samples.nrows(), true)),
             Self::TrainingBox(bounds) => bounds.contains(samples),
+            Self::TrustedBox { lower, upper } => {
+                if lower.is_empty()
+                    || lower.len() != upper.len()
+                    || samples.ncols() != lower.len()
+                    || lower.iter().chain(upper.iter()).any(|value| value.is_nan())
+                {
+                    return Err(DesignOptError::InvalidInput(
+                        "trusted range must have one non-NaN bound pair per design variable".into(),
+                    ));
+                }
+                Ok(Array1::from_iter(samples.rows().into_iter().map(|row| {
+                    row.iter()
+                        .zip(lower)
+                        .zip(upper)
+                        .all(|((&value, &lo), &hi)| value >= lo && value <= hi)
+                })))
+            }
             Self::TrainingData {
                 bounds,
                 design_dimension,
@@ -582,6 +621,9 @@ enum PredictionSource<'a> {
     Deficit(Array1<f64>),
 }
 
+/// Aligned deficits, predicted measures, and an optional trusted-row mask for one response group.
+type PredictionGroupEvidence = (Array2<f64>, Array2<f64>, Option<Array1<bool>>);
+
 /// One predicted response group, its shared core conversion, and explicit prediction-domain trust.
 pub struct PredictionGroup<'a> {
     source: PredictionSource<'a>,
@@ -601,6 +643,10 @@ impl<'a> PredictionGroup<'a> {
             return Err(DesignOptError::InvalidInput(
                 "prediction evaluators require batch-independent normalization".into(),
             ));
+        }
+        validate_prediction_conversion(&conversion)?;
+        if let PredictionRange::TrustedBox { lower, upper } = &range {
+            PredictionRange::from_bounds(lower.clone(), upper.clone())?;
         }
         Ok(Self {
             source: PredictionSource::Model(Box::new(predictor)),
@@ -624,61 +670,99 @@ impl<'a> PredictionGroup<'a> {
         })
     }
 
-    /// Predict and convert one response group, returning effective deficits, raw deficits, and its trust mask.
-    fn evaluate(
-        &mut self,
-        samples: ArrayView2<'_, f64>,
-    ) -> Result<(Array2<f64>, Array2<f64>, Array1<bool>)> {
-        let valid = self.range.contains(samples)?;
-        let raw = match &mut self.source {
+    /// Predict only trusted finite rows and return deficits, measures, and an optional trust mask.
+    /// Skipped rows receive positive infinity. An all-skipped query still declares the model width.
+    fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<PredictionGroupEvidence> {
+        match &mut self.source {
+            PredictionSource::Deficit(values) => {
+                let deficits =
+                    Array2::from_shape_fn((samples.nrows(), values.len()), |(_, column)| {
+                        values[column]
+                    });
+                Ok((deficits, Array2::zeros((samples.nrows(), 0)), None))
+            }
             PredictionSource::Model(predictor) => {
-                let measures = predictor(samples)?;
-                if measures.nrows() != samples.nrows() {
+                let valid = self.range.contains(samples)?;
+                let checked = !matches!(self.range, PredictionRange::Unrestricted);
+                let indices: Vec<usize> = valid
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(row, &inside)| inside.then_some(row))
+                    .collect();
+                // Keep the unrestricted path free of a sample copy.
+                let filtered;
+                let query = if checked {
+                    filtered = samples.select(Axis(0), &indices);
+                    filtered.view()
+                } else {
+                    samples
+                };
+                let predicted = predictor(query)?;
+                if predicted.nrows() != query.nrows()
+                    || predicted.iter().any(|value| !value.is_finite())
+                {
                     return Err(DesignOptError::Evaluation(
-                        "prediction model returned a different sample row count".into(),
+                        "prediction model must return aligned finite measure rows".into(),
                     ));
                 }
                 if self
                     .range
                     .response_width()
-                    .is_some_and(|width| width != measures.ncols())
+                    .is_some_and(|width| width != predicted.ncols())
                 {
-                    return Err(DesignOptError::Evaluation("predicted response width does not match the quantities used for training-range evidence".into()));
+                    return Err(DesignOptError::Evaluation(
+                        "predicted response width differs from training evidence".into(),
+                    ));
                 }
-                measure_to_deficit(measures.view(), &self.conversion)?.0
-            }
-            PredictionSource::Deficit(values) => {
-                Array2::from_shape_fn((samples.nrows(), values.len()), |(_, column)| {
-                    values[column]
-                })
-            }
-        };
-        if !matches!(self.range, PredictionRange::Unrestricted) && raw.ncols() == 0 {
-            return Err(DesignOptError::InvalidInput(
-                "prediction-range rejection requires a nonempty response group".into(),
-            ));
-        }
-        let mut effective = raw.clone();
-        for (row, &valid) in valid.iter().enumerate() {
-            if !valid {
-                effective.row_mut(row).fill(f64::INFINITY);
+                let converted = measure_to_deficit(predicted.view(), &self.conversion)?.0;
+                if !checked {
+                    return Ok((converted, predicted, None));
+                }
+                let mut measures =
+                    Array2::from_elem((samples.nrows(), predicted.ncols()), f64::INFINITY);
+                let mut deficits = measures.clone();
+                for (source, &destination) in indices.iter().enumerate() {
+                    measures.row_mut(destination).assign(&predicted.row(source));
+                    deficits.row_mut(destination).assign(&converted.row(source));
+                }
+                Ok((deficits, measures, Some(valid)))
             }
         }
-        Ok((effective, raw, valid))
     }
 }
 
-/// Optional prediction evidence. Raw deficits precede explicit range rejection.
+/// Validate prediction conversion settings without invoking a model.
+/// Infer a provisional width from vectors, then let shared conversion validate an empty batch.
+fn validate_prediction_conversion(policy: &DeficitConversionPolicy) -> Result<()> {
+    let width = [
+        &policy.lower_limit,
+        &policy.upper_limit,
+        &policy.normalization_factor,
+        &policy.weight,
+        &policy.weight_lower_limit,
+        &policy.weight_upper_limit,
+    ]
+    .into_iter()
+    .flatten()
+    .map(|values| values.len())
+    .filter(|width| *width != 1)
+    .max()
+    .unwrap_or(1);
+    measure_to_deficit(Array2::zeros((0, width)).view(), policy)?;
+    Ok(())
+}
+
+/// Optional measured predictions and independent trusted-range masks.
 #[derive(Debug, Clone, Serialize)]
 pub struct FastForwardDiagnostics {
-    /// Predicted performance deficits before range rejection.
-    pub raw_performance_deficit: Array2<f64>,
-    /// Predicted physical deficits before range rejection.
-    pub raw_physical_feasibility_deficit: Array2<f64>,
-    /// Rows inside the performance group's declared prediction domain.
-    pub performance_prediction_range_valid: Array1<bool>,
-    /// Rows inside the physical group's declared prediction domain.
-    pub physical_prediction_range_valid: Array1<bool>,
+    /// Performance measures; skipped predictions contain positive infinity.
+    pub performance_measure: Array2<f64>,
+    /// Physical measures; skipped predictions contain positive infinity.
+    pub physical_feasibility_measure: Array2<f64>,
+    /// Trusted performance rows, or None when no model/range applies.
+    pub performance_prediction_range_valid: Option<Array1<bool>>,
+    /// Trusted physical rows, or None when no model/range applies.
+    pub physical_prediction_range_valid: Option<Array1<bool>>,
     /// Successful prediction and conversion time in seconds.
     pub elapsed_seconds: f64,
 }
@@ -703,7 +787,7 @@ impl<'a> FastForwardEvaluator<'a> {
         }
     }
 
-    /// Enable raw deficit and trust-mask retention, or clear retained evidence when disabling it.
+    /// Enable measure and trust-mask retention, or clear retained evidence when disabling it.
     pub fn set_diagnostics(&mut self, enabled: bool) {
         self.retain_diagnostics = enabled;
         if !enabled {
@@ -723,13 +807,13 @@ impl DesignEvaluator for FastForwardEvaluator<'_> {
     fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
         validate_samples(samples)?;
         let started = Instant::now();
-        let (performance, raw_performance, performance_valid) =
+        let (performance, performance_measure, performance_valid) =
             self.performance.evaluate(samples)?;
-        let (physical, raw_physical, physical_valid) = self.physical.evaluate(samples)?;
+        let (physical, physical_measure, physical_valid) = self.physical.evaluate(samples)?;
         let evaluation = DesignEvaluation::new(performance, physical)?;
         self.diagnostics = self.retain_diagnostics.then(|| FastForwardDiagnostics {
-            raw_performance_deficit: raw_performance,
-            raw_physical_feasibility_deficit: raw_physical,
+            performance_measure,
+            physical_feasibility_measure: physical_measure,
             performance_prediction_range_valid: performance_valid,
             physical_prediction_range_valid: physical_valid,
             elapsed_seconds: started.elapsed().as_secs_f64(),
@@ -1203,12 +1287,14 @@ pub trait CompensationOptimizer {
 /// Actual native constrained stopping evidence, separate from the compensation adapter's selected actual deficits.
 #[derive(Debug, Clone, Serialize)]
 pub struct CompensationSolverEvidence {
-    /// Stable native solver stopping name. It does not certify a global optimum or infeasibility.
+    /// Qualified native result status. It does not certify a global optimum or infeasibility.
     pub status: String,
+    /// Original algorithm status before final physical evidence qualification.
+    pub solver_status: String,
     /// Whether the native solver's physical first-order checks passed.
     pub converged: bool,
-    /// Whether its final original constraint values passed the supplied zero physical tolerances.
-    pub feasible: bool,
+    /// Final physical feasibility verdict under the supplied zero tolerances; None means required evidence is unavailable.
+    pub feasible: Option<bool>,
     /// Whether final objective and constraint callbacks were checked. Deterministic leaf evidence can be memoized.
     pub final_checked: bool,
     /// Attempted scalar callback invocations, separate from actual leaf-model rows.
@@ -1407,7 +1493,7 @@ impl CompensationOptimizer for SequentialCompensationOptimizer {
             sequential_quadratic_programming(
                 &mut scalar,
                 initial,
-                bounds,
+                &PointBounds::from(bounds),
                 &mut constraints,
                 &self.options,
                 None,
@@ -1432,6 +1518,7 @@ impl CompensationOptimizer for SequentialCompensationOptimizer {
             .as_ref()
             .map(|result| CompensationSolverEvidence {
                 status: result.status.as_str().into(),
+                solver_status: result.solver_status.as_str().into(),
                 converged: result.converged,
                 feasible: result.feasible,
                 final_checked: result.final_checked,
@@ -1619,12 +1706,10 @@ pub enum CompensationSelectionPolicy {
 pub enum CompensationDistancePolicy {
     /// Use supplied metric parameters without estimating new scales or covariance.
     Supplied(DistanceMetric),
-    /// Estimate fixed statistical parameters once from the complete participating population.
+    /// Estimate path statistics from path rows and nearby-start statistics from current witnesses only.
     Pooled {
         /// Standardized Euclidean or Mahalanobis geometry.
         metric: StatisticalDistance,
-        /// Explicit response to singular population variance or covariance.
-        degenerate_policy: DegenerateDistancePolicy,
     },
 }
 
@@ -1637,7 +1722,7 @@ impl Default for CompensationDistancePolicy {
 
 /// Compare two finite, equal-width A vectors with a mutable native distance function.
 pub trait CompensationDistance {
-    /// Return a finite nonnegative distance. Path vectors may be normalized; nearby-start vectors remain raw A coordinates.
+    /// Return a finite nonnegative distance. Path vectors may be normalized; nearby-start vectors follow normalize_witness_dimensions.
     fn distance(&mut self, first: ArrayView1<'_, f64>, second: ArrayView1<'_, f64>) -> Result<f64>;
 }
 
@@ -1667,8 +1752,10 @@ pub struct CompensationOptions {
     pub initial_design: Option<Array1<f64>>,
     /// Additional bounded B starts, in supplied order.
     pub additional_starts: Vec<Array1<f64>>,
-    /// Try B coordinates from cached full designs, ordered by raw Euclidean A distance.
+    /// Try B coordinates from cached full designs, ordered by the configured normalized A distance.
     pub use_closest: bool,
+    /// Normalize witness comparisons in declared A bounds or the initial pooled A box. Default true.
+    pub normalize_witness_dimensions: bool,
     /// Try paired B input coordinates when full-space input was explicitly enabled.
     pub use_current: bool,
     /// Try the supplied initial design independently from other sources.
@@ -1687,7 +1774,7 @@ pub struct CompensationOptions {
     pub append_new_closest: bool,
     /// Permit unsuccessful selected designs in the nearby-start store.
     pub include_bad_in_closest: bool,
-    /// Store at most this many nearby full designs, removing oldest rows first. `None` explicitly permits unbounded storage.
+    /// Cap persisted full designs after successful append, removing oldest rows first. None is unbounded; zero empties storage.
     pub maximum_cached_designs: Option<usize>,
     /// Retain repeated starts and disable evaluation memoization. Final selected evidence is evaluated again.
     pub noisy_repeats: bool,
@@ -1707,7 +1794,7 @@ pub struct CompensationOptions {
     pub search: CompensationSearchOptions,
     /// A-space traversal policy.
     pub path: CompensationPathPolicy,
-    /// Metric for path and nearby-start comparisons. Statistical parameters use each complete population independently.
+    /// Metric for path and nearby-start comparisons. Nearby statistics use current witnesses, excluding the query.
     #[serde(default)]
     pub distance: CompensationDistancePolicy,
     /// Optional full-coordinate component groups, remapped into A coordinates at construction.
@@ -1718,13 +1805,14 @@ pub struct CompensationOptions {
 }
 
 impl Default for CompensationOptions {
-    /// Use performance ranking, all ranked starts, deterministic memoization, and bounded nearby-start storage.
+    /// Use performance ranking, all ranked starts, deterministic memoization, and unbounded nearby-start storage.
     /// The initial satisfying shortcut saves work and can change selected margins compared with searching every start.
     fn default() -> Self {
         Self {
             initial_design: None,
             additional_starts: Vec::new(),
             use_closest: true,
+            normalize_witness_dimensions: true,
             use_current: true,
             use_given_initial: true,
             use_center: true,
@@ -1734,7 +1822,7 @@ impl Default for CompensationOptions {
             maximum_closest: None,
             append_new_closest: false,
             include_bad_in_closest: false,
-            maximum_cached_designs: Some(1024),
+            maximum_cached_designs: None,
             noisy_repeats: false,
             accept_full_space_samples: false,
             requirement_widths: None,
@@ -1869,11 +1957,6 @@ impl<E, O> CompensationEvaluator<E, O> {
             .transpose()?
             .unwrap_or_default();
         let mut a_initial = None;
-        if options.maximum_cached_designs == Some(0) {
-            return Err(DesignOptError::InvalidInput(
-                "maximum_cached_designs must be positive or None".into(),
-            ));
-        }
         if let CompensationPathPolicy::NearestNeighbor {
             starts,
             maximum_starts,
@@ -1944,7 +2027,7 @@ impl<E, O> CompensationEvaluator<E, O> {
                 sample.select(Axis(0), &self.space.b_indices).view(),
                 &self.space.b_bounds,
             )?;
-            append_cached(&mut cached, sample.to_owned(), &self.options);
+            cached.push(sample.to_owned());
         }
         self.cached_designs = cached;
         Ok(())
@@ -2018,24 +2101,28 @@ impl<E: WorkEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
             &self.options.distance,
             &mut callbacks.distance,
         )?;
-        let closest_metric = if self.options.use_closest && a_samples.nrows() > 0 {
-            let mut population = Array2::zeros((
-                a_samples.nrows() + self.cached_designs.len(),
-                a_samples.ncols(),
-            ));
-            for row in 0..a_samples.nrows() {
-                population.row_mut(row).assign(&a_samples.row(row));
-            }
-            for (index, full) in self.cached_designs.iter().enumerate() {
-                population
-                    .row_mut(a_samples.nrows() + index)
-                    .assign(&full.select(Axis(0), &self.space.a_indices));
-            }
-            prepare_compensation_metric(
-                population.view(),
-                &self.options.distance,
-                callbacks.distance.is_some(),
-            )?
+        let witness_box = if self.options.normalize_witness_dimensions && a_samples.nrows() > 0 {
+            let (lower, upper) =
+                if let (Some(lower), Some(upper)) = (self.space.a_lower(), self.space.a_upper()) {
+                    (lower, upper)
+                } else {
+                    let mut lower = a_samples.row(0).to_owned();
+                    let mut upper = lower.clone();
+                    for row in a_samples.rows() {
+                        for column in 0..row.len() {
+                            lower[column] = lower[column].min(row[column]);
+                            upper[column] = upper[column].max(row[column]);
+                        }
+                    }
+                    for full in &self.cached_designs {
+                        for (column, &index) in self.space.a_indices.iter().enumerate() {
+                            lower[column] = lower[column].min(full[index]);
+                            upper[column] = upper[column].max(full[index]);
+                        }
+                    }
+                    (lower, upper)
+                };
+            Some(DesignBox::new(lower, upper)?)
         } else {
             None
         };
@@ -2048,9 +2135,7 @@ impl<E: WorkEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
             selection_policy: self.options.selection_policy,
             distance_policy: self.options.distance.clone(),
             path_metric: path_metric.as_ref().map(|metric| metric.metric().clone()),
-            closest_metric: closest_metric
-                .as_ref()
-                .map(|metric| metric.metric().clone()),
+            closest_metric: None,
             custom_distance: callbacks.distance.is_some(),
             optimizer: std::any::type_name::<O>().into(),
             samples: (0..samples.nrows())
@@ -2080,8 +2165,9 @@ impl<E: WorkEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
             }
             for &row in &path_order {
                 let a = a_samples.row(row);
-                let starts = compensation_starts(&self.space, &self.options, a, current_b.as_ref().map(|b| b.row(row)), &cached,
-                    closest_metric.as_ref(), &mut callbacks.distance)?;
+                let (starts, metric) = compensation_starts(&self.space, &self.options, a, current_b.as_ref().map(|b| b.row(row)), &cached,
+                    witness_box.as_ref(), &mut callbacks.distance)?;
+                diagnostics.closest_metric = metric;
                 let before = context.current_summary().total_rows;
                 let mut best: Option<CompensationCandidate> = None;
                 let mut initial_count = 0;
@@ -2172,7 +2258,7 @@ impl<E: WorkEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
                     record.status = CompensationRowStatus::Complete;
                     retain_compensation_candidate(record, &candidate, retention, self.options.noisy_repeats);
                     if candidate.satisfying || self.options.include_bad_in_closest {
-                        append_cached(&mut cached, self.space.full_design(a, candidate.design.view())?, &self.options);
+                        cached.push(self.space.full_design(a, candidate.design.view())?);
                     }
                     selected[row] = Some(candidate);
                 }
@@ -2189,6 +2275,19 @@ impl<E: WorkEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
         diagnostics.completed = result.is_ok();
         diagnostics.elapsed_seconds = started.elapsed().as_secs_f64();
         if diagnostics.completed && self.options.append_new_closest {
+            if !self.options.noisy_repeats {
+                let mut unique = Vec::with_capacity(cached.len());
+                for design in cached {
+                    if !unique.contains(&design) {
+                        unique.push(design);
+                    }
+                }
+                cached = unique;
+            }
+            if let Some(maximum) = self.options.maximum_cached_designs {
+                let discarded = cached.len().saturating_sub(maximum);
+                cached.drain(..discarded);
+            }
             self.cached_designs = cached;
         }
         self.diagnostics = Some(diagnostics);
@@ -2319,37 +2418,69 @@ fn interpolate_coordinate(lower: f64, upper: f64, fraction: f64) -> f64 {
     }
 }
 
-/// Construct enabled initial sources in nearby, current, given, center, and additional order.
-/// Repeated deterministic starts are removed. Noisy mode retains repeated model observations.
+/// Construct nearby, current, given, additional, and center starts, removing deterministic duplicates.
+/// Return starts and the latest witness-only prepared metric. Fixed normalized coordinates become zero.
 fn compensation_starts(
     space: &CompensationSpace,
     options: &CompensationOptions,
     a: ArrayView1<'_, f64>,
     current: Option<ArrayView1<'_, f64>>,
     cached: &[Array1<f64>],
-    metric: Option<&PreparedDistanceMetric>,
+    normalization_box: Option<&DesignBox>,
     custom: &mut Option<&mut dyn CompensationDistance>,
-) -> Result<Vec<Array1<f64>>> {
+) -> Result<(Vec<Array1<f64>>, Option<DistanceMetric>)> {
     let mut starts = Vec::new();
-    if options.use_closest {
-        let mut distances: Vec<(usize, f64)> = cached
-            .iter()
-            .enumerate()
-            .map(|(index, full)| {
-                let old_a = full.select(Axis(0), &space.a_indices);
-                Ok((
-                    index,
-                    compensation_distance(metric, custom, a, old_a.view())?,
-                ))
-            })
-            .collect::<Result<_>>()?;
-        distances.sort_by(|a, b| a.1.total_cmp(&b.1));
-        for (index, _) in distances
-            .into_iter()
-            .take(options.maximum_closest.unwrap_or(cached.len()))
-        {
-            starts.push(cached[index].select(Axis(0), &space.b_indices));
-        }
+    let mut observed_metric = None;
+    let count = options
+        .maximum_closest
+        .unwrap_or(cached.len())
+        .min(cached.len());
+    if options.use_closest && count > 0 {
+        let indices = if cached.len() == 1 {
+            vec![0]
+        } else {
+            let mut witnesses = Array2::from_shape_fn((cached.len(), a.len()), |(row, column)| {
+                cached[row][space.a_indices[column]]
+            });
+            let mut query = a.to_owned().insert_axis(Axis(0));
+            if let Some(bounds) = normalization_box {
+                witnesses = bounds.unit_coordinates(witnesses.view())?;
+                query = bounds.unit_coordinates(query.view())?;
+                for column in 0..a.len() {
+                    if bounds.lower()[column] == bounds.upper()[column] {
+                        witnesses.column_mut(column).fill(0.0);
+                        query[[0, column]] = 0.0;
+                    }
+                }
+            }
+            let metric =
+                prepare_compensation_metric(witnesses.view(), &options.distance, custom.is_some())?;
+            observed_metric = metric.as_ref().map(|prepared| prepared.metric().clone());
+            let mut distances = (0..cached.len())
+                .map(|row| {
+                    Ok((
+                        row,
+                        compensation_distance(
+                            metric.as_ref(),
+                            custom,
+                            query.row(0),
+                            witnesses.row(row),
+                        )?,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            distances.sort_by(|first, second| first.1.total_cmp(&second.1));
+            distances
+                .into_iter()
+                .take(count)
+                .map(|(index, _)| index)
+                .collect()
+        };
+        starts.extend(
+            indices
+                .into_iter()
+                .map(|index| cached[index].select(Axis(0), &space.b_indices)),
+        );
     }
     if options.use_current
         && let Some(current) = current
@@ -2361,18 +2492,18 @@ fn compensation_starts(
     {
         starts.push(initial.clone());
     }
+    if options.use_additional {
+        starts.extend(options.additional_starts.iter().cloned());
+    }
     if options.use_center {
         starts.push(Array1::from_iter(
             space
                 .b_bounds
                 .lower()
                 .iter()
-                .zip(space.b_bounds.upper().iter())
-                .map(|(&lower, &upper)| interpolate_coordinate(lower, upper, 0.5)),
+                .zip(space.b_bounds.upper())
+                .map(|(&lower, &upper)| lower / 2.0 + upper / 2.0),
         ));
-    }
-    if options.use_additional {
-        starts.extend(options.additional_starts.iter().cloned());
     }
     let mut unique = Vec::new();
     for start in starts {
@@ -2386,7 +2517,7 @@ fn compensation_starts(
             "no enabled B-space initial design is available".into(),
         ));
     }
-    Ok(unique)
+    Ok((unique, observed_metric))
 }
 
 /// Prepare shared-core geometry once from the complete comparison population, unless a custom callback overrides it.
@@ -2402,10 +2533,9 @@ fn prepare_compensation_metric(
         CompensationDistancePolicy::Supplied(metric) => {
             PreparedDistanceMetric::new(metric.clone(), samples.ncols())?
         }
-        CompensationDistancePolicy::Pooled {
-            metric,
-            degenerate_policy,
-        } => PreparedDistanceMetric::from_population(samples, *metric, *degenerate_policy)?,
+        CompensationDistancePolicy::Pooled { metric } => {
+            PreparedDistanceMetric::from_population(samples, *metric)?
+        }
     }))
 }
 
@@ -2527,23 +2657,6 @@ fn compensation_path(
     }
     let (order, distances) = best.expect("at least one finite path was constructed");
     Ok((order, distances, metric))
-}
-
-/// Append a nearby-start full design, deduplicate deterministic points, and enforce oldest-first storage removal.
-fn append_cached(
-    cached: &mut Vec<Array1<f64>>,
-    design: Array1<f64>,
-    options: &CompensationOptions,
-) {
-    if !options.noisy_repeats && cached.contains(&design) {
-        return;
-    }
-    cached.push(design);
-    if let Some(maximum) = options.maximum_cached_designs
-        && cached.len() > maximum
-    {
-        cached.drain(..cached.len() - maximum);
-    }
 }
 
 /// Copy independently enabled candidate fields without changing work counters or numerical evidence.

@@ -2,7 +2,7 @@
 
 use designopt_core::{DesignBox, DesignEvaluation, Result};
 use designopt_regions::{
-    CandidateRegion, CornerRemovalRegion, PlanarCut, PlanarRegion, Region, RegionSamplingOptions,
+    CandidateRegion, CornerCut, CornerRemovalRegion, PlanarRegion, Region, RegionSamplingOptions,
     RegionSamplingTermination,
 };
 use designopt_sso::components::*;
@@ -21,19 +21,30 @@ fn interval_domain() -> DesignBox {
 fn padding_and_shape_completions_preserve_local_evidence_and_caps() {
     let layout = ComponentLayout::new(vec![vec![1], vec![0]], 2).unwrap();
     let domain = interval_domain();
-    let planar = PlanarRegion::new(
+    // A planar interval tightens its proposal box to [0, 0.25], so it cannot produce rejection padding.
+    // The same accepted interval as a corner region retains the explicit unit proposal envelope.
+    let clipped = CornerRemovalRegion::from_box(
         domain.clone(),
-        vec![PlanarCut::new(array![0.25], array![-1.0], array![1.0]).unwrap()],
+        domain.clone(),
+        vec![CornerCut::new(array![0.25], array![true]).unwrap()],
     )
     .unwrap()
     .with_evidence(array![[0.1], [0.9]].view())
     .unwrap();
+    assert_eq!(clipped.sampling_box(), &domain);
+    assert_eq!(
+        clipped
+            .classify(array![[0.1], [0.25], [0.9]].view())
+            .unwrap()
+            .is_inside,
+        array![true, true, false]
+    );
     let bounded = designopt_regions::BoundingBoxRegion::from_box(
         domain.clone(),
         DesignBox::new(array![0.2], array![0.8]).unwrap(),
     )
     .unwrap();
-    let regions = vec![Region::Planar(planar), Region::BoundingBox(bounded)];
+    let regions = vec![Region::CornerRemoval(clipped), Region::BoundingBox(bounded)];
     let mut rng = ChaCha8Rng::seed_from_u64(7);
     let controls = RegionSamplingOptions {
         maximum_proposals: Some(500),
@@ -140,6 +151,7 @@ fn leanness_protects_evaluated_rows_and_ignores_synthetic_anchors() {
     assert!(!stopped.search_complete);
     assert_eq!(stopped.status, ComponentTrimStatus::WorkLimit);
     assert_eq!(stopped.is_inside, array![true, true, true, true]);
+    assert!(stopped.measure.is_none());
 }
 
 /// Consolidation reuse and synthetic shape/padding augmentation add no model rows.
@@ -257,7 +269,7 @@ fn final_leanness_uses_current_pure_sample_without_extra_model_calls() {
             .unwrap();
     assert_eq!(
         result.termination_reason,
-        ComponentTerminationReason::Converged
+        ComponentTerminationReason::ConsolidationComplete
     );
     assert_eq!(calls, 1);
     assert_eq!(result.evaluated_rows, 20);

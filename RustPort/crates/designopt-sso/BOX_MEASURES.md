@@ -38,7 +38,8 @@ No input is modified.
 Existing `box_measure_volume(bounds, useful_fraction)` and
 `box_measure_minimum_length(bounds, useful_fraction)` remain available.
 They use a broadcast weight of one.
-All four functions are exported at the `designopt_sso` crate root.
+The reference-coordinate variant adds `box_measure_volume_with_reference(bounds, fraction, weights, reference)`.
+Its reference box must match dimensions and have strictly positive widths.
 
 ## Weighted volume
 
@@ -59,16 +60,17 @@ Any fixed coordinate gives a true zero product because every exponent is positiv
 This zero takes precedence over other intervals with unsupported numerical magnitudes.
 It avoids an artificial `0 * infinity` failure for a mathematically zero measure.
 
-For a box without fixed coordinates, each positive interval, power, and successive product must remain finite and nonzero.
-The final multiplication must also remain nonzero when the useful fraction is positive.
-Otherwise return `Numerical`. Positive underflow never becomes a reported geometric zero.
-Representable positive subnormal results remain valid.
+Volume delegates to the shared core `box_measure` implementation.
+It splits widths into binary fractions and exponents before combining powers.
+This preserves representable products when raw widths or intermediate products overflow.
+The final result can be positive infinity on overflow or zero on underflow.
+A zero useful fraction gives zero after option validation.
+An unrepresentable weighted exponent remains a numerical error.
+High-level ranking and adaptation require finite measures before using these results.
 
-The volume calculation uses conservative intermediate checks.
-It can reject a product whose later factors or fraction would restore the final finite range.
-This includes intermediate overflow with useful fraction zero.
-It also rejects an overflowing raw interval even when a fractional exponent could restore range.
-This policy keeps unsupported arithmetic explicit; it does not claim an exhaustive rescaled-product implementation.
+`box_measure_volume_with_reference` divides each width by its corresponding reference width before applying its power.
+This expresses the result in reference-box coordinates and reduces dependence on physical units.
+Reference widths must be positive. Optimizer growth handling treats a fixed domain axis separately as zero volume.
 
 ## Weighted minimum length
 

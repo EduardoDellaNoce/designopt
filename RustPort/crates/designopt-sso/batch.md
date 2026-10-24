@@ -56,6 +56,8 @@ It validates every options record first.
 The component optimizer checks the common geometry before sampling.
 
 Both streams retain final owned geometry and scientific metrics.
+Both streams accept a final optional `case_limits: Option<&BatchCaseLimits>` argument.
+Pass `None` to preserve the declared execution settings.
 `retain_optimization_results=true` also retains the complete native result.
 Explicit false releases that result after metrics are calculated.
 This option changes evidence storage only.
@@ -65,9 +67,42 @@ The generic `iter_batch` can run custom native workflows or create an evaluator 
 Collect either SSO stream when all results are needed together.
 Process and release each yielded record when only summaries are needed.
 
+## Common case limits and executed options
+
+`BatchCaseLimits` applies optional common limits to every case before model work.
+`sample_count` must be positive. Iteration and function-evaluation caps can be zero.
+Every declared case is validated before limits apply.
+Phase schedules and iteration allocations are resolved before capping them.
+This prevents an evaluation cap from changing the intended phase allocation.
+
+Sample limits use one factor across all cases and both phases:
+
+```text
+factor = min(1, sample_count / largest_resolved_phase_sample_count)
+new_count = max(1, floor(old_count * factor))
+```
+
+The common factor preserves relative sample counts before integer rounding.
+A limit of 20 scales phase counts 80 and 20 to 20 and 5.
+`maximum_iterations` caps each resolved phase independently.
+`maximum_function_evaluations` caps each case's total model row budget independently.
+Caps restrict existing limits; they do not enlarge smaller declared limits.
+
+`prepare_box_case_limits` and `prepare_component_case_limits` return executed options and change diagnostics.
+Diagnostics name changed cases and distinct resolved cases made equal by the limits.
+The Python boundary emits `CaseLimitsWarning` for those conditions.
+Equalized cases cannot show the effect of declared differences removed by the cap.
+
+`BatchBoxRun.executed_options` and `BatchComponentRun.executed_options` retain the settings that ran.
+`BatchRun.case.options` continues to describe the declared case.
+Executed options remain available when the full optimization result is released.
+Python returns `[{case: ..., result: {solution_space, metrics, optimization_result, executed_options}}]`.
+
 ## Scientific metrics
 
 `postprocess_box` preserves actual evaluator rows, evaluator calls, completed iterations, and the optimizer's termination reason.
+It also preserves `termination_reasons` and `has_useful_retained_evidence` from the optimizer.
+These fields distinguish stopping decisions from retained useful evidence.
 These scalar totals remain available when optimizer history was disabled.
 Optional retained iteration metrics preserve pre-trim sampled purity, counts, configured measures, and cumulative recorded time.
 Pre-trim sampled purity is not a final-box feasibility certificate.
@@ -81,14 +116,18 @@ They do not become false zero measurements.
 Missing history is `None`, not a fabricated empty scientific trace or numerical zero.
 
 `postprocess_components` preserves final component measurement diagnostics.
+It also preserves all termination reasons and the useful-evidence flag.
 These include the original exactness and statistical uncertainty fields.
 An estimated measure remains an estimate.
 The summary also preserves unavailable-geometry status, sampler proposal counts, and actual model work.
 Optional iteration metrics retain per-component pre-trim and post-trim measurements.
 Its `final_measure` is `Some(value)` after successful measurement and `None` when measurement was unavailable.
-An initial measurement work limit preserves the initial regions, reports `WorkLimit`, and evaluates no model rows.
+An initial measurement work limit preserves the initial regions and evaluates no model rows.
+It reports primary `NotRun` and retains `WorkLimit` in `termination_reasons`.
 Batch metrics preserve its unavailable measure and empty component-measure list in both result-retention modes.
 Unavailable measure is not numeric zero. The original termination and geometry status remain available for interpretation.
+Each `MeasureEstimate.value` and `standard_error` is optional.
+Pending or unavailable geometry retains `None` for undefined values.
 
 ## Frozen dynamic regions and metadata
 

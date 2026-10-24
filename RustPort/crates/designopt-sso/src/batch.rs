@@ -28,6 +28,9 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::path::Path;
 
+mod limits;
+pub use limits::*;
+
 /// One named comparison case with fully typed options.
 /// A reference identifier links the case to another case in the same batch.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1025,6 +1028,10 @@ pub struct BoxRunMetrics {
     pub evaluation_batches: usize,
     /// Optimizer's own termination reason.
     pub termination_reason: SsoTerminationReason,
+    /// Ordered phase and operation stop evidence from the optimizer.
+    pub termination_reasons: Vec<SsoTerminationReason>,
+    /// Whether any useful evaluated rows support the returned candidate.
+    pub has_useful_retained_evidence: bool,
     /// Final configured measure, supplied by the optimizer.
     pub final_measure: f64,
     /// Final ambient box volume. Finite zero can describe fixed coordinates.
@@ -1096,6 +1103,8 @@ pub fn postprocess_box(result: &BoxOptimizationResult) -> Result<BoxRunMetrics> 
         evaluated_rows: result.evaluated_rows,
         evaluation_batches: result.evaluation_batches,
         termination_reason: result.termination_reason,
+        termination_reasons: result.termination_reasons.clone(),
+        has_useful_retained_evidence: result.has_useful_retained_evidence,
         final_measure: result.final_measure,
         final_box_volume: volume,
         normalized_box_volume: (domain_volume > 0.0).then(|| volume / domain_volume),
@@ -1113,6 +1122,8 @@ pub struct BatchBoxRun {
     pub metrics: BoxRunMetrics,
     /// Full result, or `None` when metrics-only retention was requested.
     pub optimization_result: Option<BoxOptimizationResult>,
+    /// Actual resolved options, retained also when the complete trace is released.
+    pub executed_options: BoxSsoOptions,
 }
 
 /// Stream native box SSO cases with matched generator starts and a shared mutable evaluator.
@@ -1120,12 +1131,13 @@ pub struct BatchBoxRun {
 /// `retain_optimization_results=false` changes retention only. It does not change search work or options.
 /// Use generic `iter_batch` to create isolated evaluators or run component SSO cases.
 pub fn iter_batch_box<'a, E: DesignEvaluator + ?Sized, R: Rng + Clone + 'a>(
-    cases: &'a [BatchCase<BoxSsoOptions>],
+    cases: &[BatchCase<BoxSsoOptions>],
     evaluator: &'a mut E,
     initial: &'a DesignBox,
     domain: &'a DesignBox,
     baseline: &R,
     retain_optimization_results: bool,
+    case_limits: Option<&BatchCaseLimits>,
 ) -> Result<
     impl Iterator<Item = std::result::Result<BatchRun<BoxSsoOptions, BatchBoxRun>, BatchFailure>> + 'a,
 > {
@@ -1145,20 +1157,38 @@ pub fn iter_batch_box<'a, E: DesignEvaluator + ?Sized, R: Rng + Clone + 'a>(
             "batch initial box must lie inside its same-dimensional domain".into(),
         ));
     }
-    iter_batch(
-        cases,
-        baseline,
-        BoxSsoOptions::validate,
-        move |case, rng| {
-            let result = optimize_box(evaluator, initial, domain, &case.options, rng)?;
-            let metrics = postprocess_box(&result)?;
-            Ok(BatchBoxRun {
-                solution_space: result.candidate_box.clone(),
-                metrics,
-                optimization_result: retain_optimization_results.then_some(result),
+    let prepared = prepare_box_case_limits(cases, case_limits)?;
+    let declared = cases.to_vec();
+    let baseline = baseline.clone();
+    Ok(declared.into_iter().zip(prepared.executed_options).scan(
+        false,
+        move |failed, (case, executed_options)| {
+            if *failed {
+                return None;
+            }
+            let result = (|| {
+                let mut rng = baseline.clone();
+                let result = optimize_box(evaluator, initial, domain, &executed_options, &mut rng)?;
+                let metrics = postprocess_box(&result)?;
+                Ok(BatchBoxRun {
+                    solution_space: result.candidate_box.clone(),
+                    metrics,
+                    optimization_result: retain_optimization_results.then_some(result),
+                    executed_options,
+                })
+            })();
+            Some(match result {
+                Ok(result) => Ok(BatchRun { case, result }),
+                Err(source) => {
+                    *failed = true;
+                    Err(BatchFailure {
+                        case_id: case.id,
+                        source,
+                    })
+                }
             })
         },
-    )
+    ))
 }
 
 /// Scientific summaries for one retained component iteration.
@@ -1197,6 +1227,10 @@ pub struct ComponentRunMetrics {
     pub sampler_proposals: usize,
     /// Optimizer's logical termination signal.
     pub termination_reason: ComponentTerminationReason,
+    /// Ordered phase and operation stop evidence from the optimizer.
+    pub termination_reasons: Vec<ComponentTerminationReason>,
+    /// Whether any useful evaluated rows support the returned candidate.
+    pub has_useful_retained_evidence: bool,
     /// Optional unavailable-geometry status from the optimizer.
     pub geometry_status: Option<GeometryStatus>,
     /// Final product of component measures, possibly estimated. `None` means measurement was unavailable.
@@ -1244,6 +1278,8 @@ pub fn postprocess_components(result: &ComponentOptimizationResult) -> Result<Co
         evaluation_batches: result.evaluation_batches,
         sampler_proposals: result.sampler_proposals,
         termination_reason: result.termination_reason,
+        termination_reasons: result.termination_reasons.clone(),
+        has_useful_retained_evidence: result.has_useful_retained_evidence,
         geometry_status: result.geometry_status,
         final_measure: result.final_measure,
         final_component_measures: result.final_component_measures.clone(),
@@ -1261,6 +1297,8 @@ pub struct BatchComponentRun {
     pub metrics: ComponentRunMetrics,
     /// Full result, or `None` for explicit metrics-only retention.
     pub optimization_result: Option<ComponentOptimizationResult>,
+    /// Actual resolved options, retained also when the complete trace is released.
+    pub executed_options: ComponentSsoOptions,
 }
 
 impl BatchComponentRun {
@@ -1286,40 +1324,63 @@ pub fn component_solution_metadata(regions: &[Region]) -> Result<serde_json::Val
 /// Stream component SSO cases with matched generator starts and fully typed options.
 /// Validate all case options before model work. The component optimizer validates common geometry before its first sample.
 /// Metrics-only retention changes stored evidence only. It preserves actual search settings and measurement diagnostics.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Cases, evaluator, geometry, generator, retention, and case limits are independent public controls."
+)]
 pub fn iter_batch_components<'a, E: DesignEvaluator, R: Rng + Clone + 'a>(
-    cases: &'a [BatchCase<ComponentSsoOptions>],
+    cases: &[BatchCase<ComponentSsoOptions>],
     evaluator: &'a mut E,
     initial_regions: &'a [Region],
     domain: &'a DesignBox,
     layout: &'a ComponentLayout,
     baseline: &R,
     retain_optimization_results: bool,
+    case_limits: Option<&BatchCaseLimits>,
 ) -> Result<
     impl Iterator<
         Item = std::result::Result<BatchRun<ComponentSsoOptions, BatchComponentRun>, BatchFailure>,
     > + 'a,
 > {
-    iter_batch(
-        cases,
-        baseline,
-        ComponentSsoOptions::validate,
-        move |case, rng| {
-            let result = optimize_components(
-                evaluator,
-                initial_regions,
-                domain,
-                layout,
-                &case.options,
-                rng,
-            )?;
-            let metrics = postprocess_components(&result)?;
-            Ok(BatchComponentRun {
-                solution_space: result.candidate_regions.clone(),
-                metrics,
-                optimization_result: retain_optimization_results.then_some(result),
+    let prepared = prepare_component_case_limits(cases, case_limits)?;
+    let declared = cases.to_vec();
+    let baseline = baseline.clone();
+    Ok(declared.into_iter().zip(prepared.executed_options).scan(
+        false,
+        move |failed, (case, executed_options)| {
+            if *failed {
+                return None;
+            }
+            let result = (|| {
+                let mut rng = baseline.clone();
+                let result = optimize_components(
+                    evaluator,
+                    initial_regions,
+                    domain,
+                    layout,
+                    &executed_options,
+                    &mut rng,
+                )?;
+                let metrics = postprocess_components(&result)?;
+                Ok(BatchComponentRun {
+                    solution_space: result.candidate_regions.clone(),
+                    metrics,
+                    optimization_result: retain_optimization_results.then_some(result),
+                    executed_options,
+                })
+            })();
+            Some(match result {
+                Ok(result) => Ok(BatchRun { case, result }),
+                Err(source) => {
+                    *failed = true;
+                    Err(BatchFailure {
+                        case_id: case.id,
+                        source,
+                    })
+                }
             })
         },
-    )
+    ))
 }
 
 /// Descriptive statistics of finite scalar observations. Missing observations are counted separately.

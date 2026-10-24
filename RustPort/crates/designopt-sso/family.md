@@ -1,340 +1,203 @@
-# Native product-family search
+# Native product-family design
 
-`designopt_sso::family` groups product variants and chooses their shared component designs.
-All algorithms run in Rust. They do not call Python or SciPy.
-Each input matrix stores one design or response per row.
+`designopt_sso::family` groups product variants that can share component designs.
+It also optimizes the cost of those shared designs. All numerical work runs in Rust.
 
-## Assignments and commonality patterns
+## Assignments and exact box methods
 
-An `AssignmentScheme` gives each product variant a nonnegative group label.
-Variants with equal labels share one component design.
-For example, `[0, 1, 0]` makes variants zero and two share one design.
-The second variant uses another design.
+An assignment is a set partition in original product order.
+Equal labels identify variants that share one component design.
+`AssignmentScheme` requires canonical restricted-growth labels.
+The first label is zero. Each later label introduces at most one new group.
+`canonicalize` relabels arbitrary nonnegative labels by first appearance.
 
-Labels follow a restricted-growth string.
-The first label is zero.
-Each later label is at most the largest earlier label plus one.
-This rule gives each set partition one unique representation.
-`AssignmentScheme::new` checks this rule.
-`AssignmentScheme::canonicalize` relabels arbitrary nonnegative identifiers without changing group membership.
+`AssignmentIter` visits assignments lazily.
+`ByGroups` increases group count first. `RestrictedGrowth` uses restricted-growth order.
+`all_assignment_schemes` and `all_commonality_patterns` collect complete traversals without item caps.
+Use lazy iterators when complete results would be too large.
+The number of assignments grows as the Bell numbers.
 
-`AssignmentIter` enumerates partitions lazily.
-`ByGroups` increases group count first, then increases labels lexicographically.
-`RestrictedGrowth` increases labels lexicographically directly.
-The empty variant set has one empty partition.
-The iterator uses memory proportional to the variant count.
-It does not calculate the Bell number before yielding its first result.
+`restricted_assignment_schemes` accepts allowed complete group patterns for each component.
+A partial group survives only if an allowed complete pattern can extend it.
+An optional `evaluation_budget` counts new depth-first search states across all components.
+Returning to a saved continuation does not admit another state.
+The result retains completed assignments, `visited_states`, `complete`, and `stop_reason`.
+An interrupted enumeration does not claim completeness.
 
-The Bell number counts every partition.
-`stirling_numbers(n)[k]` counts partitions into exactly `k` groups.
-The recurrence is `S(n,k) = k*S(n-1,k) + S(n-1,k-1)`.
-The first term inserts the last variant into an existing group.
-The second term creates a new group.
-`bell_number` sums this row.
-These counts use checked `u128` integers.
-An unrepresentable count returns a numerical error.
-Use the lazy iterator when only a short prefix is needed.
+`group_intervals` keeps the exact greedy interval-cover algorithm.
+Its minimum group count is certified in one dimension.
+`group_boxes` uses exact intersections for accepted groups.
+Multidimensional grouping does not receive the one-dimensional minimum-count certificate.
+`box_assignment_bounds` constructs exact projected intersections for each assignment group.
 
-A commonality pattern is a Boolean vector with one entry per variant.
-Its true entries select one candidate sharing group.
-`CommonalityPatternIter` yields nonempty patterns by decreasing selected-member count.
-Within one count, it preserves Boolean-product order with false before true.
-`BinaryVectorIter` instead enumerates fixed-cardinality vectors by active-index combinations.
-Both iterators avoid machine-word bit-mask limits.
+## Family domains and score signs
 
-`AssignmentIter::restricted` accepts allowed complete group patterns.
-A partial group survives only if an allowed row can extend it.
-Already assigned variants cannot change groups during this check.
-This pruning can avoid enumerating most of a large unrestricted partition space.
-`vectors_for_assignment_scheme` packs pattern-row values into canonical group order.
-Every assignment group must match exactly one supplied pattern row.
+Every region has a finite declared product domain.
+Family designs must lie inside it, even when the classifier accepts points outside it.
+`certified_common_bounds` intersects all declared domains and available containing membership boxes.
+An empty intersection certifies infeasibility.
+A nonempty intersection supplies search bounds; it does not prove common membership.
 
-## Exact interval and box operations
+Actual classifier membership determines score sign.
+`component_cumulative_score` combines raw member scores, then signs their magnitude from membership.
+Accepted rows have nonpositive scores. Rejected rows have strictly positive scores.
+Positive infinity rejects a row. Negative infinity remains available as inactive raw evidence.
+NaN scores are errors.
+Custom common-design scores keep their own sign inside the regions.
+They cannot override actual membership.
 
-`group_intervals` takes one finite `[lower, upper]` pair per variant.
-It selects the largest remaining lower endpoint.
-It groups every remaining interval that contains that endpoint.
-It repeats until every interval belongs to a group.
-This greedy stabbing rule minimizes the number of one-dimensional groups.
-Any solution must hit the interval with the largest lower endpoint at or beyond that endpoint.
-Moving its hitting point to that endpoint preserves all intervals that it previously hit.
-Repeating this exchange proves the minimum group count.
+## One tolerance and separate residual channels
 
-`group_boxes` takes finite `DesignBox` values and optional ordered component coordinate lists.
-Omitted or empty coordinate lists make each coordinate a separate component.
-Inside a multidimensional component, it applies the interval selection rule in coordinate order.
-Later coordinates can remove the box that supplied an earlier chosen endpoint.
-The function therefore recomputes the exact intersection after group selection.
-It does not report the earlier chosen endpoint as the intersection's lower bound.
-Multidimensional grouping is a heuristic.
-Coordinate order can change its result and group count.
-`minimum_group_count_certified` is true only for a one-dimensional component.
+High-level common and family options use `feasibility_tolerance`, with default `1e-6`.
+Verification accepts raw inequalities when `c <= feasibility_tolerance`.
+It accepts raw equalities when `abs(h) <= feasibility_tolerance`.
+The allowance applies once. Bounds and membership remain exact.
+The tolerance must be finite and nonnegative.
 
-`intersect_boxes` returns the maximum lower and minimum upper endpoint in every coordinate.
-An intersection is empty exactly when a lower endpoint exceeds its upper endpoint.
-Touching faces and fixed coordinates remain valid.
-`box_assignment_bounds` concatenates each group's exact intersection in canonical group-block order.
+`VariantConstraint` receives one component design and returns inequality residuals only.
+Python group callbacks return a real residual array; an equality tuple is rejected.
+`CompleteFamilyConstraint` receives the complete packed design and its `AssignmentScheme`.
+It returns separate inequality and equality channels in `FamilyConstraints`.
+The Python callback can return an inequality array or an `(inequality, equality)` tuple.
 
-`box_commonality` tests explicit patterns or lazily generates every nonempty pattern.
-Each processed pattern retains its intersection or an explicit empty-intersection result.
-Untested patterns are absent.
-An optional operation-wide pattern budget counts one pattern per component.
-A work stop returns tested entries with a typed partial-traversal signal.
-
-## Common component designs
-
-General geometry uses `designopt_regions::CandidateRegion`.
-`membership_box()` optionally supplies a finite box containing every accepted point.
-A supplied box can also contain rejected points. `None` declares no such certificate.
-Declared bounds and sampling boxes describe domains or proposal policies. They are not substitute membership certificates.
-`certified_common_bounds` intersects only the available certificates.
-It returns `Empty`, `Bounded`, or `Unbounded` when all certificates are absent.
-One genuine finite certificate bounds a common intersection, even when other members accept outside their declared bounds.
-A disjoint certified intersection proves that no common design exists.
-A nonempty certified intersection does not prove that a shared design exists.
-`common_bounds` retains `None` only for certified emptiness and returns an explicit unbounded-search error for all-absent certificates.
-The bounded common-design solver never silently substitutes a sampling box or declared domain.
-
-`find_common_design` returns one of three outcomes:
-
-- `Feasible`: a finite design passed all authoritative membership and constraint checks.
-- `CertifiedInfeasible`: certified outer membership boxes have an empty intersection.
-- `SearchMiss`: a finite search did not establish a verified design.
-
-A search miss cannot justify rejecting a superset.
-The returned `design` contains a verified witness only.
-The continuous search result separately retains its best diagnostic proposal.
-
-The search checks configured known designs, retained inside evidence, and the common-box midpoint.
-It then runs the selected native continuous method.
-Known designs outside the common outer box are skipped.
-Every evaluated witness is checked against actual region membership.
-Scores alone cannot override a false membership label.
-A rejected membership with a nonpositive score becomes positive infinity before score aggregation.
-
-`component_cumulative_score` combines region scores.
-The default variant transform treats scores as deficits.
-Positive deficits contribute a stable Euclidean norm.
-Satisfied finite margins produce a negative geometric mean.
-Negative infinity deactivates a score.
-An all-inactive row scores negative one.
-The optional maximum-score mode instead takes the worst region score.
-
-`FamilyConstraints` contains inequality and equality residuals.
-Common-design inequalities must be at most zero.
-Equality residuals must have absolute value at most `equality_tolerance`, which defaults to `1e-8`.
-Negative infinity deactivates an inequality.
-Positive infinity rejects an inequality, and either infinite equality rejects the design.
-NaN residuals return an evaluation error.
-
-`component_product_family_constraints` exposes the same block layout for external native solvers.
-Its columns start with one aggregate score per group.
-User residuals follow, grouped by canonical block.
-Equalities become `abs(residual) - equality_tolerance`.
-Inequalities remain strict in this primitive.
-Every callback call must return one consistent residual width.
-
-## Continuous search choices
-
-`search_bounded` operates on finite boxes, including fixed coordinates.
-The callback returns an objective, a verified feasibility flag, and a nonnegative violation.
-Feasible designs always outrank infeasible designs.
-Among infeasible designs, lower violation precedes lower objective.
-The search never replaces a verified incumbent with an unverified proposal.
-
-The default method is native differential evolution, `DE/rand/1/bin`.
-It uses 100 generations and 15 population members per nonfixed coordinate, with at least four members.
-Each mutation uses three distinct donors that differ from the target.
-Binomial crossover always replaces at least one free coordinate.
-Out-of-box mutant coordinates receive fresh uniform values.
-The algorithm defers population replacement until the generation finishes.
-It uses normalized coordinates to avoid subtracting extreme finite box endpoints.
-
-`CoordinatePoll` is an explicit alternative.
-It tries positive and negative coordinate moves.
-An unsuccessful poll shrinks the domain-relative step.
-This method can cost fewer evaluations and miss nonlocal improvements or disconnected feasible sets.
-Neither method certifies a global optimum.
-The Rust methods do not reproduce SciPy's optimizer trajectories.
-
-`maximum_evaluations` counts actual candidate rows, including known starts and the midpoint.
-The common-design classification cap counts actual row-region pairs.
-A zero cap performs no corresponding model work.
-Cancellation is checked before each candidate evaluation.
-`stop_when_feasible` explicitly selects first-witness termination instead of further score optimization.
-Optional trial histories do not change work counters or search choices.
-
-## Grouping choices
-
-`score_compatible_groups` exposes `ScoreGroupingMethod`.
-The default enum value is `Exhaustive`.
-It tests largest remaining subsets first until it finds a verified group.
-This selection is thorough over subsets, but it does not solve the global minimum-cover problem.
-`WorstIncompatibleRemoval` removes the worst-scoring member at the latest proposal and retries.
-If disjoint bounds leave no proposal, it removes the last remaining member first.
-This cheaper policy can return more groups or leave a singleton unresolved.
-
-`clique_compatible_groups` first searches every pair.
-Verified pairs receive witnessed edges.
-Unresolved pair searches remain eligible edges.
-Only certified infeasible pairs lose their edges.
-Pairwise compatibility never replaces full-group verification.
-
-`RepeatSearch` tests every pairwise-eligible remaining subset, largest first.
-`DepthLevel` tests subsets of one greedy clique while keeping its seed.
-`PureBacktracking` tests that clique and repeatedly removes its last-added member.
-`Auto` chooses repeat search through eight variants, depth level through thirty, and backtracking above thirty.
-These explicit heuristics can use fewer searches and return more groups.
-
-`random_compatible_groups` samples the envelope of the remaining membership boxes.
-It ranks observed patterns by member count, frequency, then their best worst-member score.
-The default schedule uses 10,000 samples per attempt and five attempts per remaining set.
-A complete sampling batch must fit the classification budget before any classification starts.
-A finite sampling miss leaves the remaining variants unresolved.
-When a region has no membership certificate, its sampling box supplies proposal support only.
-`proposal_support_complete` is `Some(false)` when any region lacks that containing certificate.
-A miss under this support cannot certify a global absence of designs.
-Verified sampled groups retain actual witnesses even when all their membership certificates are absent.
-Their corresponding `GroupingResult.bounds` entry is `None`, rather than a fabricated proposal-box certificate.
-
-`GroupingResult` stores canonical labels only for `variant_indices`.
-`unresolved_variants` retains original indices without witnesses.
-Every returned group has an actual verified design.
-`GroupingResult.bounds` stores one optional certified box per group.
-Its `None` entries mean unavailable certificates, not empty accepted groups.
-Operation-local caches retain conclusive common-design evidence.
-They do not use search misses as infeasibility certificates.
-Pattern checks, actual common-design searches, classifications, and elapsed time remain available without histories.
-
-## Shared-design cost optimization
-
-`optimize_product_family` optimizes one component type per call.
-Choose `FamilyGeometry::Boxes` for exact projected box intersections.
-Choose `FamilyGeometry::Components` for general native candidate regions.
-For independent box components, call the function once per requested coordinate list.
-
-For assignment `[0, 1, 0]` with local coordinates `(x, y)`, the cost input is:
+For assignment `[0, 1, 0]` and component coordinates `(x, y)`, the packed vector is:
 
 ```text
 [x_group_0, y_group_0, x_group_1, y_group_1]
 ```
 
-The cost callback receives the complete vector and its assignment.
-It returns a finite scalar cost or positive infinity for an unavailable proposal.
-NaN and negative-infinite costs return an evaluation error.
-The optional constraint callback receives one component block at a time.
-Box geometry supplies exact group-intersection bounds and a midpoint start.
-General regions require a verified common-design witness for every group first.
-The concatenated witnesses form the continuous search start.
-Continuous trials still check actual membership and constraints.
-Family-cost qualification defaults to `1e-8` inequality and equality tolerances.
-Component witness preparation uses these same family tolerances.
-Its local callback subtracts the family inequality tolerance before the strict common-design check.
-Its equality tolerance comes from the family options, overriding the nested common-design setting during preparation.
-This adaptation preserves assignments that satisfy the final family qualification rules.
-Standalone `find_common_design` keeps strict nonpositive inequalities and its own configured equality tolerance.
-Membership remains authoritative and strict under each region's own numerical rule.
+`component_product_family_constraints` returns coverage scores first, then raw per-group physical inequalities.
+Complete-family inequalities follow those channels during cost optimization.
+Complete-family equalities remain separate during the solve and final verification.
+Infinite inequalities receive finite placeholders only at the local solver boundary:
+`-1` replaces inactive negative infinity; `+1` replaces rejecting positive infinity.
+Verification uses raw residuals. Infinite equalities reject a design.
 
-`FamilyAssignmentSearch::Exhaustive` is the default.
-It lazily visits every requested assignment, increasing group count first.
-An explicit assignment list preserves caller order.
-`Genetic` explicitly selects a cheaper heuristic over canonical labels.
-It uses tournament selection, uniform parent crossover, per-label mutation, and one elite.
-It caches conclusive assignment results to avoid repeating continuous searches for duplicate proposals.
-Unresolved search misses remain retryable.
-Genetic completion never sets `traversal_complete` to true.
+Family witness preparation inherits the family tolerance, physical callback, and `use_variant_score`.
+Conflicting nondefault nested common tolerances reject before model work.
+The default nested tolerance means inheritance.
+Configure physical constraints and variant-score selection on the family.
 
-`traversal_complete` means that every requested discrete assignment was processed.
-It does not certify continuous global optimality or turn search misses into infeasibility proofs.
-Each candidate retains its own continuous stop reason.
-The outer result retains its best verified candidate even when an operation-wide work limit stops traversal.
-Actual assignments, objective calls, constraint calls, scored rows, classifications, and cache hits are counted separately.
+## Common-design selection
 
-## Prepared assignment inputs
+`find_common_design` searches for one design accepted by every selected region.
+`find_common_design_with_execution` also accepts typed score, guidance, and optimizer callbacks.
+`CommonDesignOptions` first considers `known_designs` and optional retained inside samples.
+It checks exact bounds, signed scores, and physical inequalities.
+`existing_sample_ranking` defaults to `WorstCase`; `Cumulative` is explicit.
+The first row wins an exact ranking tie.
 
-`optimize_product_family_with_execution` adds caller-owned execution settings to the ordinary family entry point.
-`FamilyExecution.prepared_assignments` maps canonical assignments to `PreparedFamilyAssignment` records.
-Each record contains optional `bounds` and `initial_design` values.
-Their width is the component width multiplied by the assignment's group count.
-All coordinates must be finite. Each supplied start must lie inside its search bounds.
+`stop_when_existing_feasible` returns a verified retained witness before refinement.
+Otherwise `check_score_optimization` controls whether refinement runs.
+Disabling refinement does not create a midpoint witness.
+An explicit `initial_design` supplies the solver start.
+Otherwise the solver uses the retained row, a clipped diagnostic row, or the midpoint.
+An early retained return precedes explicit-start validation, as in the target workflow.
 
-Without explicit bounds, preparation uses the geometry-derived intersections and component witnesses described above.
-An explicit start replaces the generated start.
-Explicit bounds bypass component witness preparation and use their midpoint when no start was supplied.
-This lets callers reuse earlier preparation or explore a chosen restricted subproblem.
-Explicit bounds do not establish actual membership.
-Every evaluated block still passes the original component or projected-box membership checks.
-Broader caller bounds cannot make an outside design feasible.
-Restrictive caller bounds can exclude a better design and therefore change solution quality.
-The same preparation map applies to exhaustive and genetic assignment traversal.
+The high-level default is native sequential quadratic programming, a local constrained method.
+This adopts the target's local SLSQP search policy without calling SciPy.
+Box families without user residuals keep empty nonlinear channels.
+SQP still solves the bound-constrained quadratic model and independently checks physical bounds.
+No synthetic residual or alternate search method is added.
+`DifferentialEvolution` and `CoordinatePoll` remain explicit alternatives.
+The standalone generic `ContinuousSearchOptions::default` retains differential evolution.
+Its `search_bounded` primitive does not supply separate raw channels for local constrained optimization.
+Use a high-level common or family operation for `SequentialQuadraticProgramming`.
+A local method can miss disconnected feasible sets that a more expensive global search finds.
+Native algorithms need not follow SciPy or NumPy trajectories.
 
-## Caller continuous algorithms
+Common solver inequalities contain physical residuals, the signed common score, and optional finite membership guidance.
+Guidance never replaces hard membership verification.
+Results distinguish `Feasible`, `CertifiedInfeasible`, and `SearchMiss`.
+A search miss can retain a diagnostic proposal and score. It does not prove emptiness.
 
-`FamilyContinuousOptimizer` receives finite bounds, qualified starts, effective limits, and an explicit random generator.
-Its controlled evaluator returns `FamilyTrial` with the raw cost, authoritative feasibility, and aggregate residual violation.
-The algorithm can capture typed solver settings and mutable state.
-`FamilyExecution.optimizer` selects it for family-cost subproblems.
-`common_optimizer` selects an independent algorithm for component witness scores.
-`find_common_design_with_optimizer` exposes the same adapter for a standalone strict common-design search.
-Omitting an adapter preserves the native method in `ContinuousSearchOptions`.
+## Independent start and proposal checks
 
-The workflow evaluates starts and the midpoint before calling the adapter.
-Each adapter evaluator call consumes real remaining row and classification work.
-The evaluator returns `None` after a work limit, cancellation, or requested first witness.
-The adapter must return promptly after that signal.
-Its internal solver work remains caller-owned.
-It controls its iteration schedule; `request.options` supplies the requested native controls for reference.
-`Complete` means the caller algorithm returned normally. It does not assert numerical convergence or global optimality.
+Every completed bounded solve checks its start and final solver proposal independently:
 
-`ContinuousOptimizerOutput` contains an optional proposed design and optional diagnostic text.
-A returned design must have the correct width, finite coordinates, and in-box values.
-The workflow independently evaluates it when work remains.
-It retains the best verified observed trial, including a start that outperforms the proposal.
-No adapter-reported cost or feasibility flag replaces authoritative qualification.
-`reported_iterations` is caller evidence. It does not increase native iteration counts or model evaluation counts.
-Trial histories remain optional and do not change admission limits.
-Direct common-design constraints remain strict; family witness preparation still applies the reviewed family tolerances.
+1. Require a finite vector of the correct width inside exact bounds.
+2. Check required region membership.
+3. Check raw inequalities and equalities with the single tolerance.
+4. Recompute the true cost and require a finite value.
 
-## Persistent answers and evidence
+The proposal replaces an accepted start only when its cost is strictly lower.
+A cost tie keeps the start. A rejected proposal can leave the start available.
+A nonfinite final cost rejects that point; NaN during a solver objective request is an error.
+A proposal with the wrong width is an input error.
+Intermediate observations remain diagnostic. They do not become implicit final proposals.
 
-Set `FamilyExecution.cache` to a caller-owned `FamilySearchCache` to retain answers across invocations.
-Supply a nonblank `problem_revision` that identifies the complete opaque problem and callback configuration.
-Change this revision after changing captured cost state, constraints, classifier state, adapter settings, or solver implementation.
-Rust callbacks do not expose those values for automatic inspection.
-Reusing the same revision explicitly asserts that these opaque inputs have unchanged meaning.
+`SubproblemEvidence` records `source`, candidate check, incumbent check, and unavailable-solve reason.
+`SubproblemCheck` retains available raw residuals and the first rejection reason.
+Missing residuals mean an earlier decision prevented their evaluation.
+This evidence remains available without retained solver history.
 
-Dynamic and unknown custom queries require an additional complete geometry identity before any answer reuse.
-`CandidateRegion::cache_dependency_key` can supply an explicit key covering geometry and every external numerical dependency.
-Unknown custom queries are dynamic by default. Display descriptors, snapshot IDs, callback addresses, and bounds do not suffice.
-Alternatively, set `complete_geometry_revision` only when that revision identifies every supplied region and its complete dependencies.
-The ordinary `problem_revision` alone does not assert this stronger geometry guarantee.
-Without either complete identity, family and grouping subset caches do not reuse dynamic answers.
-This can increase actual searches and consume an existing work budget sooner. It preserves the meaning of retained evidence.
-Complete native keys and explicit whole-geometry revisions enter the configuration binding and invalidate old answers when changed.
-Grouping has no whole-problem revision parameter, so its subset reuse requires complete native dependency keys.
+`FamilyContinuousOptimizer` supplies a final proposal and optional reported diagnostics.
+Its request contains bounds, one start, options, and the feasibility tolerance.
+The Python adapter accepts a report or a generator that yields sample-major query batches.
+Feedback contains copied `FamilyTrial` values, including raw inequality and equality channels.
+`None` feedback requests an ordinary stop. The adapter must return promptly.
+Reported costs and feasibility flags never replace verification.
+Reported iterations remain adapter evidence; they do not become native model-call counts.
 
-The cache also compares visible geometry and numerical/search policies automatically.
-It snapshots every endpoint and retained sample bit without truncation or a lossy hash.
-Changes invalidate the whole cache.
-Changes to one assignment's prepared inputs invalidate that assignment's answer independently.
-Only verified feasible answers and certified infeasibility are retained.
-Search misses and cancelled solves are not persisted, so later searches can retry them.
+`maximum_evaluations` counts admitted solver callback requests and final-check requests.
+Actual cost, constraint, scored-row, and classification counts remain separate in diagnostics.
+A budget can prevent final checks. Such an interruption does not fabricate a verified incumbent.
 
-A hit reuses the earlier heuristic solution under the same problem and search policy.
-It does not certify continuous optimality or repeat that solve's model work.
-It also skips the original random draws. Reset the cache or change the revision to request an independent stochastic restart.
-The returned candidate's `diagnostics` counts only new work and the cache hit.
-`cached_solve_diagnostics` preserves the original solve's counts.
-Retained continuous histories and adapter output describe that original solve.
-Cache `diagnostics()` accumulates work from completed invocations, including earlier revisions.
-`len()`, `invalidations()`, and `reset()` expose retained-answer and invalidation evidence.
-Reset discards answers while preserving cumulative diagnostic counts.
+## Clique, random grouping, and commonality
 
-## Numerical limits
+Clique grouping records pair compatibility as witnessed, unresolved, or certified impossible.
+Unresolved pairs remain eligible. Pairwise feasibility never proves a complete group feasible.
+Every accepted clique needs a verified joint witness.
+Candidate order prefers witnessed prefix links, remaining witnessed degree, eligible degree, then original index.
+Depth-level search saves alternatives at each depth, including vertices outside its first greedy clique.
+Repeat search tries eligible subsets by decreasing size.
+Pure backtracking removes the last member after a failed joint search.
+`Auto` uses repeat search through eight variants, depth level through thirty, then pure backtracking.
 
-This native module does not claim complete Python interface parity.
-Callers choose Rust-native algorithms or implement the checked adapter for their own solver.
-The module does not invoke SciPy or reproduce its optimizer trajectories.
-Random generators are explicit mutable inputs.
-Native seeded runs reproduce native samples, not NumPy sample sequences.
-The behavior fixtures are in `tests/family_behavior.rs` and `tests/family_preparation.rs`.
+Each grouping call starts with an empty conclusive subset memo.
+Verified witnesses and certified infeasibility can be reused inside that call.
+A certified failed subset also rejects its supersets. Search misses remain retryable.
+No persistent public cache or revision interface remains.
+`evaluation_budget` counts actual finder calls; memo hits and proof prunes are free.
+Diagnostics separate calls, hits, proof prunes, backtracking, singleton fallback, and selected method.
+`subset_results` preserves conclusive evidence in insertion order.
+
+Random grouping samples the remaining proposal envelope.
+It filters memberships by the declared domain and physical inequalities before counting coverage.
+A physically rejected row loses every membership.
+Selection uses maximum coverage, pattern frequency, best ranking score, then original variant order.
+`sample_ranking` defaults to `WorstCase`; `Cumulative` is explicit.
+A custom sampler must return the requested number of finite in-envelope rows.
+Exhausting sampling attempts raises an evaluation error.
+Cancellation and native work limits retain explicit partial coverage.
+
+`validate_component_commonality` grows a frontier in increasing cardinality.
+Witnessed and unresolved rows can generate larger rows. Certified failures prune supersets.
+Proof pruning precedes the row budget.
+Results record failed and unresolved rows, completion, counts, and the first pending `next_pattern`.
+Empty input is a valid complete result.
+
+## Cost traversal and result signals
+
+`optimize_product_family` handles one component type with box or general-region geometry.
+Exhaustive traversal is the default. Explicit lists preserve caller order and duplicates.
+A component witness miss continues exhaustive cost optimization from admissible midpoint bounds.
+Certified infeasibility skips that solve. Genetic traversal keeps witness misses unresolved and retryable.
+The original genetic tournament, crossover, canonical-label mutation, and elite policy remain explicit heuristics.
+
+`evaluation_budget` counts requested assignment entries, including duplicate memo hits.
+`processed_assignments` reports those entries; `assignment_evaluations` reports fresh preparation/solve work.
+Conclusive assignment and subset summaries preserve insertion order.
+`optimize_box_product_family_exhaustive` shares the requested-entry budget across component types.
+Native objective and classification caps count actual callback work.
+
+`stop_reason` uses `completed`, `evaluation-budget`, or `cancelled`.
+Detailed native termination and adapter output remain available separately.
+`traversal_complete` means every requested discrete entry was processed.
+It does not prove continuous global optimality or convert unresolved searches into proofs.
+Only verified finite-cost candidates can become `best`.
+Unavailable designs and costs remain `None`.
+Histories are optional. Decisive verification and summaries remain available.
+
+Coordinated native, Python, and performance qualification is required after source integration.
+Source review alone does not establish parity.

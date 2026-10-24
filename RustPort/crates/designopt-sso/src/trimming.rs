@@ -12,8 +12,8 @@ use rand::{Rng, seq::SliceRandom};
 /// Return the product of interval lengths times a finite useful fraction in `[0, 1]`.
 ///
 /// Supply a finite nonempty box. Fixed coordinates give a true zero measure.
-/// Positive powers and products must remain finite and nonzero; otherwise return a numerical error.
-/// This includes intermediate overflow with a zero useful fraction, except for a fixed-coordinate box.
+/// Shared-core rescaling avoids intermediate product overflow. Final overflow returns infinity; final underflow returns zero.
+/// High-level workflows require a finite result before using it to rank or adapt geometry.
 pub fn box_measure_volume(bounds: &DesignBox, useful_fraction: f64) -> Result<f64> {
     box_measure_volume_with_weights(bounds, useful_fraction, ArrayView1::from(&[1.0][..]))
 }
@@ -26,55 +26,21 @@ pub fn box_measure_minimum_length(bounds: &DesignBox, useful_fraction: f64) -> R
     box_measure_minimum_length_with_weights(bounds, useful_fraction, ArrayView1::from(&[1.0][..]))
 }
 
-/// Return `useful_fraction * product(length_i.powf(weight_i))` with checked numerical range.
+/// Return `useful_fraction * product(length_i.powf(weight_i))` using shared-core rescaled products.
 ///
 /// Supply a finite nonempty box and a finite useful fraction in `[0, 1]`.
 /// Weights must be finite and positive. One weight broadcasts; otherwise supply one per dimension.
 /// Validate both options before arithmetic. Any fixed coordinate gives a true zero measure.
-/// Positive lengths, powers, and successive products must remain finite and nonzero.
-/// The final product must also remain nonzero when the useful fraction is positive.
-/// Unsupported overflow or zero underflow returns `Numerical`, even when later factors could restore range.
+/// Avoid raw-width and intermediate-product overflow by combining binary fractions and exponents.
+/// Final overflow returns positive infinity. Final underflow returns zero. An unrepresentable weighted exponent returns an error.
 /// Exponents change each axis contribution before multiplication; they do not multiply the final volume.
 pub fn box_measure_volume_with_weights(
     bounds: &DesignBox,
     useful_fraction: f64,
     weights: ArrayView1<'_, f64>,
 ) -> Result<f64> {
-    validate_measure_weights(weights, bounds.dimension())?;
     validate_fraction(useful_fraction)?;
-    if bounds
-        .lower()
-        .iter()
-        .zip(bounds.upper())
-        .any(|(a, b)| a == b)
-    {
-        return Ok(0.0);
-    }
-    let mut volume = 1.0;
-    for axis in 0..bounds.dimension() {
-        let length = bounds.upper()[axis] - bounds.lower()[axis];
-        let weight = weights[if weights.len() == 1 { 0 } else { axis }];
-        let powered_length = length.powf(weight);
-        if !length.is_finite() || !powered_length.is_finite() || powered_length == 0.0 {
-            return Err(DesignOptError::Numerical(
-                "positive box interval or weighted power exceeds the finite nonzero supported range"
-                    .into(),
-            ));
-        }
-        volume *= powered_length;
-        if !volume.is_finite() || volume == 0.0 {
-            return Err(DesignOptError::Numerical(
-                "positive box volume product exceeds the finite nonzero supported range".into(),
-            ));
-        }
-    }
-    let measure = volume * useful_fraction;
-    if useful_fraction > 0.0 && measure == 0.0 {
-        return Err(DesignOptError::Numerical(
-            "positive usefulness-weighted box volume underflowed to zero".into(),
-        ));
-    }
-    checked_measure(measure)
+    designopt_core::box_measure(bounds, useful_fraction, Some(weights), None)
 }
 
 /// Return `min(length_i / weight_i)` and ignore the useful fraction, including NaN or infinity.
@@ -346,13 +312,17 @@ pub fn trim_box_with_measure(
     if options.passes != TrimmingPasses::Single {
         anchors.extend(anchor_candidates.iter().copied().map(Some));
     }
-    let mut unanchored: Vec<Vec<bool>> = vec![];
+    let mut unanchored: Vec<(Vec<bool>, (f64, usize, usize))> = vec![];
+    let mut covered = vec![false; samples.nrows()];
     let mut best_box = candidate.clone();
     let mut best_stats = (f64::NEG_INFINITY, 0, usize::MAX);
     let mut passes_completed = 0;
     let mut search_complete = true;
     'anchors: for anchor in anchors {
-        let mut collectively_retained = vec![false; anchor_candidates.len()];
+        if options.passes == TrimmingPasses::Reduced && anchor.is_some_and(|index| covered[index]) {
+            continue;
+        }
+        let mut group_best: Option<(Vec<bool>, (f64, usize, usize))> = None;
         for (column, order) in orders.iter().enumerate() {
             if options
                 .maximum_passes
@@ -363,9 +333,13 @@ pub fn trim_box_with_measure(
             }
             passes_completed += 1;
             // An unanchored pass that retained this anchor makes the anchored pass identical.
-            if anchor.is_some_and(|i| unanchored[column][i]) {
-                for (position, i) in anchor_candidates.iter().enumerate() {
-                    collectively_retained[position] |= unanchored[column][*i];
+            if anchor.is_some_and(|i| unanchored[column].0[i]) {
+                let cached = &unanchored[column];
+                if group_best
+                    .as_ref()
+                    .is_none_or(|(_, old)| better(cached.1, *old))
+                {
+                    group_best = Some(cached.clone());
                 }
                 continue;
             }
@@ -440,20 +414,33 @@ pub fn trim_box_with_measure(
                     inside = mask;
                 }
             }
-            if anchor.is_none() {
-                unanchored.push(inside.clone());
-            }
             let current_stats = statistics(&current, &inside, viable, &requested, measure)?;
+            if anchor.is_none() {
+                unanchored.push((inside.clone(), current_stats));
+            }
+            if group_best
+                .as_ref()
+                .is_none_or(|(_, old)| better(current_stats, *old))
+            {
+                group_best = Some((inside.clone(), current_stats));
+            }
             if better(current_stats, best_stats) {
                 best_box = current;
                 best_stats = current_stats;
             }
-            for (position, i) in anchor_candidates.iter().enumerate() {
-                collectively_retained[position] |= inside[*i];
-            }
         }
-        if options.passes == TrimmingPasses::Reduced && collectively_retained.iter().all(|v| *v) {
-            break;
+        if options.passes == TrimmingPasses::Reduced {
+            if let Some((inside, _)) = group_best {
+                for &index in &anchor_candidates {
+                    covered[index] |= inside[index];
+                }
+            }
+            if let Some(index) = anchor {
+                covered[index] = true;
+            }
+            if anchor_candidates.iter().all(|index| covered[*index]) {
+                break;
+            }
         }
     }
     let residual = best_box
@@ -516,6 +503,28 @@ pub fn make_box_lean(
                         .max_by(f64::total_cmp)
                 }
                 .unwrap_or(remove);
+                if slack < 1.0 {
+                    let nearest = (0..samples.nrows())
+                        .filter(|i| {
+                            inside[*i]
+                                && if lower_face {
+                                    samples[[*i, dimension]] >= remove
+                                } else {
+                                    samples[[*i, dimension]] <= remove
+                                }
+                        })
+                        .map(|i| samples[[i, dimension]])
+                        .reduce(|first, second| {
+                            if lower_face {
+                                first.min(second)
+                            } else {
+                                first.max(second)
+                            }
+                        });
+                    if nearest == Some(closest) {
+                        continue;
+                    }
+                }
                 let new_bound = remove * slack + closest * (1.0 - slack);
                 let mut lower = current.lower().clone();
                 let mut upper = current.upper().clone();
@@ -542,4 +551,19 @@ pub fn make_box_lean(
         }
     }
     Ok(current)
+}
+
+/// Return a usefulness-weighted volume in reference-box coordinates.
+/// Bounds and reference have equal positive dimensions. Every reference width must be positive.
+/// Weights are positive finite scalars or per-axis powers. The useful fraction lies in `[0, 1]`.
+/// Return a nonnegative measure, including infinity for final overflow and zero for final underflow.
+/// Invalid options and unrepresentable weighted exponents return errors.
+pub fn box_measure_volume_with_reference(
+    bounds: &DesignBox,
+    useful_fraction: f64,
+    weights: ArrayView1<'_, f64>,
+    reference: &DesignBox,
+) -> Result<f64> {
+    validate_fraction(useful_fraction)?;
+    designopt_core::box_measure(bounds, useful_fraction, Some(weights), Some(reference))
 }

@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### Final family result decisions
+
+- Support default box-only family cost solves with genuinely empty nonlinear channels.
+  Keep native SQP, physical bounds, and independent qualification without adding a dummy residual.
+- Apply declared product domains and authoritative membership signs. Independently verify starts and final proposals.
+- Retain call-local conclusive memo summaries, requested assignment/state counts, corrected clique/frontier traversal,
+  and physical random coverage without persistent public caches or collector item caps.
+- Preserve executed batch options and optional SSO measures with metrics-only retention.
+
+### Termination and measured evidence
+
+- Separate primary termination from all applicable stop facts and retained useful evidence.
+  Replace generic convergence and invalid-consolidation variants without aliases.
+- Report NotRun before WorkLimit when preflight refusal prevents every evaluated row.
+- Route unavailable capped component leanness measures through incomplete geometry results with measure=None.
+- Retain optional compensation feasibility, qualified and nominal solver stops, and elapsed time.
+- Retain growth rollback/adaptation/skip reasons and optional geometry change.
+  Make expensive geometry-change retention explicit and preserve unavailable measures.
+- Add independent conditional purity estimates with actual draw/evaluation counts and Wilson intervals.
+  Add reference-box weighted-volume measurement.
+- Screen independent prediction ranges and retain skipped-row validity.
+  Default compensation witness normalization on and retained-design count uncapped.
+
+### Family and batch decisions
+
+- Use one physical feasibility tolerance and native SQP refinement for common designs.
+  Qualify returned designs against exact bounds/membership and original residual evidence.
+- Add whole-family callbacks, restricted enumeration, and explicit search completion.
+  Remove the family solve cache and score-grouping interface without aliases.
+- Add common batch case limits, resolved executed options, and changed/equalized-case diagnostics.
+
 ### Added
 
 - Independent component whole-trimmer and cut/component/pass ranking callbacks with lazy per-trial measure observations.
@@ -12,10 +43,9 @@
 - Frozen component batch metadata exports retain registry dependencies without exporting executable callbacks or claiming portable restoration.
 - Explicit weighted volume and minimum-length box measures with positive scalar or per-axis weights.
   Apply volume exponents and interval divisors before aggregation.
-- Prepared per-assignment family bounds and starts, controlled caller continuous optimizers, and reusable family search caches.
-  Preserve original cached solve evidence and report only new model work on reuse.
+- Prepare per-assignment family bounds and starts, with controlled caller continuous optimizers and independently verified final evidence.
 - Native CSV/XLSX batch configuration input/output with shared bounded literals, fixed-option inheritance, and typed box/component preparation.
-- Supplied, pooled, and mutable callback compensation distances with shared-core covariance policies and retained effective geometry.
+- Supplied, pooled, and mutable callback compensation distances with strict statistical preparation and retained effective geometry.
 - Full-component projection into A coordinates, plus preserved A bounds and full-initial-design A values.
 - Mutable shared-core ranking callbacks for compensation and uncertainty decisions without changing deficit-owned satisfaction.
 - Native sequential quadratic compensation with original physical constraints, rich callback failure propagation, and optional solver evidence.

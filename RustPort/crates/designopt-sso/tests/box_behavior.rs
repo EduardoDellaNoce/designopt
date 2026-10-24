@@ -151,7 +151,7 @@ fn invalid_consolidation_sample_rolls_back_and_does_not_claim_convergence() -> R
     assert_eq!(result.n_iterations, 1);
     assert_eq!(
         result.termination_reason,
-        SsoTerminationReason::InvalidConsolidationSample
+        SsoTerminationReason::NoValidSample
     );
     assert!(result.iterations[0].rolled_back);
     Ok(())
@@ -278,7 +278,8 @@ fn custom_scoring_changes_rankings_without_changing_requirement_labels() -> Resu
         None,
     )?;
     assert_eq!(labels.is_acceptable, array![true, true]);
-    assert_eq!(labels.score, array![-1.0, -0.2]);
+    // Target named good scores divide nonpositive margins by their positive ranking weights.
+    assert_eq!(labels.score, array![-0.25, -0.05]);
     Ok(())
 }
 
@@ -319,7 +320,14 @@ fn contextual_box_work_limit_preserves_partial_composite_evidence_and_leaf_count
         &mut context,
         &mut BoxSsoCallbacks::default(),
     )?;
-    assert_eq!(result.termination_reason, SsoTerminationReason::WorkLimit);
+    assert_eq!(result.termination_reason, SsoTerminationReason::NotRun);
+    assert_eq!(
+        result.termination_reasons,
+        vec![
+            SsoTerminationReason::NotRun,
+            SsoTerminationReason::WorkLimit
+        ]
+    );
     assert_eq!(result.candidate_box, initial);
     assert_eq!(result.evaluated_rows, 0);
     assert_eq!(result.n_iterations, 0);

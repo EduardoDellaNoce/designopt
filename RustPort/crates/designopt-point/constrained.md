@@ -11,6 +11,14 @@ Each objective callback receives one finite design vector.
 `ConstraintTolerances` supplies one finite nonnegative tolerance per physical residual.
 These tolerances qualify feasibility. They do not shift the mathematical constraint boundary.
 
+Native SQP also accepts a bound-only model through `NonlinearConstraints::bound_only(callback)`.
+The callback must return two genuinely empty residual vectors. Its output widths remain validated.
+SQP keeps the same displacement-bound quadratic program and final feasible-direction verification.
+Numerical constraint Jacobians have shape `(0,n)` and need no residual derivative probes.
+Endpoint residual callbacks still count when invoked, even when their output vectors are empty.
+`NonlinearConstraints::new` keeps its nonempty admission rule.
+Penalty/barrier, augmented Lagrangian, SLP, the MMA outer solver, and feasible-start recovery retain their existing nonempty admission rules.
+
 `PointBounds` permits outward infinite endpoints and finite fixed coordinates.
 Sequential linear programming (SLP), sequential quadratic programming (SQP), and augmented Lagrangian accept these bounds.
 Penalty continuation accepts the bounds supported by its selected inner optimizer.
@@ -110,6 +118,7 @@ The default relative tolerance is `max(sqrt(constraint_tolerance),1e-6)`.
 The threshold multiplies it by `max(1,norm(projected_initial_gradient,infinity))`.
 The default activity tolerance is `max(constraint_tolerance,1e-8)`.
 Physical row tolerances supply their strictest common scale.
+For bound-only SQP, empty channels use the existing relative-threshold floor `1e-6` and activity floor `1e-8`.
 Bound activity scales by positive finite coordinate width, or one otherwise.
 Barrier multipliers can also activate nearby inequalities when their derivative contribution exceeds the threshold.
 

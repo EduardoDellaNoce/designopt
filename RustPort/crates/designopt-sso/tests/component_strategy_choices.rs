@@ -47,7 +47,7 @@ impl Fixture {
 fn two_components() -> Fixture {
     Fixture {
         regions: (0..2)
-            .map(|_| Region::Planar(PlanarRegion::new(unit(), Vec::new()).unwrap()))
+            .map(|_| Region::Planar(PlanarRegion::from_box(unit(), unit(), Vec::new()).unwrap()))
             .collect(),
         layout: ComponentLayout::new(vec![vec![0], vec![1]], 2).unwrap(),
         samples: array![[0.0, 0.0], [0.25, 0.25], [1.0, 0.75]],
@@ -64,7 +64,7 @@ fn settings() -> ComponentTrimmingOptions {
         passes: TrimmingPasses::Single,
         order: TrimmingOrderMode::LowToHigh,
         measure: MeasureOptions {
-            number_samples: 32,
+            number_samples: Some(32),
             ..Default::default()
         },
         ..Default::default()
@@ -976,20 +976,22 @@ fn workflow_keeps_strategy_work_without_retained_history_or_extra_model_evaluati
     );
     assert_ne!(
         result.termination_reason,
-        ComponentTerminationReason::Converged
+        ComponentTerminationReason::ConsolidationComplete
     );
 }
 
-/// Native cut application must admit both its new sample rows and its stored definition refresh before construction.
+/// Native proposal masks and final retained evidence must be admitted before cut application.
 #[test]
 fn native_planar_and_corner_refresh_cost_is_checked_before_cut_application() {
     for corner in [false, true] {
         for stored_definition in [false, true] {
             let samples = array![[0.0], [0.25], [1.0]];
             let mut region = if corner {
-                Region::CornerRemoval(CornerRemovalRegion::new(unit(), Vec::new()).unwrap())
+                Region::CornerRemoval(
+                    CornerRemovalRegion::from_box(unit(), unit(), Vec::new()).unwrap(),
+                )
             } else {
-                Region::Planar(PlanarRegion::new(unit(), Vec::new()).unwrap())
+                Region::Planar(PlanarRegion::from_box(unit(), unit(), Vec::new()).unwrap())
             };
             if stored_definition {
                 region = region.with_evidence(samples.view()).unwrap();
@@ -1004,8 +1006,46 @@ fn native_planar_and_corner_refresh_cost_is_checked_before_cut_application() {
                 protected: None,
             };
             let initial_rows = fixture.samples.nrows();
-            let refresh_rows = fixture.samples.nrows() * (1 + usize::from(stored_definition));
-            let cap = initial_rows + refresh_rows - 1;
+            let options = settings();
+            let native = &fixture.regions[0];
+            let proposal_rows = native
+                .proposal_classification_rows(
+                    fixture.samples.view(),
+                    2,
+                    fixture.acceptable.view(),
+                    &options.planar,
+                    &options.corner,
+                    &options.geometry_work,
+                )
+                .unwrap();
+            let proposals = native
+                .propose_trimming(
+                    fixture.samples.view(),
+                    2,
+                    fixture.acceptable.view(),
+                    &options.planar,
+                    &options.corner,
+                    &options.geometry_work,
+                )
+                .unwrap();
+            let refresh_rows = native
+                .trimming_classification_rows(
+                    fixture.samples.view(),
+                    fixture.acceptable.view(),
+                    std::slice::from_ref(
+                        &proposals
+                            .iter()
+                            .find(|proposal| {
+                                proposal.removal[2] && (0..2).any(|row| !proposal.removal[row])
+                            })
+                            .expect("fixture has a target-removing viable cut")
+                            .cut,
+                    ),
+                    false,
+                    &options.geometry_work,
+                )
+                .unwrap();
+            let cap = initial_rows + proposal_rows + refresh_rows - 1;
             let outcome = execute(
                 &fixture,
                 &settings(),
@@ -1041,14 +1081,20 @@ fn native_planar_and_corner_refresh_cost_is_checked_before_cut_application() {
                 &settings(),
                 &mut ComponentTrimmingStrategies {
                     limits: ComponentStrategyLimits {
-                        maximum_membership_evaluations: Some(initial_rows + refresh_rows),
+                        maximum_membership_evaluations: Some(
+                            initial_rows + proposal_rows + refresh_rows,
+                        ),
                         ..Default::default()
                     },
                     ..Default::default()
                 },
             )
             .unwrap();
-            assert_eq!(admitted.work.final_regions, 1);
+            assert_eq!(
+                admitted.work.final_regions, 1,
+                "corner={corner}, stored_definition={stored_definition}: {:?}",
+                admitted.work
+            );
             let application = admitted
                 .work
                 .membership_admissions
@@ -1064,11 +1110,11 @@ fn native_planar_and_corner_refresh_cost_is_checked_before_cut_application() {
             assert_eq!(application.completed_rows, Some(refresh_rows));
             assert_eq!(
                 application.completed_classification_calls,
-                Some(1 + usize::from(stored_definition))
+                Some(usize::from(refresh_rows > 0))
             );
             assert_eq!(
                 admitted.work.membership_evaluations,
-                initial_rows + refresh_rows
+                initial_rows + proposal_rows + refresh_rows
             );
             assert_eq!(admitted.work.membership_rows_reserved, 0);
         }
@@ -1190,9 +1236,10 @@ fn failed_native_measure_preserves_reserved_rows_and_unknown_completion() {
     assert_eq!(measure.completed_rows, None);
     assert_eq!(measure.completed_classification_calls, None);
     assert_eq!(outcome.work.membership_rows_reserved, 32);
-    // Initial labels and evidence attachment each returned two rows. The failed exact measure added none.
-    assert_eq!(outcome.work.membership_evaluations, 4);
-    assert_eq!(outcome.work.classification_calls, 2);
+    // Pending initialization, initial labels, and output attachment each returned two rows.
+    // The failed exact measure added no observed rows or classification calls.
+    assert_eq!(outcome.work.membership_evaluations, 6);
+    assert_eq!(outcome.work.classification_calls, 3);
 }
 
 /// Immutable control reads cannot widen original caps. Returning an earlier complete result cannot hide later limits.
@@ -1203,10 +1250,12 @@ fn original_caps_survive_local_configuration_changes_and_repeated_delegation() {
             CornerRemovalRegion::new(unit(), Vec::new()).unwrap(),
         )],
         layout: ComponentLayout::new(vec![vec![0]], 1).unwrap(),
-        samples: array![[0.0], [0.25], [1.0]],
-        acceptable: array![true, true, false],
-        useful: array![true, true, true],
-        scores: array![-1.0, -1.0, 1.0],
+        // Two rows retain the original cap of 15 while admitting pending initialization,
+        // both corner directions, final refreshed evidence, and selected-cut validation.
+        samples: array![[0.0], [1.0]],
+        acceptable: array![true, false],
+        useful: array![true, true],
+        scores: array![-1.0, 1.0],
         protected: None,
     };
     for cap in 0..4 {
@@ -1244,7 +1293,12 @@ fn original_caps_survive_local_configuration_changes_and_repeated_delegation() {
                 limits.maximum_membership_evaluations
             );
             let first = controls.run_builtin(request, rng)?;
-            assert_eq!(first.work.search_complete, Some(true));
+            assert_eq!(
+                first.work.search_complete,
+                Some(true),
+                "cap={cap}: {:?}",
+                first.work
+            );
             let mut local_options = controls.options().clone();
             local_options.maximum_passes = None;
             local_options.maximum_candidates = None;

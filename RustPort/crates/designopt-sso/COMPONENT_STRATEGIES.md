@@ -152,14 +152,21 @@ The coordinator cannot inspect arbitrary captured code.
 
 `ComponentStrategyLimits` adds optional operation-wide geometry-query and membership-row caps.
 These caps include mandatory output validation.
-Hull evidence attachment classifies the supplied rows and all appended hull vertices.
-Planar and corner cut application classifies the supplied rows.
-It also refreshes every existing definition row before attaching the new evidence.
-The coordinator admits this complete row cost before application or attachment.
-An absent definition costs one classification call during cut application.
-A present definition costs two calls, even when the stored definition has no rows.
-Box and hull refits use supplied labels directly and add no classification rows during application.
-Their algebraic geometry work remains subject to the geometry policy.
+Native row-cost accessors prepare exact costs without classifying rows or invoking providers.
+The coordinator reserves those rows before each public classification-bearing operation.
+Hull evidence attachment costs supplied rows plus fitted vertices. A pending hull costs the supplied rows.
+Planar and corner updates classify final retained evidence rows once after pruning, anchors, and deduplication.
+Empty-cut refresh uses that same preparation lifecycle.
+Box refits use supplied labels and add no classification rows.
+Mixed-label nonempty hull refits classify prior evidence against the fresh hull before merging it.
+Their cost depends on retained labels. An all-inside hull refresh costs zero classifications.
+Pending hull prior evidence includes its capped seed corners and attached evidence.
+An empty-cut fitted hull attachment costs supplied rows plus vertices.
+Planar and corner proposal masks cost supplied rows times the actual distinct nonzero directions.
+An empty keep mask costs zero. Direction preparation performs no classification.
+Native pending regions attach their first evidence under this same ledger before measured trimming.
+Explicitly initialized envelopes retain their existing lifecycle.
+Dynamic regions retain their separate provider admission path and optional private work observations.
 
 `membership_admissions` distinguishes admitted internal work from observed completion.
 Each record identifies its operation, admitted rows and calls, and optional completed rows and calls.
@@ -175,7 +182,8 @@ An unavailable internal call count remains in the admission record instead of be
 
 Measure requests receive the remaining row budget.
 An exact measure can still run with zero available membership rows.
-Generic sampled measures reserve their possible fallback rows before entry.
+Generic sampled measures resolve optional evidence-derived counts and reserve possible fallback rows before entry.
+Providers receive a concrete `Some(count)` request. Cached estimates add no observed classification rows or calls.
 Successful exact measures release that reservation and report zero classified rows.
 Failed measures retain the reservation when fallback classification could have occurred.
 This conservative admission can stop later work earlier after an unavailable observation.
@@ -208,3 +216,12 @@ Eager measure calculation changes work and failure behavior and does not impleme
 The focused fixtures are `tests/component_strategy_choices.rs`.
 They test actual retained geometry and numerical signals.
 They do not establish complete Python interface parity or continuous global optimality.
+
+## Sample-based ranking diagnostics
+
+`viable_volume()` lazily computes the retained viable rows' bounding-box volume times their fraction among rows inside that box.
+It uses sample evidence and requires no candidate-region measure estimate.
+Cut and pass diagnostics cache that calculation independently from geometric measure queries.
+`ComponentTrimResult.viable_volume` and cut records retain this value when available.
+Anchor preferences are soft: preserving candidates win when available, while other viable candidates remain eligible.
+Explicit protected-row masks remain strict constraints.

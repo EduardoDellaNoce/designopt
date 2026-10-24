@@ -127,7 +127,13 @@ A coordinate box summarizes observed design ranges.
 It does not prove prediction accuracy between observations.
 An out-of-range prediction receives positive infinity in every column of its response group.
 This rejection also overrides inactive requirements.
-Optional diagnostics retain the original converted deficits and the trust masks.
+Trust screening occurs before prediction. The callback receives only trusted rows.
+An all-skipped batch still calls the predictor with zero rows to determine its response width.
+Diagnostics retain response measures, with positive infinity at skipped rows.
+Trust masks use `None` when no applicable predictor trust range exists.
+`PredictionRange::from_bounds` accepts signed infinity and reversed bounds for an empty range.
+It rejects NaN, empty vectors, and unequal dimensions.
+Conversion options are validated during construction before predictor execution.
 
 `PredictionGroup::default_deficit` repeats explicitly supplied deficit values.
 An empty vector declares an absent requirement group.
@@ -230,7 +236,7 @@ Every trial preserves the current A values and checks finite, inclusive B bounds
 
 For each A row, the adapter uses these visible steps:
 
-1. Construct enabled nearby, current, given, center, and additional B starts, in that order.
+1. Construct enabled nearby, current, given, additional, and center B starts, in that order.
 2. Remove identical deterministic starts. Retain repeated starts when noisy repeats are enabled.
 3. Evaluate starts at the current A design. Reusing another A row's old deficits is forbidden.
 4. Apply the configured initial satisfying shortcut, or rank all evaluated starts.
@@ -290,6 +296,9 @@ Work exhaustion therefore remains a typed stop with partial evidence, even if a 
 
 With `retention.searches`, each completed proposal has optional `solver_evidence`.
 It records actual native status, convergence, physical feasibility, callback counts, stationarity, and complementarity.
+`status` retains the qualified result status. `solver_status` retains the original algorithm termination before final qualification.
+Physical feasibility uses `Option<bool>`. `None` means required evidence was unavailable, rather than a negative physical verdict.
+Only `Some(true)` supplies a positive feasibility certificate. `final_checked` retains its native observation state.
 It also retains native solver duration and effective control values.
 Native callback verification can reuse deterministic leaf evidence.
 These solver signals do not replace the enclosing compensation adapter's actual selected deficits.
@@ -384,34 +393,41 @@ Positive and negative zero distances form the same tie.
 `CompensationOptions.distance` configures both path and nearby-start metrics.
 `CompensationDistancePolicy::Supplied` uses validated shared-core parameters without estimating new scales.
 Supported metrics include Euclidean, squared Euclidean, Manhattan, Chebyshev, Minkowski, cosine, correlation, standardized Euclidean, and Mahalanobis.
-`CompensationDistancePolicy::Pooled` estimates statistical parameters once per complete participating population.
+`CompensationDistancePolicy::Pooled { metric }` estimates statistical parameters from the compared data.
 It supports standardized Euclidean and Mahalanobis distances.
-Path statistics use the normalized path population when normalization is enabled.
-Nearby-start statistics use all raw input A rows and the initial cached A rows once per call.
-They remain fixed as traversal appends new nearby candidates.
+Path statistics use the path population after optional path normalization.
+Nearby-start statistics use the current witness rows only. The query row does not affect these statistics.
+The adapter prepares nearby statistics again when newly selected witnesses enter the in-call store.
+Zero or one witness needs no statistical fit.
 Supplied variances and inverse covariance remain authoritative.
+Singular or invalid statistical data returns an error.
+Choose `Supplied(DistanceMetric::Euclidean)` explicitly when that distance is intended.
+There is no degenerate-distance fallback policy.
 
-`DegenerateDistancePolicy::Error` rejects singular statistics.
-`Euclidean` explicitly selects a fallback.
-`Pseudoinverse` permits singular Mahalanobis covariance by discarding unresolved directions.
-Discarded directions contribute zero distance, so this last choice can change path geometry and selected starts.
-Zero standardized variances still require a usable explicit fallback.
-Diagnostics retain the configured policy and effective path and nearby-start parameters.
+`normalize_witness_dimensions=true` is the default for nearby-start comparisons.
+Full-space bounds provide the A-coordinate normalization box.
+With B-only bounds, one fixed box encloses the input A rows and initial witness rows.
+Fixed normalization coordinates become zero. Path normalization remains a separate option.
+Diagnostics retain effective path and latest witness metric parameters.
 
 `CompensationCallbacks.distance` accepts an arbitrary mutable native metric and explicitly overrides configured metric preparation.
-The callback receives normalized A coordinates for normalized paths and raw A coordinates for nearby starts.
+The callback receives path coordinates after optional path normalization.
+Nearby coordinates follow `normalize_witness_dimensions`.
 It must return a finite nonnegative distance.
 Callback errors remain errors; they do not become rejected model rows.
 Ties in nearby-start selection keep insertion order.
 Unrepresentable distances return a numerical error.
-Rescale A coordinates when raw warm-start distances overflow.
+Rescale A coordinates or enable normalization when warm-start distances overflow.
 
 Nearby stored designs are candidate starts, rather than reusable evaluation evidence.
 The store updates within one call.
 `append_new_closest` explicitly persists it after a successful call.
-The default storage cap is 1024 full designs.
-Oldest rows are removed when that cap is exceeded.
-`None` explicitly permits unbounded storage.
+The default persistence cap is `None`, which permits unbounded storage.
+The in-call witness store remains complete even when a persistence cap is configured.
+After a successful append, deterministic deduplication keeps the first occurrence.
+The adapter then removes oldest rows to satisfy a finite persistence cap.
+A zero cap empties persisted storage. It does not disable in-call witness selection.
+Supplying precomputed rows copies every row without applying that cap.
 
 Per-A-row actual leaf counts and completion status are always retained.
 Independent flags retain path data, selected B designs, scores, initial counts, solver outputs, and selected deficits.
@@ -507,9 +523,25 @@ selective detailed performance, detailed physical verification, controllable com
 partial evidence, and optional diagnostics.
 They do not claim full Python interface parity.
 
-Compensation supports supplied, pooled, and arbitrary callback distances, explicit covariance policies, and A-space component projection.
+Compensation supports supplied, pooled, and arbitrary callback distances, strict statistical preparation, and A-space component projection.
 Mutable shared-core score callbacks and native constrained optimization are available.
 The native constrained solver uses its own quadratic model and numerical checks, so SciPy solver trajectories can differ.
 External model metadata uses the native model's typed diagnostics; these adapters do not reproduce arbitrary Python object metadata.
 Unsafe trust of external optimizer-supplied deficits is deliberately absent.
 Python wrappers require separate binding work.
+
+## Independent solution-space purity
+
+`estimate_solution_space_purity` estimates acceptance among uniformly drawn candidate members.
+Pass a `PurityRegion::Box`, or `PurityRegion::Components { regions, layout }`.
+Pass the containing full-design `sampling_box`, a draw count, and an independent caller-owned generator.
+The component path intersects local memberships using `ComponentLayout` coordinate order.
+Only in-region designs reach the evaluator. Both deficit groups must be nonpositive for acceptance.
+Positive infinity rejects a row. Negative infinity leaves a requirement inactive.
+
+Zero draws returns `None` after input validation and performs no sampling or evaluation.
+Otherwise the result retains the draw count, in-region count, accepted count, evaluated designs, and acceptance labels.
+`empirical_purity` and `purity_interval` are `None` when no draw lies inside the region.
+The interval is a 95% Wilson score interval for the conditional acceptance probability.
+It remains informative for all-accepted and all-rejected finite samples.
+This estimate concerns finite validation evidence and does not certify continuous feasibility.

@@ -5,9 +5,21 @@
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_sso::{
     box_measure_minimum_length, box_measure_minimum_length_with_weights, box_measure_volume,
-    box_measure_volume_with_weights,
+    box_measure_volume_with_reference, box_measure_volume_with_weights,
 };
 use ndarray::array;
+
+/// Reference coordinates divide interval lengths before multiplying the useful fraction.
+#[test]
+fn reference_coordinates_give_a_dimensionless_volume() -> Result<()> {
+    let bounds = DesignBox::new(array![0.0, 0.0], array![2.0, 4.0])?;
+    let reference = DesignBox::new(array![0.0, 0.0], array![4.0, 8.0])?;
+    assert_eq!(
+        box_measure_volume_with_reference(&bounds, 0.5, array![1.0].view(), &reference)?,
+        0.125
+    );
+    Ok(())
+}
 
 /// Per-axis exponents and divisors act before aggregation, as Python's box measure formulas require.
 #[test]
@@ -32,10 +44,9 @@ fn per_axis_weights_match_hand_calculated_measures() -> Result<()> {
 fn scalar_weights_broadcast_to_every_interval() -> Result<()> {
     let bounds = DesignBox::new(array![0.0, 0.0], array![4.0, 9.0])?;
     let weights = array![2.0];
-    assert_eq!(
-        box_measure_volume_with_weights(&bounds, 0.25, weights.view())?,
-        324.0
-    );
+    let volume = box_measure_volume_with_weights(&bounds, 0.25, weights.view())?;
+    // Shared rescaled powers preserve the formula within two relative machine epsilons.
+    assert!((volume - 324.0).abs() <= 2.0 * f64::EPSILON * 324.0);
     assert_eq!(
         box_measure_minimum_length_with_weights(&bounds, 0.25, weights.view())?,
         2.0
@@ -114,34 +125,22 @@ fn fixed_coordinates_preserve_true_zero_measures() -> Result<()> {
     Ok(())
 }
 
-/// Unsupported positive powers, products, and final fractional products return errors instead of false zeros.
+/// Final overflow and underflow follow shared box-measure signals; high-level workflows check finite measures.
 #[test]
 fn volume_reports_overflow_and_lost_positive_products() -> Result<()> {
     let underflow_product = DesignBox::new(array![0.0, 0.0], array![1e-200, 1e-200])?;
-    assert!(matches!(
-        box_measure_volume(&underflow_product, 1.0),
-        Err(DesignOptError::Numerical(_))
-    ));
+    assert_eq!(box_measure_volume(&underflow_product, 1.0)?, 0.0);
     let tiny = DesignBox::new(array![0.0], array![1e-200])?;
-    assert!(matches!(
-        box_measure_volume_with_weights(&tiny, 1.0, array![2.0].view()),
-        Err(DesignOptError::Numerical(_))
-    ));
+    assert_eq!(
+        box_measure_volume_with_weights(&tiny, 1.0, array![2.0].view())?,
+        0.0
+    );
     let smallest = DesignBox::new(array![0.0], array![f64::from_bits(1)])?;
     assert_eq!(box_measure_volume(&smallest, 1.0)?, f64::from_bits(1));
-    assert!(matches!(
-        box_measure_volume(&smallest, 0.5),
-        Err(DesignOptError::Numerical(_))
-    ));
+    assert_eq!(box_measure_volume(&smallest, 0.5)?, 0.0);
     let overflowing = DesignBox::new(array![0.0, 0.0], array![1e200, 1e200])?;
-    assert!(matches!(
-        box_measure_volume(&overflowing, 1.0),
-        Err(DesignOptError::Numerical(_))
-    ));
-    assert!(matches!(
-        box_measure_volume(&overflowing, 0.0),
-        Err(DesignOptError::Numerical(_))
-    ));
+    assert_eq!(box_measure_volume(&overflowing, 1.0)?, f64::INFINITY);
+    assert_eq!(box_measure_volume(&overflowing, 0.0)?, 0.0);
     Ok(())
 }
 

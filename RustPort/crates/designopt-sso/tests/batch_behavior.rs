@@ -199,6 +199,7 @@ fn box_batch_retention_changes_evidence_storage_without_changing_search_work()
         &domain,
         &baseline,
         true,
+        None,
     )?
     .next()
     .expect("one case")?;
@@ -209,6 +210,7 @@ fn box_batch_retention_changes_evidence_storage_without_changing_search_work()
         &domain,
         &baseline,
         false,
+        None,
     )?
     .next()
     .expect("one case")?;
@@ -218,7 +220,58 @@ fn box_batch_retention_changes_evidence_storage_without_changing_search_work()
     assert!(light.result.metrics.history.is_none());
     assert!(kept.result.optimization_result.is_some());
     assert!(light.result.optimization_result.is_none());
+    assert_eq!(light.result.executed_options.number_samples, 4);
     assert_eq!(light.result.metrics.normalized_box_volume, Some(1.0));
+    Ok(())
+}
+
+/// One scale factor covers every case and resolved phase. Row and iteration caps stay independent.
+#[test]
+fn common_case_limits_scale_all_schedules_before_independent_phase_caps() -> Result<()> {
+    let cases = vec![
+        BatchCase::new(
+            "large",
+            None,
+            BoxSsoOptions {
+                number_samples: 80,
+                exploration_samples: vec![40, 80],
+                consolidation_samples: vec![20],
+                maximum_exploration_iterations: Some(4),
+                maximum_consolidation_iterations: Some(3),
+                ..Default::default()
+            },
+        )?,
+        BatchCase::new(
+            "small",
+            None,
+            BoxSsoOptions {
+                number_samples: 20,
+                maximum_exploration_iterations: Some(4),
+                maximum_consolidation_iterations: Some(3),
+                ..Default::default()
+            },
+        )?,
+    ];
+    let prepared = prepare_box_case_limits(
+        &cases,
+        Some(&BatchCaseLimits {
+            sample_count: Some(20),
+            maximum_iterations: Some(2),
+            maximum_function_evaluations: Some(1),
+        }),
+    )?;
+    assert_eq!(
+        prepared.executed_options[0].exploration_samples,
+        vec![10, 20]
+    );
+    assert_eq!(prepared.executed_options[0].consolidation_samples, vec![5]);
+    assert_eq!(prepared.executed_options[1].exploration_samples, vec![5]);
+    for options in &prepared.executed_options {
+        assert_eq!(options.phase_iterations()?, (2, 2));
+        assert_eq!(options.maximum_function_evaluations, Some(1));
+    }
+    assert_eq!(prepared.diagnostics.changed_cases, vec!["large", "small"]);
+    assert_eq!(cases[0].options.number_samples, 80);
     Ok(())
 }
 
@@ -246,6 +299,7 @@ fn component_batch_preserves_measurement_diagnostics_when_full_results_are_relea
         &layout,
         &baseline,
         false,
+        None,
     )?
     .next()
     .expect("one case")?;
@@ -254,7 +308,7 @@ fn component_batch_preserves_measurement_diagnostics_when_full_results_are_relea
     assert!(result.result.metrics.final_component_measures[0].exact);
     assert_eq!(
         result.result.metrics.final_component_measures[0].standard_error,
-        0.0
+        Some(0.0)
     );
     assert!(result.result.metrics.history.is_none());
     assert!(result.result.optimization_result.is_none());
@@ -276,7 +330,7 @@ fn component_batch_initial_measure_limit_retains_unavailable_measure_and_zero_mo
         retain_iterations: false,
         trimming: ComponentTrimmingOptions {
             measure: MeasureOptions {
-                number_samples: 4,
+                number_samples: Some(4),
                 maximum_evaluations: Some(0),
                 prefer_exact: false,
                 ..MeasureOptions::default()
@@ -301,13 +355,19 @@ fn component_batch_initial_measure_limit_retains_unavailable_measure_and_zero_mo
             &layout,
             &baseline,
             retain_result,
+            None,
         )?
         .next()
         .expect("one case")?;
         let metrics = &run.result.metrics;
         assert_eq!(
             metrics.termination_reason,
-            ComponentTerminationReason::WorkLimit
+            ComponentTerminationReason::NotRun
+        );
+        assert!(
+            metrics
+                .termination_reasons
+                .contains(&ComponentTerminationReason::WorkLimit)
         );
         assert_eq!(metrics.geometry_status, Some(GeometryStatus::WorkLimit));
         assert_eq!(metrics.final_measure, None);
