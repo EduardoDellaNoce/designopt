@@ -15,7 +15,8 @@
     satisfying margins by their weights; `classification_evaluation_metrics` returns nine values. New: `box_measure`,
     filter continuation state, and `marching_tetrahedra`. Audit round 2: an explicit hull tolerance skips the unused
     automatic allowance, and `numdiff` checks only the fitted stencils, so a fully fixed call with an unusable
-    requested stencil returns zero derivatives.
+    requested stencil returns zero derivatives. Performance: `box_volumes` measures many boxes at once, and
+    `Box.contains` tests membership without scores.
   - Point: see [packages/designopt-point/CHANGELOG.md](packages/designopt-point/CHANGELOG.md). Result signals:
     steepest descent, conjugate gradient, quasi-Newton, and modified Newton report `STALLED`, not success, when the
     objective-change stop fires away from a stationary point; budget stops are never a success; SciPy work limits

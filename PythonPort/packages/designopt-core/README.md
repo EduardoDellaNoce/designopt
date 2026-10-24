@@ -221,6 +221,9 @@ This combination stays finite for any finite bounds, even when the full width `u
 It splits each side length into a binary fraction and an exponent, multiplies the fractions, and adds the exponents.
 Wide and thin sides, such as 1e-200 and 1e200, then compensate without an intermediate overflow or underflow.
 For ordinary boxes with unit weights, the result equals the plain product bit for bit. A weight other than one changes it at about 1e-15 relative.
+`box_volumes(lower, upper, factors=1.0)` measures many boxes at once, one per row, with unit weights and no reference box.
+Each entry equals `box_measure` for that box bit for bit, because the same steps act on all rows together.
+`Box.contains(samples)` returns the inclusive membership of `Box.classify` without the violation scores.
 Scaling each unit coordinate and adding its lower bound forms an affine transformation.
 Per-coordinate bounds apply across sample rows through NumPy broadcasting, which expands compatible shapes during arithmetic.
 An axis with one entry is a singleton dimension; NumPy can expand it to match a longer compatible axis.
@@ -555,5 +558,6 @@ A subnormal number is smaller and has fewer significant bits.
 These box forms accept every finite box, also when `upper - lower` overflows; box measures are range-safe because a high-dimensional volume leaves the float64 range for ordinary widths.
 A unit coordinate that is not finite, for a point far outside its box, raises and names its sample and dimension.
 `points_in_box` and `Box.classify` use unit coordinates, so they raise for such a point too.
+`Box.contains` and `bounding_boxes` compare coordinates only, so they accept such a point.
 `Box.measure` raises when the final product exceeds the float64 range. `box_measure` returns `inf` then, and zero for a positive final product below the range.
 `Box.lengths` returns an infinite side length when `upper - lower` overflows.

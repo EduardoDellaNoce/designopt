@@ -132,6 +132,37 @@ class Box(ImmutableArrayRecord):
             raise ValueError("box measure is not finite, outside the float64 range")
         return measure
 
+    def contains(self, samples: object) -> BoolArray:
+        """Return inclusive membership of each point, without violation scores.
+
+        A point is inside when every coordinate lies between its lower and upper bound, bounds
+        included. This is the membership part of :meth:`classify`. It computes no normalized
+        violation, so a point far outside the box cannot raise the score-range error of
+        :meth:`classify`.
+
+        Parameters
+        ----------
+        samples : array_like
+            Finite points stored with one sample per row with ``dimension`` columns.
+
+        Returns
+        -------
+        numpy.ndarray
+            Boolean membership vector with one entry per row. A box without dimensions
+            contains every row.
+
+        Raises
+        ------
+        ValueError
+            If the samples are not a finite real matrix or their width differs from
+            :attr:`dimension`.
+        """
+
+        points = as_samples(samples)
+        if points.shape[1] != self.dimension:
+            raise ValueError("sample width must match box dimension")
+        return np.all((points >= self.lower) & (points <= self.upper), axis=1)
+
     def classify(self, samples: object) -> tuple[BoolArray, FloatArray]:
         """Return inclusive membership and each point's largest normalized coordinate violation.
 
@@ -411,14 +442,12 @@ def bounding_boxes(samples: object, labels: object | None = None) -> tuple[Box, 
     relaxed_upper = np.empty(strict.dimension, dtype=np.float64)
     data_lower = np.min(points, axis=0)
     data_upper = np.max(points, axis=0)
+    # The projection test needs membership only.
+    within = (points >= strict.lower) & (points <= strict.upper)
     dimensions = np.arange(strict.dimension)
     for dimension in range(strict.dimension):
         other = dimensions[dimensions != dimension]
-        if other.size:
-            projected = Box(strict.lower[other], strict.upper[other])
-            in_projection = points_in_box(points[:, other], projected)[0]
-        else:
-            in_projection = np.ones(points.shape[0], dtype=np.bool_)
+        in_projection = np.all(within[:, other], axis=1)
         below = in_projection & (points[:, dimension] < strict.lower[dimension])
         above = in_projection & (points[:, dimension] > strict.upper[dimension])
         relaxed_lower[dimension] = (
@@ -609,6 +638,92 @@ def box_measure(
         return math.ldexp(fraction, exponent)
     except OverflowError:
         return math.inf
+
+
+def box_volumes(lower: object, upper: object, factors: object = 1.0) -> FloatArray:
+    """Return the scaled volumes of many boxes at once, each equal to :func:`box_measure`.
+
+    Row ``i`` of ``lower`` and ``upper`` holds the bounds of box ``i``. The result is
+    ``factors[i] * prod(upper[i] - lower[i])``, computed with the binary fraction and exponent
+    steps of :func:`box_measure` with unit weights and no reference box. Each entry therefore
+    equals ``box_measure(Box(lower[i], upper[i]), factor=factors[i])`` bit for bit, also for
+    compensating wide and thin sides and for results outside the float64 range.
+
+    Parameters
+    ----------
+    lower, upper : array_like
+        Finite matrices of shape ``(n_boxes, dimension)`` with ``lower <= upper``.
+    factors : float or array_like, default=1.0
+        Nonnegative finite factors: one scalar for every box or one value per box.
+
+    Returns
+    -------
+    numpy.ndarray
+        Volumes with shape ``(n_boxes,)`` in ``[0, +inf]``. A zero factor or a zero side length
+        gives zero. A volume above the float64 range gives ``+inf``.
+
+    Raises
+    ------
+    ValueError
+        If the bounds are not finite matrices of equal shape with ``lower <= upper``, or a
+        factor is negative or not finite.
+
+    Notes
+    -----
+    Box trimming measures every boundary move of one removal sample with this function. The
+    loop runs over the dimensions in the order of :func:`box_measure`, and every operation acts
+    on all boxes at once, so the arithmetic and its rounding are the same as box by box. A
+    result below the normal float64 range uses :func:`math.ldexp`, as :func:`box_measure` does,
+    because NumPy ``ldexp`` can round such a result differently.
+    """
+
+    lows = as_samples(lower, name="lower")
+    highs = as_samples(upper, name="upper")
+    if lows.shape != highs.shape or np.any(lows > highs):
+        raise ValueError("lower and upper must have equal shapes with lower <= upper")
+    scale = np.broadcast_to(np.asarray(factors, dtype=np.float64), (lows.shape[0],))
+    if np.any(~np.isfinite(scale)) or np.any(scale < 0.0):
+        raise ValueError("factors must be nonnegative and finite")
+    zero = (scale == 0.0) | np.any(lows == highs, axis=1)
+    fraction, exponent = np.frexp(scale)
+    exponent = exponent.astype(np.int64)
+    with np.errstate(over="ignore", invalid="ignore"):
+        # Split every side length into a binary fraction and an exponent.
+        widths = highs - lows
+        width_fractions, width_exponents = np.frexp(widths)
+        width_exponents = width_exponents.astype(np.int64)
+        overflow = ~np.isfinite(widths)
+        if np.any(overflow):
+            # Opposite-sign bounds farther apart than the float64 range: scale first.
+            bound = np.maximum(np.abs(lows[overflow]), np.abs(highs[overflow]))
+            scaled = highs[overflow] / bound - lows[overflow] / bound
+            bound_fraction, bound_exponent = np.frexp(bound)
+            scaled_fraction, scaled_exponent = np.frexp(scaled * bound_fraction)
+            width_fractions[overflow] = scaled_fraction
+            width_exponents[overflow] = scaled_exponent.astype(np.int64) + bound_exponent
+        # Multiply the fractions in dimension order. A product of at most 512 fractions in
+        # [0.5, 1) stays in the normal range, where a power-of-two scale leaves every rounding
+        # unchanged, so one split per block of 512 dimensions gives the same fraction as a
+        # split after every product.
+        exponent += np.sum(width_exponents, axis=1)
+        columns = width_fractions.T
+        for start in range(0, columns.shape[0], 512):
+            for column in columns[start : start + 512]:
+                fraction = fraction * column
+            fraction, correction = np.frexp(fraction)
+            exponent += correction
+        # A fraction in [0.5, 1) with an exponent above 1024 overflows to inf either way.
+        normal = exponent > -1021
+        volumes = np.empty_like(fraction)
+        volumes[normal] = np.ldexp(
+            fraction[normal], np.minimum(exponent[normal], 2048).astype(np.int32)
+        )
+    # NumPy can round a subnormal result differently from math.ldexp and can signal its
+    # underflow, so math.ldexp, as in box_measure, forms the results below the normal range.
+    for row in np.flatnonzero(~normal):
+        volumes[row] = math.ldexp(float(fraction[row]), int(exponent[row]))
+    volumes[zero] = 0.0
+    return np.asarray(volumes, dtype=np.float64)
 
 
 def _binary_side_length(lower: float, upper: float) -> tuple[float, int]:
