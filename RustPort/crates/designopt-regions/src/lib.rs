@@ -18,9 +18,13 @@ mod trimming;
 
 pub use base::*;
 pub use box_region::BoundingBoxRegion;
-pub use cuts::{CornerCut, CornerRemovalRegion, PlanarCut, PlanarRegion, prune_corner_cuts};
+pub use cuts::{
+    CornerCut, CornerGrowthDirection, CornerRegionOptions, CornerRemovalRegion, PlanarCut,
+    PlanarGrowthDirection, PlanarRegion, PlanarRegionOptions, prune_corner_cuts,
+    prune_corner_cuts_detailed, prune_planar_cuts,
+};
 pub use dynamic::*;
 pub use geometry::*;
-pub use hull::{ConvexHullRegion, HullFacet};
+pub use hull::{ConvexHullRegion, HullFacet, HullRegionOptions};
 pub use sampling::*;
 pub use trimming::*;

@@ -20,6 +20,9 @@ use designopt_core::DesignBox;
 use nalgebra::DMatrix;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
+#[path = "hull_classification.rs"]
+mod classification;
+pub use classification::HullRegionOptions;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One simplicial hull facet. Its inequality is `normal · unit_point <= offset`.
@@ -44,8 +47,13 @@ pub struct ConvexHullRegion {
     unit_vertices: Array2<f64>,
     facets: Vec<HullFacet>,
     measure: f64,
-    tolerance: f64,
-    definition: RegionDefinition,
+    definition: Option<RegionDefinition>,
+    fitted: bool,
+    initialized: bool,
+    options: HullRegionOptions,
+    classification_references: Array2<f64>,
+    classification_normals: Array2<f64>,
+    classification_offsets: Array1<f64>,
 }
 
 impl ConvexHullRegion {
@@ -63,6 +71,24 @@ impl ConvexHullRegion {
         inside: ArrayView1<'_, bool>,
         policy: &GeometryWorkPolicy,
     ) -> RegionResult<Self> {
+        Self::fit_native(
+            bounds,
+            samples,
+            inside,
+            policy,
+            HullRegionOptions::default(),
+        )
+    }
+
+    /// Fit native geometry with validated classifier units, placing supporting planes only once.
+    pub(super) fn fit_native(
+        bounds: DesignBox,
+        samples: ArrayView2<'_, f64>,
+        inside: ArrayView1<'_, bool>,
+        policy: &GeometryWorkPolicy,
+        options: HullRegionOptions,
+    ) -> RegionResult<Self> {
+        options.validate()?;
         validate_domain(&bounds)?;
         let envelope = evidence_box(&bounds, samples, inside)?;
         let selected: Vec<usize> = inside
@@ -217,33 +243,38 @@ impl ConvexHullRegion {
         }
         let definition =
             RegionDefinition::new(samples.to_owned(), inside.to_owned())?.with_shape_mask(shape)?;
-        Ok(Self {
+        let mut region = Self {
             bounds,
             envelope,
             vertices: points.select(Axis(0), &indices),
             unit_vertices: unit.select(Axis(0), &indices),
             facets,
             measure,
-            tolerance,
-            definition,
-        })
+            definition: Some(definition),
+            fitted: true,
+            initialized: true,
+            options,
+            classification_references: Array2::zeros((0, dimension)),
+            classification_normals: Array2::zeros((0, dimension)),
+            classification_offsets: Array1::zeros(0),
+        };
+        region.rebuild_classification()?;
+        Ok(region)
     }
 
-    /// Construct the exact hull of every box corner inside `bounds`, subject to the corner/facet policy.
-    /// Require positive candidate widths because the hull must span the full dimension.
+    /// Store a pending box seed without enumerating corners or fitting facets.
+    /// The first real refit preserves positive-width seed corners, subject to a fixed 100000-corner cap.
     pub fn from_box(
         bounds: DesignBox,
         candidate: DesignBox,
         policy: &GeometryWorkPolicy,
     ) -> RegionResult<Self> {
         crate::base::validate_contained(&bounds, &candidate)?;
-        let corners = crate::box_corners(&candidate, policy)?;
-        Self::fit(
-            bounds,
-            corners.view(),
-            Array1::from_elem(corners.nrows(), true).view(),
-            policy,
-        )
+        policy.validate()?;
+        let mut region = Self::new(bounds)?;
+        region.envelope = candidate;
+        region.initialized = true;
+        Ok(region)
     }
 
     /// Return finite physical boundary vertices, one vertex per row.
@@ -256,15 +287,28 @@ impl ConvexHullRegion {
         &self.facets
     }
 
-    /// Return the dimensionless roundoff allowance used for facet membership and fit consistency.
-    pub fn classification_tolerance(&self) -> f64 {
-        self.tolerance
+    /// Return the configured absolute facet tolerance. None selects local floating-point allowances.
+    pub fn classification_tolerance(&self) -> Option<f64> {
+        self.options.classification_tolerance
     }
-
+    /// Return whether simplicial hull geometry has been fitted. Pending boxes expose empty vertex and facet arrays.
+    pub fn is_fitted(&self) -> bool {
+        self.fitted
+    }
     /// Attach finite geometrically labeled evidence while preserving every actual hull vertex as shape evidence.
     /// The hull geometry remains unchanged. Appended vertices ensure the evidence still describes its boundary.
     pub fn with_evidence(mut self, samples: ArrayView2<'_, f64>) -> RegionResult<Self> {
         validate_points(samples, self.bounds.dimension())?;
+        if !self.fitted && !self.initialized {
+            let labels = self.classify(samples)?.is_inside;
+            return Self::fit_with_options(
+                self.bounds.clone(),
+                samples,
+                labels.view(),
+                &GeometryWorkPolicy::default(),
+                self.options.clone(),
+            );
+        }
         let mut evidence =
             Array2::zeros((samples.nrows() + self.vertices.nrows(), samples.ncols()));
         for (i, row) in samples.rows().into_iter().enumerate() {
@@ -275,14 +319,18 @@ impl ConvexHullRegion {
         }
         let labels = self.classify(evidence.view())?.is_inside;
         let shape = Array1::from_shape_fn(evidence.nrows(), |i| i >= samples.nrows());
-        self.definition = RegionDefinition::new(evidence, labels)?.with_shape_mask(shape)?;
+        self.definition = Some(RegionDefinition::new(evidence, labels)?.with_shape_mask(shape)?);
         Ok(self)
     }
 }
 
 impl CandidateRegion for ConvexHullRegion {
     fn membership_box(&self) -> Option<&DesignBox> {
-        Some(&self.envelope)
+        Some(if self.fitted {
+            &self.bounds
+        } else {
+            &self.envelope
+        })
     }
     fn is_dynamic(&self) -> bool {
         false
@@ -294,35 +342,45 @@ impl CandidateRegion for ConvexHullRegion {
         &self.envelope
     }
     fn definition(&self) -> Option<&RegionDefinition> {
-        Some(&self.definition)
+        self.definition.as_ref()
     }
     fn classify(&self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
-        let mut classification = classify_box(&self.envelope, &self.bounds, samples)?;
-        let widths = self.bounds.lengths();
-        for (i, row) in samples.rows().into_iter().enumerate() {
-            let unit =
-                Array1::from_shape_fn(row.len(), |j| (row[j] - self.bounds.lower()[j]) / widths[j]);
-            for face in &self.facets {
-                let projection = face.normal.dot(&unit) - face.offset - self.tolerance;
-                if !projection.is_finite() {
-                    return Err(unavailable(
-                        GeometryStatus::ArithmeticUnavailable,
-                        "hull projection is unrepresentable",
-                    ));
-                }
-                classification.is_inside[i] &= projection <= 0.0;
-                classification.score[i] = classification.score[i].max(projection);
-            }
+        if !self.fitted {
+            return classify_box(&self.envelope, &self.bounds, samples);
         }
-        Ok(classification)
+        let deficits = self.facet_deficits(samples, None)?;
+        let (inside, score) = self.options.scoring.score(deficits.view())?;
+        let mut result = classify_box(&self.bounds, &self.bounds, samples)?;
+        for i in 0..samples.nrows() {
+            result.is_inside[i] &= inside[i];
+            result.score[i] = result.score[i].max(score[i]);
+        }
+        Ok(result)
+    }
+    fn measure_is_defined(&self) -> bool {
+        self.fitted || self.initialized || self.definition.is_some()
     }
     fn exact_measure(&self, _policy: &GeometryWorkPolicy) -> RegionResult<Option<f64>> {
-        Ok(Some(self.measure))
+        if self.fitted {
+            Ok(Some(self.measure))
+        } else if self.initialized {
+            Ok(Some(self.envelope.measure()?))
+        } else {
+            Ok(None)
+        }
     }
     fn expanded(&self, rate: f64, policy: &GeometryWorkPolicy) -> RegionResult<Self> {
         validate_rate(rate)?;
         if rate == 0.0 {
             return Ok(self.clone());
+        }
+        if !self.fitted {
+            if !self.initialized {
+                return Ok(self.clone());
+            }
+            let mut grown = self.clone();
+            grown.envelope = self.envelope.grow(&self.bounds, rate)?;
+            return Ok(grown);
         }
         let center = self
             .unit_vertices
@@ -331,7 +389,16 @@ impl CandidateRegion for ConvexHullRegion {
         let mut expanded = Array2::zeros((2 * self.vertices.nrows(), self.bounds.dimension()));
         let widths = self.bounds.lengths();
         for (i, row) in self.unit_vertices.rows().into_iter().enumerate() {
-            let mut direction = &row - &center;
+            let mut direction = if self.options.normalize_growth_direction {
+                &row - &center
+            } else {
+                let physical_center = self
+                    .bounds
+                    .interpolate(center.clone().insert_axis(Axis(0)).view())?
+                    .row(0)
+                    .to_owned();
+                &self.vertices.row(i) - &physical_center
+            };
             let norm = direction.iter().fold(0.0_f64, |norm, &v| norm.hypot(v));
             if norm == 0.0 {
                 return Err(unavailable(
@@ -360,7 +427,8 @@ impl CandidateRegion for ConvexHullRegion {
             expanded.view(),
             Array1::from_elem(expanded.nrows(), true).view(),
             policy,
-        )
+        )?
+        .with_options(self.options.clone())
     }
 }
 
@@ -423,13 +491,31 @@ fn make_facet(
     let mut normal = if dimension == 1 {
         Array1::ones(1)
     } else {
-        let matrix = DMatrix::from_fn(dimension, dimension, |i, j| {
+        let mut matrix = DMatrix::from_fn(dimension, dimension, |i, j| {
             if i < dimension - 1 {
                 points[[vertices[i + 1], j]] - origin[j]
             } else {
                 0.0
             }
         });
+        // Unit edge rows make the rank decision depend on angles, not unequal edge lengths.
+        for row in 0..dimension - 1 {
+            let scale = (0..dimension).fold(0.0_f64, |largest, column| {
+                largest.max(matrix[(row, column)].abs())
+            });
+            if !scale.is_finite() || scale == 0.0 {
+                return Err(unavailable(
+                    GeometryStatus::Degenerate,
+                    "a hull facet edge is zero or not finite",
+                ));
+            }
+            let norm = (0..dimension).fold(0.0_f64, |norm, column| {
+                norm.hypot(matrix[(row, column)] / scale)
+            });
+            for column in 0..dimension {
+                matrix[(row, column)] = matrix[(row, column)] / scale / norm;
+            }
+        }
         let decomposition = matrix.svd(false, true);
         if decomposition.singular_values[dimension - 2] <= tolerance {
             return Err(unavailable(

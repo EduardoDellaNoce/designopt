@@ -65,6 +65,33 @@ Unknown or dynamic geometry has no reusable cache identity unless it supplies a 
 Serialization exports copied metadata, capability declarations, and registry dependencies.
 It omits executable callbacks. Restoration uses an explicit registry and can fail when geometry data is insufficient.
 
+## Evidence, envelopes, and lifecycle
+
+Uninitialized cut regions and hulls begin with domain membership and unavailable observed measure.
+`needs_initial_evidence` identifies this state without classification.
+Explicit seeded boxes retain their envelope before evidence exists.
+The first inferred cut envelope uses retained in-domain rows; later refreshes preserve initialized envelopes.
+`generated` replaces cuts/evidence. `updated` adds cuts and prepares extrema/surviving anchors before one classification.
+`membership_box` certifies support, `sampling_box` controls proposals, and `plot_envelope` controls display extent.
+
+Pending hull boxes avoid corner enumeration and permit fixed-coordinate seeds.
+A real refit preserves positive-width seed corners after a 100,000-corner preflight.
+Fitted hulls retain the incremental visible-facet algorithm.
+Explicit classification tolerance, including zero, overrides inferred local roundoff.
+Adjusted local supporting planes retain fitted inside evidence at zero tolerance.
+There is no scalar tolerance getter that can truthfully describe all inferred point/facet allowances.
+
+Planar growth defaults to outward plane direction in domain coordinates.
+Corner growth defaults to proportional limiting-coordinate counts.
+Growth preserves out-of-domain evidence. Alternative directions remain explicit options.
+Cheap planar pruning merges exactly equal unit normals; detailed update proofs use bounded linear programs.
+Cheap corner pruning removes duplicates/dominance; detailed proofs cover unions including strict boundary pieces.
+Failed or capped proofs retain cuts.
+Detailed update cadence defaults to one for planar cuts and ten for corner cuts.
+Growth performs no detailed proof. Trial updates skip detailed proof.
+Scoring choices use positive facet weights and independent core good/bad rules; membership stays sign-based.
+See [GEOMETRY_LIFECYCLE.md](GEOMETRY_LIFECYCLE.md) for complete options, admission costs, and limits.
+
 ## Concrete geometry
 
 ### Bounding box
@@ -77,7 +104,7 @@ Growth moves each face by `rate * domain_width` and clips it to the outer domain
 ### Convex hull
 
 `ConvexHullRegion::fit` constructs a real full-dimensional convex hull in any positive dimension.
-It normalizes coordinates by the outer domain widths before fitting.
+Hull options expose projection and growth units without replacing the incremental construction.
 The defining steps remain visible in `src/hull.rs`:
 
 1. Select an affine-independent simplex using pivoted orthogonal residuals.
@@ -99,7 +126,8 @@ The implementation never substitutes a bounding box for a hull.
 Nearly degenerate evidence can be unavailable in double precision.
 High dimension can require many boundary facets.
 
-Hull growth moves vertices away from their centroid in unit-domain coordinates.
+Hull growth moves vertices away from their centroid, using physical directions by default.
+The explicit normalization option selects domain-scaled growth directions.
 Each step stops at its first outer-domain face.
 Refitting includes original and moved vertices, so growth contains the prior hull.
 
@@ -185,6 +213,9 @@ The method validates each cut's coordinate dimension before applying it.
 Its accepted rows are independent uniform region samples when the proposal box contains the region.
 An empty or zero-measure region can require unlimited work when callers disable every cap.
 Use explicit proposal or batch limits when this is possible.
+Default rejection limits are disabled. The default batch size is 1,024.
+Each batch is bounded by the remaining requested count, batch size, and remaining proposal allowance.
+Rejected proposals consume allowance. A completed partial result keeps its explicit limit reason.
 
 `sample_hit_and_run` uses a seeded feasible point and repeated random line transitions.
 This is a Markov chain: each new point depends on the current point and fresh randomness.
@@ -202,10 +233,19 @@ A work-limited result never reports `Complete` unless it filled the requested ou
 `estimate_measure` prefers exact geometry by default.
 Otherwise, it samples the proposal box with a local deterministic generator.
 The estimate equals proposal volume times the inside fraction.
-The result includes actual sample count, inside count, and binomial standard error.
+The result includes actual sample count, inside count, binomial standard error, and optional confidence intervals.
+The default confidence level is 0.95. Exact measures return degenerate intervals at their exact values.
+Confidence must be finite and strictly between zero and one, including direct dynamic-provider queries.
+Invalid confidence is rejected before the measure callback.
+Undefined geometry leaves value, standard error, and intervals unavailable.
+`refresh=false` can reuse an available cached estimate and reports that cache hit.
 The standard error is an uncertainty estimate, not a guaranteed bound.
+Wilson intervals remain nonzero at zero/full hits even when estimated standard error is zero.
+Counts cache by sample count and seed; a new confidence level can reuse them. Geometry/evidence changes clear that cache.
 Zero hits give zero estimated measure; they do not prove an empty region.
-The default count is 10,000 and the default membership cap is 100,000.
+An omitted count uses `CandidateRegion::default_measure_samples()`.
+The generic default is 10,000. Planar/corner cuts use ten times `max(1, retained_evidence_rows)` without a 100,000 clamp.
+An explicit positive count remains authoritative. The default membership cap is disabled (`None`).
 The method checks the full requested count first. It never silently lowers that count.
 Caller random state is not used or changed.
 
@@ -215,86 +255,56 @@ Caller random state is not used or changed.
 `geometry_change_evidence` also returns availability, metric identity, and actual reconstruction/solver work.
 Invalid inputs return errors. An unavailable comparison has `change=None` and `complete=false`.
 
-Two boxes use the qualified core maximum normalized endpoint displacement.
-A nonzero displacement lost during normalization produces unavailable arithmetic, never complete zero change.
+Comparison precision defaults to twelve decimal places in domain coordinates.
+Boxes, pending hull boxes, and uncut planar boxes compare rounded normalized endpoints without corner enumeration.
+Thus comparison zero describes the configured resolution; it does not establish unrounded identity.
 
-Other convex candidates use symmetric L-infinity Hausdorff distance of their nominal bounded sets.
-L-infinity distance is the largest absolute coordinate difference.
-The defining algorithm is:
+Other convex regions compare symmetric L-infinity Hausdorff distance between rounded vertex descriptions.
+L-infinity distance is the largest coordinate difference.
+Native exact model-conversion guards run before rounding.
+Planar vertices use exact rational elimination of finite defining values.
+Changed binary64 solver equations require a separately qualified reconstructed model.
+Unresolved geometry or conversion returns explicit unavailable evidence.
 
-1. Normalize actual bounds, hull vertices, and plane equations by the common outer domain.
-2. Keep planar coefficients, domain spans, and fixed-coordinate elimination as exact rational values.
-3. Reconstruct planar vertices from every exactly independent combination. Classify intersections against exact nominal inequalities.
-4. Validate the projected solver model when coefficient conversion changes an inequality or coordinate bound.
-5. For every source vertex, minimize its largest coordinate difference from a point in the target set.
-6. Require a complete native linear-program optimality result under 1e-9 feasibility and optimality tolerances.
-7. Take the largest distance in each direction, then the larger directed result.
+For each source vertex, a barycentric linear program finds the nearest point in the target convex hull.
+Its nonnegative target-vertex weights sum to one, with one extra distance variable.
+Rational reconstruction preserves a resolved separation after a tolerant solve.
+The larger directed maximum gives the symmetric distance.
+Distance to a convex set is convex, so its maximum over a source polytope occurs at a vertex.
+Complete optimality evidence remains required under `1e-9` solver tolerances.
+Both internal geometry distance LP constructions explicitly select Bland pivots.
+The public `SimplexOptions` default remains Dantzig. Geometry does not inherit that default.
+Bland resolves these degenerate models with the same certificate checks and work limits; pivot counts can differ.
+Convex containment accepts directed rounded-description distance within `1e-9`.
+Empty convex proposals are contained; the finite empty-set distance convention returns zero for two empty sets and one for one empty set.
 
-Distance to a convex set is a convex function. Its maximum over a source polytope occurs at a source vertex.
-Planar reconstruction uses exact rational elimination on the finite defining binary values.
-Exactly dependent normals do not define isolated vertices. Full-rank poorly conditioned systems remain unavailable.
-The exact model includes domain translation, domain spans, plane coefficients, offsets, and fixed-coordinate contributions.
-This preserves small residuals between large cancelling terms and avoids amplified error in nearly opposing planes.
-An unrepresentable nonzero residual remains unavailable arithmetic.
+Positive explicit hull/planar membership tolerance changes the accepted set beyond nominal vertices.
+Such comparisons return `MembershipTolerance` instead of a nominal certificate.
+Omitted local roundoff allowance remains a numerical classification guard.
 
-The distance solver needs binary64 inequalities. Their successful solve alone cannot certify the original planar set.
-When conversion changes a defining value, the comparison also reconstructs the complete projected-model vertices exactly.
-It sorts both unique vertex arrays lexicographically and checks every paired coordinate with exact arithmetic.
-Each pair must differ by at most `1e-9 / 16` in domain coordinates.
-The pairing supplies a point within that distance for every vertex in each direction.
-Convex combinations preserve this bound. Thus the two bounded convex sets have at most that Hausdorff error.
-This is a deterministic geometry certificate. It uses neither sampled equality nor a containing-box approximation.
-Different vertex counts, failed pairings, or changed emptiness produce `ArithmeticUnavailable` with no distance value.
-Lexicographic pairing is sufficient rather than necessary. It can reject a close geometry with a different vertex representation.
-For cut-free planar boxes, the corresponding exact endpoint comparison gives the same conversion-error certificate.
+Corner regions retain canonical exposed-face comparison and strict partition-based containment.
+Normalized face rows round at configured precision and merge touching coplanar rectangles in coordinate order.
+Different row counts/axes return change one; matching layouts compare corresponding coordinates.
+This representation surrogate does not prove face connectivity or equal Hausdorff distance.
+Corner containment checks every relevant cell and boundary piece.
+Mixed corner/convex comparisons remain unsupported.
 
-Exact reconstruction costs more than floating-point elimination.
-Changed coefficients also require a second reconstruction. Both complete intersection counts share the per-region cell cap.
-The method checks their sum before reconstruction and records every intersection actually examined.
-If the cap is insufficient, the result is `WorkLimit`; the method does not skip validation.
-Well-conditioned inexact slopes can still qualify. Ill-conditioned model loss remains explicitly unavailable.
-The model conversion allowance is separate from the reported feasibility and optimality tolerance of each distance solve.
-Neither allowance proves exact equality. Every zero solver endpoint is checked against exact nominal target inequalities.
-The source vertices remain exact for this check, even when two binary64 vertex projections agree.
-A lost positive separation returns `ArithmeticUnavailable`, including changes smaller than the model allowance.
-Exact nominal zero remains available. Zero-tolerance component convergence cannot rely on rounded-model equality.
-The distance program uses target half-spaces, target coordinate bounds, and one extra distance variable.
-It has `dimension + 1` variables. It never substitutes a bounding box for target hull or plane inequalities.
-The source finite convention returns zero for two empty convex sets and one when only one is empty.
-Evidence names this `EmptySetConvention`, since Hausdorff distance to an empty set is not finite.
-Local membership roundoff allowances remain numerical guards. Comparison uses nominal supporting geometry.
-
-Two corner-removal regions use canonical exposed-face arrays.
-`corner_boundary_faces` returns these arrays for inspection.
-Each row contains an axis, a normalized plane coordinate, and all other-coordinate lower and upper limits.
-The algorithm partitions at every relevant anchor and envelope face.
-It identifies exposed occupied-cell faces and maximal isolated boundary pieces.
-It then rounds normalized rows to twelve decimals and merges touching coplanar rectangles in coordinate order.
-The metric returns one when row counts or axis columns differ. Otherwise it compares corresponding coordinates.
-This matches the source representation surrogate. It does not explicitly test face connectivity.
-Strict interval endpoint tests classify partition pieces without requiring representable midpoint samples.
-
-`geometry_is_subset` returns true only with exact nominal vertex/half-space containment.
-Clearly separated proposals remain false. A tolerant distance at most 1e-9 without that proof returns `ArithmeticUnavailable`.
-The former tolerance alone no longer certifies containment. This tightens availability for near-boundary proposals.
-Corner containment checks every cell and boundary piece in a common exact partition.
-Empty convex proposals are contained in every matching-domain convex set.
-Mixed corner/convex comparison is invalid and cannot produce an unproved containment result.
-
-All complete paths use actual geometry. They do not infer set distance from sampled volume equality.
+Reconstruction combinations, partition cells, and requested linear programs have separate admission limits.
+Limits return unavailable work evidence; they do not select a cheaper comparison.
+No complete path infers geometry from sampled volume equality.
 
 ## Work and failure signals
 
-`GeometryWorkPolicy` defaults to 100,000 live hull facets and 100,000 exact geometry cells.
+`GeometryWorkPolicy` defaults to 100,000 live hull facets, 100,000 exact geometry cells, and one million planar boundary combinations.
 Default trimming candidate enumeration has no cap.
 `maximum_linear_programs` defaults to `None` and counts the complete requested convex comparison.
 `maximum_linear_program_iterations` defaults to 1000 pivots per distance solve.
-Each fixed planar point consumes one reconstruction cell before its membership test.
-Comparing two such points reports two cells. A zero cell cap stops before reconstruction or linear programming.
+Rounded box descriptions use no corner reconstruction cells.
+Other planar reconstructions charge all planned original and projected-model combinations before their solves.
 Solve counts are checked before solver calls. A pivot-limited or uncertified result cannot claim a complete comparison.
 `None` disables an individual cap. A zero cap permits no work of that type.
 Limits produce `GeometryStatus::WorkLimit` and no partial geometric proof.
-Other statuses distinguish `Degenerate`, `ArithmeticUnavailable`, `HullConsistency`, and `CapabilityUnavailable`.
+Other statuses distinguish `Degenerate`, `ArithmeticUnavailable`, `HullConsistency`, `MembershipTolerance`, and `CapabilityUnavailable`.
 Invalid dimensions and invalid options use `RegionError::InvalidInput`.
 Detached-provider or callback failures use `RegionError::CallbackFailure` and do not become successful empty results.
 Unrepresentable positive measures do not become numeric zero.

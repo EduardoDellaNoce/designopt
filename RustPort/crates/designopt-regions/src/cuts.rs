@@ -3,6 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use crate::RegionScoringOptions;
 use crate::base::{
     check_work, checked_volume, classify_box, unavailable, validate_contained, validate_rate,
 };
@@ -10,7 +11,18 @@ use crate::{
     CandidateRegion, ConvexHullRegion, GeometryStatus, GeometryWorkPolicy, RegionClassification,
     RegionDefinition, RegionError, RegionResult,
 };
-use designopt_core::{DesignBox, score_deficits};
+use designopt_core::DesignBox;
+use std::cell::OnceCell;
+#[path = "cut_lifecycle.rs"]
+mod lifecycle;
+pub use lifecycle::{
+    CornerGrowthDirection, CornerRegionOptions, PlanarGrowthDirection, PlanarRegionOptions,
+    prune_corner_cuts_detailed, prune_planar_cuts,
+};
+use lifecycle::{
+    detach_corners, evidence_envelope, evidence_rows, extreme_evidence, inside_center,
+    moved_evidence, unit_direction,
+};
 use nalgebra::{DMatrix, DVector};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use serde::Serialize;
@@ -129,7 +141,7 @@ impl PlanarCut {
         }
         let offset = tolerance.unwrap_or(32.0 * f64::EPSILON * magnitude);
         let deficit = projection - offset;
-        if !deficit.is_finite() || !magnitude.is_finite() {
+        if !deficit.is_finite() || (tolerance.is_none() && !magnitude.is_finite()) {
             return Err(unavailable(
                 GeometryStatus::ArithmeticUnavailable,
                 "planar projection is outside the floating-point range",
@@ -229,7 +241,15 @@ pub struct PlanarRegion {
     envelope: DesignBox,
     cuts: Vec<PlanarCut>,
     definition: Option<RegionDefinition>,
-    variant_score: bool,
+    scoring: RegionScoringOptions,
+    options: PlanarRegionOptions,
+    redundancy_witnesses: Vec<Option<Array1<f64>>>,
+    #[serde(skip)]
+    sampling_cache: OnceCell<DesignBox>,
+    initialized: bool,
+    redundancy_check_count: usize,
+    #[serde(skip)]
+    measure_cache: crate::base::MeasureCountCache,
 }
 
 impl PlanarRegion {
@@ -241,12 +261,19 @@ impl PlanarRegion {
         initialized.envelope = initial.clone();
         initialized.cuts.clear();
         initialized.definition = None;
+        initialized.initialized = true;
+        initialized.redundancy_check_count = 0;
+        initialized.redundancy_witnesses.clear();
+        initialized.sampling_cache.take();
+        initialized.measure_cache.clear();
         Ok(initialized)
     }
     /// Intersect the complete positive-width domain with matching-dimensional half-space cuts.
     pub fn new(bounds: DesignBox, cuts: Vec<PlanarCut>) -> RegionResult<Self> {
         let envelope = bounds.clone();
-        Self::from_box(bounds, envelope, cuts)
+        let mut region = Self::from_box(bounds, envelope, cuts)?;
+        region.initialized = false;
+        Ok(region)
     }
     /// Restrict the region to a contained envelope and matching-dimensional half-spaces.
     /// Fixed envelope coordinates are valid seeds and have zero ambient measure.
@@ -269,7 +296,13 @@ impl PlanarRegion {
             envelope,
             cuts,
             definition: None,
-            variant_score: false,
+            scoring: RegionScoringOptions::default(),
+            options: PlanarRegionOptions::default(),
+            redundancy_witnesses: Vec::new(),
+            sampling_cache: OnceCell::new(),
+            initialized: true,
+            redundancy_check_count: 0,
+            measure_cache: crate::base::MeasureCountCache::default(),
         })
     }
     /// Return the stored half-space cuts in their defining order.
@@ -279,25 +312,37 @@ impl PlanarRegion {
     /// Select geometric-mean feasible scores and violation-norm infeasible scores when true.
     /// This changes ranking only. Every half-space remains required for membership.
     pub fn with_variant_score(mut self, enabled: bool) -> Self {
-        self.variant_score = enabled;
+        self.scoring.enabled = enabled;
         self
     }
     /// Attach finite evidence using this region's geometric labels, ignoring external model labels.
     pub fn with_evidence(mut self, samples: ArrayView2<'_, f64>) -> RegionResult<Self> {
+        let infer = !self.initialized && self.definition.is_none();
+        if infer {
+            self.envelope = evidence_envelope(samples, &self.bounds)?;
+        }
+        self.measure_cache.clear();
+        self.sampling_cache.take();
         let labels = self.classify(samples)?.is_inside;
         self.definition = Some(RegionDefinition::new(samples.to_owned(), labels)?);
+        if infer {
+            let active = self.definition.as_ref().unwrap().active_design();
+            self.envelope = evidence_envelope(active.view(), &self.bounds)?;
+            self.initialized = true;
+        }
         Ok(self)
     }
     /// Add a matching-dimensional half-space and recompute any retained geometric evidence labels.
-    pub fn with_cut(mut self, cut: PlanarCut) -> RegionResult<Self> {
+    pub fn with_cut(self, cut: PlanarCut) -> RegionResult<Self> {
         if cut.anchor.len() != self.bounds.dimension() {
             return Err(RegionError::InvalidInput("cut dimension differs".into()));
         }
-        self.cuts.push(cut);
-        if let Some(definition) = self.definition.take() {
-            self = self.with_evidence(definition.samples().view())?;
-        }
-        Ok(self)
+        self.updated(
+            Array2::zeros((0, self.bounds.dimension())).view(),
+            &[cut],
+            false,
+            &GeometryWorkPolicy::default(),
+        )
     }
 
     /// Enumerate vertices of the bounded half-space intersection in any dimension.
@@ -341,7 +386,12 @@ impl PlanarRegion {
             offsets.push(offset / norm);
         }
         let count = combination_count(normals.len(), dimension)?;
-        check_work(count, policy.maximum_cells, "planar boundary intersections")?;
+        policy.validate()?;
+        check_work(
+            count,
+            policy.maximum_combinations,
+            "planar boundary intersections",
+        )?;
         let tolerance = 256.0 * f64::EPSILON * (dimension as f64).powf(1.5);
         let mut indices: Vec<usize> = (0..dimension).collect();
         let mut vertices: Vec<Array1<f64>> = Vec::new();
@@ -422,6 +472,48 @@ impl PlanarRegion {
     }
 }
 
+impl PlanarRegion {
+    /// Classify finite rows against cuts and an optional envelope, using a query override or the stored projection tolerance.
+    /// Deficits and labels use the same prevalidated point/cut loop in every batch.
+    pub fn classify_with_options(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        include_envelope: bool,
+        tolerance: Option<f64>,
+    ) -> RegionResult<RegionClassification> {
+        if tolerance.is_some_and(|value| !value.is_finite() || value < 0.0) {
+            return Err(RegionError::InvalidInput(
+                "projection tolerance must be finite and nonnegative".into(),
+            ));
+        }
+        let tolerance = tolerance.or(self.options.tolerance);
+        let mut result = classify_box(
+            if include_envelope {
+                &self.envelope
+            } else {
+                &self.bounds
+            },
+            &self.bounds,
+            samples,
+        )?;
+        let mut deficits = Array2::zeros((samples.nrows(), self.cuts.len()));
+        // The box checks every query coordinate first. Cut construction checks matching dimensions.
+        // Cache each unchanged direction once, then retain the original point/cut projection order.
+        let directions: Vec<Array1<f64>> = if samples.nrows() == 0 {
+            Vec::new()
+        } else {
+            self.cuts.iter().map(PlanarCut::direction).collect()
+        };
+        for (i, row) in samples.rows().into_iter().enumerate() {
+            for (j, (cut, direction)) in self.cuts.iter().zip(&directions).enumerate() {
+                deficits[[i, j]] = cut.deficit_prevalidated(row, direction.view(), tolerance)?;
+            }
+        }
+        combine_cut_scores(&mut result, deficits.view(), &self.scoring)?;
+        Ok(result)
+    }
+}
+
 impl CandidateRegion for PlanarRegion {
     fn membership_box(&self) -> Option<&DesignBox> {
         Some(&self.envelope)
@@ -433,30 +525,36 @@ impl CandidateRegion for PlanarRegion {
         &self.bounds
     }
     fn sampling_box(&self) -> &DesignBox {
-        &self.envelope
+        self.sampling_cache.get_or_init(|| {
+            self.tightened_box()
+                .unwrap_or_else(|_| self.envelope.clone())
+        })
+    }
+    fn measure_is_defined(&self) -> bool {
+        self.initialized || self.definition.is_some()
+    }
+    fn measure_count_cache(&self) -> Option<&crate::base::MeasureCountCache> {
+        Some(&self.measure_cache)
+    }
+    fn default_measure_samples(&self) -> usize {
+        self.options.measure_samples.unwrap_or_else(|| {
+            self.options.measure_estimation_factor.saturating_mul(
+                self.definition
+                    .as_ref()
+                    .map_or(1, |value| value.samples().nrows().max(1)),
+            )
+        })
     }
     fn definition(&self) -> Option<&RegionDefinition> {
         self.definition.as_ref()
     }
     fn classify(&self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
-        let mut result = classify_box(&self.envelope, &self.bounds, samples)?;
-        let mut deficits = Array2::zeros((samples.nrows(), self.cuts.len()));
-        // The box checks every query coordinate first. Cut construction checks matching dimensions.
-        // Cache each unchanged direction once, then retain the original point/cut projection order.
-        let directions: Vec<Array1<f64>> = if samples.nrows() == 0 {
-            Vec::new()
-        } else {
-            self.cuts.iter().map(PlanarCut::direction).collect()
-        };
-        for (i, row) in samples.rows().into_iter().enumerate() {
-            for (j, (cut, direction)) in self.cuts.iter().zip(&directions).enumerate() {
-                deficits[[i, j]] = cut.deficit_prevalidated(row, direction.view(), None)?;
-            }
-        }
-        combine_cut_scores(&mut result, deficits.view(), self.variant_score)?;
-        Ok(result)
+        self.classify_with_options(samples, true, None)
     }
     fn exact_measure(&self, _policy: &GeometryWorkPolicy) -> RegionResult<Option<f64>> {
+        if !self.measure_is_defined() {
+            return Ok(None);
+        }
         if self.cuts.is_empty() {
             Ok(Some(checked_volume(&self.envelope)?))
         } else {
@@ -465,42 +563,87 @@ impl CandidateRegion for PlanarRegion {
     }
     fn expanded(&self, rate: f64, _policy: &GeometryWorkPolicy) -> RegionResult<Self> {
         validate_rate(rate)?;
-        if rate == 0.0 {
+        if rate == 0.0 || (!self.initialized && self.definition.is_none()) {
             return Ok(self.clone());
         }
+        let grown_envelope = self.sampling_box().grow(&self.bounds, rate)?;
+        let mut grown = self.clone();
+        grown.envelope = grown_envelope;
+        grown.sampling_cache.take();
+        grown.measure_cache.clear();
+        let Some(definition) = &self.definition else {
+            return Ok(grown);
+        };
+        let center = inside_center(Some(definition), &self.bounds)?;
+        let center_unit = self
+            .bounds
+            .unit_coordinates(center.clone().insert_axis(ndarray::Axis(0)).view())?
+            .row(0)
+            .to_owned();
         let widths = self.bounds.lengths();
         let mut cuts = Vec::new();
         for cut in &self.cuts {
-            // Domain-scaled motion opposite the physical inward normal can only relax the half-space.
-            let direction = cut.direction();
-            let norm = direction.iter().fold(0.0_f64, |norm, &v| norm.hypot(v));
-            let mut anchor = cut.anchor.clone();
-            for j in 0..anchor.len() {
-                // An anchor is a plane parameter, not a retained design. Coordinate clipping could
-                // tighten a mixed-direction plane whose anchor lies outside the domain.
-                anchor[j] -= rate * widths[j] * direction[j] / norm;
-                if !anchor[j].is_finite() {
-                    return Err(unavailable(
-                        GeometryStatus::ArithmeticUnavailable,
-                        "grown planar anchor is unrepresentable",
-                    ));
-                }
+            if !cut_restricts_domain(cut, &self.bounds)? {
+                continue;
             }
-            cuts.push(PlanarCut::new(
-                anchor,
-                cut.inward_normal.clone(),
-                cut.normalization.clone(),
-            )?);
+            let anchor_unit = self
+                .bounds
+                .unit_coordinates(cut.anchor.clone().insert_axis(ndarray::Axis(0)).view())?
+                .row(0)
+                .to_owned();
+            let vector = match self.options.growth_direction {
+                PlanarGrowthDirection::PlaneDirection => -(&cut.direction() * &widths),
+                PlanarGrowthDirection::AwayFromCenter => {
+                    if self.options.normalize_growth_direction {
+                        &anchor_unit - &center_unit
+                    } else {
+                        &cut.anchor - &center
+                    }
+                }
+            };
+            let direction = unit_direction(vector.view())?;
+            let next = (&anchor_unit + &(direction * rate)).mapv(|value| value.clamp(0.0, 1.0));
+            let anchor = self
+                .bounds
+                .interpolate(next.insert_axis(ndarray::Axis(0)).view())?
+                .row(0)
+                .to_owned();
+            let moved =
+                PlanarCut::new(anchor, cut.inward_normal.clone(), cut.normalization.clone())?;
+            if cut_restricts_domain(&moved, &self.bounds)? {
+                cuts.push(moved);
+            }
         }
-        let mut grown = Self::from_box(
-            self.bounds.clone(),
-            self.envelope.grow(&self.bounds, rate)?,
-            cuts,
-        )?
-        .with_variant_score(self.variant_score);
-        if let Some(definition) = &self.definition {
-            grown = grown.with_evidence(definition.samples().view())?;
+        grown.redundancy_witnesses.clear();
+        if self.options.check_redundant_trimming_growth && cuts.len() > 1 {
+            (cuts, grown.redundancy_witnesses) = prune_planar_cuts(
+                &cuts,
+                &self.bounds,
+                self.options.redundancy_margin,
+                false,
+                &[],
+            )?;
+            grown.redundancy_check_count =
+                (grown.redundancy_check_count + 1) % self.options.check_redundancy_cadence;
         }
+        grown.cuts = cuts;
+        let moved = moved_evidence(
+            definition.samples().view(),
+            &self.bounds,
+            &center,
+            rate,
+            self.options.normalize_growth_direction,
+            1.0,
+        )?;
+        let anchors: Vec<_> = grown.cuts.iter().map(|cut| cut.anchor.clone()).collect();
+        let evidence = evidence_rows(
+            &[definition.samples().view(), moved.view()],
+            &anchors,
+            self.bounds.dimension(),
+            self.options.check_duplicate_points_growth,
+        )?;
+        grown = grown.with_evidence(evidence.view())?;
+        grown.mark_anchors()?;
         Ok(grown)
     }
 }
@@ -513,7 +656,12 @@ pub struct CornerRemovalRegion {
     envelope: DesignBox,
     cuts: Vec<CornerCut>,
     definition: Option<RegionDefinition>,
-    variant_score: bool,
+    scoring: RegionScoringOptions,
+    options: CornerRegionOptions,
+    initialized: bool,
+    redundancy_check_count: usize,
+    #[serde(skip)]
+    measure_cache: crate::base::MeasureCountCache,
 }
 
 impl CornerRemovalRegion {
@@ -525,12 +673,17 @@ impl CornerRemovalRegion {
         initialized.envelope = initial.clone();
         initialized.cuts.clear();
         initialized.definition = None;
+        initialized.initialized = true;
+        initialized.redundancy_check_count = 0;
+        initialized.measure_cache.clear();
         Ok(initialized)
     }
     /// Remove matching-dimensional strict corners from the complete positive-width outer domain.
     pub fn new(bounds: DesignBox, cuts: Vec<CornerCut>) -> RegionResult<Self> {
         let envelope = bounds.clone();
-        Self::from_box(bounds, envelope, cuts)
+        let mut region = Self::from_box(bounds, envelope, cuts)?;
+        region.initialized = false;
+        Ok(region)
     }
     /// Restrict membership to a contained envelope and remove the supplied open orthants.
     /// Fixed envelope coordinates are valid zero-measure seeds.
@@ -551,9 +704,13 @@ impl CornerRemovalRegion {
         Ok(Self {
             bounds,
             envelope,
-            cuts: prune_corner_cuts(&cuts),
+            cuts,
             definition: None,
-            variant_score: false,
+            scoring: RegionScoringOptions::default(),
+            options: CornerRegionOptions::default(),
+            initialized: true,
+            redundancy_check_count: 0,
+            measure_cache: crate::base::MeasureCountCache::default(),
         })
     }
     /// Return the undominated strict corner removals in stable order.
@@ -562,26 +719,63 @@ impl CornerRemovalRegion {
     }
     /// Select geometric-mean/norm aggregate scores when true. This changes ranking, not membership.
     pub fn with_variant_score(mut self, enabled: bool) -> Self {
-        self.variant_score = enabled;
+        self.scoring.enabled = enabled;
         self
     }
     /// Attach finite evidence labeled by this region's own bounded geometric membership.
     pub fn with_evidence(mut self, samples: ArrayView2<'_, f64>) -> RegionResult<Self> {
+        let infer = !self.initialized && self.definition.is_none();
+        if infer {
+            self.envelope = evidence_envelope(samples, &self.bounds)?;
+        }
+        self.measure_cache.clear();
         let labels = self.classify(samples)?.is_inside;
         self.definition = Some(RegionDefinition::new(samples.to_owned(), labels)?);
+        if infer {
+            let active = self.definition.as_ref().unwrap().active_design();
+            self.envelope = evidence_envelope(active.view(), &self.bounds)?;
+            self.initialized = true;
+        }
         Ok(self)
     }
     /// Add a matching-dimensional strict orthant, prune dominated cuts, and refresh geometric evidence labels.
-    pub fn with_cut(mut self, cut: CornerCut) -> RegionResult<Self> {
+    pub fn with_cut(self, cut: CornerCut) -> RegionResult<Self> {
         if cut.anchor.len() != self.bounds.dimension() {
             return Err(RegionError::InvalidInput("cut dimension differs".into()));
         }
-        self.cuts.push(cut);
-        self.cuts = prune_corner_cuts(&self.cuts);
-        if let Some(definition) = self.definition.take() {
-            self = self.with_evidence(definition.samples().view())?;
+        self.updated(
+            Array2::zeros((0, self.bounds.dimension())).view(),
+            &[cut],
+            false,
+            &GeometryWorkPolicy::default(),
+        )
+    }
+}
+
+impl CornerRemovalRegion {
+    /// Classify finite rows against strict corner removals and the optional hard envelope.
+    pub fn classify_with_options(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        include_envelope: bool,
+    ) -> RegionResult<RegionClassification> {
+        let mut result = classify_box(
+            if include_envelope {
+                &self.envelope
+            } else {
+                &self.bounds
+            },
+            &self.bounds,
+            samples,
+        )?;
+        let mut deficits = Array2::zeros((samples.nrows(), self.cuts.len()));
+        for (i, row) in samples.rows().into_iter().enumerate() {
+            for (j, cut) in self.cuts.iter().enumerate() {
+                deficits[[i, j]] = cut.deficit(row)?;
+            }
         }
-        Ok(self)
+        combine_cut_scores(&mut result, deficits.view(), &self.scoring)?;
+        Ok(result)
     }
 }
 
@@ -598,21 +792,31 @@ impl CandidateRegion for CornerRemovalRegion {
     fn sampling_box(&self) -> &DesignBox {
         &self.envelope
     }
+    fn measure_is_defined(&self) -> bool {
+        self.initialized || self.definition.is_some()
+    }
+    fn measure_count_cache(&self) -> Option<&crate::base::MeasureCountCache> {
+        Some(&self.measure_cache)
+    }
+    fn default_measure_samples(&self) -> usize {
+        self.options.measure_samples.unwrap_or_else(|| {
+            self.options.measure_estimation_factor.saturating_mul(
+                self.definition
+                    .as_ref()
+                    .map_or(1, |value| value.samples().nrows().max(1)),
+            )
+        })
+    }
     fn definition(&self) -> Option<&RegionDefinition> {
         self.definition.as_ref()
     }
     fn classify(&self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
-        let mut result = classify_box(&self.envelope, &self.bounds, samples)?;
-        let mut deficits = Array2::zeros((samples.nrows(), self.cuts.len()));
-        for (i, row) in samples.rows().into_iter().enumerate() {
-            for (j, cut) in self.cuts.iter().enumerate() {
-                deficits[[i, j]] = cut.deficit(row)?;
-            }
-        }
-        combine_cut_scores(&mut result, deficits.view(), self.variant_score)?;
-        Ok(result)
+        self.classify_with_options(samples, true)
     }
     fn exact_measure(&self, policy: &GeometryWorkPolicy) -> RegionResult<Option<f64>> {
+        if !self.measure_is_defined() {
+            return Ok(None);
+        }
         let volume = checked_volume(&self.envelope)?;
         if volume == 0.0 || self.cuts.is_empty() {
             return Ok(Some(volume));
@@ -686,29 +890,136 @@ impl CandidateRegion for CornerRemovalRegion {
     }
     fn expanded(&self, rate: f64, _policy: &GeometryWorkPolicy) -> RegionResult<Self> {
         validate_rate(rate)?;
-        if rate == 0.0 {
+        if rate == 0.0 || (!self.initialized && self.definition.is_none()) {
             return Ok(self.clone());
         }
+        let mut grown = self.clone();
+        grown.envelope = self.envelope.grow(&self.bounds, rate)?;
+        grown.measure_cache.clear();
+        let Some(definition) = &self.definition else {
+            return Ok(grown);
+        };
+        let active = definition.active_design();
         let widths = self.bounds.lengths();
+        let scale = if self.options.normalize_growth_direction {
+            widths.mapv(|value| if value > f64::EPSILON { value } else { 1.0 })
+        } else {
+            Array1::ones(widths.len())
+        };
         let mut cuts = Vec::new();
         for cut in &self.cuts {
-            // Move each removed orthant away from the retained set. The removed set can only shrink.
-            let anchor = Array1::from_shape_fn(cut.anchor.len(), |j| {
-                let sign = if cut.direction[j] { 1.0 } else { -1.0 };
-                (cut.anchor[j] + sign * rate * widths[j])
+            let mut weights = Array1::zeros(widths.len());
+            match self.options.growth_direction {
+                CornerGrowthDirection::Diagonal => weights.fill(1.0),
+                CornerGrowthDirection::CornerDirection => {
+                    for j in 0..widths.len() {
+                        weights[j] = if cut.direction[j] {
+                            self.bounds.upper()[j] - cut.anchor[j]
+                        } else {
+                            cut.anchor[j] - self.bounds.lower()[j]
+                        };
+                    }
+                }
+                CornerGrowthDirection::Proportional | CornerGrowthDirection::Isotropic => {
+                    for row in active.rows() {
+                        let distance = Array1::from_shape_fn(widths.len(), |j| {
+                            (row[j] / scale[j] - cut.anchor[j] / scale[j])
+                                * if cut.direction[j] { -1.0 } else { 1.0 }
+                        });
+                        if self.options.growth_direction == CornerGrowthDirection::Proportional {
+                            let axis = (0..widths.len())
+                                .max_by(|&a, &b| {
+                                    distance[a].total_cmp(&distance[b]).then(b.cmp(&a))
+                                })
+                                .unwrap();
+                            weights[axis] += 1.0;
+                        } else {
+                            for j in 0..widths.len() {
+                                if distance[j] < 0.0 {
+                                    weights[j] = 1.0;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for j in 0..weights.len() {
+                if !cut.direction[j] {
+                    weights[j] *= -1.0;
+                }
+            }
+            let unit = unit_direction(weights.view())?;
+            let anchor = Array1::from_shape_fn(widths.len(), |j| {
+                (cut.anchor[j] + rate * widths[j] * unit[j])
                     .clamp(self.bounds.lower()[j], self.bounds.upper()[j])
             });
-            cuts.push(CornerCut::new(anchor, cut.direction.clone())?);
+            if (0..widths.len()).all(|j| {
+                if cut.direction[j] {
+                    anchor[j] < self.bounds.upper()[j]
+                } else {
+                    anchor[j] > self.bounds.lower()[j]
+                }
+            }) {
+                cuts.push(CornerCut::new(anchor, cut.direction.clone())?);
+            }
         }
-        let mut grown = Self::from_box(
-            self.bounds.clone(),
-            self.envelope.grow(&self.bounds, rate)?,
-            cuts,
-        )?
-        .with_variant_score(self.variant_score);
-        if let Some(definition) = &self.definition {
-            grown = grown.with_evidence(definition.samples().view())?;
+        if self.options.check_redundant_trimming_growth && cuts.len() > 1 {
+            cuts = prune_corner_cuts(&cuts);
+            grown.redundancy_check_count =
+                (grown.redundancy_check_count + 1) % self.options.check_redundancy_cadence;
         }
+        detach_corners(&mut cuts, active.view(), self.options.detach_tolerance)?;
+        grown.cuts = cuts;
+        let center = inside_center(Some(definition), &self.bounds)?;
+        let positive = moved_evidence(
+            definition.samples().view(),
+            &self.bounds,
+            &center,
+            rate,
+            self.options.normalize_growth_direction,
+            1.0,
+        )?;
+        let negative = moved_evidence(
+            definition.samples().view(),
+            &self.bounds,
+            &center,
+            rate,
+            self.options.normalize_growth_direction,
+            -1.0,
+        )?;
+        let contained = self.bounds.contains(definition.samples().view())?;
+        let outside = definition.samples().select(
+            ndarray::Axis(0),
+            &contained
+                .iter()
+                .enumerate()
+                .filter_map(|(i, inside)| (!inside).then_some(i))
+                .collect::<Vec<_>>(),
+        );
+        let extremes = extreme_evidence(Some(definition), self.bounds.dimension());
+        let contained_extremes = self.bounds.contains(extremes.view())?;
+        let extremes = extremes.select(
+            ndarray::Axis(0),
+            &contained_extremes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, inside)| inside.then_some(i))
+                .collect::<Vec<_>>(),
+        );
+        let anchors: Vec<_> = grown.cuts.iter().map(|cut| cut.anchor.clone()).collect();
+        let evidence = evidence_rows(
+            &[
+                outside.view(),
+                extremes.view(),
+                positive.view(),
+                negative.view(),
+            ],
+            &anchors,
+            self.bounds.dimension(),
+            self.options.check_duplicate_points_growth,
+        )?;
+        grown = grown.with_evidence(evidence.view())?;
+        grown.mark_anchors()?;
         Ok(grown)
     }
 }
@@ -717,23 +1028,15 @@ impl CandidateRegion for CornerRemovalRegion {
 fn combine_cut_scores(
     result: &mut RegionClassification,
     deficits: ArrayView2<'_, f64>,
-    variant: bool,
+    scoring: &RegionScoringOptions,
 ) -> RegionResult<()> {
     if deficits.ncols() == 0 {
         return Ok(());
     }
-    if variant {
-        let (inside, scores) = score_deficits(deficits, None)?;
-        for i in 0..result.score.len() {
-            result.is_inside[i] &= inside[i];
-            result.score[i] = result.score[i].max(scores[i]);
-        }
-    } else {
-        for (i, row) in deficits.rows().into_iter().enumerate() {
-            let maximum = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            result.is_inside[i] &= maximum <= 0.0;
-            result.score[i] = result.score[i].max(maximum);
-        }
+    let (inside, scores) = scoring.score(deficits)?;
+    for i in 0..result.score.len() {
+        result.is_inside[i] &= inside[i];
+        result.score[i] = result.score[i].max(scores[i]);
     }
     Ok(())
 }
@@ -773,4 +1076,25 @@ fn next_combination(indices: &mut [usize], n: usize) -> bool {
         }
     }
     false
+}
+
+/// Return whether some domain point violates a finite cut. This pure geometric check calls no provider.
+fn cut_restricts_domain(cut: &PlanarCut, bounds: &DesignBox) -> RegionResult<bool> {
+    let direction = cut.direction();
+    let mut maximum = 0.0;
+    for j in 0..direction.len() {
+        let face = if direction[j] > 0.0 {
+            bounds.lower()[j]
+        } else {
+            bounds.upper()[j]
+        };
+        maximum += (cut.anchor[j] - face) * direction[j];
+    }
+    if !maximum.is_finite() {
+        return Err(unavailable(
+            GeometryStatus::ArithmeticUnavailable,
+            "planar box projection is not finite",
+        ));
+    }
+    Ok(maximum > 0.0)
 }

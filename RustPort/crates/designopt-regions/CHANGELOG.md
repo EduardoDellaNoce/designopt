@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Geometry lifecycle and comparison resolution
+
+- Add evidence-defined envelopes, pending hull boxes, adjusted local supporting planes, and explicit/inferred tolerance controls.
+- Add target growth/evidence defaults, exact-normal pruning, bounded union proofs, and independent built-in facet scoring.
+- Compare rounded descriptions at configured precision while retaining exact model-conversion guards and explicit membership-tolerance unavailability.
+- Separate planar combination limits from partition cells and pre-admit actual native classification costs.
+- Explicitly select Bland pivots in both internal geometry distance LPs while the public simplex default remains Dantzig.
+  Preserve endpoint certificates, solver tolerances, and work limits; report actual pivot work.
+
+### Sampling and measure availability
+
+- Bound rejection batches by remaining requested rows, batch size, and explicit remaining proposal allowance.
+  Keep proposal and batch limits disabled by default and retain partial completion signals.
+- Add confidence-level Wilson intervals, explicit refresh controls, and reusable inside-count caches.
+  Keep undefined measure, standard error, and intervals unavailable.
+  Disable the default membership-row cap while retaining explicit caller admission.
+- Reject invalid confidence levels before direct dynamic-provider measure callbacks.
+
 - Reuse planar cut directions and validated coordinates within batch classification. Preserve projection arithmetic, errors, and query results.
 
 ## 0.1.0 — 2026-10-22

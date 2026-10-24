@@ -598,6 +598,7 @@ impl DynamicRegion {
     }
 
     /// Query the explicit measure provider with positive sample count and bounded actual work.
+    /// Require finite confidence strictly between zero and one before any provider callback.
     /// A proposal-box fallback is not reported as an exact ambient measure.
     pub fn measure(
         &self,
@@ -605,11 +606,25 @@ impl DynamicRegion {
         policy: &GeometryWorkPolicy,
     ) -> RegionResult<MeasureEstimate> {
         self.require(self.capabilities().measure, "measure")?;
-        if options.number_samples == 0 {
+        if options.number_samples == Some(0) {
             return Err(invalid("measure number_samples must be positive"));
         }
-        let result = self.working_copy()?.measure(options, policy)?;
-        validate_measure_estimate(&result, options, self.capabilities())?;
+        if !options.confidence_level.is_finite()
+            || options.confidence_level <= 0.0
+            || options.confidence_level >= 1.0
+        {
+            return Err(invalid(
+                "confidence_level must lie strictly between zero and one",
+            ));
+        }
+        let mut resolved = options.clone();
+        resolved.number_samples = Some(
+            options
+                .number_samples
+                .unwrap_or_else(|| self.default_measure_samples()),
+        );
+        let result = self.working_copy()?.measure(&resolved, policy)?;
+        validate_measure_estimate(&result, &resolved, self.capabilities())?;
         Ok(result)
     }
 
@@ -1287,34 +1302,82 @@ fn validate_measure_estimate(
     options: &MeasureOptions,
     capabilities: &RegionCapabilities,
 ) -> RegionResult<()> {
-    validate_measure_scalar(result.value)?;
-    if !result.standard_error.is_finite()
-        || result.standard_error < 0.0
-        || result.seed != options.seed
+    if result.seed != options.seed || result.confidence_level != options.confidence_level {
+        return Err(invalid(
+            "custom measure must use the requested seed and confidence",
+        ));
+    }
+    if result.value.is_none() {
+        if result.standard_error.is_some()
+            || result.fraction_interval.is_some()
+            || result.measure_interval.is_some()
+            || result.inside_count.is_some()
+            || result.sample_count != 0
+            || result.evaluations != 0
+            || result.exact
+            || result.cache_hit
+        {
+            return Err(invalid(
+                "undefined measure must have absent values and zero work",
+            ));
+        }
+        return Ok(());
+    }
+    validate_measure_scalar(result.value.unwrap())?;
+    let error = result
+        .standard_error
+        .ok_or_else(|| invalid("defined measure needs a standard error"))?;
+    if !error.is_finite() || error < 0.0 {
+        return Err(invalid(
+            "custom measure uncertainty must be finite and nonnegative",
+        ));
+    }
+    let fraction = result
+        .fraction_interval
+        .ok_or_else(|| invalid("defined measure needs a fraction interval"))?;
+    let interval = result
+        .measure_interval
+        .ok_or_else(|| invalid("defined measure needs a measure interval"))?;
+    if !fraction.0.is_finite()
+        || !fraction.1.is_finite()
+        || fraction.0 < 0.0
+        || fraction.1 > 1.0
+        || fraction.0 > fraction.1
+        || !interval.0.is_finite()
+        || !interval.1.is_finite()
+        || interval.0 < 0.0
+        || interval.0 > interval.1
     {
         return Err(invalid(
-            "custom measure needs finite nonnegative uncertainty and the requested seed",
+            "custom measure intervals must be ordered and finite",
         ));
     }
     if result.exact {
+        let value = result.value.unwrap();
         if !capabilities.exact_measure
             || !options.prefer_exact
             || result.sample_count != 0
-            || result.standard_error != 0.0
+            || error != 0.0
             || result.inside_count.is_some()
+            || fraction != (1.0, 1.0)
+            || interval != (value, value)
+            || result.evaluations != 0
         {
             return Err(invalid(
                 "custom exact measure has inconsistent capability or evidence",
             ));
         }
-    } else if result.sample_count != options.number_samples
+    } else if Some(result.sample_count) != options.number_samples
         || result
             .inside_count
-            .is_some_and(|inside| inside > result.sample_count)
+            .is_none_or(|inside| inside > result.sample_count)
     {
         return Err(invalid(
-            "custom estimated measure must honor the requested count and valid inside evidence",
+            "custom estimate must honor the count and report actual inside evidence",
         ));
+    }
+    if result.cache_hit && result.evaluations != 0 {
+        return Err(invalid("cached measure cannot report new evaluations"));
     }
     check_work(
         result.evaluations,

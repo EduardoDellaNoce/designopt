@@ -6,6 +6,8 @@
 use designopt_core::{DesignBox, DesignOptError};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 use crate::{
     BoundingBoxRegion, ConvexHullRegion, CornerRemovalRegion, DynamicRegion, PlanarRegion,
@@ -25,6 +27,8 @@ pub enum GeometryStatus {
     HullConsistency,
     /// The selected operation has no provider or no complete geometric proof.
     CapabilityUnavailable,
+    /// A positive configured membership tolerance is not described by nominal boundary vertices.
+    MembershipTolerance,
 }
 
 /// Invalid configuration or explicitly unavailable region geometry.
@@ -71,6 +75,10 @@ pub type RegionResult<T> = std::result::Result<T, RegionError>;
 /// Candidate enumeration is unrestricted by default, including every corner orientation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GeometryWorkPolicy {
+    /// Decimal places of normalized comparison descriptions, from zero through fifteen. Default twelve.
+    pub precision_digits: u32,
+    /// Maximum planar boundary combinations. None disables this cap. Default one million.
+    pub maximum_combinations: Option<usize>,
     /// Maximum live hull facets, including facets created by one insertion.
     pub maximum_facets: Option<usize>,
     /// Maximum coordinate cells or half-space intersections in an exact calculation.
@@ -87,12 +95,84 @@ impl Default for GeometryWorkPolicy {
     /// Return explicit geometry caps without reducing the default candidate search.
     fn default() -> Self {
         Self {
+            precision_digits: 12,
+            maximum_combinations: Some(1_000_000),
             maximum_facets: Some(100_000),
             maximum_cells: Some(100_000),
             maximum_candidates: None,
             maximum_linear_programs: None,
             maximum_linear_program_iterations: 1000,
         }
+    }
+}
+
+impl GeometryWorkPolicy {
+    /// Validate decimal precision and required positive planar work limits before geometry work.
+    pub fn validate(&self) -> RegionResult<()> {
+        if self.precision_digits > 15 || self.maximum_combinations == Some(0) {
+            return Err(RegionError::InvalidInput("precision_digits must be in 0..=15 and maximum_combinations must be positive or None".into()));
+        }
+        Ok(())
+    }
+}
+
+/// Ranking policy for facet or cut deficits. Labels always come from the unweighted deficit signs.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct RegionScoringOptions {
+    /// Enable aggregate scoring instead of maximum deficit.
+    pub enabled: bool,
+    /// Positive finite scalar or per-facet ranking weights. None uses unit weights.
+    pub weights: Option<Array1<f64>>,
+    /// Independent built-in good and bad score rules.
+    pub policy: designopt_core::DeficitScoringPolicy,
+}
+
+/// Cached inside counts for one immutable native geometry, keyed by proposal count and seed.
+#[derive(Debug, Clone, Default)]
+pub struct MeasureCountCache(RefCell<BTreeMap<(usize, u64), usize>>);
+
+impl MeasureCountCache {
+    /// Discard estimates after geometry or evidence changes.
+    pub fn clear(&self) {
+        self.0.borrow_mut().clear();
+    }
+    /// Return prior inside evidence without performing membership work.
+    pub fn get(&self, count: usize, seed: u64) -> Option<usize> {
+        self.0.borrow().get(&(count, seed)).copied()
+    }
+    /// Store the actual inside count from a completed estimate.
+    pub fn insert(&self, count: usize, seed: u64, inside: usize) {
+        self.0.borrow_mut().insert((count, seed), inside);
+    }
+}
+
+impl RegionScoringOptions {
+    /// Score a finite deficit matrix while retaining its authoritative membership labels.
+    pub fn score(
+        &self,
+        deficits: ArrayView2<'_, f64>,
+    ) -> RegionResult<(Array1<bool>, Array1<f64>)> {
+        if self.enabled {
+            return Ok(designopt_core::score_deficits_with_policy(
+                deficits,
+                self.weights.as_ref().map(|weights| weights.view()),
+                &self.policy,
+            )?);
+        }
+        Ok((
+            Array1::from_iter(
+                deficits
+                    .rows()
+                    .into_iter()
+                    .map(|row| row.iter().all(|value| *value <= 0.0)),
+            ),
+            Array1::from_iter(
+                deficits
+                    .rows()
+                    .into_iter()
+                    .map(|row| row.iter().copied().fold(f64::NEG_INFINITY, f64::max)),
+            ),
+        ))
     }
 }
 
@@ -195,6 +275,22 @@ pub struct RegionClassification {
 
 /// Query, measure, and growth contract shared by native candidate regions.
 pub trait CandidateRegion {
+    /// Return this immutable geometry's optional native inside-count cache.
+    fn measure_count_cache(&self) -> Option<&MeasureCountCache> {
+        None
+    }
+    /// Return the evidence-derived proposal count used by an omitted measure sample request.
+    fn default_measure_samples(&self) -> usize {
+        10_000
+    }
+    /// Return the display envelope. It does not replace certified membership bounds.
+    fn plot_envelope(&self) -> &DesignBox {
+        self.sampling_box()
+    }
+    /// Return whether initialization or evidence defines a measure. Undefined geometry must not report a false zero.
+    fn measure_is_defined(&self) -> bool {
+        true
+    }
     /// Return the positive-width outer design domain in local coordinate order.
     fn bounds(&self) -> &DesignBox;
     /// Return a containing proposal box. Sampling still requires the geometric membership test.
@@ -259,6 +355,18 @@ macro_rules! dispatch {
 }
 
 impl CandidateRegion for Region {
+    fn plot_envelope(&self) -> &DesignBox {
+        dispatch!(self, region, region.plot_envelope())
+    }
+    fn measure_is_defined(&self) -> bool {
+        dispatch!(self, region, region.measure_is_defined())
+    }
+    fn measure_count_cache(&self) -> Option<&MeasureCountCache> {
+        dispatch!(self, region, region.measure_count_cache())
+    }
+    fn default_measure_samples(&self) -> usize {
+        dispatch!(self, region, region.default_measure_samples())
+    }
     fn bounds(&self) -> &DesignBox {
         dispatch!(self, region, region.bounds())
     }
@@ -310,8 +418,18 @@ impl CandidateRegion for Region {
 }
 
 impl Region {
+    /// Return whether native cut or hull geometry lacks both evidence and an explicit seed envelope.
+    /// Dynamic providers and already defined native geometry require no implicit evidence attachment.
+    pub fn needs_initial_evidence(&self) -> bool {
+        match self {
+            Self::Planar(region) => !region.measure_is_defined(),
+            Self::CornerRemoval(region) => !region.measure_is_defined(),
+            Self::ConvexHull(region) => !region.measure_is_defined(),
+            _ => false,
+        }
+    }
     /// Initialize a new candidate from a local box inside the declared domain, preserving provider configuration.
-    /// Built-in hulls enumerate every corner under policy. Dynamic providers execute their own initialization rule.
+    /// Built-in hulls retain a pending box seed. Dynamic providers execute their own initialization rule.
     pub fn initialize_from_box(
         &self,
         initial: &DesignBox,
@@ -323,11 +441,10 @@ impl Region {
                 region.bounds().clone(),
                 initial.clone(),
             )?),
-            Self::ConvexHull(region) => Self::ConvexHull(ConvexHullRegion::from_box(
-                region.bounds().clone(),
-                initial.clone(),
-                policy,
-            )?),
+            Self::ConvexHull(region) => Self::ConvexHull(
+                ConvexHullRegion::from_box(region.bounds().clone(), initial.clone(), policy)?
+                    .with_options(region.options().clone())?,
+            ),
             Self::Planar(region) => Self::Planar(region.initialize_from_box(initial)?),
             Self::CornerRemoval(region) => {
                 Self::CornerRemoval(region.initialize_from_box(initial)?)
@@ -401,10 +518,10 @@ pub(crate) fn check_work(count: usize, limit: Option<usize>, operation: &str) ->
     Ok(())
 }
 
-/// Calculate nonnegative box volume and reject overflow or positive-width underflow.
+/// Calculate nonnegative box measure. Final underflow is zero; final overflow is unavailable.
 pub(crate) fn checked_volume(bounds: &DesignBox) -> RegionResult<f64> {
-    let volume = bounds.volume();
-    if !volume.is_finite() || (volume == 0.0 && bounds.lengths().iter().all(|x| *x > 0.0)) {
+    let volume = bounds.measure()?;
+    if !volume.is_finite() {
         return Err(unavailable(
             GeometryStatus::ArithmeticUnavailable,
             "box measure is outside the floating-point range",
@@ -478,8 +595,11 @@ pub(crate) fn evidence_box(
 
 /// Enumerate all `2^dimension` box corners, checking address and caller work limits first.
 pub fn box_corners(bounds: &DesignBox, policy: &GeometryWorkPolicy) -> RegionResult<Array2<f64>> {
+    let active: Vec<usize> = (0..bounds.dimension())
+        .filter(|&j| bounds.lower()[j] < bounds.upper()[j])
+        .collect();
     let count = 1usize
-        .checked_shl(bounds.dimension().try_into().unwrap_or(u32::MAX))
+        .checked_shl(active.len().try_into().unwrap_or(u32::MAX))
         .ok_or_else(|| {
             unavailable(
                 GeometryStatus::WorkLimit,
@@ -496,7 +616,11 @@ pub fn box_corners(bounds: &DesignBox, policy: &GeometryWorkPolicy) -> RegionRes
     Ok(Array2::from_shape_fn(
         (count, bounds.dimension()),
         |(i, j)| {
-            if (i >> j) & 1 == 0 {
+            if active
+                .iter()
+                .position(|&axis| axis == j)
+                .is_none_or(|axis| (i >> axis) & 1 == 0)
+            {
                 bounds.lower()[j]
             } else {
                 bounds.upper()[j]

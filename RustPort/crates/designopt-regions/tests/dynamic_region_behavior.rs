@@ -185,13 +185,17 @@ impl DynamicRegionProvider for DiskProvider {
         _policy: &GeometryWorkPolicy,
     ) -> RegionResult<MeasureEstimate> {
         Ok(MeasureEstimate {
-            value: self.area(),
+            value: Some(self.area()),
             sample_count: 0,
             evaluations: 0,
             seed: options.seed,
-            standard_error: 0.0,
+            standard_error: Some(0.0),
             exact: true,
             inside_count: None,
+            confidence_level: options.confidence_level,
+            fraction_interval: Some((1.0, 1.0)),
+            measure_interval: Some((self.area(), self.area())),
+            cache_hit: false,
         })
     }
 
@@ -483,7 +487,7 @@ fn native_nonlinear_providers_supply_real_sampling_measure_and_comparison() {
     let policy = GeometryWorkPolicy::default();
     let estimate = region.measure(&MeasureOptions::default(), &policy).unwrap();
     assert!(estimate.exact);
-    assert!((estimate.value - PI).abs() < 1e-12);
+    assert!((estimate.value.unwrap() - PI).abs() < 1e-12);
     let options = RegionSamplingOptions {
         maximum_proposals: Some(1000),
         maximum_batches: Some(1000),
@@ -686,6 +690,62 @@ fn metadata_export_requires_explicit_registry_restoration() {
 /// Validation membership work cannot exceed the sampler cap, and invalid input cannot bypass provider boundaries.
 #[test]
 fn provider_boundaries_enforce_work_and_numerical_contracts() {
+    // Share only an observational counter. Every callback records entry, including
+    // snapshot preparation, so invalid controls must fail before provider work.
+    #[derive(Clone)]
+    struct ObservedMeasure(std::rc::Rc<Cell<usize>>);
+    impl DynamicRegionProvider for ObservedMeasure {
+        /// Copy the numerical provider holder and count this callback entry.
+        fn clone_box(&self) -> RegionResult<Box<dyn DynamicRegionProvider>> {
+            self.0.set(self.0.get() + 1);
+            Ok(Box::new(self.clone()))
+        }
+        /// Return the disk fixture's finite geometry metadata and explicit measure capability.
+        fn config_snapshot(&self) -> RegionResult<DynamicRegionSnapshot> {
+            self.0.set(self.0.get() + 1);
+            DiskProvider::new(1.0).config_snapshot()
+        }
+        /// Classify finite two-column rows using the existing disk behavior.
+        fn classify(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
+            self.0.set(self.0.get() + 1);
+            DiskProvider::new(1.0).classify(samples)
+        }
+        /// Return the existing exact disk measure and record this provider invocation.
+        fn measure(
+            &mut self,
+            options: &MeasureOptions,
+            policy: &GeometryWorkPolicy,
+        ) -> RegionResult<MeasureEstimate> {
+            self.0.set(self.0.get() + 1);
+            DiskProvider::new(1.0).measure(options, policy)
+        }
+    }
+    let callbacks = std::rc::Rc::new(Cell::new(0));
+    let observed = DynamicRegion::new(Box::new(ObservedMeasure(callbacks.clone()))).unwrap();
+    observed
+        .measure(&MeasureOptions::default(), &GeometryWorkPolicy::default())
+        .unwrap();
+    assert!(callbacks.get() > 0);
+    callbacks.set(0);
+    for confidence_level in [
+        f64::NAN,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        -0.1,
+        0.0,
+        1.0,
+        1.1,
+    ] {
+        let controls = MeasureOptions {
+            confidence_level,
+            ..Default::default()
+        };
+        assert!(matches!(
+            observed.measure(&controls, &GeometryWorkPolicy::default()),
+            Err(RegionError::InvalidInput(_))
+        ));
+        assert_eq!(callbacks.get(), 0);
+    }
     let region = DynamicRegion::new(Box::new(DiskProvider::new(1.0))).unwrap();
     assert!(region.classify(array![[f64::NAN, 0.0]].view()).is_err());
     assert!(
@@ -709,7 +769,7 @@ fn provider_boundaries_enforce_work_and_numerical_contracts() {
         other => panic!("unexpected sampling work result: {other:?}"),
     }
     let invalid_policy = MeasureOptions {
-        number_samples: 0,
+        number_samples: Some(0),
         ..MeasureOptions::default()
     };
     assert!(

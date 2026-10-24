@@ -8,8 +8,8 @@
 
 use crate::base::{check_work, unavailable, validate_points};
 use crate::{
-    BoundingBoxRegion, CandidateRegion, ConvexHullRegion, CornerCut, GeometryStatus,
-    GeometryWorkPolicy, PlanarCut, Region, RegionError, RegionResult,
+    BoundingBoxRegion, CandidateRegion, CornerCut, GeometryStatus, GeometryWorkPolicy, PlanarCut,
+    Region, RegionError, RegionResult,
 };
 use ndarray::{Array1, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
@@ -156,6 +156,8 @@ pub struct TrimmingProposal {
 /// The nearest allowed retained-side projection limits anchor motion.
 /// Return actual geometric removal masks, including any preferred-row loss.
 /// Coincident references can produce no directions. This is an ordinary empty proposal result.
+/// Construct planar masks with inferred membership tolerance, retaining actual target-removal decisions.
+/// No keep row returns no proposals after input validation. Each returned direction classifies all supplied rows once.
 pub fn planar_trimming_candidates(
     samples: ArrayView2<'_, f64>,
     target: usize,
@@ -163,12 +165,58 @@ pub fn planar_trimming_candidates(
     options: &PlanarTrimmingOptions,
     policy: &GeometryWorkPolicy,
 ) -> RegionResult<Vec<TrimmingProposal>> {
+    planar_trimming_candidates_with_tolerance(samples, target, keep, options, policy, None)
+}
+
+/// Construct planar masks using a stored nonnegative membership tolerance, separate from proposal eligibility tolerance.
+pub fn planar_trimming_candidates_with_tolerance(
+    samples: ArrayView2<'_, f64>,
+    target: usize,
+    keep: ArrayView1<'_, bool>,
+    options: &PlanarTrimmingOptions,
+    policy: &GeometryWorkPolicy,
+    tolerance: Option<f64>,
+) -> RegionResult<Vec<TrimmingProposal>> {
+    if tolerance.is_some_and(|value| !value.is_finite() || value < 0.0) {
+        return Err(RegionError::InvalidInput(
+            "membership tolerance must be finite and nonnegative".into(),
+        ));
+    }
+    prepare_planar_cuts(samples, target, keep, options, policy)?
+        .into_iter()
+        .map(|cut| {
+            let removal = Array1::from_iter(
+                samples
+                    .rows()
+                    .into_iter()
+                    .map(|row| cut.deficit(row, tolerance).map(|value| value > 0.0))
+                    .collect::<RegionResult<Vec<_>>>()?,
+            );
+            Ok(TrimmingProposal {
+                removal,
+                cut: RegionCut::Planar(cut),
+            })
+        })
+        .collect()
+}
+
+/// Prepare finite planar anchors from raw geometric gaps. Eligibility allowance never increases the geometric slack.
+fn prepare_planar_cuts(
+    samples: ArrayView2<'_, f64>,
+    target: usize,
+    keep: ArrayView1<'_, bool>,
+    options: &PlanarTrimmingOptions,
+    policy: &GeometryWorkPolicy,
+) -> RegionResult<Vec<PlanarCut>> {
     options.validate()?;
     validate_proposal_inputs(samples, target, keep, options.trimming_slack)?;
     if options.tolerance.is_some_and(|v| !v.is_finite() || v < 0.0) {
         return Err(RegionError::InvalidInput(
             "planar tolerance must be finite and nonnegative".into(),
         ));
+    }
+    if !keep.iter().any(|value| *value) {
+        return Ok(Vec::new());
     }
     let kept: Vec<usize> = keep
         .iter()
@@ -239,10 +287,17 @@ pub fn planar_trimming_candidates(
     let mut proposals = Vec::new();
     for normal in normals {
         let mut projections = Vec::with_capacity(samples.nrows());
-        let mut maximum = 0.0_f64;
+        let mut allowances = Vec::with_capacity(samples.nrows());
         for row in samples.rows() {
             let displacement = (&remove - &row) / &scale;
-            maximum = maximum.max(displacement.iter().map(|v| v.abs()).fold(0.0_f64, f64::max));
+            allowances.push(options.tolerance.unwrap_or_else(|| {
+                10.0 * f64::EPSILON
+                    * displacement
+                        .iter()
+                        .zip(&normal)
+                        .map(|(a, b)| (a * b).abs())
+                        .sum::<f64>()
+            }));
             let projection = displacement.dot(&normal);
             if !projection.is_finite() {
                 return Err(unavailable(
@@ -252,12 +307,12 @@ pub fn planar_trimming_candidates(
             }
             projections.push(projection);
         }
-        let offset = options.tolerance.unwrap_or(10.0 * f64::EPSILON * maximum);
+
         let mut available = f64::INFINITY;
         for (i, &projection) in projections.iter().enumerate() {
-            let shifted = projection - offset;
+            let shifted = projection - allowances[i];
             if shifted <= 0.0 && (!options.consider_only_keep_in_slack || keep[i]) {
-                available = available.min(-shifted);
+                available = available.min((-projection).max(0.0));
             }
         }
         if !available.is_finite() {
@@ -266,17 +321,7 @@ pub fn planar_trimming_candidates(
         let displacement = (1.0 - options.trimming_slack) * available;
         let anchor = &remove + &(&normal * &scale * displacement);
         let cut = PlanarCut::new(anchor, normal, scale.clone())?;
-        let removal = Array1::from_iter(
-            samples
-                .rows()
-                .into_iter()
-                .map(|row| cut.deficit(row, None).map(|v| v > 0.0))
-                .collect::<RegionResult<Vec<_>>>()?,
-        );
-        proposals.push(TrimmingProposal {
-            removal,
-            cut: RegionCut::Planar(cut),
-        });
+        proposals.push(cut);
     }
     Ok(proposals)
 }
@@ -287,6 +332,7 @@ pub fn planar_trimming_candidates(
 /// The nearest allowed evidence on that face limits anchor motion, capped by sample extrema.
 /// Return actual removal masks. Slack one and blocked limiting faces can leave the target retained.
 /// The complete orientation count is checked before any orientation arrays are allocated.
+/// Construct strict-corner masks from prepared anchors. Empty keep input returns no directions and performs no classifications.
 pub fn corner_removal_candidates(
     samples: ArrayView2<'_, f64>,
     target: usize,
@@ -294,8 +340,37 @@ pub fn corner_removal_candidates(
     options: &CornerTrimmingOptions,
     policy: &GeometryWorkPolicy,
 ) -> RegionResult<Vec<TrimmingProposal>> {
+    prepare_corner_cuts(samples, target, keep, options, policy)?
+        .into_iter()
+        .map(|cut| {
+            let removal = Array1::from_iter(
+                samples
+                    .rows()
+                    .into_iter()
+                    .map(|row| cut.deficit(row).map(|value| value > 0.0))
+                    .collect::<RegionResult<Vec<_>>>()?,
+            );
+            Ok(TrimmingProposal {
+                removal,
+                cut: RegionCut::Corner(cut),
+            })
+        })
+        .collect()
+}
+
+/// Prepare strict corner anchors without any membership or provider calls.
+fn prepare_corner_cuts(
+    samples: ArrayView2<'_, f64>,
+    target: usize,
+    keep: ArrayView1<'_, bool>,
+    options: &CornerTrimmingOptions,
+    policy: &GeometryWorkPolicy,
+) -> RegionResult<Vec<CornerCut>> {
     options.validate()?;
     validate_proposal_inputs(samples, target, keep, options.trimming_slack)?;
+    if !keep.iter().any(|value| *value) {
+        return Ok(Vec::new());
+    }
     let dimension = samples.ncols();
     let count = if options.corners_to_test == CornerSearch::All {
         1usize
@@ -381,22 +456,115 @@ pub fn corner_removal_candidates(
             ));
         }
         let cut = CornerCut::new(anchor, direction)?;
-        let removal = Array1::from_iter(
-            samples
-                .rows()
-                .into_iter()
-                .map(|row| cut.deficit(row).map(|v| v > 0.0))
-                .collect::<RegionResult<Vec<_>>>()?,
-        );
-        proposals.push(TrimmingProposal {
-            removal,
-            cut: RegionCut::Corner(cut),
-        });
+        proposals.push(cut);
     }
     Ok(proposals)
 }
 
 impl Region {
+    /// Return exact native evidence-classification rows before admission. This method never calls a provider.
+    /// A fitted hull appends its vertices; pending hull and other native variants classify only the supplied rows.
+    pub fn evidence_classification_rows(
+        &self,
+        samples: ArrayView2<'_, f64>,
+    ) -> RegionResult<usize> {
+        validate_points(samples, self.bounds().dimension())?;
+        if self.as_dynamic().is_some() {
+            return Err(unavailable(
+                GeometryStatus::CapabilityUnavailable,
+                "dynamic evidence uses provider admission",
+            ));
+        }
+        samples
+            .nrows()
+            .checked_add(match self {
+                Self::ConvexHull(hull) if hull.is_fitted() => hull.vertices().nrows(),
+                _ => 0,
+            })
+            .ok_or_else(|| RegionError::InvalidInput("evidence row count overflowed".into()))
+    }
+    /// Return exact native cut-refresh classification rows from the same pure preparation as application.
+    /// Pruning and detachment use stored geometry only. No region or provider classification runs here.
+    pub fn trimming_classification_rows(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        retained: ArrayView1<'_, bool>,
+        cuts: &[RegionCut],
+        trial: bool,
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<usize> {
+        validate_points(samples, self.bounds().dimension())?;
+        if retained.len() != samples.nrows() {
+            return Err(RegionError::InvalidInput(
+                "retained labels must match rows".into(),
+            ));
+        }
+        match self {
+            Self::Planar(region) => {
+                let cuts = cuts
+                    .iter()
+                    .map(|cut| match cut {
+                        RegionCut::Planar(value) => Ok(value.clone()),
+                        _ => Err(RegionError::InvalidInput("planar cut type differs".into())),
+                    })
+                    .collect::<RegionResult<Vec<_>>>()?;
+                Ok(region
+                    .prepare_update(samples, &cuts, trial, policy)?
+                    .1
+                    .nrows())
+            }
+            Self::CornerRemoval(region) => {
+                let cuts = cuts
+                    .iter()
+                    .map(|cut| match cut {
+                        RegionCut::Corner(value) => Ok(value.clone()),
+                        _ => Err(RegionError::InvalidInput("corner cut type differs".into())),
+                    })
+                    .collect::<RegionResult<Vec<_>>>()?;
+                Ok(region
+                    .prepare_update(samples, &cuts, trial, policy)?
+                    .1
+                    .nrows())
+            }
+            Self::Dynamic(_) => Err(unavailable(
+                GeometryStatus::CapabilityUnavailable,
+                "dynamic trimming uses provider admission",
+            )),
+            Self::ConvexHull(hull) if !hull.is_fitted() => {
+                hull.refit_classification_rows(retained, policy)
+            }
+            _ if cuts.is_empty() => self.evidence_classification_rows(samples),
+            Self::ConvexHull(hull) => hull.refit_classification_rows(retained, policy),
+            _ => Ok(0),
+        }
+    }
+    /// Return original sample rows times actual proposal directions, before any mask classification.
+    /// Empty keep sets cost zero. Preparation contains no provider calls. One call is charged per actual direction.
+    pub fn proposal_classification_rows(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        target: usize,
+        keep: ArrayView1<'_, bool>,
+        planar: &PlanarTrimmingOptions,
+        corner: &CornerTrimmingOptions,
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<usize> {
+        let directions = match self {
+            Self::Dynamic(_) => {
+                return Err(unavailable(
+                    GeometryStatus::CapabilityUnavailable,
+                    "dynamic proposals use provider admission",
+                ));
+            }
+            Self::CornerRemoval(_) => {
+                prepare_corner_cuts(samples, target, keep, corner, policy)?.len()
+            }
+            _ => prepare_planar_cuts(samples, target, keep, planar, policy)?.len(),
+        };
+        samples.nrows().checked_mul(directions).ok_or_else(|| {
+            RegionError::InvalidInput("proposal classification row count overflowed".into())
+        })
+    }
     /// Attach finite geometry-labeled evidence without changing the concrete candidate set.
     /// Hulls append their boundary vertices. Other variants retain the supplied coordinate extrema as shape evidence.
     pub fn with_evidence(&self, samples: ArrayView2<'_, f64>) -> RegionResult<Self> {
@@ -458,7 +626,12 @@ impl Region {
                 "retained labels must match sample rows".into(),
             ));
         }
-        if cuts.is_empty() {
+        if let Self::ConvexHull(hull) = self
+            && !hull.is_fitted()
+        {
+            return Ok(Self::ConvexHull(hull.refit(samples, retained, policy)?));
+        }
+        if cuts.is_empty() && !matches!(self, Self::Planar(_) | Self::CornerRemoval(_)) {
             return self.with_evidence(samples);
         }
         if cuts.iter().any(|cut| match cut {
@@ -480,30 +653,32 @@ impl Region {
                 self.apply_trimming(samples, retained, &cuts[0], policy)
             }
             Self::Planar(region) => {
-                let mut updated = region.clone();
-                for cut in cuts {
-                    if let RegionCut::Planar(value) = cut {
-                        updated = updated.with_cut(value.clone())?;
-                    } else {
-                        return Err(RegionError::InvalidInput(
+                let values = cuts
+                    .iter()
+                    .map(|cut| match cut {
+                        RegionCut::Planar(value) => Ok(value.clone()),
+                        _ => Err(RegionError::InvalidInput(
                             "planar region requires planar cuts".into(),
-                        ));
-                    }
-                }
-                Ok(Self::Planar(updated.with_evidence(samples)?))
+                        )),
+                    })
+                    .collect::<RegionResult<Vec<_>>>()?;
+                Ok(Self::Planar(
+                    region.updated(samples, &values, trial, policy)?,
+                ))
             }
             Self::CornerRemoval(region) => {
-                let mut updated = region.clone();
-                for cut in cuts {
-                    if let RegionCut::Corner(value) = cut {
-                        updated = updated.with_cut(value.clone())?;
-                    } else {
-                        return Err(RegionError::InvalidInput(
+                let values = cuts
+                    .iter()
+                    .map(|cut| match cut {
+                        RegionCut::Corner(value) => Ok(value.clone()),
+                        _ => Err(RegionError::InvalidInput(
                             "corner region requires corner cuts".into(),
-                        ));
-                    }
-                }
-                Ok(Self::CornerRemoval(updated.with_evidence(samples)?))
+                        )),
+                    })
+                    .collect::<RegionResult<Vec<_>>>()?;
+                Ok(Self::CornerRemoval(
+                    region.updated(samples, &values, trial, policy)?,
+                ))
             }
             Self::Dynamic(_) => Err(unavailable(
                 GeometryStatus::CapabilityUnavailable,
@@ -528,6 +703,14 @@ impl Region {
             Self::CornerRemoval(_) => {
                 corner_removal_candidates(samples, target, keep, corner, policy)
             }
+            Self::Planar(region) => planar_trimming_candidates_with_tolerance(
+                samples,
+                target,
+                keep,
+                planar,
+                policy,
+                region.options().tolerance,
+            ),
             _ => planar_trimming_candidates(samples, target, keep, planar, policy),
         }
     }
@@ -556,7 +739,10 @@ impl Region {
         trial: bool,
         policy: &GeometryWorkPolicy,
     ) -> RegionResult<Self> {
-        if matches!(self, Self::Dynamic(_)) {
+        if matches!(
+            self,
+            Self::Dynamic(_) | Self::Planar(_) | Self::CornerRemoval(_)
+        ) {
             return self.apply_trimmings_trial(
                 samples,
                 retained,
@@ -585,9 +771,9 @@ impl Region {
             (Self::BoundingBox(region), RegionCut::Planar(_)) => Ok(Self::BoundingBox(
                 BoundingBoxRegion::fit(region.bounds().clone(), samples, retained)?,
             )),
-            (Self::ConvexHull(region), RegionCut::Planar(_)) => Ok(Self::ConvexHull(
-                ConvexHullRegion::fit(region.bounds().clone(), samples, retained, policy)?,
-            )),
+            (Self::ConvexHull(region), RegionCut::Planar(_)) => {
+                Ok(Self::ConvexHull(region.refit(samples, retained, policy)?))
+            }
             (Self::Planar(region), RegionCut::Planar(cut)) => Ok(Self::Planar(
                 region
                     .clone()
@@ -618,13 +804,11 @@ fn validate_proposal_inputs(
     if samples.nrows() == 0
         || target >= samples.nrows()
         || keep.len() != samples.nrows()
-        || !keep.iter().any(|v| *v)
         || !slack.is_finite()
         || !(0.0..=1.0).contains(&slack)
     {
         return Err(RegionError::InvalidInput(
-            "trimming needs a valid target, aligned nonempty keep evidence, and slack in [0,1]"
-                .into(),
+            "trimming needs a valid target, aligned keep labels, and slack in [0,1]".into(),
         ));
     }
     Ok(())

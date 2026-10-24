@@ -12,10 +12,11 @@ use crate::{
     CandidateRegion, CornerRemovalRegion, GeometryStatus, GeometryWorkPolicy, Region, RegionError,
     RegionResult,
 };
-use designopt_core::{DesignBox, box_relative_change};
+use designopt_core::DesignBox;
 use designopt_point::OptimizationStatus;
 use designopt_point::programming::{
-    LinearConstraints, LinearProgram, ProgramBounds, SimplexOptions, solve_linear_program,
+    LinearConstraints, LinearProgram, PivotRule, ProgramBounds, SimplexOptions,
+    solve_linear_program,
 };
 use nalgebra::DMatrix;
 use ndarray::{Array1, Array2, ArrayView1};
@@ -27,6 +28,167 @@ const LP_TOLERANCE: f64 = 1e-9;
 
 // Reserve a small part of the solver tolerance for verified model conversion error.
 const MODEL_ERROR_TOLERANCE: f64 = LP_TOLERANCE / 16.0;
+
+/// Return box descriptions without corner enumeration for boxes, pending hulls, and uncut planar regions.
+fn box_description(region: &Region) -> Option<&DesignBox> {
+    match region {
+        Region::BoundingBox(value) => value.membership_box(),
+        Region::ConvexHull(value) if !value.is_fitted() => Some(value.sampling_box()),
+        Region::Planar(value) if value.cuts().is_empty() => value.membership_box(),
+        _ => None,
+    }
+}
+
+/// Round normalized endpoints at the declared comparison resolution. This is a description, not unrounded containment.
+fn rounded_box(domain: &DesignBox, bounds: &DesignBox, digits: u32) -> RegionResult<Array2<f64>> {
+    let scale = 10.0_f64.powi(digits as i32);
+    Ok(domain
+        .unit_coordinates(bounds.as_array().view())?
+        .mapv(|value| (value * scale).round_ties_even() / scale))
+}
+
+/// Refuse a nominal-boundary comparison when positive configured tolerance changes the accepted set.
+fn reject_membership_tolerance(region: &Region) -> RegionResult<()> {
+    let positive = match region {
+        Region::ConvexHull(value) => {
+            value.is_fitted()
+                && value
+                    .classification_tolerance()
+                    .is_some_and(|value| value > 0.0)
+        }
+        Region::Planar(value) => {
+            !value.cuts().is_empty() && value.options().tolerance.is_some_and(|value| value > 0.0)
+        }
+        _ => false,
+    };
+    if positive {
+        return Err(unavailable(
+            GeometryStatus::MembershipTolerance,
+            "configured membership tolerance cannot be certified from nominal boundary vertices",
+        ));
+    }
+    Ok(())
+}
+
+/// Round reconstructed vertices only after exact model-conversion qualification. Keep exact rational rounded coordinates.
+fn rounded_vertices(vertices: ConvexVertices, digits: u32) -> RegionResult<ConvexVertices> {
+    let scale = 10.0_f64.powi(digits as i32);
+    let rows = vertices
+        .points
+        .rows()
+        .into_iter()
+        .map(|row| {
+            row.iter()
+                .map(|value| exact_float((value * scale).round_ties_even() / scale))
+                .collect()
+        })
+        .collect();
+    ConvexVertices::new(rows, vertices.points.ncols())
+}
+
+/// Calculate directed L-infinity distance between rounded convex vertex descriptions using barycentric linear programs.
+/// Nonnegative weights sum to one. Reconstruct the selected point with rational arithmetic before reporting separation.
+/// This preserves small nonzero residuals that a tolerant linear-program objective can round to zero.
+fn directed_vertex_distance(
+    source: &ConvexVertices,
+    target: &ConvexVertices,
+    policy: &GeometryWorkPolicy,
+    work: &mut ComparisonWork,
+) -> RegionResult<f64> {
+    if source.nrows() == 0 {
+        return Ok(0.0);
+    }
+    if target.nrows() == 0 {
+        return Ok(1.0);
+    }
+    let dimension = source.points.ncols();
+    let vertices = target.nrows();
+    let variables = vertices + 1;
+    let mut objective = Array1::zeros(variables);
+    objective[vertices] = 1.0;
+    let mut matrix = Array2::zeros((2 * dimension, variables));
+    let mut equality = Array2::zeros((1, variables));
+    for vertex in 0..vertices {
+        equality[[0, vertex]] = 1.0;
+        for j in 0..dimension {
+            matrix[[2 * j, vertex]] = target.points[[vertex, j]];
+            matrix[[2 * j + 1, vertex]] = -target.points[[vertex, j]];
+        }
+    }
+    for j in 0..dimension {
+        matrix[[2 * j, vertices]] = -1.0;
+        matrix[[2 * j + 1, vertices]] = -1.0;
+    }
+    let mut program = LinearProgram::new(
+        objective,
+        ProgramBounds::new(Array1::zeros(variables), Array1::ones(variables))?,
+    )?;
+    program.constraints = LinearConstraints::new(
+        matrix,
+        Array1::zeros(2 * dimension),
+        equality,
+        Array1::ones(1),
+    )?;
+    // Degenerate distance models retain Bland's pivot rule independently of the public solver default.
+    // Endpoint certification still decides success; feasible points alone do not prove a minimum.
+    let options = SimplexOptions {
+        max_iterations: policy.maximum_linear_program_iterations,
+        pivot_rule: PivotRule::Bland,
+        feasibility_tolerance: LP_TOLERANCE,
+        optimality_tolerance: LP_TOLERANCE,
+        retain_history: false,
+    };
+    let mut largest = 0.0_f64;
+    for (index, point) in source.points.rows().into_iter().enumerate() {
+        for j in 0..dimension {
+            program.constraints.inequality_rhs[2 * j] = point[j];
+            program.constraints.inequality_rhs[2 * j + 1] = -point[j];
+        }
+        work.solves += 1;
+        let result = solve_linear_program(&program, &options)?;
+        work.pivots = work.pivots.saturating_add(result.n_iterations);
+        if result.status == OptimizationStatus::MaxIterations {
+            return Err(unavailable(
+                GeometryStatus::WorkLimit,
+                "convex distance reached its simplex pivot cap",
+            ));
+        }
+        if result.status != OptimizationStatus::Optimal
+            || !result.success
+            || result.feasible != Some(true)
+        {
+            return Err(unavailable(
+                GeometryStatus::ArithmeticUnavailable,
+                "rounded convex distance lacks an optimality certificate",
+            ));
+        }
+        let weights: Vec<BigRational> = result
+            .point
+            .iter()
+            .take(vertices)
+            .map(|value| exact_float(value.max(0.0)))
+            .collect();
+        let total: BigRational = weights.iter().cloned().sum();
+        if total <= exact_float(0.0) {
+            return Err(unavailable(
+                GeometryStatus::ArithmeticUnavailable,
+                "convex distance has no positive barycentric weight",
+            ));
+        }
+        let mut distance = exact_float(0.0);
+        for j in 0..dimension {
+            let fitted: BigRational = weights
+                .iter()
+                .enumerate()
+                .map(|(vertex, weight)| weight * &target.nominal[vertex][j])
+                .sum::<BigRational>()
+                / &total;
+            distance = distance.max((&source.nominal[index][j] - fitted).abs());
+        }
+        largest = largest.max(rounded_projection(distance)?);
+    }
+    Ok(largest)
+}
 
 /// State which geometric comparison produced the scalar change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -86,7 +248,7 @@ struct ComparisonWork {
 /// Boxes use normalized endpoints. Convex sets use symmetric L-infinity Hausdorff distance under 1e-9 solver tolerances.
 /// Corner sets compare rounded exposed-face arrays. Empty convex comparisons use the documented finite source convention.
 /// Mixed corner/convex comparisons are invalid. Limits never select a cheaper proof.
-/// A zero convex distance also requires exact nominal containment in both directions.
+/// Decimal rounding defines comparison resolution. Exact model-conversion guards precede the rounded comparison.
 /// Provider comparisons use the same authoritative dispatch as geometry_change_evidence.
 /// Incomplete evidence preserves its unavailable status. Original callback failures propagate unchanged.
 pub fn geometry_change(
@@ -190,17 +352,30 @@ pub fn geometry_change_evidence(
 }
 
 /// Check complete convex or same-kind corner containment in matching domains.
-/// Convex true results require exact nominal vertex/half-space containment. Corner containment checks every partition piece exactly.
-/// A tolerant distance at most 1e-9 without nominal containment is unavailable, never a containment certificate.
+/// Box descriptions compare rounded normalized endpoints. Other convex descriptions allow 1e-9 solver feasibility tolerance.
+/// Exact model-conversion guards still reject arithmetic that cannot represent the nominal equations reliably.
+/// Corner containment checks every partition piece exactly. Decimal precision controls canonical boundary descriptions.
 /// Different domains return false. Empty convex proposals are contained; nonempty proposals are not contained in empty sets.
 pub fn geometry_is_subset(
     proposed: &Region,
     container: &Region,
     policy: &GeometryWorkPolicy,
 ) -> RegionResult<bool> {
+    policy.validate()?;
     if proposed.bounds() != container.bounds() {
         return Ok(false);
     }
+    if std::ptr::eq(proposed, container) {
+        return Ok(true);
+    }
+    if let (Some(inner), Some(outer)) = (box_description(proposed), box_description(container)) {
+        let first = rounded_box(proposed.bounds(), inner, policy.precision_digits)?;
+        let second = rounded_box(container.bounds(), outer, policy.precision_digits)?;
+        return Ok((0..inner.dimension())
+            .all(|j| second[[0, j]] <= first[[0, j]] && first[[1, j]] <= second[[1, j]]));
+    }
+    reject_membership_tolerance(proposed)?;
+    reject_membership_tolerance(container)?;
     if let Some(dynamic) = proposed.as_dynamic() {
         return dynamic.geometry_is_subset(container, policy);
     }
@@ -230,27 +405,15 @@ pub fn geometry_is_subset(
             if target.nrows() == 0 {
                 return Ok(false);
             }
+            let source = rounded_vertices(source, policy.precision_digits)?;
+            let target = rounded_vertices(target, policy.precision_digits)?;
             work.planned = source.nrows();
             check_work(
                 work.planned,
                 policy.maximum_linear_programs,
                 "convex containment linear programs",
             )?;
-            let distance = directed_convex_distance(&source, &second, policy, &mut work)?;
-            if source
-                .nominal
-                .iter()
-                .all(|point| exact_model_inside(&second.nominal, point))
-            {
-                Ok(true)
-            } else if distance > LP_TOLERANCE {
-                Ok(false)
-            } else {
-                Err(unavailable(
-                    GeometryStatus::ArithmeticUnavailable,
-                    "tolerant solver containment lacks an exact nominal containment certificate",
-                ))
-            }
+            Ok(directed_vertex_distance(&source, &target, policy, &mut work)? <= LP_TOLERANCE)
         }
     }
 }
@@ -267,25 +430,21 @@ fn change_impl(
             "geometry comparison domains must match".into(),
         ));
     }
-    match (prior, current) {
-        (Region::BoundingBox(first), Region::BoundingBox(second)) => Ok((
-            box_relative_change(
-                first.membership_box().ok_or_else(|| {
-                    unavailable(
-                        GeometryStatus::CapabilityUnavailable,
-                        "box membership certificate is unavailable",
-                    )
-                })?,
-                second.membership_box().ok_or_else(|| {
-                    unavailable(
-                        GeometryStatus::CapabilityUnavailable,
-                        "box membership certificate is unavailable",
-                    )
-                })?,
-                prior.bounds(),
-            )?,
+    policy.validate()?;
+    if let (Some(first), Some(second)) = (box_description(prior), box_description(current)) {
+        let first = rounded_box(prior.bounds(), first, policy.precision_digits)?;
+        let second = rounded_box(current.bounds(), second, policy.precision_digits)?;
+        return Ok((
+            first
+                .iter()
+                .zip(&second)
+                .fold(0.0_f64, |largest, (&a, &b)| largest.max((a - b).abs())),
             GeometryMetric::BoxEndpoints,
-        )),
+        ));
+    }
+    reject_membership_tolerance(prior)?;
+    reject_membership_tolerance(current)?;
+    match (prior, current) {
         (Region::CornerRemoval(first), Region::CornerRemoval(second)) => {
             let first = corner_faces(first, policy, work)?;
             let second = corner_faces(second, policy, work)?;
@@ -318,6 +477,8 @@ fn change_impl(
                     GeometryMetric::EmptySetConvention,
                 ));
             }
+            let source = rounded_vertices(source, policy.precision_digits)?;
+            let target = rounded_vertices(target, policy.precision_digits)?;
             work.planned = source.nrows().checked_add(target.nrows()).ok_or_else(|| {
                 unavailable(GeometryStatus::WorkLimit, "convex solve count overflowed")
             })?;
@@ -326,8 +487,8 @@ fn change_impl(
                 policy.maximum_linear_programs,
                 "symmetric convex linear programs",
             )?;
-            let forward = directed_convex_distance(&source, &second, policy, work)?;
-            let reverse = directed_convex_distance(&target, &first, policy, work)?;
+            let forward = directed_vertex_distance(&source, &target, policy, work)?;
+            let reverse = directed_vertex_distance(&target, &source, policy, work)?;
             Ok((forward.max(reverse), GeometryMetric::ConvexHausdorff))
         }
     }
@@ -353,6 +514,7 @@ struct ExactPolytope {
 /// Normalize finite envelope coordinates and construct the defining inequalities without an envelope approximation.
 fn convex_polytope(region: &Region) -> RegionResult<ConvexPolytope> {
     let envelope = match region {
+        Region::Planar(planar) => planar.membership_box().unwrap(),
         Region::BoundingBox(bounded) => bounded.membership_box().ok_or_else(|| {
             unavailable(
                 GeometryStatus::CapabilityUnavailable,
@@ -541,7 +703,9 @@ fn convex_vertices(
     policy: &GeometryWorkPolicy,
     work: &mut ComparisonWork,
 ) -> RegionResult<ConvexVertices> {
-    if let Region::ConvexHull(hull) = region {
+    if let Region::ConvexHull(hull) = region
+        && hull.is_fitted()
+    {
         let vertices = hull
             .vertices()
             .rows()
@@ -562,7 +726,10 @@ fn convex_vertices(
                 }
             }
         }
-        let corners = corner_count(polytope.bounds.dimension())?;
+        let active: Vec<usize> = (0..polytope.bounds.dimension())
+            .filter(|&j| polytope.nominal.lower[j] != polytope.nominal.upper[j])
+            .collect();
+        let corners = corner_count(active.len())?;
         check_work(corners, policy.maximum_cells, "convex box vertices")?;
         check_work(corners, policy.maximum_candidates, "convex box vertices")?;
         check_matrix_allocation(corners, polytope.bounds.dimension())?;
@@ -571,7 +738,11 @@ fn convex_vertices(
             .map(|i| {
                 (0..polytope.bounds.dimension())
                     .map(|j| {
-                        if (i >> j) & 1 == 0 {
+                        if active
+                            .iter()
+                            .position(|&axis| axis == j)
+                            .is_none_or(|axis| (i >> axis) & 1 == 0)
+                        {
                             polytope.nominal.lower[j].clone()
                         } else {
                             polytope.nominal.upper[j].clone()
@@ -619,7 +790,7 @@ fn convex_vertices(
         })?;
     check_work(
         count,
-        policy.maximum_cells,
+        policy.maximum_combinations,
         "exact planar reconstruction and model validation",
     )?;
     check_matrix_allocation(count, polytope.bounds.dimension())?;
@@ -837,6 +1008,10 @@ fn model_conversion_error() -> RegionError {
 }
 
 /// Return the largest source-vertex distance to a convex target by solving one minimax program per source row.
+#[allow(
+    dead_code,
+    reason = "Keep the exact half-space diagnostic solver beside rounded comparison geometry."
+)]
 fn directed_convex_distance(
     source: &ConvexVertices,
     target: &ConvexPolytope,
@@ -875,6 +1050,7 @@ fn directed_convex_distance(
     program.constraints = constraints;
     let options = SimplexOptions {
         max_iterations: policy.maximum_linear_program_iterations,
+        pivot_rule: PivotRule::Bland,
         feasibility_tolerance: LP_TOLERANCE,
         optimality_tolerance: LP_TOLERANCE,
         retain_history: false,
@@ -895,7 +1071,10 @@ fn directed_convex_distance(
                 "convex distance reached its simplex pivot cap",
             ));
         }
-        if result.status != OptimizationStatus::Optimal || !result.success || !result.feasible {
+        if result.status != OptimizationStatus::Optimal
+            || !result.success
+            || result.feasible != Some(true)
+        {
             return Err(unavailable(
                 GeometryStatus::ArithmeticUnavailable,
                 format!(
@@ -1103,11 +1282,14 @@ fn corner_faces(
             faces.push(face_row(axis, unit[axis][piece[axis] / 2], &low, &high));
         }
     }
-    let mut canonical = canonical_faces(faces);
+    let mut canonical = canonical_faces(faces, policy.precision_digits);
     for coordinate in 0..dimension - 1 {
         canonical = merge_faces(canonical, coordinate, dimension);
     }
-    rows_to_array(canonical_faces(canonical), 2 * dimension)
+    rows_to_array(
+        canonical_faces(canonical, policy.precision_digits),
+        2 * dimension,
+    )
 }
 
 /// Check all open cells and fixed-coordinate boundary pieces in a common exact corner partition.
@@ -1225,10 +1407,11 @@ fn face_row(axis: usize, plane: f64, lower: &[f64], upper: &[f64]) -> Vec<f64> {
 }
 
 /// Round face coordinates to twelve decimal places and keep unique lexicographically sorted rows.
-fn canonical_faces(mut rows: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
+fn canonical_faces(mut rows: Vec<Vec<f64>>, digits: u32) -> Vec<Vec<f64>> {
     for row in &mut rows {
         for value in row {
-            let rounded = (*value * 1e12).round_ties_even() / 1e12;
+            let rounded = (*value * 10.0_f64.powi(digits as i32)).round_ties_even()
+                / 10.0_f64.powi(digits as i32);
             *value = if rounded == 0.0 { 0.0 } else { rounded };
         }
     }

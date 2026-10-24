@@ -114,7 +114,7 @@ fn certified_analytical_support_enables_total_measure_without_claiming_exactness
         array![true, false, false]
     );
     let controls = MeasureOptions {
-        number_samples: 2000,
+        number_samples: Some(2000),
         maximum_evaluations: Some(2000),
         ..Default::default()
     };
@@ -122,8 +122,8 @@ fn certified_analytical_support_enables_total_measure_without_claiming_exactness
     assert!(!measured.exact);
     assert_eq!(measured.evaluations, 2000);
     assert_eq!(measured.sample_count, 2000);
-    assert!(measured.value > 0.6 && measured.value < 0.95);
-    assert!(measured.standard_error > 0.0);
+    assert!(measured.value.unwrap() > 0.6 && measured.value.unwrap() < 0.95);
+    assert!(measured.standard_error.unwrap() > 0.0);
     let sampled = sample_rejection(
         &region,
         10,

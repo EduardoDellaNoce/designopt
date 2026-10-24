@@ -479,23 +479,29 @@ pub fn sample_hit_and_run(
 /// Explicit sample count, deterministic seed, and work cap for Monte Carlo measure estimation.
 #[derive(Debug, Clone, Serialize)]
 pub struct MeasureOptions {
-    /// Positive uniform proposal count when an exact measure is unavailable. Default 10,000.
-    pub number_samples: usize,
+    /// Confidence strictly between zero and one for Wilson score intervals. Default .95.
+    pub confidence_level: f64,
+    /// Ignore a cached inside count when true. Default false.
+    pub refresh: bool,
+    /// Positive uniform proposal count. None uses the region's evidence-derived default.
+    pub number_samples: Option<usize>,
     /// Seed of the local generator. Caller random state is not used.
     pub seed: u64,
-    /// Maximum new membership rows. None disables the cap. Default 100,000.
+    /// Maximum new membership rows. None disables the native admission cap and is the default.
     pub maximum_evaluations: Option<usize>,
     /// Use an exact measure when the region supplies one. Default true.
     pub prefer_exact: bool,
 }
 
 impl Default for MeasureOptions {
-    /// Return a reproducible 10,000-row estimate with an explicit 100,000-row work cap.
+    /// Return evidence-derived sample sizing, seed zero, 95 percent confidence, and enabled count reuse.
     fn default() -> Self {
         Self {
-            number_samples: 10_000,
+            confidence_level: 0.95,
+            refresh: false,
+            number_samples: None,
             seed: 0,
-            maximum_evaluations: Some(100_000),
+            maximum_evaluations: None,
             prefer_exact: true,
         }
     }
@@ -504,8 +510,16 @@ impl Default for MeasureOptions {
 /// Exact or estimated ambient measure with its actual sampling evidence.
 #[derive(Debug, Clone, Serialize)]
 pub struct MeasureEstimate {
+    /// Requested coverage of the Wilson score intervals.
+    pub confidence_level: f64,
+    /// Fraction interval; None for undefined geometry and `[1,1]` for exact measures.
+    pub fraction_interval: Option<(f64, f64)>,
+    /// Fraction interval multiplied by the proposal measure. None for undefined geometry.
+    pub measure_interval: Option<(f64, f64)>,
+    /// Whether a count-and-seed inside-count cache avoided new membership work.
+    pub cache_hit: bool,
     /// Nonnegative physical measure. A Monte Carlo zero means no accepted proposal, not proven emptiness.
-    pub value: f64,
+    pub value: Option<f64>,
     /// Number of proposal rows used by this estimate. Exact calculations use zero.
     pub sample_count: usize,
     /// Membership rows evaluated during this request.
@@ -513,7 +527,7 @@ pub struct MeasureEstimate {
     /// Local random seed, also returned for exact calculations for reproducibility.
     pub seed: u64,
     /// Binomial standard error in measure units. It is not a guaranteed error bound.
-    pub standard_error: f64,
+    pub standard_error: Option<f64>,
     /// True only when an exact geometry calculation supplied the measure.
     pub exact: bool,
     /// Actual inside proposal count. None for exact geometry.
@@ -531,75 +545,222 @@ pub fn estimate_measure<R: CandidateRegion + ?Sized>(
     options: &MeasureOptions,
     policy: &GeometryWorkPolicy,
 ) -> RegionResult<MeasureEstimate> {
-    if options.number_samples == 0 {
-        return Err(RegionError::InvalidInput(
-            "measure number_samples must be positive".into(),
-        ));
+    let count = options
+        .number_samples
+        .unwrap_or_else(|| region.default_measure_samples());
+    if count == 0
+        || !options.confidence_level.is_finite()
+        || !(0.0..1.0).contains(&options.confidence_level)
+        || options.confidence_level == 0.0
+    {
+        return Err(RegionError::InvalidInput("measure count must be positive and confidence_level must lie strictly between zero and one".into()));
+    }
+    if !region.measure_is_defined() {
+        return Ok(MeasureEstimate {
+            value: None,
+            sample_count: 0,
+            evaluations: 0,
+            seed: options.seed,
+            standard_error: None,
+            exact: false,
+            inside_count: None,
+            confidence_level: options.confidence_level,
+            fraction_interval: None,
+            measure_interval: None,
+            cache_hit: false,
+        });
     }
     if let Some(dynamic) = region.as_dynamic()
         && dynamic.capabilities().measure
         && (!options.prefer_exact || !dynamic.capabilities().exact_measure)
     {
-        return dynamic.measure(options, policy);
+        let mut resolved = options.clone();
+        resolved.number_samples = Some(count);
+        return dynamic.measure(&resolved, policy);
     }
     if options.prefer_exact
         && let Some(value) = region.exact_measure(policy)?
     {
         return Ok(MeasureEstimate {
-            value,
+            value: Some(value),
             sample_count: 0,
             evaluations: 0,
             seed: options.seed,
-            standard_error: 0.0,
+            standard_error: Some(0.0),
             exact: true,
             inside_count: None,
+            confidence_level: options.confidence_level,
+            fraction_interval: Some((1.0, 1.0)),
+            measure_interval: Some((value, value)),
+            cache_hit: false,
         });
     }
     if let Some(dynamic) = region.as_dynamic()
-        && options.prefer_exact
         && dynamic.capabilities().measure
-        && dynamic.capabilities().exact_measure
     {
-        return dynamic.measure(options, policy);
+        let mut resolved = options.clone();
+        resolved.number_samples = Some(count);
+        return dynamic.measure(&resolved, policy);
     }
-    let support = region.membership_box().ok_or_else(|| unavailable(GeometryStatus::CapabilityUnavailable,
-        "total measure needs a finite certified membership support or an explicit measure provider"))?;
-    check_work(
-        options.number_samples,
-        options.maximum_evaluations,
-        "measure membership evaluations",
-    )?;
+    let support = region.membership_box().ok_or_else(|| {
+        unavailable(
+            GeometryStatus::CapabilityUnavailable,
+            "total measure needs certified finite membership support",
+        )
+    })?;
+    let proposal = region.sampling_box();
+    // Native tightened proposals contain the complete accepted set; custom proposals need a support certificate.
+    let support = if region.is_dynamic() {
+        support
+    } else {
+        proposal
+    };
     let volume = checked_volume(support)?;
-    let mut rng = ChaCha8Rng::seed_from_u64(options.seed);
-    let points = sample_box(support, options.number_samples, &mut rng)?;
-    let accepted = region
-        .classify(points.view())?
-        .is_inside
-        .iter()
-        .filter(|v| **v)
-        .count();
-    let fraction = accepted as f64 / options.number_samples as f64;
+    let cached = if options.refresh {
+        None
+    } else {
+        region
+            .measure_count_cache()
+            .and_then(|cache| cache.get(count, options.seed))
+    };
+    let accepted = if let Some(inside) = cached {
+        inside
+    } else {
+        check_work(
+            count,
+            options.maximum_evaluations,
+            "measure membership evaluations",
+        )?;
+        let mut rng = ChaCha8Rng::seed_from_u64(options.seed);
+        let points = sample_box(support, count, &mut rng)?;
+        let inside = region
+            .classify(points.view())?
+            .is_inside
+            .iter()
+            .filter(|inside| **inside)
+            .count();
+        if let Some(cache) = region.measure_count_cache() {
+            cache.insert(count, options.seed, inside);
+        }
+        inside
+    };
+    let fraction = accepted as f64 / count as f64;
     let value = volume * fraction;
-    let standard_error =
-        volume * (fraction * (1.0 - fraction) / options.number_samples as f64).sqrt();
-    if !value.is_finite()
-        || !standard_error.is_finite()
-        || (value == 0.0 && volume > 0.0 && accepted > 0)
-    {
+    let standard_error = volume * (fraction * (1.0 - fraction) / count as f64).sqrt();
+    if !value.is_finite() || !standard_error.is_finite() {
         return Err(unavailable(
             GeometryStatus::ArithmeticUnavailable,
-            "estimated measure is unrepresentable",
+            "estimated measure is not finite",
         ));
     }
+    let interval = wilson_interval(accepted, count, options.confidence_level)?;
     Ok(MeasureEstimate {
-        value,
-        sample_count: options.number_samples,
-        evaluations: options.number_samples,
+        value: Some(value),
+        sample_count: count,
+        evaluations: if cached.is_some() { 0 } else { count },
         seed: options.seed,
-        standard_error,
+        standard_error: Some(standard_error),
         exact: false,
         inside_count: Some(accepted),
+        confidence_level: options.confidence_level,
+        fraction_interval: Some(interval),
+        measure_interval: Some((volume * interval.0, volume * interval.1)),
+        cache_hit: cached.is_some(),
     })
+}
+
+/// Return the Wilson score interval of a binomial fraction, including positive width at zero or full hits.
+/// Inputs require a positive count, at most count successes, and confidence strictly between zero and one.
+pub fn wilson_interval(accepted: usize, count: usize, confidence: f64) -> RegionResult<(f64, f64)> {
+    if count == 0
+        || accepted > count
+        || !confidence.is_finite()
+        || confidence <= 0.0
+        || confidence >= 1.0
+    {
+        return Err(RegionError::InvalidInput(
+            "invalid Wilson count or confidence".into(),
+        ));
+    }
+    let tail = (1.0 - confidence) / 2.0;
+    let mut lower = 0.0;
+    let mut upper = 10.0;
+    for _ in 0..80 {
+        let middle = (lower + upper) / 2.0;
+        if normal_upper_tail(middle) > tail {
+            lower = middle
+        } else {
+            upper = middle
+        }
+    }
+    let z = (lower + upper) / 2.0;
+    let n = count as f64;
+    let fraction = accepted as f64 / n;
+    let z2 = z * z;
+    let denominator = 1.0 + z2 / n;
+    let center = (fraction + z2 / (2.0 * n)) / denominator;
+    let radius = z * (fraction * (1.0 - fraction) / n + z2 / (4.0 * n * n)).sqrt() / denominator;
+    Ok((
+        if accepted == 0 {
+            0.0
+        } else {
+            (center - radius).max(0.0)
+        },
+        if accepted == count {
+            1.0
+        } else {
+            (center + radius).min(1.0)
+        },
+    ))
+}
+
+/// Evaluate the standard-normal upper tail for nonnegative finite z through the regularized incomplete gamma function.
+/// A convergent series covers small arguments; a continued fraction avoids cancellation in the tail.
+fn normal_upper_tail(z: f64) -> f64 {
+    if z == 0.0 {
+        return 0.5;
+    }
+    let x = z * z / 2.0;
+    let factor = (-x + 0.5 * x.ln() - 0.5 * std::f64::consts::PI.ln()).exp();
+    if x < 1.5 {
+        let mut sum = 2.0;
+        let mut term = 2.0;
+        let mut denominator = 0.5;
+        for _ in 0..1000 {
+            denominator += 1.0;
+            term *= x / denominator;
+            sum += term;
+            if term.abs() <= sum.abs() * f64::EPSILON {
+                break;
+            }
+        }
+        return 0.5 * (1.0 - factor * sum);
+    }
+    let tiny = 1e-300;
+    let mut b = x + 0.5;
+    let mut c = 1.0 / tiny;
+    let mut d = 1.0 / b;
+    let mut value = d;
+    for iteration in 1..1000 {
+        let i = iteration as f64;
+        let coefficient = -i * (i - 0.5);
+        b += 2.0;
+        d = coefficient * d + b;
+        if d.abs() < tiny {
+            d = tiny;
+        }
+        c = b + coefficient / c;
+        if c.abs() < tiny {
+            c = tiny;
+        }
+        d = 1.0 / d;
+        let ratio = d * c;
+        value *= ratio;
+        if (ratio - 1.0).abs() <= 4.0 * f64::EPSILON {
+            break;
+        }
+    }
+    0.5 * factor * value
 }
 
 /// Calculate every retained line interval through a feasible point for a native bounded region.
@@ -642,7 +803,7 @@ fn line_intervals(
                 clip(
                     &mut low,
                     &mut high,
-                    face.normal.dot(&unit) - face.offset - hull.classification_tolerance(),
+                    face.normal.dot(&unit) - face.offset - hull.facet_unit_tolerance(face),
                     face.normal.dot(&unit_direction),
                 );
             }
@@ -652,7 +813,7 @@ fn line_intervals(
                 clip(
                     &mut low,
                     &mut high,
-                    cut.deficit(point, Some(0.0))?,
+                    cut.deficit(point, Some(planar.options().tolerance.unwrap_or(0.0)))?,
                     -cut.direction().dot(&direction),
                 );
             }

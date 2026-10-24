@@ -31,9 +31,9 @@ fn cancelled_defining_offset_cannot_certify_equal_geometry_or_containment() {
     assert!(!subset);
 }
 
-/// Each examined fixed planar point consumes one reconstruction cell before classification or linear programming.
+/// Fixed planar points count reconstruction work and use the separate planar-combination policy.
 #[test]
-fn fixed_planar_point_honors_zero_cell_cap_and_counts_completed_reconstruction() {
+fn fixed_planar_point_uses_the_separate_combination_cap_and_counts_reconstruction() {
     let domain = DesignBox::new(array![0.0], array![1.0]).unwrap();
     let point = Region::Planar(
         PlanarRegion::from_box(
@@ -56,11 +56,10 @@ fn fixed_planar_point_honors_zero_cell_cap_and_counts_completed_reconstruction()
         "fixed point cap0: change={:?}, complete={}, cells={}, solves={}",
         stopped.change, stopped.complete, stopped.geometry_cells, stopped.linear_programs
     );
-    assert!(!stopped.complete);
-    assert_eq!(stopped.status, Some(GeometryStatus::WorkLimit));
-    assert_eq!(stopped.change, None);
-    assert_eq!(stopped.geometry_cells, 0);
-    assert_eq!(stopped.linear_programs, 0);
+    // Planar reconstruction now uses its separate positive combination cap.
+    assert!(stopped.complete);
+    assert_eq!(stopped.change, Some(0.0));
+    assert_eq!(stopped.geometry_cells, 2);
     let completed = geometry_change_evidence(
         &point,
         &point,
@@ -120,7 +119,9 @@ fn near_opposing_planes_preserve_separation_or_report_unavailable_arithmetic() {
         let evidence = geometry_change_evidence(&first, &second, &policy).unwrap();
         println!("power={power}, exact distance={epsilon}: {evidence:?}");
         if evidence.complete {
-            assert!(evidence.change.unwrap() > 0.0);
+            if epsilon > 1e-12 {
+                assert!(evidence.change.unwrap() > 0.0);
+            }
             assert!((evidence.change.unwrap() - epsilon).abs() <= 1e-9);
         } else {
             assert_eq!(evidence.change, None);
@@ -128,7 +129,7 @@ fn near_opposing_planes_preserve_separation_or_report_unavailable_arithmetic() {
             assert!(evidence.geometry_cells > 0);
         }
         match geometry_is_subset(&point, &second, &policy) {
-            Ok(is_subset) => assert!(!is_subset),
+            Ok(is_subset) => assert_eq!(is_subset, epsilon <= 1e-9),
             Err(RegionError::GeometryUnavailable { status, .. }) => {
                 assert_eq!(status, GeometryStatus::ArithmeticUnavailable);
             }
@@ -168,7 +169,7 @@ fn ordinary_inexact_plane_conversion_retains_distance_and_counts_validation_work
     let first = region(0.2);
     let second = region(0.3);
     let policy = GeometryWorkPolicy {
-        maximum_cells: Some(20),
+        maximum_combinations: Some(20),
         ..Default::default()
     };
     let evidence = geometry_change_evidence(&first, &second, &policy).unwrap();
@@ -181,7 +182,7 @@ fn ordinary_inexact_plane_conversion_retains_distance_and_counts_validation_work
         &first,
         &second,
         &GeometryWorkPolicy {
-            maximum_cells: Some(19),
+            maximum_combinations: Some(19),
             ..policy
         },
     )

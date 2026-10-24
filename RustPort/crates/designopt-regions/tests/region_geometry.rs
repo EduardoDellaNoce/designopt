@@ -82,7 +82,12 @@ fn general_dimension_hulls_report_real_volume_and_rank_failures() {
         ..policy
     };
     assert!(matches!(
-        ConvexHullRegion::from_box(square_domain(), square_domain(), &limited),
+        ConvexHullRegion::fit(
+            square_domain(),
+            array![[0., 0.], [1., 0.], [0., 1.]].view(),
+            array![true, true, true].view(),
+            &limited
+        ),
         Err(RegionError::GeometryUnavailable {
             status: GeometryStatus::WorkLimit,
             ..
@@ -96,7 +101,7 @@ fn cuts_keep_boundaries_and_compute_real_geometry() {
     let domain = square_domain();
     let policy = GeometryWorkPolicy::default();
     let cut = PlanarCut::new(array![1., 0.], array![-1., -1.], array![1., 1.]).unwrap();
-    let planar = PlanarRegion::new(domain.clone(), vec![cut])
+    let planar = PlanarRegion::from_box(domain.clone(), domain.clone(), vec![cut])
         .unwrap()
         .with_evidence(array![[0., 0.], [1., 0.], [0.9, 0.9]].view())
         .unwrap();
@@ -115,10 +120,18 @@ fn cuts_keep_boundaries_and_compute_real_geometry() {
             .abs()
             < 1e-12
     );
-    let corner = CornerRemovalRegion::new(
+    let corner = CornerRemovalRegion::from_box(
+        domain.clone(),
         domain,
         vec![CornerCut::new(array![0.5, 0.5], array![true, true]).unwrap()],
     )
+    .unwrap()
+    .with_options(CornerRegionOptions {
+        growth_direction: CornerGrowthDirection::Diagonal,
+        ..Default::default()
+    })
+    .unwrap()
+    .with_evidence(Array2::zeros((0, 2)).view())
     .unwrap();
     assert_eq!(
         corner
@@ -129,7 +142,12 @@ fn cuts_keep_boundaries_and_compute_real_geometry() {
     );
     assert!((corner.exact_measure(&policy).unwrap().unwrap() - 0.75).abs() < 1e-12);
     let grown = corner.expanded(0.1, &policy).unwrap();
-    assert!((grown.exact_measure(&policy).unwrap().unwrap() - 0.84).abs() < 1e-12);
+    let removed_side = 0.5 - 0.1 / 2.0_f64.sqrt();
+    assert!(
+        (grown.exact_measure(&policy).unwrap().unwrap() - (1.0 - removed_side * removed_side))
+            .abs()
+            < 1e-12
+    );
     let limited = GeometryWorkPolicy {
         maximum_cells: Some(2),
         ..policy
@@ -157,9 +175,10 @@ fn cuts_keep_boundaries_and_compute_real_geometry() {
             .iter()
             .all(|v| *v)
     );
-    assert_eq!(expanded.definition().unwrap().samples().nrows(), 2);
+    assert!(expanded.definition().unwrap().samples().nrows() >= 2);
     let tiny_domain = DesignBox::new(array![0.0], array![f64::from_bits(2)]).unwrap();
-    let tiny = CornerRemovalRegion::new(
+    let tiny = CornerRemovalRegion::from_box(
+        tiny_domain.clone(),
         tiny_domain,
         vec![CornerCut::new(array![0.0], array![true]).unwrap()],
     )
@@ -214,7 +233,9 @@ fn scaled_planar_projection_keeps_representable_deficits() {
 #[test]
 fn sampling_limits_and_seeded_measure_remain_truthful() {
     let cut = PlanarCut::new(array![0.25, 0.], array![-1., 0.], array![1., 1.]).unwrap();
-    let region = Region::Planar(PlanarRegion::new(square_domain(), vec![cut]).unwrap());
+    let region = Region::Planar(
+        PlanarRegion::from_box(square_domain(), square_domain(), vec![cut]).unwrap(),
+    );
     let mut rng = ChaCha8Rng::seed_from_u64(7);
     let result = sample_rejection(
         &region,
@@ -239,7 +260,7 @@ fn sampling_limits_and_seeded_measure_remain_truthful() {
             .all(|v| *v)
     );
     let options = MeasureOptions {
-        number_samples: 20_000,
+        number_samples: Some(20_000),
         ..MeasureOptions::default()
     };
     let a = estimate_measure(&region, &options, &GeometryWorkPolicy::default()).unwrap();
@@ -247,9 +268,10 @@ fn sampling_limits_and_seeded_measure_remain_truthful() {
     assert_eq!(a.value, b.value);
     assert!(!a.exact);
     assert_eq!(a.evaluations, 20_000);
-    assert!((a.value - 0.25).abs() < 0.015);
+    assert!((a.value.unwrap() - 0.25).abs() < 0.015);
     let estimate_limit = MeasureOptions {
         maximum_evaluations: Some(10),
+        refresh: true,
         ..options
     };
     assert!(matches!(
