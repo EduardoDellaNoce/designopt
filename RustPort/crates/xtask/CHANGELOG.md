@@ -1,5 +1,11 @@
 # Qualification runner changes
 
+## 2026-10-24
+
+- Pass the workspace-relative manifest to Cargo from the explicit workspace working directory.
+  This prevents Windows verbatim paths from dropping source files during package discovery.
+  Keep canonical paths for workspace identity and artifact containment checks.
+
 ## 2026-10-23
 
 - Build each Cargo example with its metadata-declared required features. Keep ordinary library release controls unchanged.

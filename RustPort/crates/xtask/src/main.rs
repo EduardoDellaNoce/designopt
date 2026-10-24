@@ -494,7 +494,8 @@ impl Runner {
             .collect();
         arguments.extend([
             "--manifest-path".to_owned(),
-            self.options.manifest.to_string_lossy().into_owned(),
+            // Child commands run in the workspace root. Relative paths avoid Windows verbatim-prefix discovery errors.
+            "Cargo.toml".to_owned(),
         ]);
         if self.options.offline {
             arguments.push("--offline".to_owned());
@@ -801,7 +802,7 @@ impl Runner {
                 vec![
                     "fmt".to_owned(),
                     "--manifest-path".to_owned(),
-                    self.options.manifest.to_string_lossy().into_owned(),
+                    "Cargo.toml".to_owned(),
                 ]
             } else {
                 self.cargo_arguments(&command)

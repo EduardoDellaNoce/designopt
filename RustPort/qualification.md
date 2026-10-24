@@ -65,6 +65,9 @@ Metadata failure always stops selection because no valid package graph is availa
 `--offline` prevents Cargo network access.
 `--locked` requires an unchanged `Cargo.lock`.
 Neither option is implicit. Cargo can update the local lockfile and repository-local dependency cache.
+The runner passes `Cargo.toml` relative to its explicit workspace working directory.
+This avoids Windows verbatim-path errors in Cargo package discovery.
+Canonical paths still identify the workspace and restrict output folders.
 `--cargo PATH` selects an existing Cargo executable. It does not install one.
 Use `--manifest-path PATH` when running a copied executable against another source workspace.
 This path must name the workspace-root `Cargo.toml`.
