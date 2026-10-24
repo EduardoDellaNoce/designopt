@@ -146,6 +146,10 @@ An accepted step with unchanged stored coordinates returns `NoRepresentableProgr
 Denied derivative or search work retains the last accepted design.
 An interrupted search contributes no completed iteration.
 A gradient or Hessian counter increases only after that derivative calculation completes.
+Optional `analytic_gradient` and `analytic_hessian` counters record callback availability and attempts.
+An absent callback gives `None`. A supplied callback starts at `Some(0)` before initial objective admission.
+Each analytic attempt increments its optional counter before invocation, including a failed or budget-interrupted attempt.
+Completed `gradient` and `hessian` counters keep their existing meaning.
 Objective counts include actual callback rows and batches, including rejected trials.
 No blocked callback contributes a row.
 A denied complete stencil invokes no probe, even when a smaller partial stencil would fit.

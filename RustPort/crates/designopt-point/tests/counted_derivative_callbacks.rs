@@ -126,6 +126,16 @@ fn scalar_aware_derivative_callbacks_solve_with_exact_physical_objective_counts(
         assert_eq!(counts.objective, physical_calls, "{method}");
         assert_eq!(counts.gradient, gradient_calls, "{method}");
         assert_eq!(counts.hessian, hessian_calls, "{method}");
+        assert_eq!(counts.analytic_gradient, Some(gradient_calls), "{method}");
+        assert_eq!(
+            counts.analytic_hessian,
+            if matches!(method, "newton" | "trust") {
+                Some(hessian_calls)
+            } else {
+                None
+            },
+            "{method}"
+        );
         assert!(gradient_calls > 0);
     }
     Ok(())
@@ -217,6 +227,8 @@ fn swallowed_gradient_probe_budget_error_cannot_certify_convergence() -> Result<
         assert_eq!(point, array![1.0]);
         assert_eq!(counts.objective, 2);
         assert_eq!(calls, 2);
+        assert_eq!(counts.gradient, 0);
+        assert_eq!(counts.analytic_gradient, Some(1));
         assert_eq!(norm, None);
     }
     Ok(())
@@ -275,6 +287,8 @@ fn swallowed_hessian_probe_budget_error_stops_without_an_unverified_step() -> Re
         assert_eq!(point, array![1.0]);
         assert_eq!(counts.objective, 2);
         assert_eq!(counts.hessian, 0);
+        assert_eq!(counts.analytic_gradient, Some(1));
+        assert_eq!(counts.analytic_hessian, Some(1));
         assert_eq!(calls, 2);
     }
     Ok(())

@@ -254,6 +254,7 @@ pub(crate) fn limited_memory_bfgs_counted(
     let start = Instant::now();
     options.validate()?;
     validate_domain(initial_point, Some(bounds))?;
+    calls.counts.analytic_gradient = gradient.as_ref().map(|_| 0);
     let mut current = initial_point.to_owned();
     let initial_value = calls.evaluate(&current)?;
     let mut value = initial_value;

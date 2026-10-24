@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Record supplied analytic gradient and Hessian providers as available before initial objective admission.
+  Count attempts before invocation, including errors and budget interruption. Keep completed derivatives and physical work counts separate.
+
 ### Shared domains, counts, and qualification
 
 - Add PointBounds with outward infinite endpoints for applicable methods.

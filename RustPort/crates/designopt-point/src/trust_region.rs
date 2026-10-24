@@ -251,6 +251,8 @@ pub fn trust_region(
     validate_domain(initial_point, Some(bounds))?;
     let mut current = initial_point.to_owned();
     let mut calls = CountedObjective::new(objective, options.max_evaluations);
+    calls.counts.analytic_gradient = gradient_callback.as_ref().map(|_| 0);
+    calls.counts.analytic_hessian = hessian_callback.as_ref().map(|_| 0);
     let initial_value = calls.evaluate(&current)?;
     let mut value = initial_value;
     let mut gradient: Option<Array1<f64>> = None;

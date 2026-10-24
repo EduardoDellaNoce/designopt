@@ -586,6 +586,7 @@ pub(crate) fn calculate_hessian(
     analytic: &mut Option<&mut dyn Hessian>,
 ) -> Result<Option<Array2<f64>>> {
     let result = if let Some(callback) = analytic.as_mut() {
+        *objective.counts.analytic_hessian.get_or_insert(0) += 1;
         let mut scalar = CountedScalar::new(objective, point.len());
         let computed = callback.evaluate_with_objective(&mut scalar, point.view());
         if scalar.exhausted() {
@@ -613,6 +614,7 @@ pub(crate) fn calculate_gradient(
     analytic: &mut Option<&mut dyn Gradient>,
 ) -> Result<Option<Array1<f64>>> {
     let result = if let Some(callback) = analytic.as_mut() {
+        *objective.counts.analytic_gradient.get_or_insert(0) += 1;
         let mut scalar = CountedScalar::new(objective, point.len());
         let computed = callback.evaluate_with_objective(&mut scalar, point.view());
         if scalar.exhausted() {
