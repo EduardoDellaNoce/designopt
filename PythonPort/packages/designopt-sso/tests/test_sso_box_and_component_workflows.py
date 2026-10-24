@@ -782,6 +782,8 @@ def test_partial_trim_search_records_honest_iteration_evidence(component: bool) 
     assert result.iterations[0].trimming_search_complete is False
     assert result.iterations[0].trimming_passes_completed == 1
     assert result.iterations[0].residual_exclusions == 0
+    if component:
+        assert result.iterations[0].trimming_timings is not None
 
 
 @pytest.mark.parametrize("component", [False, True])
@@ -836,6 +838,8 @@ def test_custom_trim_unknown_work_facts_remain_unavailable(component: bool) -> N
     assert result.iterations[0].trimming_search_complete is None
     assert result.iterations[0].trimming_passes_completed is None
     assert result.iterations[0].residual_exclusions == 1
+    if component:
+        assert result.iterations[0].trimming_timings is None
     assert result.termination_reason.value == "iteration-limit"
 
 

@@ -658,6 +658,7 @@ Such a row is a witness. Box runs test the latest accepted batch inside the retu
 A run that evaluated a batch and keeps no witness reports `no-valid-sample` above convergence and every limit, because those statuses would overstate a region without evidence.
 `has_useful_retained_evidence` on the result records the witness test. The test reuses rows in memory and needs no model evaluation; a witness is sampled evidence, not a proof of feasibility in the region.
 `designopt.sso` exports `SsoTerminationReason`, the iteration records `BoxIterationRecord` and `ComponentIterationRecord`, and their `IterationTimings`.
+A component record also holds `TrimmingTimings`: the seconds that its trimming search spent proposing, ranking, and applying cuts.
 `BoxTrimResult` reports the selected box and measure, `passes_completed`, `search_complete`, and `residual_exclusions`.
 Unpacking it yields the box and measure.
 `ComponentTrimResult` reports the corresponding component search data.

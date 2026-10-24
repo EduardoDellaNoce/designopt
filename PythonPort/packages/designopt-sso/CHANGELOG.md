@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New: `TrimmingTimings` reports the wall-clock seconds of the three steps of a component trimming search: the regions
+  propose cuts (`propose`), the search ranks the proposals (`rank`), and it applies the selected cuts (`apply`).
+  `ComponentTrimResult.timings` and `ComponentIterationRecord.trimming_timings` hold them, or `None` for a custom trimmer
+  and an iteration without trimming. They show which step limits a slow `trim` time.
 - Performance: `trim_box` builds all boundary moves of one removal sample as arrays. The built-in `box_measure_volume` measures
   them with one `box_volumes` call; another measure is called once per allowed move, in ranking order. Results, errors, and
   custom-measure calls do not change. Tradeoff: with 2 or 3 variables the array setup costs more than it saves, so the two-variable car-crash

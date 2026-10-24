@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from time import perf_counter
 from typing import Protocol, cast
 
 import numpy as np
@@ -24,7 +25,7 @@ from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
 from ._component_regions import _numeric_region_measure, _require_trimming_capabilities
 from ._sample_contracts import _trim_inputs
 from .geometry_policy import GeometryEvidence, GeometryUnavailableError
-from .models import TrimmingPasses
+from .models import TrimmingPasses, TrimmingTimings
 from .regions import (
     CandidateRegion,
     ComponentLayout,
@@ -77,6 +78,9 @@ class ComponentTrimResult(ImmutableArrayRecord):
         units (see :func:`_viable_box_volume`). It is the ``VolumeInsideViable`` value of
         the pass chooser. ``None`` when the producer did not compute it, for example a custom
         trimmer.
+    timings : TrimmingTimings | None
+        Seconds of the propose, rank, and apply steps over all passes, or ``None`` when the
+        producer did not measure them, for example a custom trimmer.
     """
 
     regions: tuple[CandidateRegion, ...]
@@ -93,6 +97,7 @@ class ComponentTrimResult(ImmutableArrayRecord):
     diagnostics_generated: int = 0
     trimming_geometry_evidence: tuple[GeometryEvidence, ...] = ()
     viable_volume: float | None = None
+    timings: TrimmingTimings | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -827,13 +832,20 @@ class _TrialRegion:
 
 @dataclass(slots=True)
 class _TrimWork:
-    """Keep candidate-work counters independently from optional cut history."""
+    """Keep candidate-work counters and step times independently from optional cut history."""
 
     retain_diagnostics: bool
     proposed: int = 0
     completed: int = 0
     diagnostics_generated: int = 0
     trimming_unavailable: list[GeometryEvidence] = field(default_factory=list)
+    propose_seconds: float = 0.0
+    rank_seconds: float = 0.0
+    apply_seconds: float = 0.0
+
+    def timings(self) -> TrimmingTimings:
+        """Return the accumulated propose, rank, and apply seconds."""
+        return TrimmingTimings(self.propose_seconds, self.rank_seconds, self.apply_seconds)
 
 
 def _product_measures(
@@ -1106,6 +1118,7 @@ def _component_trim_pass(
             local = points[:, indices]
             exact_masks = bool(getattr(region, "exact_proposal_masks", False))
             trial_membership = getattr(region, "trial_membership", None)
+            start = perf_counter()
             try:
                 removal_masks, payloads = _region_removal_proposals(
                     region,
@@ -1115,6 +1128,7 @@ def _component_trim_pass(
                     int(remove_index),
                 )
             except (TrimmingGeometryUnavailableError, GeometryUnavailableError) as error:
+                work.propose_seconds += perf_counter() - start
                 # Preserve this component. Other components can still offer
                 # valid cuts, but omitted geometry cannot complete the search.
                 status = (
@@ -1126,6 +1140,8 @@ def _component_trim_pass(
                     work.trimming_unavailable.append(GeometryEvidence(None, False, status))
                 continue
             work.proposed += len(payloads)
+            ranking_start = perf_counter()
+            work.propose_seconds += ranking_start - start
             # Best anchor-keeping (key True) and best anchor-violating (key False) proposal.
             best_by_anchor: dict[bool, tuple[tuple[float, ...], object, CutDiagnostics, BoolArray]]
             best_by_anchor = {}
@@ -1180,12 +1196,15 @@ def _component_trim_pass(
                 component_proposals.append(
                     (component, offer_cut, offer_diagnostic, offer_labels, True in best_by_anchor)
                 )
+            work.rank_seconds += perf_counter() - ranking_start
+        start = perf_counter()
         ranked = [
             (ranking, item)
             for item in component_proposals
             if (ranking := _proposal_ranking(component_choice, item[2], "component_choice"))
             is not None
         ]
+        work.rank_seconds += perf_counter() - start
         while ranked:
             # Anchor-keeping offers compete first; violating offers compete only when no
             # anchor-keeping offer remains. An exact tie keeps the earlier component
@@ -1203,14 +1222,17 @@ def _component_trim_pass(
             # unavailable, the reason is recorded and the next-ranked component competes,
             # as it does when an unavailable trial leaves the ranking.
             local = points[:, layout.indices[proposal_component]]
+            start = perf_counter()
             applied = _apply_region_trimming(
                 current[proposal_component], local, proposal_labels, (proposal_cut,), work=work
             )
             if applied is None:
+                work.apply_seconds += perf_counter() - start
                 continue
             proposal_inside = (
                 inside_component[:, proposal_component] & applied.classify(local).is_inside
             )
+            work.apply_seconds += perf_counter() - start
             work.diagnostics_generated += 1
             if work.retain_diagnostics:
                 # A retained history holds measured values, not functions.
@@ -1392,6 +1414,7 @@ def trim_components(
             viable_volume=_viable_box_volume(
                 points, np.all(initial_component_inside, axis=1) & viable
             ),
+            timings=work.timings(),
         )
     initial_inside = np.all(initial_component_inside, axis=1)
     # One exclusion mask for the whole call: a row listed in any order is excluded. Every pass
@@ -1483,6 +1506,7 @@ def trim_components(
         work.diagnostics_generated,
         tuple(work.trimming_unavailable),
         _viable_box_volume(points, inside & viable),
+        work.timings(),
     )
 
 
