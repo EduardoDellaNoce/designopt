@@ -31,6 +31,9 @@ fn bayesian_search_returns_observed_feasible_evidence_and_counts_real_work() -> 
         array![[0.45], [0.55]].view(),
         1,
         &BayesianPointOptions {
+            initial_evaluations: 2,
+            acquisition_starts: 4,
+            retain_surrogates: false,
             maximum_rounds: 3,
             physical_row_budget: 5,
             fit_budget: 3,
@@ -86,6 +89,9 @@ fn fit_budget_stops_keep_the_best_actual_feasible_observation() -> Result<()> {
             array![[0.0], [0.5], [1.0]].view(),
             1,
             &BayesianPointOptions {
+                initial_evaluations: 3,
+                acquisition_starts: 4,
+                retain_surrogates: false,
                 fit_budget,
                 physical_row_budget: 8,
                 maximum_rounds: 4,
@@ -128,6 +134,9 @@ fn physical_and_acquisition_caps_are_independent() -> Result<()> {
             array![[0.0], [0.5], [1.0]].view(),
             1,
             &BayesianPointOptions {
+                initial_evaluations: 3,
+                acquisition_starts: 4,
+                retain_surrogates: false,
                 physical_row_budget: physical_budget,
                 acquisition_row_budget: acquisition_budget,
                 ..Default::default()

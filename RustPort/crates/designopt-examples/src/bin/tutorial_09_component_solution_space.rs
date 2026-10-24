@@ -58,7 +58,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
     // This short lesson keeps the full cut-direction and anchor search.
     // Fewer measure samples reduce cost but make geometric ranking noisier and can change the retained region.
-    options.trimming.measure.number_samples = 256;
+    options.trimming.measure.number_samples = Some(256);
     options.trimming.retain_diagnostics = command.diagnostics;
     println!(
         "Lesson workload: 24 model rows per iteration, 8 growth iterations, 2 consolidation iterations"
@@ -87,7 +87,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     }
     for (index, measure) in result.final_component_measures.iter().enumerate() {
         println!(
-            "Component {index}: measure {:.6}, exact {}, standard error {:.6}",
+            "Component {index}: measure {:?}, exact {}, standard error {:?}",
             measure.value, measure.exact, measure.standard_error
         );
     }

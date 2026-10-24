@@ -33,7 +33,6 @@ fn main() -> Result<()> {
         initial_evaluations: 3,
         batch_size: 1,
         max_evaluations: Some(9),
-        maximum_model_fits: Some(7),
         retain_history: command.diagnostics,
         retain_training_snapshots: command.diagnostics,
         ..Default::default()
@@ -42,7 +41,11 @@ fn main() -> Result<()> {
     // A finite random pool can miss a better acquisition location. Increasing it spends more prediction work.
     let result = train_active(
         || {
+            // Keep one kernel and trend family so this lesson isolates boundary sampling.
+            // General Gaussian defaults also compare model families before fitting each output.
             GaussianProcessSurrogate::new(GaussianProcessOptions {
+                kernel_candidates: None,
+                basis_candidates: None,
                 retain_history: command.diagnostics,
                 ..Default::default()
             })

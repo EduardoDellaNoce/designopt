@@ -2,7 +2,8 @@
 
 Start with a physical model, define requirements, then choose a point or a design region.
 These lessons run with the Rust compiler and native DesignOpt crates.
-They require no Python, external catalogue, display server, or network service at runtime.
+The basic lessons require no Python, external catalogue, display server, or network service at runtime.
+The optional UAV seed application requires caller-supplied catalogue data.
 The workbook application uses the data packaged in this crate.
 
 All designs use `f64` values and one design per matrix row.
@@ -84,7 +85,7 @@ Increase `options.trimming.measure.number_samples` to study that tradeoff.
 [starting_recipes](src/bin/starting_recipes.rs) minimizes a constrained quadratic using native sequential quadratic programming.
 It separately prints physical feasibility, final independent checks, stationarity, complementarity, and termination.
 The exact optimum is `[0.5,0.5]` with objective 0.5.
-Objective and constraint calls have separate hard budgets.
+The total callback-row budget covers objective and constraint work. Counts retain both channels separately.
 
 [learning_response_boundary](src/bin/learning_response_boundary.rs) adds observations near an uncertain response boundary.
 It evaluates `y=x^2` and seeks the acceptable interval for `y <= 0.25`.
@@ -107,12 +108,20 @@ Its joint probability assumes conditionally independent response outputs and doe
 Physical response rows, surrogate fit calls, and acquisition predictor rows have separate hard budgets.
 The acquisition preflight reduces its iteration allowance before it can exceed its query-row budget.
 An acquisition maximizer remains a proposal.
-The returned incumbent is always the best actually observed feasible design.
+`selected_observation` identifies the actual observation supplying the returned point and scalar.
+`best_feasible` separately retains the historical best feasible index.
+An optional fresh final observation replaces the selected observation and can withdraw threshold success or feasibility.
+It does not refit retained models. Denied final work preserves history with unavailable qualification.
 A zero or exhausted fit budget preserves earlier physical evidence.
-The result reports covariance likelihood evaluations and fitting fallbacks separately from fit calls.
-Optional diagnostics preserve fitting termination and any primary failure before a successful fallback.
+The result aggregates covariance likelihood evaluations and fitting fallbacks across per-output GP diagnostic records.
+These totals remain separate from fit calls. Each output adds fitted work plus available primary-attempt work.
+Optional diagnostics retain `GaussianProcessFitDiagnostics.outputs`, including each output's termination, failure, and recovery evidence.
 The dimensionless example forbids `(0.3,0.7)` while minimizing `(x-0.5)^2`.
 Its exact feasible minimum is 0.04, at either interval boundary.
+Defaults use ten initial rows, 30 rounds, 100 acquisition starts, one selected response, and exploration 0.2.
+The default GP fixes squared-exponential covariance and constant trend; general GP family selection remains separate.
+Training windows limit fitting inputs only. All observations still define novelty and historical selection.
+Empty acquisition rounds count and can invoke progress. Model and trial-point retention remain explicit options.
 Read [the workflow contract](src/bayesian.rs) before adapting its finite response and inequality-only interface.
 
 [global_compensation](src/bin/global_compensation.rs) supplies an explicit native differential-evolution adapter to the existing compensation evaluator.
@@ -185,11 +194,18 @@ This reference assumes positive limits and that the required height fits the upp
 Mass increases with height, so the first height meeting every limit minimizes mass.
 The public recipe returns native termination, optional iteration history, raw final response, and actual physical work.
 It adds no unbudgeted final model call when solver budgets stop.
+During the solver call, the recipe retains one actual response per completed physical evaluation.
+The returned response must exactly match the accepted point, objective, and full residual witness.
+Later derivative or stationarity probes cannot replace that accepted response.
+Missing or conflicting observations leave the final response unavailable. No raw response is reconstructed.
+Storage grows with actual physical calls. A finite total evaluation budget bounds this storage.
+Unlimited runs have no fixed storage bound. Standalone `BeamPointModel` calls do not retain this history.
 
 The last-design cache is an explicit argument. The deterministic beam example enables it.
 Objective and constraint callbacks at the same height then share one physical response.
 Disable reuse when adapting the recipe to stateful or noisy mappings.
-With reuse enabled, the solver's final check means independent callback invocation, not a second physical experiment.
+The retained response history serves evidence selection only. It never serves callback requests or changes work counts.
+`final_checked` means the solver has final residual evidence. It does not require another physical experiment.
 
 ```powershell
 cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin application_beam_point -- --diagnostics
@@ -209,7 +225,8 @@ The workbook launcher has its own `--help` flags.
 `--samples N` explicitly overrides the workbook projection sample count.
 `--output NEW_DIRECTORY` saves its headless native export bundle and cannot be combined with `--gui`.
 Desktop use requires both `--features gui` and the explicit `--gui` flag.
-All example binaries remain headless with no arguments. The package's default feature set is empty.
+Example binaries remain headless by default. The UAV seed application requires explicit catalogue arguments.
+The package's default feature set is empty.
 The package metadata declares this headless runtime contract for automated qualification.
 
 For manual desktop learning, run:
@@ -224,12 +241,42 @@ This formula handles a finite descending launch from rest without adding an arti
 A flat launch segment has infinite travel time and is explicitly unreachable.
 Curves above the launch height are rejected.
 The cycloid reference solves the endpoint relationship by bracketed bisection.
+`brachistochrone_endpoint_error` returns signed horizontal and vertical residuals, without squaring them.
+For small angles, a Taylor expansion through order 17 evaluates `theta-sin(theta)` without severe cancellation.
+The reconstructed endpoint must meet the existing per-coordinate `1e-8` gate.
 Refining its polyline nodes approaches the analytic time `angle*sqrt(radius/gravity)`.
 The model assumes a frictionless bilateral track, constant gravity, and no drag.
 Node energy checks establish arithmetic consistency under those assumptions.
 Functional evaluation queries the actual interpolation curve with sixteen subdivisions per support interval and preserves every support knot.
 Linear interpolation gives exact polyline time up to rounding.
 Changing to cubic interpolation requires a separate refinement study for its smooth-curve integration error.
+
+## Additional engineering studies
+
+`application_continuous_area_stiffness` studies two parallel bars with sampled cross-sectional area distributions.
+`ContinuousAreaConfig` requires positive finite lengths/moduli and at least two integration points.
+One area value per bar gives a constant section; multiple values use shape-preserving cubic Hermite interpolation.
+The model integrates compliance `1/(E*A(x))` by the trapezoidal rule, takes each reciprocal, then adds parallel stiffnesses.
+Default study settings use one area value per bar, 32 search samples, two iterations per phase, seed four,
+50 integration points, and 64 independent validation draws.
+Box, planar, and corner studies retain full geometry-search defaults and disable leanness for this comparison.
+Validation uses the shared conditional purity estimator. Missing measure remains unavailable.
+Increase integration resolution to assess quadrature error; equal settings do not establish identical search results.
+
+`car_crash_feasible_geometry` derives a closed triangle or quadrilateral in force space.
+It maximizes the inscribed axis-aligned box area over two quadratic intervals.
+The acceleration bound must exceed `E/(stroke1+stroke2)`; equality leaves zero area and is rejected.
+The sampled crash search and analytic geometry remain separate evidence.
+
+`application_uav_seed_search` needs the explicit `catalogue-io` feature and a caller-supplied catalogue folder.
+The folder holds the five component facet files that the `designopt-applications` README describes.
+Stored starts are candidates. Every accepted seed receives a fresh finite-coordinate, exact-bound, and original-deficit check.
+Failed starts can use a native sequential quadratic phase-I repair, defaulting to 60 iterations.
+The slack coordinate uses truly unbounded point bounds.
+Solver success alone never qualifies a seed. Signed-infinite rejection is converted only for solver guidance.
+Native SQP differs from Python SLSQP, so equal iteration limits do not imply equal work or repair quality.
+This example implements seed qualification and repair; it is not a complete UAV product-family workflow.
+See [engineering_applications.md](engineering_applications.md) for units, interfaces, and remaining data-dependent qualification.
 
 ## Read numerical result signals
 

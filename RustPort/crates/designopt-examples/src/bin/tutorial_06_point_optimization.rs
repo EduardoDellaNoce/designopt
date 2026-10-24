@@ -5,11 +5,12 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignBox, DesignOptError, Result};
+use designopt_core::{DesignOptError, Result};
 use designopt_examples::LessonOptions;
 use designopt_plotting::{HistoryOrder, PlotOptions, history_xy_svg};
 use designopt_point::{
-    LimitedMemoryBfgsOptions, PatternSearchOptions, limited_memory_bfgs, pattern_search,
+    LimitedMemoryBfgsOptions, PatternSearchOptions, PointBounds, limited_memory_bfgs,
+    pattern_search,
 };
 use ndarray::{ArrayView1, array};
 
@@ -18,7 +19,7 @@ use ndarray::{ArrayView1, array};
 /// A one-call pattern-search result demonstrates that a feasible incumbent can lack optimality evidence.
 fn main() -> Result<()> {
     let command = LessonOptions::from_env()?;
-    let bounds = DesignBox::new(array![-3.0, -3.0], array![3.0, 3.0])?;
+    let bounds = PointBounds::new(array![-3.0, -3.0], array![3.0, 3.0])?;
     let mut objective =
         |point: ArrayView1<'_, f64>| Ok((point[0] - 1.0).powi(2) + (point[1] + 2.0).powi(2));
     let mut gradient =
@@ -42,7 +43,7 @@ fn main() -> Result<()> {
         result.point, result.objective_value
     );
     println!(
-        "Status: {}; success: {}; box feasible: {}; projected gradient norm: {:?}",
+        "Status: {}; success: {}; box feasible: {:?}; projected gradient norm: {:?}",
         result.status.as_str(),
         result.success,
         result.feasible,
@@ -99,7 +100,7 @@ fn main() -> Result<()> {
     let partial = pattern_search(
         &mut objective,
         array![0.25, 0.25].view(),
-        &bounds,
+        &bounds.finite_box()?,
         &PatternSearchOptions {
             max_evaluations: Some(1),
             retain_history: command.diagnostics,
@@ -108,7 +109,7 @@ fn main() -> Result<()> {
         None,
     )?;
     println!(
-        "One-call pattern search: status {}, objective {:?}, box feasible {}, success {}",
+        "One-call pattern search: status {}, objective {:?}, box feasible {:?}, success {}",
         partial.status.as_str(),
         partial.objective_value,
         partial.feasible,

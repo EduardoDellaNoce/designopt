@@ -236,3 +236,118 @@ fn invalid_shared_geometry_and_numerical_failures_do_not_become_successful_rows(
         Err(TrussError::DesignRejected(_))
     ));
 }
+
+/// Finite impossible design properties reject their rows. Fixed model parameters and nonfinite inputs still raise.
+#[test]
+fn nonpositive_design_properties_reject_rows_without_aborting_siblings() {
+    let definition = axial_definition(false);
+    let designs = array![
+        [1.0, 1.0, 10.0, 2.0, 10.0],
+        [0.0, 1.0, 10.0, 2.0, 10.0],
+        [1.0, 1.0, -10.0, 2.0, 10.0],
+        [1.0, 1.0, 10.0, 0.0, 10.0]
+    ];
+    let mut calls = 0;
+    let mut material = |_modulus: ArrayView1<'_, f64>, _density: ArrayView1<'_, f64>| {
+        calls += 1;
+        Ok(array![0.5])
+    };
+    let result =
+        evaluate_truss_bar_properties(designs.view(), &definition, Some(&mut material)).unwrap();
+    assert_eq!(calls, 4);
+    close(result.performance[[0, 0]], 1.0 / PI);
+    close(result.performance[[0, 1]], 2.0 * PI);
+    assert_eq!(
+        result.physical_feasibility.row(0),
+        array![0.0, 0.5, f64::NEG_INFINITY]
+    );
+    for row in 1..4 {
+        assert!(
+            result
+                .performance
+                .row(row)
+                .iter()
+                .all(|value| *value == f64::INFINITY)
+        );
+        assert_eq!(
+            result.physical_feasibility.row(row),
+            array![f64::INFINITY, 0.5, f64::INFINITY]
+        );
+    }
+    let triplets = array![[1.0, 1.0, 10.0], [1.0, 0.0, 10.0]];
+    let fixed =
+        evaluate_truss_bar_properties_fixed_material(triplets.view(), &definition, 2.0, 10.0, None)
+            .unwrap();
+    assert!(
+        fixed
+            .performance
+            .row(0)
+            .iter()
+            .all(|value| value.is_finite())
+    );
+    assert!(
+        fixed
+            .performance
+            .row(1)
+            .iter()
+            .all(|value| *value == f64::INFINITY)
+    );
+    assert!(matches!(
+        evaluate_truss_bar_properties_fixed_material(triplets.view(), &definition, 0.0, 10.0, None),
+        Err(TrussError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        evaluate_truss_bar_properties(
+            array![[f64::NAN, 1.0, 10.0, 2.0, 10.0]].view(),
+            &definition,
+            None
+        ),
+        Err(TrussError::InvalidInput(_))
+    ));
+}
+
+/// A rejected sibling element cannot hide overflow in the second moment of a valid section.
+#[test]
+fn section_range_failures_raise_even_in_physically_rejected_rows() {
+    let definition = two_bar_definition(-10.0).unwrap();
+    let designs = array![[1e155, 1e-155, 10.0, 1.0, 10.0, 1.0, 2.0, 10.0, 1.0, 10.0]];
+    let error = evaluate_truss_bar_properties(designs.view(), &definition, None).unwrap_err();
+    assert!(
+        matches!(error, TrussError::Numerical(ref message) if message.contains("second moment of area"))
+    );
+    let invalid_material = array![[1e155, 1e-155, -10.0, 1.0, 10.0]];
+    let error =
+        evaluate_truss_bar_properties(invalid_material.view(), &axial_definition(false), None)
+            .unwrap_err();
+    assert!(
+        matches!(error, TrussError::Numerical(ref message) if message.contains("second moment of area"))
+    );
+}
+
+/// Scaling loads and modulus together preserves unit displacement at extreme finite load magnitudes.
+#[test]
+fn load_direction_projection_preserves_extreme_scale_displacement() {
+    for scale in [1e-200, 1.0, 1e200] {
+        let definition = TrussApplicationDefinition::new(
+            array![[0.0], [1.0]],
+            array![[0.0], [f64::NAN]],
+            array![[0.0], [scale * PI]],
+            array![[0, 1]],
+        )
+        .unwrap();
+        let tube = evaluate_truss_bar_properties(
+            array![[1.0, 1.0, scale, 1.0, 1.0]].view(),
+            &definition,
+            None,
+        )
+        .unwrap();
+        close(tube.performance[[0, 0]], 1.0);
+        let movable = evaluate_movable_node_truss(
+            Array2::zeros((1, 0)).view(),
+            &definition,
+            &MovableNodeProperties::new(PI, scale),
+        )
+        .unwrap();
+        close(movable.performance[[0, 0]], 1.0);
+    }
+}

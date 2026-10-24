@@ -78,7 +78,7 @@ fn main() -> Result<()> {
         )?
     };
     println!(
-        "Nodal search status {}; feasible box {}; calls {}; time {:?} seconds",
+        "Nodal search status {}; feasible box {:?}; calls {}; time {:?} seconds",
         result.status.as_str(),
         result.feasible,
         result.counts.objective,

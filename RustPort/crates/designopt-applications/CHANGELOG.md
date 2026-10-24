@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Quadrotor speed and energy
+
+- Add positive finite configurable battery voltage, defaulting to 24 V, and forward it through fleet configuration.
+- Use the minimum of torque-limited speed and Kv*voltage/60 before thrust and hover decisions.
+  Compute battery energy from charge times configured voltage.
+- Always retain compact torque/voltage/accepted-speed diagnostics.
+  Keep detailed timing and catalogue evidence optional.
+
 ## 0.1.0 — 2026-10-22
 
 - Add native 13-variable, five-response quadrotor physics in the source component units.

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Observations and engineering applications
+
+- Retain exact Bayesian selected-observation identity, optional newest-row fitting windows, productive model evidence,
+  and requested fresh final qualification. Preserve historical best-feasible observations separately.
+- Default point Bayesian searches to 100 acquisition starts with a fixed squared-exponential/constant GP family.
+- Aggregate likelihood work and recovery counts from per-output GP diagnostics; preserve each output's optimizer and failure evidence.
+- Add PCHIP continuous-area bar stiffness, explicit trapezoidal compliance, and independent validation studies.
+- Add signed stable cycloid endpoint errors and analytic crash-region inscribed boxes.
+- Add UAV seed qualification and native SQP repair with caller-owned catalogue data.
+  Independently verify original deficits and bounds; do not infer acceptance from solver success.
+
 ## 2026-10-22
 
 - Use explicit optional phase counts in the component tutorial after automatic phase planning was added.

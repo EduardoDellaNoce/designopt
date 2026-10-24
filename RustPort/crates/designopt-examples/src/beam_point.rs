@@ -49,7 +49,7 @@ impl Default for BeamPointStudy {
 }
 
 /// One actual beam response and its separate objective and requirement channels.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BeamPointEvaluation {
     /// Full physical input `[fixed width, height]`, in metres.
     pub full_design: Array1<f64>,
@@ -99,6 +99,9 @@ pub struct BeamPointModel {
     performance_policy: DeficitConversionPolicy,
     reuse_last_design: bool,
     last: Option<BeamPointEvaluation>,
+    // The solver recipe retains actual physical responses separately from the last-design cache.
+    // Standalone models do not retain a response history. Cache hits never add physical observations.
+    observations: Option<Vec<BeamPointEvaluation>>,
     work: BeamPointWork,
 }
 
@@ -146,6 +149,7 @@ impl BeamPointModel {
             performance_policy,
             reuse_last_design,
             last: None,
+            observations: None,
             work: BeamPointWork::default(),
         })
     }
@@ -205,6 +209,9 @@ impl BeamPointModel {
             physical_residuals: physical.row(0).to_owned(),
         };
         self.work.physical_seconds += started.elapsed().as_secs_f64();
+        if let Some(observations) = &mut self.observations {
+            observations.push(evaluation.clone());
+        }
         self.last = Some(evaluation.clone());
         Ok(evaluation)
     }
@@ -219,10 +226,53 @@ impl BeamPointModel {
 pub struct BeamPointResult {
     /// Original native sequential quadratic programming result, including callback counts and optional iteration history.
     pub optimization: ConstrainedOptimizationResult,
-    /// Physical response at the independently checked final callback pair. None means that final verification was unavailable.
+    /// Retained physical response matching the accepted point, objective, and full residual witness when final_checked.
+    /// None means evidence was unavailable, mismatched, or conflicting. Later probes never replace the accepted response.
     pub final_evaluation: Option<BeamPointEvaluation>,
     /// Actual mapping work, which can be smaller than the sum of solver callback counts when reuse is enabled.
     pub work: BeamPointWork,
+}
+
+/// Select an actual response matching the checked accepted scalar and full residual witness without model calls.
+/// Require exact coordinate and value agreement. Conflicting observations at that height leave identity unavailable.
+/// Immutable deterministic beam parameters permit repeated identical responses to represent the same physical evidence.
+fn accepted_beam_evaluation(
+    observations: &[BeamPointEvaluation],
+    optimization: &ConstrainedOptimizationResult,
+) -> Result<Option<BeamPointEvaluation>> {
+    if !optimization.final_checked {
+        return Ok(None);
+    }
+    let (Some(witness), Some(residuals)) = (
+        optimization.observation_witness.as_ref(),
+        optimization.final_constraints.as_ref(),
+    ) else {
+        return Ok(None);
+    };
+    if !witness.matches(optimization.point.view(), optimization.objective_value) {
+        return Ok(None);
+    }
+    let mut selected = None;
+    for observed in observations
+        .iter()
+        .filter(|observed| observed.full_design[1] == optimization.point[0])
+    {
+        if selected.is_some_and(|previous| observed != previous) {
+            // Equal coordinates alone cannot identify one response if actual observations disagree.
+            return Ok(None);
+        }
+        selected = Some(observed);
+    }
+    let Some(selected) = selected else {
+        return Ok(None);
+    };
+    if Some(selected.objective) != optimization.objective_value
+        || selected.constraints()? != *residuals
+        || witness.constraint_violation != Some(residuals.violation())
+    {
+        return Ok(None);
+    }
+    Ok(Some(selected.clone()))
 }
 
 /// Minimize beam mass with one bounded height coordinate and fixed-width deflection/stress requirements.
@@ -233,7 +283,9 @@ pub struct BeamPointResult {
 /// Sequential quadratic programming uses local derivatives and constrained quadratic subproblems; inspect its termination and final checks.
 /// The native constrained callback contract preserves positive-infinite model rejection. No finite objective surrogate is introduced.
 /// Optional exact last-design reuse shares deterministic physical evidence across the objective and residual callback pair.
-/// With reuse enabled, `final_checked` means independent callback invocation, not a second independent physical experiment.
+/// Retain one response per completed physical call so later derivative probes cannot replace the accepted response.
+/// Storage grows with actual physical calls. A finite total evaluation budget bounds this storage; unlimited runs have no fixed bound.
+/// `final_checked` identifies available final residual evidence. It does not require a second independent physical experiment.
 /// Disable reuse for stateful or noisy models. This function adds no model calls after the solver's budgets stop.
 pub fn minimize_beam_mass(
     study: BeamPointStudy,
@@ -248,7 +300,9 @@ pub fn minimize_beam_mass(
                 .into(),
         ));
     }
-    let shared = RefCell::new(BeamPointModel::new(study, reuse_last_design)?);
+    let mut model = BeamPointModel::new(study, reuse_last_design)?;
+    model.observations = Some(Vec::new());
+    let shared = RefCell::new(model);
     let optimization = {
         let mut objective =
             |point: ArrayView1<'_, f64>| Ok(shared.borrow_mut().evaluate(point)?.objective);
@@ -260,16 +314,17 @@ pub fn minimize_beam_mass(
         sequential_quadratic_programming(
             &mut objective,
             array![initial_height].view(),
-            bounds,
+            &designopt_point::PointBounds::from(bounds),
             &mut constraints,
             options,
             None,
         )?
     };
     let model = shared.into_inner();
-    let final_evaluation = model
-        .last
-        .filter(|last| optimization.final_checked && last.full_design[1] == optimization.point[0]);
+    let final_evaluation = accepted_beam_evaluation(
+        model.observations.as_deref().unwrap_or_default(),
+        &optimization,
+    )?;
     Ok(BeamPointResult {
         optimization,
         final_evaluation,

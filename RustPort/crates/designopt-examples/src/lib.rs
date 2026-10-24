@@ -15,8 +15,10 @@ use ndarray::{Array2, ArrayView2};
 pub mod bayesian;
 pub mod bead;
 pub mod beam_point;
+pub mod continuous_area_stiffness;
 pub mod crash_xray;
 pub mod global_compensation;
+pub mod uav_seed_search;
 
 /// Optional diagnostic retention and file output for one command invocation.
 /// No option opens a window. Omitting `output_directory` prevents file output.

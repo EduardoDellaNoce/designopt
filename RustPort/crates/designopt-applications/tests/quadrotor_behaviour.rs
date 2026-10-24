@@ -430,3 +430,75 @@ fn catalogue_records_reject_wrong_headers_and_values() {
         ));
     }
 }
+
+/// Voltage caps low-Kv thrust and scales battery energy, while diagnostics explain the active speed bound.
+#[test]
+fn voltage_limits_speed_and_fleet_forwarding_preserves_physical_responses() {
+    let catalogues = analytic_boundaries(1.0, 30_000.0);
+    let mut design = reference_quadrotor_design();
+    design[[0, 0]] = 1000.0;
+    let full_config = QuadrotorConfig::new(200.0).unwrap();
+    let half_config = full_config.with_battery_voltage(12.0).unwrap();
+    let full = quadrotor_uav_model(design.view(), &full_config, &catalogues).unwrap();
+    let half = quadrotor_uav_model(design.view(), &half_config, &catalogues).unwrap();
+    assert_eq!(full_config.battery_voltage(), 24.0);
+    for (result, speed) in [(&full, 400.0), (&half, 200.0)] {
+        assert!(result.speed_diagnostics().voltage_bound_active[0]);
+        close(result.speed_diagnostics().no_load_speed_bound[0], speed);
+        close(
+            result.speed_diagnostics().accepted_rotational_speed[0],
+            speed,
+        );
+    }
+    close(
+        half.performance()[[0, 0]] / full.performance()[[0, 0]],
+        0.25,
+    );
+    close(half.performance()[[0, 1]] / full.performance()[[0, 1]], 0.5);
+    let fleet = drone_individual_design_model(
+        design.view(),
+        &FleetConfig::new(200.0, 2, -0.2)
+            .unwrap()
+            .with_battery_voltage(12.0)
+            .unwrap(),
+        &catalogues,
+    )
+    .unwrap();
+    for column in 0..5 {
+        close(
+            fleet.performance()[[0, column + 5]],
+            half.performance()[[0, column]],
+        );
+    }
+    close(
+        fleet.speed_diagnostics().accepted_rotational_speed[0],
+        200.0,
+    );
+    let reference = reference_quadrotor_design();
+    let normal = quadrotor_uav_model(reference.view(), &full_config, &catalogues).unwrap();
+    let doubled = quadrotor_uav_model(
+        reference.view(),
+        &full_config.with_battery_voltage(48.0).unwrap(),
+        &catalogues,
+    )
+    .unwrap();
+    assert!(!normal.speed_diagnostics().voltage_bound_active[0]);
+    close(
+        doubled.performance()[[0, 1]] / normal.performance()[[0, 1]],
+        2.0,
+    );
+    for column in [0, 2, 3, 4] {
+        close(
+            doubled.performance()[[0, column]],
+            normal.performance()[[0, column]],
+        );
+    }
+    for voltage in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(
+            QuadrotorConfig::new(0.0)
+                .unwrap()
+                .with_battery_voltage(voltage)
+                .is_err()
+        );
+    }
+}

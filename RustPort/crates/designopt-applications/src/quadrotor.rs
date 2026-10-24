@@ -31,6 +31,7 @@ pub const QUADROTOR_COMPONENT_NAMES: [&str; 5] = ["motor", "frame", "esc", "batt
 #[derive(Debug, Clone, Copy)]
 pub struct QuadrotorConfig {
     payload_mass_grams: f64,
+    battery_voltage: f64,
 }
 
 impl QuadrotorConfig {
@@ -41,12 +42,32 @@ impl QuadrotorConfig {
                 "payload_mass_grams must be finite and nonnegative".into(),
             ));
         }
-        Ok(Self { payload_mass_grams })
+        Ok(Self {
+            payload_mass_grams,
+            battery_voltage: 24.0,
+        })
     }
 
     /// Return the carried payload mass, in grams, applied to every design row.
     pub fn payload_mass_grams(&self) -> f64 {
         self.payload_mass_grams
+    }
+
+    /// Set the positive finite supply voltage in volts and return this configuration.
+    /// Voltage bounds motor speed and sets stored battery energy. The constructor defaults to 24 V.
+    pub fn with_battery_voltage(mut self, battery_voltage: f64) -> Result<Self> {
+        if !battery_voltage.is_finite() || battery_voltage <= 0.0 {
+            return Err(DesignOptError::InvalidInput(
+                "battery_voltage must be positive and finite".into(),
+            ));
+        }
+        self.battery_voltage = battery_voltage;
+        Ok(self)
+    }
+
+    /// Return the positive finite supply voltage in volts, shared by every design row.
+    pub fn battery_voltage(&self) -> f64 {
+        self.battery_voltage
     }
 }
 
@@ -76,7 +97,7 @@ pub struct QuadrotorSampleDiagnostics {
     pub thrust_coefficient: f64,
     /// Source-model propeller torque coefficient.
     pub torque_coefficient: f64,
-    /// Source-model rotational frequency in revolutions per second.
+    /// Accepted rotational frequency after both speed bounds, in revolutions per second.
     pub rotational_frequency_per_s: f64,
     /// Combined thrust of four motors in newtons.
     pub maximum_thrust_n: f64,
@@ -86,7 +107,7 @@ pub struct QuadrotorSampleDiagnostics {
     pub inclination_rad: f64,
     /// Source empirical projected frame area in square metres.
     pub drag_area_m2: f64,
-    /// Stored battery energy in joules, with a fixed 24-volt source model.
+    /// Stored battery energy in joules at the configured supply voltage.
     pub battery_energy_j: f64,
     /// Ideal momentum-theory hover power in watts, whether or not installed thrust can sustain it.
     pub conditional_ideal_hover_power_w: f64,
@@ -107,6 +128,21 @@ pub struct QuadrotorDiagnostics {
     pub samples: Vec<QuadrotorSampleDiagnostics>,
 }
 
+/// Owned motor-speed evidence with one entry per design row.
+/// Torque balance and motor back electromotive force independently bound speed.
+/// The model uses their minimum. Equality leaves the voltage-bound flag false.
+#[derive(Debug, Clone, Serialize)]
+pub struct QuadrotorSpeedDiagnostics {
+    /// Propeller drag equals maximum motor torque at this frequency, in revolutions per second.
+    pub torque_limited_speed: Array1<f64>,
+    /// Motor no-load frequency `Kv*V/60`, in revolutions per second.
+    pub no_load_speed_bound: Array1<f64>,
+    /// True where torque-limited frequency strictly exceeds the no-load bound.
+    pub voltage_bound_active: Array1<bool>,
+    /// Minimum of both frequency bounds, used to calculate thrust.
+    pub accepted_rotational_speed: Array1<f64>,
+}
+
 /// Checked finite system responses and independent caller-catalogue membership scores.
 ///
 /// Performance has five columns: thrust/weight, conditional ideal hover minutes, speed `[m/s]`,
@@ -118,6 +154,7 @@ pub struct QuadrotorResult {
     performance: Array2<f64>,
     physical_feasibility: Array2<f64>,
     can_hover: Array1<bool>,
+    speed_diagnostics: QuadrotorSpeedDiagnostics,
     diagnostics: Option<QuadrotorDiagnostics>,
 }
 
@@ -135,6 +172,12 @@ impl QuadrotorResult {
     /// Return whether available thrust supports weight, independently of the conditional energy-duration estimate.
     pub fn can_hover(&self) -> &Array1<bool> {
         &self.can_hover
+    }
+
+    /// Return the two speed bounds, active-bound flags, and accepted frequencies for every row.
+    /// These compact arrays remain available when full numerical diagnostics are disabled.
+    pub fn speed_diagnostics(&self) -> &QuadrotorSpeedDiagnostics {
+        &self.speed_diagnostics
     }
 
     /// Return optional timing, catalogue evidence, and physical intermediate values.
@@ -198,6 +241,13 @@ impl FleetConfig {
         &self.system
     }
 
+    /// Set a positive finite voltage in volts for every aircraft and return this fleet configuration.
+    /// The default remains 24 V. Fleet quantities and cost multipliers do not change.
+    pub fn with_battery_voltage(mut self, battery_voltage: f64) -> Result<Self> {
+        self.system = self.system.with_battery_voltage(battery_voltage)?;
+        Ok(self)
+    }
+
     /// Return the positive integer number of aircraft. Very large counts use rounded `f64` cost arithmetic.
     pub fn number_units(&self) -> usize {
         self.number_units
@@ -233,6 +283,7 @@ pub struct IndividualDesignResult {
     performance: Array2<f64>,
     physical_feasibility: Array2<f64>,
     can_hover: Array1<bool>,
+    speed_diagnostics: QuadrotorSpeedDiagnostics,
     diagnostics: Option<FleetDiagnostics>,
 }
 
@@ -250,6 +301,11 @@ impl IndividualDesignResult {
     /// Return the physical system's thrust-support labels; fleet count does not alter them.
     pub fn can_hover(&self) -> &Array1<bool> {
         &self.can_hover
+    }
+
+    /// Return per-aircraft speed bounds and accepted frequencies, without fleet quantity scaling.
+    pub fn speed_diagnostics(&self) -> &QuadrotorSpeedDiagnostics {
+        &self.speed_diagnostics
     }
 
     /// Return optional fleet scaling and physical intermediate evidence.
@@ -317,6 +373,9 @@ pub fn quadrotor_uav_model(
 /// Source units are `rpm/V`, amperes, grams, inches, and milliampere-hours, as applicable.
 /// Mass includes four motors, one frame, one controller, one battery, one propeller set, and payload.
 /// Current limits are motor, controller, and one quarter of battery discharge current.
+/// The accepted speed is the smaller of the torque-balance speed and `Kv*V/60`.
+/// A turning motor generates back electromotive force. At its no-load speed this voltage equals the supply.
+/// This upper bound prevents overstated thrust for low speed constants. It does not model winding resistance.
 /// Momentum theory gives conditional ideal hover power; energy divided by power gives ideal duration.
 /// Thrust below weight leaves this conditional duration positive but forces maximum speed to zero.
 /// The empirical drag-area fit uses frame size in inches, exactly as the source model specifies.
@@ -343,6 +402,12 @@ pub fn quadrotor_uav_model_with_options(
     }
     let mut performance = Array2::zeros((designs.nrows(), 5));
     let mut can_hover = Array1::from_elem(designs.nrows(), false);
+    let mut speed_diagnostics = QuadrotorSpeedDiagnostics {
+        torque_limited_speed: Array1::zeros(designs.nrows()),
+        no_load_speed_bound: Array1::zeros(designs.nrows()),
+        voltage_bound_active: Array1::from_elem(designs.nrows(), false),
+        accepted_rotational_speed: Array1::zeros(designs.nrows()),
+    };
     let mut retained = options
         .keep_diagnostics
         .then(|| Vec::with_capacity(designs.nrows()));
@@ -379,10 +444,19 @@ pub fn quadrotor_uav_model_with_options(
             torque_coefficient * 1.225 * diameter_m.powi(5),
             "propeller rotational denominator",
         )?;
-        let rotational_speed = positive_finite(
+        let torque_limited_speed = positive_finite(
             (maximum_torque / rotational_denominator).sqrt(),
-            "propeller rotational frequency",
+            "torque-limited rotational frequency",
         )?;
+        let no_load_speed_bound = positive_finite(
+            design[0] * config.battery_voltage / 60.0,
+            "no-load rotational frequency",
+        )?;
+        let rotational_speed = torque_limited_speed.min(no_load_speed_bound);
+        speed_diagnostics.torque_limited_speed[sample] = torque_limited_speed;
+        speed_diagnostics.no_load_speed_bound[sample] = no_load_speed_bound;
+        speed_diagnostics.voltage_bound_active[sample] = torque_limited_speed > no_load_speed_bound;
+        speed_diagnostics.accepted_rotational_speed[sample] = rotational_speed;
         let thrust_per_motor = positive_finite(
             thrust_coefficient * 1.225 * rotational_speed.powi(2) * diameter_m.powi(4),
             "thrust per motor N",
@@ -407,7 +481,10 @@ pub fn quadrotor_uav_model_with_options(
             "drag area m2",
         )?;
         let maximum_speed = (2.0 * horizontal_force / (1.225 * 1.1 * drag_area)).sqrt();
-        let battery_energy = positive_finite(capacity_coulombs * 24.0, "battery energy J")?;
+        let battery_energy = positive_finite(
+            capacity_coulombs * config.battery_voltage,
+            "battery energy J",
+        )?;
         let total_disc_area = positive_finite(
             4.0 * PI * (diameter_m / 2.0).powi(2),
             "propeller disc area m2",
@@ -470,6 +547,7 @@ pub fn quadrotor_uav_model_with_options(
         performance,
         physical_feasibility,
         can_hover,
+        speed_diagnostics,
         diagnostics,
     })
 }
@@ -534,6 +612,7 @@ pub fn drone_individual_design_model_with_options(
         performance,
         physical_feasibility: system.physical_feasibility,
         can_hover: system.can_hover,
+        speed_diagnostics: system.speed_diagnostics,
         diagnostics,
     })
 }

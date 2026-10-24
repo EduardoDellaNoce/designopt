@@ -158,7 +158,8 @@ impl SampleElementValues {
 /// A mutable material model returning one finite physical-feasibility deficit per element.
 /// A nonpositive deficit satisfies the material condition. No thread-safety requirement is imposed.
 pub trait MaterialFeasibilityEstimator {
-    /// Evaluate positive finite modulus and density vectors of equal element length.
+    /// Evaluate finite modulus and density vectors of equal element length.
+    /// Nonpositive design values reject their design row but still reach this callback.
     /// Return one finite deficit per element or a typed callback failure.
     fn estimate(
         &mut self,
@@ -289,12 +290,16 @@ pub fn two_bar_definition(load: f64) -> TrussAnalysisResult<TrussApplicationDefi
     )
 }
 
-/// Evaluate positive finite `radius, thickness, modulus, density, yield_strength` blocks per element.
+/// Evaluate finite `radius, thickness, modulus, density, yield_strength` blocks per element.
 ///
 /// `designs` has shape `(samples, 5*elements)`. Geometry must be fixed and finite.
 /// Return load-direction displacement, mass, absolute stress/yield ratios, and compression/Euler-load ratios.
-/// Physical columns hold `thickness-radius`, optional material deficits, and structural rejection.
-/// A wall thicker than its radius rejects its row. Shared invalid geometry rejects the whole call.
+/// Physical columns hold geometry deficits, optional material deficits, and structural rejection.
+/// Geometry is `thickness-radius`, or positive infinity for a nonpositive primitive property.
+/// Such properties or walls thicker than their radii reject only their design row.
+/// NaN, infinity, and invalid fixed geometry fail the whole call.
+/// Every valid section needs positive finite area and inertia, even when another value rejects its row.
+/// A positive material deficit retains structural predictions; it does not gate the solve.
 pub fn evaluate_truss_bar_properties(
     designs: ArrayView2<'_, f64>,
     definition: &TrussApplicationDefinition,
@@ -317,7 +322,7 @@ pub fn evaluate_truss_bar_properties_with_options(
     options: &TrussEvaluationOptions,
 ) -> TrussAnalysisResult<TrussMappingResult> {
     let elements = definition.connectivity.nrows();
-    validate_designs(designs, 5 * elements, true)?;
+    validate_designs(designs, 5 * elements)?;
     let property = |offset| {
         Array2::from_shape_fn((designs.nrows(), elements), |(sample, element)| {
             designs[[sample, 5 * element + offset]]
@@ -337,11 +342,12 @@ pub fn evaluate_truss_bar_properties_with_options(
     )
 }
 
-/// Evaluate positive finite `radius, thickness, modulus` blocks with supplied density and yield strength.
+/// Evaluate finite `radius, thickness, modulus` blocks with positive fixed density and yield strength.
 ///
 /// Designs have shape `(samples, 3*elements)`. Fixed properties accept scalar, element, or sample-element layouts.
 /// Return the same measures and physical deficits as `evaluate_truss_bar_properties`.
 /// Validate supplied fixed properties even for an empty design batch.
+/// Nonpositive design values reject their rows. Nonpositive fixed parameters fail the whole call.
 pub fn evaluate_truss_bar_properties_fixed_material(
     designs: ArrayView2<'_, f64>,
     definition: &TrussApplicationDefinition,
@@ -370,7 +376,7 @@ pub fn evaluate_truss_bar_properties_fixed_material_with_options(
     options: &TrussEvaluationOptions,
 ) -> TrussAnalysisResult<TrussMappingResult> {
     let elements = definition.connectivity.nrows();
-    validate_designs(designs, 3 * elements, true)?;
+    validate_designs(designs, 3 * elements)?;
     let property = |offset| {
         Array2::from_shape_fn((designs.nrows(), elements), |(sample, element)| {
             designs[[sample, 3 * element + offset]]
@@ -429,7 +435,7 @@ pub fn evaluate_movable_node_truss_with_options(
         .indexed_iter()
         .filter_map(|(index, value)| value.is_nan().then_some(index))
         .collect();
-    validate_designs(designs, movable.len(), false)?;
+    validate_designs(designs, movable.len())?;
     let elements = definition.connectivity.nrows();
     let areas = properties
         .cross_section_areas
@@ -545,32 +551,62 @@ fn evaluate_tubes(
         elements + material_columns + 1,
         options.keep_diagnostics,
     );
+    // Check every valid section before rejecting rows. A sibling failure cannot hide
+    // an unrepresentable section that would otherwise report false buckling safety.
+    let mut section_area = Array2::zeros((samples, elements));
+    let mut section_inertia = Array2::zeros((samples, elements));
+    let mut physical_tube = vec![true; samples];
     for sample in 0..samples {
-        let mut physical_tube = true;
-        for element in 0..elements {
-            let deficit =
-                properties.thickness[[sample, element]] - properties.radius[[sample, element]];
-            result.physical_feasibility[[sample, element]] = deficit;
-            physical_tube &= deficit <= 0.0;
-        }
-        if !physical_tube {
-            if let Some(diagnostics) = &mut result.diagnostics {
-                diagnostics.rejection_reasons[sample] =
-                    Some("tube thickness exceeds its outer radius".into());
-            }
-            continue;
-        }
-        let mut area = Array1::zeros(elements);
-        let mut euler_load = Array1::zeros(elements);
-        let mut mass = 0.0;
         for element in 0..elements {
             let radius = properties.radius[[sample, element]];
             let thickness = properties.thickness[[sample, element]];
-            area[element] = PI * thickness * (2.0 * radius - thickness);
-            require_positive_response(area[element], "tube area")?;
-            let inner_radius = radius - thickness;
-            let inertia = area[element] * (radius * radius + inner_radius * inner_radius) / 4.0;
-            require_positive_response(inertia, "tube second moment of area")?;
+            let invalid_primitive = radius <= 0.0
+                || thickness <= 0.0
+                || properties.modulus[[sample, element]] <= 0.0
+                || properties.density[[sample, element]] <= 0.0
+                || properties.yield_strength[[sample, element]] <= 0.0;
+            let deficit = if invalid_primitive {
+                f64::INFINITY
+            } else {
+                thickness - radius
+            };
+            result.physical_feasibility[[sample, element]] = deficit;
+            physical_tube[sample] &= deficit <= 0.0;
+            if radius > 0.0 && thickness > 0.0 && thickness <= radius {
+                let area = PI * thickness * (2.0 * radius - thickness);
+                require_positive_response(area, "tube section area")?;
+                section_area[[sample, element]] = area;
+            }
+        }
+    }
+    for sample in 0..samples {
+        for element in 0..elements {
+            let radius = properties.radius[[sample, element]];
+            let thickness = properties.thickness[[sample, element]];
+            if radius > 0.0 && thickness > 0.0 && thickness <= radius {
+                let inner_radius = radius - thickness;
+                let inertia = section_area[[sample, element]]
+                    * (radius * radius + inner_radius * inner_radius)
+                    / 4.0;
+                require_positive_response(inertia, "tube second moment of area")?;
+                section_inertia[[sample, element]] = inertia;
+            }
+        }
+    }
+    for (sample, physical) in physical_tube.into_iter().enumerate() {
+        if !physical {
+            if let Some(diagnostics) = &mut result.diagnostics {
+                diagnostics.rejection_reasons[sample] = Some(
+                    "a tube property is nonpositive or its wall exceeds its outer radius".into(),
+                );
+            }
+            continue;
+        }
+        let area = section_area.row(sample).to_owned();
+        let mut euler_load = Array1::zeros(elements);
+        let mut mass = 0.0;
+        for element in 0..elements {
+            let inertia = section_inertia[[sample, element]];
             let length = geometry.lengths()[element];
             euler_load[element] =
                 PI * PI * properties.modulus[[sample, element]] * inertia / (length * length);
@@ -671,44 +707,39 @@ fn store_design_response(
     Ok(())
 }
 
-/// Validate one finite design per row and its expected width; property designs additionally require positive values.
-fn validate_designs(
-    designs: ArrayView2<'_, f64>,
-    columns: usize,
-    positive: bool,
-) -> TrussAnalysisResult<()> {
-    if designs.ncols() != columns
-        || designs
-            .iter()
-            .any(|value| !value.is_finite() || (positive && *value <= 0.0))
-    {
+/// Validate one finite design per row and its expected width. Physical rejection belongs to the model.
+fn validate_designs(designs: ArrayView2<'_, f64>, columns: usize) -> TrussAnalysisResult<()> {
+    if designs.ncols() != columns || designs.iter().any(|value| !value.is_finite()) {
         return Err(TrussError::InvalidInput(format!(
-            "designs require {columns} columns of {}finite values",
-            if positive { "positive " } else { "" }
+            "designs require {columns} columns of finite values"
         )));
     }
     Ok(())
 }
 
 /// Return work divided by load magnitude, or zero for zero load; require finite matching nodal arrays.
-/// Normalize load components first to avoid overflowing an otherwise representable force-displacement dot product.
+/// Scale forces by their largest component before normalizing. This also handles an unrepresentable full load norm.
 fn load_direction_displacement(
     displacements: &Array2<f64>,
     forces: &Array2<f64>,
 ) -> TrussAnalysisResult<f64> {
+    let scale = forces
+        .iter()
+        .map(|value| value.abs())
+        .fold(0.0_f64, f64::max);
+    if scale == 0.0 {
+        return Ok(0.0);
+    }
     let magnitude = forces
         .iter()
-        .fold(0.0_f64, |norm, value| norm.hypot(*value));
+        .fold(0.0_f64, |norm, value| norm.hypot(*value / scale));
     if !magnitude.is_finite() {
         return Err(TrussError::Numerical("load magnitude is not finite".into()));
-    }
-    if magnitude == 0.0 {
-        return Ok(0.0);
     }
     let displacement: f64 = displacements
         .iter()
         .zip(forces)
-        .map(|(displacement, force)| displacement * (force / magnitude))
+        .map(|(displacement, force)| displacement * ((force / scale) / magnitude))
         .sum();
     if !displacement.is_finite() {
         return Err(TrussError::Numerical(

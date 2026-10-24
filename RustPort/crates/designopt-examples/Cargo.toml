@@ -12,8 +12,10 @@ binary_runtime = "headless"
 [features]
 default = []
 gui = ["designopt-xray/gui"]
+catalogue-io = ["designopt-applications/catalogue-io"]
 
 [dependencies]
+designopt-applications = { path = "../designopt-applications", version = "0.1.0" }
 designopt-core = { path = "../designopt-core", version = "0.1.0" }
 designopt-point = { path = "../designopt-point", version = "0.1.0" }
 designopt-sso = { path = "../designopt-sso", version = "0.1.0" }
@@ -25,6 +27,11 @@ designopt-plotting = { path = "../designopt-plotting", version = "0.1.0" }
 ndarray = "0.17"
 rand = "0.9"
 rand_chacha = "0.9"
+
+[[bin]]
+name = "application_uav_seed_search"
+path = "src/bin/application_uav_seed_search.rs"
+required-features = ["catalogue-io"]
 
 [lints]
 workspace = true

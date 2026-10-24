@@ -74,13 +74,16 @@ fn main() -> Result<()> {
     }
     if let Some(fits) = &result.fit_diagnostics {
         for (index, fit) in fits.iter().enumerate() {
-            println!(
-                "Fit {index}: {:?}; likelihood evaluations {}; fallback {}; primary failure {:?}",
-                fit.search_termination,
-                fit.likelihood_evaluations,
-                fit.used_fallback,
-                fit.primary_failure
-            );
+            for (output, fitted) in fit.outputs.iter().enumerate() {
+                println!(
+                    "Fit {index}, output {output}: {:?}; likelihood evaluations {}; primary evaluations {:?}; fallback {}; primary failure {:?}",
+                    fitted.search_termination,
+                    fitted.likelihood_evaluations,
+                    fitted.primary_likelihood_evaluations,
+                    fitted.used_fallback,
+                    fitted.primary_failure
+                );
+            }
         }
     }
     println!(

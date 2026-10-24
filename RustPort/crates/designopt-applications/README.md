@@ -125,16 +125,21 @@ The implementation keeps the source steps visible in `src/quadrotor.rs`:
 3. Compute weight using `9.81 m/s^2` and torque constant `60/(2*pi*kv)`.
 4. Limit per-motor current by motor rating, controller rating, and one quarter of battery discharge current.
 5. Evaluate the source propeller thrust and torque coefficient fits from pitch.
-6. Solve torque balance for rotational frequency and compute thrust from all four propellers.
+6. Solve torque balance, limit rotational speed by the motor's voltage-based no-load bound, then compute thrust.
 7. If thrust supports weight, calculate available horizontal force and balance it against quadratic drag.
 8. Divide battery energy by ideal hover power from momentum theory and convert seconds to minutes.
 9. Compute collision clearance and package size from the source frame geometry.
 
-Air density is fixed at `1.225 kg/m^3`, voltage at `24 V`, and drag coefficient at `1.1`.
+Air density is fixed at `1.225 kg/m^3` and drag coefficient at `1.1`.
+Battery voltage defaults to `24 V`. `QuadrotorConfig::with_battery_voltage` accepts positive finite volts.
+`FleetConfig::with_battery_voltage` forwards the same setting without changing cost multipliers.
 The source empirical frame-area formula is `4.5e-4 * frame_size_inches^2` in square metres.
 Using frame size in metres in this fit would change the model. The port retains inches here.
 With `q = (pitch_inches-1)/7`, the coefficient fits are `Ct = 0.04+0.03*q` and `Cq = 0.005+0.008*q`.
-Torque balance gives rotational frequency `n = sqrt(maximum_torque/(Cq*air_density*diameter_metres^5))`.
+Torque balance gives `n_torque = sqrt(maximum_torque/(Cq*air_density*diameter_metres^5))` in revolutions per second.
+The motor bound is `n_voltage = Kv*voltage/60` in the same units.
+The accepted frequency is `n = min(n_torque, n_voltage)`. Thrust and hover decisions use this accepted value.
+Battery energy equals charge in coulombs times the configured voltage.
 Total thrust is `4*Ct*air_density*n^2*diameter_metres^4`.
 When thrust supports weight, horizontal force is `sqrt(max(thrust^2-weight^2, 0))`.
 The inclination is `asin(weight/thrust)`. Drag area is the empirical frame area times `1+cos(inclination)`.
@@ -145,6 +150,9 @@ It is an idealized engineering response model, not a certified flight-performanc
 
 `QuadrotorOptions { keep_diagnostics: true, ..Default::default() }` retains elapsed time, sample count,
 boundary origins, facet counts, and per-design masses, currents, torque, thrust, drag, energy, and ideal power.
+Compact `speed_diagnostics()` remains available when full diagnostics are disabled.
+It retains torque-limited speed, no-load speed bound, whether voltage limits speed, and accepted rotational speed.
+`rotational_frequency_per_s` in full diagnostics also means accepted speed.
 Finite result checks remain active when optional diagnostics are disabled.
 
 ## Empirical costs and fleet API

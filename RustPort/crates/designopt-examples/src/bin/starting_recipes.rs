@@ -4,8 +4,9 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignBox, DesignOptError, Result};
+use designopt_core::{DesignOptError, Result};
 use designopt_examples::LessonOptions;
+use designopt_point::PointBounds;
 use designopt_point::constrained::{
     ConstrainedOptions, ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
     SequentialOptions, sequential_quadratic_programming,
@@ -17,7 +18,7 @@ use ndarray::{Array1, ArrayView1, array};
 /// Print actual termination and independently checked feasibility. A work limit does not establish an optimum.
 fn main() -> Result<()> {
     let command = LessonOptions::from_env()?;
-    let bounds = DesignBox::new(array![0.0, 0.0], array![2.0, 2.0])?;
+    let bounds = PointBounds::new(array![0.0, 0.0], array![2.0, 2.0])?;
     let mut objective =
         |point: ArrayView1<'_, f64>| Ok((point[0] - 1.0).powi(2) + (point[1] - 1.0).powi(2));
     let mut residual = |point: ArrayView1<'_, f64>| {
@@ -29,11 +30,13 @@ fn main() -> Result<()> {
         common: ConstrainedOptions {
             max_iterations: 40,
             max_evaluations: Some(300),
-            max_constraint_evaluations: Some(300),
             retain_history: command.diagnostics,
             ..Default::default()
         },
-        retain_subproblem_history: command.diagnostics,
+        quadratic_program_options: designopt_point::programming::ActiveSetOptions {
+            retain_history: command.diagnostics,
+            ..Default::default()
+        },
         ..Default::default()
     };
     // Each quadratic model approximates the local objective and linearized constraint.
@@ -52,7 +55,7 @@ fn main() -> Result<()> {
         result.point, result.objective_value
     );
     println!(
-        "Status: {}; feasible: {}; final checked: {}; converged: {}; success: {}",
+        "Status: {}; feasible: {:?}; final checked: {}; converged: {}; success: {}",
         result.status.as_str(),
         result.feasible,
         result.final_checked,
@@ -69,7 +72,7 @@ fn main() -> Result<()> {
     println!("{}", result.message);
     if !result.success
         || !result.final_checked
-        || !result.feasible
+        || result.feasible != Some(true)
         || result
             .objective_value
             .is_none_or(|value| (value - 0.5).abs() > 1e-5)

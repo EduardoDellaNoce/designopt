@@ -38,7 +38,6 @@ fn mapped_beam_minimum_matches_engineering_limits() -> Result<()> {
                 common: ConstrainedOptions {
                     max_iterations: 60,
                     max_evaluations: Some(400),
-                    max_constraint_evaluations: Some(400),
                     retain_history: false,
                     ..Default::default()
                 },
@@ -48,7 +47,32 @@ fn mapped_beam_minimum_matches_engineering_limits() -> Result<()> {
         )?;
         assert!(result.optimization.success, "{:?}", result.optimization);
         assert!((result.optimization.point[0] - expected).abs() < 1e-6);
+        assert!(result.optimization.final_checked);
         let final_response = result.final_evaluation.expect("final callbacks completed");
+        assert_eq!(final_response.full_design[1], result.optimization.point[0]);
+        assert_eq!(
+            Some(final_response.objective),
+            result.optimization.objective_value
+        );
+        assert_eq!(
+            final_response.constraints()?,
+            *result
+                .optimization
+                .final_constraints
+                .as_ref()
+                .expect("accepted residual witness")
+        );
+        assert!(
+            result
+                .optimization
+                .observation_witness
+                .as_ref()
+                .expect("accepted scalar witness")
+                .matches(
+                    array![final_response.full_design[1]].view(),
+                    Some(final_response.objective)
+                )
+        );
         assert_eq!(final_response.performance_residuals[0], f64::NEG_INFINITY);
         assert!(final_response.physical_residuals.is_empty());
         assert!(
@@ -79,6 +103,11 @@ fn deterministic_cache_is_explicit_and_keeps_rejection_signals() -> Result<()> {
         assert!((objective - 25.12 / 30.0).abs() < 1e-14);
         assert_eq!(constraints.inequality[0], f64::NEG_INFINITY);
         assert_eq!(model.work().physical_rows, if reuse { 1 } else { 2 });
+        model.evaluate(array![0.09].view())?;
+        model.evaluate(array![0.08].view())?;
+        assert_eq!(model.work().requests, 4);
+        assert_eq!(model.work().physical_rows, if reuse { 3 } else { 4 });
+        assert_eq!(model.work().cache_hits, usize::from(reuse));
         let rejected = model.evaluate(array![0.0].view())?;
         assert_eq!(rejected.objective, f64::INFINITY);
         assert!(

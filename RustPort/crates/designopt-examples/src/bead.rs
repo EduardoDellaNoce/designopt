@@ -230,9 +230,9 @@ pub fn solve_cycloid(horizontal_distance: f64, vertical_distance: f64) -> Result
         ));
     }
     let residual = |angle: f64| {
-        let (h, v) = if angle < 1e-3 {
+        let (h, v) = if angle < 1.0 {
             (
-                angle / 6.0 * (1.0 - angle.powi(2) / 20.0 + angle.powi(4) / 840.0),
+                angle / 6.0 * angle_minus_sine_series_ratio(angle),
                 if angle == 0.0 {
                     0.5
                 } else {
@@ -275,13 +275,55 @@ pub fn solve_cycloid(horizontal_distance: f64, vertical_distance: f64) -> Result
     Ok(reference)
 }
 
-/// Return finite dimensionless horizontal and downward cycloid factors for a finite first-arch angle.
+/// Return dimensionless horizontal and downward cycloid factors for a finite angle.
 /// A series evaluates the cubic horizontal launch factor without subtracting nearly equal floating-point values.
 fn cycloid_factors(angle: f64) -> (f64, f64) {
-    let horizontal = if angle.abs() < 1e-3 {
-        angle.powi(3) / 6.0 * (1.0 - angle.powi(2) / 20.0 + angle.powi(4) / 840.0)
+    let horizontal = if angle.abs() < 1.0 {
+        angle.powi(3) / 6.0 * angle_minus_sine_series_ratio(angle)
     } else {
         angle - angle.sin()
     };
     (horizontal, 2.0 * (angle / 2.0).sin().powi(2))
+}
+
+/// Return the signed horizontal and vertical endpoint errors of a finite cycloid candidate.
+/// `radius_angle` is `[radius, angle]`; `distance_xy` is `[horizontal distance, downward distance]`.
+/// Return `[r*(theta-sin(theta))-x, y-r*2*sin(theta/2)^2]`, without requiring positive inputs.
+/// Nonfinite input returns an input error. Unrepresentable reconstructed residuals return a numerical error.
+/// Signed residuals retain the side of the endpoint. Squaring would erase signs and create double roots.
+pub fn brachistochrone_endpoint_error(
+    radius_angle: [f64; 2],
+    distance_xy: [f64; 2],
+) -> Result<[f64; 2]> {
+    if radius_angle
+        .iter()
+        .chain(&distance_xy)
+        .any(|value| !value.is_finite())
+    {
+        return Err(DesignOptError::InvalidInput(
+            "cycloid candidate and endpoint must be finite two-element vectors".into(),
+        ));
+    }
+    let (horizontal, vertical) = cycloid_factors(radius_angle[1]);
+    let residual = [
+        radius_angle[0] * horizontal - distance_xy[0],
+        distance_xy[1] - radius_angle[0] * vertical,
+    ];
+    if residual.iter().any(|value| !value.is_finite()) {
+        return Err(DesignOptError::Numerical(
+            "cycloid endpoint residual is not finite".into(),
+        ));
+    }
+    Ok(residual)
+}
+
+/// Evaluate `(theta-sin(theta))/(theta^3/6)` for `abs(theta)<1` with a nested Taylor series.
+/// Return the dimensionless ratio. Terms through `theta^17/17!` avoid cancellation near zero.
+fn angle_minus_sine_series_ratio(angle: f64) -> f64 {
+    let square = angle * angle;
+    let mut ratio = 1.0;
+    for k in (2..=8).rev() {
+        ratio = 1.0 - square / ((2 * k) * (2 * k + 1)) as f64 * ratio;
+    }
+    ratio
 }

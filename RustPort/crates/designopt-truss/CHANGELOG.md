@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Parametric rejection and stable response reduction
+
+- Reject finite nonpositive design geometry/material properties by row with positive-infinite physical and performance signals.
+  Keep nonfinite design data and invalid fixed material parameters as call errors.
+- Validate positive finite section area/inertia before unrelated row skipping.
+  Preserve material callbacks for every row and responses for material-only violations.
+- Scale force before stable norm and displacement reductions.
+  Preserve zero-load output without requiring a representable raw load norm.
+
 ## 0.1.0 — 2026-10-22
 
 - Add native sparse linear truss analysis in any positive spatial dimension.

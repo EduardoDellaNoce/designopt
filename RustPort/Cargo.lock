@@ -493,6 +493,7 @@ dependencies = [
 name = "designopt-examples"
 version = "0.1.0"
 dependencies = [
+ "designopt-applications",
  "designopt-core",
  "designopt-plotting",
  "designopt-point",

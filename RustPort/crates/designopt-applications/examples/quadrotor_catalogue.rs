@@ -39,6 +39,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     println!("Reference design with 200 g carried payload; ten-aircraft fleet.");
+    println!("Supply voltage [V]: {}", fleet.system().battery_voltage());
+    println!(
+        "Accepted motor speed [rev/s]: {}; voltage bound active: {}",
+        result.speed_diagnostics().accepted_rotational_speed[0],
+        result.speed_diagnostics().voltage_bound_active[0],
+    );
     println!(
         "Available thrust supports weight: {}",
         result.can_hover()[0]

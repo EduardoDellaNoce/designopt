@@ -49,11 +49,13 @@ fn main() -> Result<()> {
             common: ConstrainedOptions {
                 max_iterations: 60,
                 max_evaluations: Some(400),
-                max_constraint_evaluations: Some(400),
                 retain_history: command.diagnostics,
                 ..Default::default()
             },
-            retain_subproblem_history: command.diagnostics,
+            quadratic_program_options: designopt_point::programming::ActiveSetOptions {
+                retain_history: command.diagnostics,
+                ..Default::default()
+            },
             ..Default::default()
         },
         true, // This fixed-parameter physical model is deterministic. Disable reuse for noisy or stateful mappings.
@@ -61,7 +63,7 @@ fn main() -> Result<()> {
     let solver = &result.optimization;
     println!("Analytic minimum height: {minimum_height:.10} m");
     println!(
-        "Height: {} m; scaled mass objective: {:?}; status {}; feasible {}; final checked {}; success {}",
+        "Height: {} m; scaled mass objective: {:?}; status {}; feasible {:?}; final checked {}; success {}",
         solver.point,
         solver.objective_value,
         solver.status.as_str(),
@@ -95,7 +97,7 @@ fn main() -> Result<()> {
     );
     if !solver.success
         || !solver.final_checked
-        || !solver.feasible
+        || solver.feasible != Some(true)
         || (solver.point[0] - minimum_height).abs() > 1e-6
     {
         return Err(DesignOptError::Numerical(

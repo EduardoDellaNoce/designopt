@@ -125,11 +125,18 @@ Tube formulas use outer radius `r`, wall thickness `t`, and length `L`:
 
 Euler buckling assumes a straight elastic bar with pinned ends. It does not describe post-buckling behavior.
 A wall with `t > r` rejects its design row. A wall with `t == r` is a valid solid bar.
-The material callback receives modulus and density for every row, including rejected walls.
+Finite nonpositive radius, thickness, modulus, density, or yield strength rejects its design row.
+The row receives positive-infinite geometry deficits, performance, and structural-rejection evidence.
+NaN or infinite designs remain call errors. Fixed material density and yield strength must be positive and finite.
+Every valid section must produce positive finite area and inertia before unrelated row rejection can skip its solve.
+The material callback receives modulus and density for every row, including nonpositive values and rejected walls.
+A material-only deficit does not suppress otherwise valid physical response predictions.
 It returns one finite physical deficit per element. Nonpositive deficits satisfy the material conditions.
 
 `TrussMappingResult` contains `performance`, `physical_feasibility`, and aligned `performance_names`.
 The first measure is total work divided by total load magnitude. Zero load gives zero displacement in load direction.
+The calculation scales force by its largest absolute entry, then uses a stable hypotenuse norm before the displacement dot product.
+This avoids overflow in an intermediate force norm when the final directional displacement is representable.
 Tube physical columns contain `thickness-radius`, optional material deficits, and a final structural-rejection column.
 Movable-node physical output contains only the structural-rejection column.
 Accepted structural entries are negative infinity. Rejected structural entries are positive infinity.

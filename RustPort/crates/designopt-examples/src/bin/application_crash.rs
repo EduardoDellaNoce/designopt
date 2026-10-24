@@ -8,6 +8,7 @@ use designopt_core::{
     DeficitConversionPolicy, DesignBox, DesignEvaluator, FixedVariableMapping,
     MappedDesignEvaluator, Result, sample_box, score_deficits,
 };
+use designopt_examples::crash_xray::car_crash_feasible_geometry;
 use designopt_examples::{LessonOptions, crash_measures};
 use designopt_plotting::{PlotOptions, scatter_svg};
 use designopt_sso::{BoxSsoOptions, optimize_box_seeded};
@@ -20,6 +21,13 @@ use rand_chacha::ChaCha8Rng;
 /// A sampled candidate supports design exploration. It does not establish time-resolved occupant or structural safety.
 fn main() -> Result<()> {
     let command = LessonOptions::from_env()?;
+    let geometry = car_crash_feasible_geometry([2000.0, 0.3, 0.3, 15.6], 320.0)?;
+    println!(
+        "Analytic largest feasible force box [N]: {} to {}; center {}",
+        geometry.bounds.lower(),
+        geometry.bounds.upper(),
+        geometry.seed
+    );
     let known = array![[350e3, 500e3, 2000.0, 0.3, 0.3]];
     println!(
         "Reference response [energy J, acceleration m/s^2, order N]: {}",
