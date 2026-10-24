@@ -6,8 +6,9 @@
 use crate::evaluator::{masked_evaluation, validate_batch};
 use crate::sampling::validate_projection_samples;
 use crate::{
-    BuiltinProjectionSampler, ConfigurationStamp, JobControl, MarkerCriterion, ProjectionSampler,
-    Result, SamplingDiagnostics, XRayConfig, XRayDomain, XRayError, XRayEvaluator, XRayWorkPlan,
+    BuiltinProjectionSampler, ConfigurationStamp, EvaluatorMetadata, JobControl, MarkerCriterion,
+    NumericChannel, NumericChannelLayout, ProjectionSampler, Result, SamplingDiagnostics,
+    XRayConfig, XRayDomain, XRayError, XRayEvaluator, XRayWorkPlan,
 };
 use designopt_core::{DesignBox, DesignEvaluation};
 use designopt_sso::label_evaluation;
@@ -15,9 +16,10 @@ use ndarray::{Array2, Axis, Slice};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
-use std::time::Instant;
+use std::{collections::BTreeMap, time::Instant};
 
-/// One aligned two-variable projection. Deficits are effective after activation; raw deficits preserve the model output.
+/// One aligned two-variable projection. Primary deficits retain the raw normalized model output.
+/// Only labels, scores, and markers use performance activation. Every physical deficit remains mandatory.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Projection {
     pub pair: [usize; 2],
@@ -27,10 +29,10 @@ pub struct Projection {
     pub performance_deficit: Array2<f64>,
     #[serde(with = "crate::wire::matrix")]
     pub physical_deficit: Array2<f64>,
-    #[serde(with = "crate::wire::matrix")]
-    pub raw_performance_deficit: Array2<f64>,
-    #[serde(with = "crate::wire::matrix")]
-    pub raw_physical_deficit: Array2<f64>,
+    pub performance_active: Vec<bool>,
+    pub numeric_channels: BTreeMap<String, NumericChannel>,
+    pub chunk_lengths: Vec<usize>,
+    pub batch_metadata: Vec<EvaluatorMetadata>,
     #[serde(with = "crate::wire::optional_matrix")]
     pub performance_measure: Option<Array2<f64>>,
     #[serde(with = "crate::wire::optional_matrix")]
@@ -95,7 +97,7 @@ pub fn compute_projections_with_sampler<
 ) -> Result<ProjectionResult> {
     let config = domain.config();
     config.validate()?;
-    let plan = config.plan_workload()?;
+    let mut plan = config.plan_workload()?;
     control.check()?;
     let start = Instant::now();
     let producing_configuration = domain.stamp_checked(control)?;
@@ -137,6 +139,9 @@ pub fn compute_projections_with_sampler<
         let mut raw_f = Array2::zeros((n, qf));
         let mut measure_p = None;
         let mut measure_f = None;
+        let mut numeric_channels = BTreeMap::<String, NumericChannel>::new();
+        let mut chunk_lengths = Vec::new();
+        let mut batch_metadata = Vec::new();
         for offset in (0..n).step_by(config.batch_size) {
             control.check()?;
             if producing_configuration != domain.stamp_checked(control)? {
@@ -150,14 +155,58 @@ pub fn compute_projections_with_sampler<
             control.advance(end - offset, 0, 0)?;
             control.check()?;
             validate_batch(&output, end - offset, config)?;
-            let schema = (
-                output.performance_measure.is_some(),
-                output.physical_measure.is_some(),
-            );
-            if expected_schema.is_some_and(|x| x != schema) {
-                return Err(XRayError::InvalidInput("optional raw-measure schema changed between evaluator batches or projection pairs".into()));
+            let schema = numeric_layout(
+                qp,
+                qf,
+                output.performance_measure.as_ref().map(Array2::ncols),
+                output.physical_measure.as_ref().map(Array2::ncols),
+                &output.numeric_channels,
+            )?;
+            if expected_schema
+                .as_ref()
+                .is_some_and(|expected| expected != &schema)
+            {
+                return Err(XRayError::InvalidInput(
+                    "numeric channel schema changed between evaluator batches or projection pairs"
+                        .into(),
+                ));
             }
-            expected_schema = Some(schema);
+            if expected_schema.is_none() {
+                plan.numeric_channel_layout = numeric_layout(
+                    qp,
+                    qf,
+                    output
+                        .performance_measure
+                        .as_ref()
+                        .filter(|_| config.retain_raw_measures)
+                        .map(Array2::ncols),
+                    output
+                        .physical_measure
+                        .as_ref()
+                        .filter(|_| config.retain_raw_measures)
+                        .map(Array2::ncols),
+                    &output.numeric_channels,
+                )?;
+                plan.retained_numeric_bytes =
+                    retained_numeric_bytes(&plan.numeric_channel_layout, plan.sample_count)?;
+                expected_schema = Some(schema);
+            }
+            chunk_lengths.push(end - offset);
+            batch_metadata.push(output.metadata);
+            for (name, channel) in output.numeric_channels {
+                let aggregate = numeric_channels
+                    .entry(name)
+                    .or_insert_with(|| NumericChannel {
+                        rows: 0,
+                        columns: channel.columns,
+                        dtype: channel.dtype.clone(),
+                        bytes: Vec::new(),
+                    });
+                aggregate.rows = aggregate.rows.checked_add(channel.rows).ok_or_else(|| {
+                    XRayError::InvalidInput("numeric channel row count overflows".into())
+                })?;
+                aggregate.bytes.extend_from_slice(&channel.bytes);
+            }
             raw_p
                 .slice_axis_mut(Axis(0), Slice::from(offset..end))
                 .assign(output.evaluation.performance_deficit());
@@ -227,10 +276,16 @@ pub fn compute_projections_with_sampler<
         projections.push(Projection {
             pair,
             samples,
-            performance_deficit: effective.performance_deficit().clone(),
-            physical_deficit: effective.physical_feasibility_deficit().clone(),
-            raw_performance_deficit: raw_p,
-            raw_physical_deficit: raw_f,
+            performance_deficit: raw_p,
+            physical_deficit: raw_f,
+            performance_active: config
+                .quantities
+                .iter()
+                .map(|quantity| quantity.active)
+                .collect(),
+            numeric_channels,
+            chunk_lengths,
+            batch_metadata,
             performance_measure: measure_p,
             physical_measure: measure_f,
             score: labels.score.to_vec(),
@@ -258,4 +313,70 @@ pub fn compute_projections_with_sampler<
         sampling,
         elapsed_seconds: start.elapsed().as_secs_f64(),
     })
+}
+
+/// Describe retained evaluator arrays without counting samples, labels, or arbitrary metadata.
+/// Every extra channel keeps its exact dtype. Deficits and native raw measures use little-endian f64.
+pub(crate) fn numeric_layout(
+    performance_columns: usize,
+    physical_columns: usize,
+    performance_measure_columns: Option<usize>,
+    physical_measure_columns: Option<usize>,
+    extra: &BTreeMap<String, NumericChannel>,
+) -> Result<Vec<NumericChannelLayout>> {
+    let mut layout = Vec::new();
+    for (name, columns) in [
+        ("performance_deficit", Some(performance_columns)),
+        ("physical_deficit", Some(physical_columns)),
+        ("performance_measure", performance_measure_columns),
+        ("physical_measure", physical_measure_columns),
+    ] {
+        if let Some(columns) = columns {
+            layout.push(NumericChannelLayout {
+                name: name.into(),
+                columns,
+                element_bytes: 8,
+                dtype: "<f8".into(),
+            });
+        }
+    }
+    for (name, channel) in extra {
+        if matches!(
+            name.as_str(),
+            "performance_deficit"
+                | "physical_deficit"
+                | "physical_feasibility_deficit"
+                | "performance_measure"
+                | "physical_measure"
+        ) {
+            return Err(XRayError::InvalidInput(
+                "extra numeric channels must not duplicate primary channel names".into(),
+            ));
+        }
+        channel.validate()?;
+        layout.push(NumericChannelLayout {
+            name: name.clone(),
+            columns: channel.columns,
+            element_bytes: channel.element_bytes()?,
+            dtype: channel.dtype.clone(),
+        });
+    }
+    Ok(layout)
+}
+
+/// Count the bytes of the declared retained numeric channels with checked integer arithmetic.
+pub(crate) fn retained_numeric_bytes(
+    layout: &[NumericChannelLayout],
+    rows: usize,
+) -> Result<usize> {
+    let bytes_per_row = layout.iter().try_fold(0usize, |total, channel| {
+        channel
+            .columns
+            .checked_mul(channel.element_bytes)
+            .and_then(|bytes| total.checked_add(bytes))
+            .ok_or_else(|| XRayError::InvalidInput("numeric channel byte count overflows".into()))
+    })?;
+    bytes_per_row
+        .checked_mul(rows)
+        .ok_or_else(|| XRayError::InvalidInput("retained numeric byte count overflows".into()))
 }

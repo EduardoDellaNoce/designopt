@@ -9,6 +9,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+mod candidate;
 mod chart;
 mod diagnostic;
 mod engineering;
@@ -18,6 +19,10 @@ mod panels;
 mod scene;
 mod truss_diagnostic;
 
+pub use candidate::{
+    CandidateGridPlan, CandidatePlotOptions, CandidateSliceData, candidate_slice,
+    candidate_slice_scene, candidate_slice_svg,
+};
 pub use chart::{
     BoxOverlay, HistoryOrder, boxes_svg, heatmap_svg, heatmap_with_colorbar_svg, history_svg,
     history_xy_svg, intervals_svg, scatter_svg, scatter_svg_colored,
@@ -49,9 +54,9 @@ pub struct PlotOptions {
     pub x_label: String,
     /// Escaped vertical-axis label.
     pub y_label: String,
-    /// SVG width in pixels, from 240 to 8192.
+    /// SVG width in pixels, at least 240 to leave room for the plot margins.
     pub width: u32,
-    /// SVG height in pixels, from 200 to 8192.
+    /// SVG height in pixels, at least 200 to leave room for the plot margins.
     pub height: u32,
     /// Optional finite, strictly increasing horizontal bounds. Outside values are clipped.
     pub x_limits: Option<(f64, f64)>,
@@ -80,10 +85,7 @@ impl Default for PlotOptions {
 impl PlotOptions {
     /// Validate finite increasing axes, image dimensions, nonzero item limit, and bounded label lengths.
     pub fn validate(&self) -> Result<()> {
-        if !(240..=8192).contains(&self.width)
-            || !(200..=8192).contains(&self.height)
-            || self.max_points == 0
-        {
+        if self.width < 240 || self.height < 200 || self.max_points == 0 {
             return Err(invalid("plot dimensions or item limit are invalid"));
         }
         for (low, high) in [self.x_limits, self.y_limits].into_iter().flatten() {

@@ -341,7 +341,8 @@ fn display_only_edits_recolor_exports_without_any_new_model_work() {
             .configuration,
         producing.configuration
     );
-    let restored = XRaySession::from_session_json(&bytes, &Default::default()).unwrap();
+    let restored =
+        XRaySession::from_session_json(&bytes, &Default::default(), &Default::default()).unwrap();
     assert!(restored.projections_current());
     assert!(restored.optimization_current());
     assert_eq!(calls.load(Ordering::SeqCst), before_rows);
@@ -497,7 +498,8 @@ fn declared_factory_clones_coefficients_and_restoration_does_not_restore_a_live_
     .unwrap();
     live_session.commit_projections(current).unwrap();
     let bytes = live_session.session_json().unwrap();
-    let mut restored = XRaySession::from_session_json(&bytes, &Default::default()).unwrap();
+    let mut restored =
+        XRaySession::from_session_json(&bytes, &Default::default(), &Default::default()).unwrap();
     assert!(restored.projections_current());
     assert!(
         !restored
@@ -514,7 +516,8 @@ fn declared_factory_clones_coefficients_and_restoration_does_not_restore_a_live_
     );
     let mut changed_limits = restored.domain.config().limits.clone();
     changed_limits.maximum_wall_time_seconds += 1.0;
-    let historical = XRaySession::from_session_json(&bytes, &changed_limits).unwrap();
+    let historical =
+        XRaySession::from_session_json(&bytes, &changed_limits, &Default::default()).unwrap();
     assert!(!historical.projections_current());
     assert!(historical.projection_result().is_some());
     assert!(historical.session_json().is_err());

@@ -1,5 +1,15 @@
 # Changes
 
+## Unreleased
+
+### Candidate slices and display controls
+
+- Add candidate-region slice planning and detached one-, two-, and three-dimensional geometry.
+  Default to two million queried nodes and 10,000-row classification batches, with explicit uncapped options.
+- Keep membership labels authoritative and document score interpolation, saddle decisions, zero-score shifts,
+  fixed envelopes, and the limits of boundary-vertex evidence.
+- Remove the fixed 8,192-pixel image upper bound while retaining 240-by-200 layout minima.
+
 ## 0.1.0 - 2026-10-22
 
 - Add labeled explicit-coordinate diagnostic curves, scatter layers, envelopes, and phase/target references.

@@ -173,57 +173,62 @@ impl DesignParameter {
     }
 }
 
-/// Bounds on library-owned work. Evaluator allocations and GUI driver memory remain external.
+/// Cooperative background-job deadline. Workbook and archive readers own their input-security limits.
+/// This record does not cap domain size, retained arrays, output bytes, or rendering work.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct XRayResourceLimits {
-    pub maximum_variables: usize,
-    pub maximum_quantities: usize,
-    pub maximum_pairs: usize,
-    pub maximum_samples_per_pair: usize,
-    pub maximum_total_evaluations: usize,
-    pub maximum_memory_bytes: usize,
-    pub maximum_output_rows: usize,
-    pub maximum_output_bytes: usize,
     pub maximum_wall_time_seconds: f64,
 }
 
 impl Default for XRayResourceLimits {
-    /// Bound a study to 128 variables, 512 pairs, two million rows, and 512 MiB estimated arrays.
+    /// Use a one-hour cooperative deadline. A running evaluator call cannot be interrupted.
     fn default() -> Self {
         Self {
-            maximum_variables: 128,
-            maximum_quantities: 256,
-            maximum_pairs: 512,
-            maximum_samples_per_pair: 250_000,
-            maximum_total_evaluations: 2_000_000,
-            maximum_memory_bytes: 512 * 1024 * 1024,
-            maximum_output_rows: 2_000_000,
-            maximum_output_bytes: 200 * 1024 * 1024,
             maximum_wall_time_seconds: 3600.0,
         }
     }
 }
 
 impl XRayResourceLimits {
-    /// Require positive counts and a positive finite representable cooperative time limit.
+    /// Require a positive finite deadline representable by the native duration type.
     pub fn validate(&self) -> Result<()> {
-        if [
-            self.maximum_variables,
-            self.maximum_quantities,
-            self.maximum_pairs,
-            self.maximum_samples_per_pair,
-            self.maximum_total_evaluations,
-            self.maximum_memory_bytes,
-            self.maximum_output_rows,
-            self.maximum_output_bytes,
-        ]
-        .contains(&0)
-            || !self.maximum_wall_time_seconds.is_finite()
+        if !self.maximum_wall_time_seconds.is_finite()
             || self.maximum_wall_time_seconds <= 0.0
             || std::time::Duration::try_from_secs_f64(self.maximum_wall_time_seconds).is_err()
         {
             return Err(XRayError::InvalidInput(
-                "resource limits must be positive and representable".into(),
+                "the cooperative deadline must be positive, finite, and representable".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Fixed admission limit for one projection request, summed over every selected pair.
+pub const MAXIMUM_TOTAL_PROJECTION_SAMPLES: usize = 2_000_000;
+
+/// Security bound for untrusted portable session input. It never limits session output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionInputLimits {
+    pub maximum_bytes: usize,
+}
+
+impl Default for SessionInputLimits {
+    /// Admit at most 200 MiB of untrusted session JSON before deserialization.
+    fn default() -> Self {
+        Self {
+            maximum_bytes: 200 * 1024 * 1024,
+        }
+    }
+}
+
+impl SessionInputLimits {
+    /// Require a positive byte bound with room for a read sentinel.
+    pub fn validate(&self) -> Result<()> {
+        if self.maximum_bytes == 0 || self.maximum_bytes == usize::MAX {
+            return Err(XRayError::InvalidInput(
+                "session input maximum_bytes must be positive and smaller than usize::MAX".into(),
             ));
         }
         Ok(())
@@ -271,17 +276,12 @@ pub struct XRayConfig {
 
 impl XRayConfig {
     /// Construct defaults from named variables, performance quantities, and compiled evaluator identity.
-    /// Select all unordered variable pairs. Require at least two variables and a valid work plan.
+    /// Select all unordered variable pairs. Require at least two variables. The projection request admits its work later.
     pub fn new(
         variables: Vec<DesignVariable>,
         quantities: Vec<QuantityOfInterest>,
         evaluator_id: impl Into<String>,
     ) -> Result<Self> {
-        if variables.len() > XRayResourceLimits::default().maximum_variables {
-            return Err(XRayError::InvalidInput(
-                "variable count exceeds default limits before pair allocation".into(),
-            ));
-        }
         let pairs = (0..variables.len())
             .flat_map(|i| ((i + 1)..variables.len()).map(move |j| [i, j]))
             .collect();
@@ -289,7 +289,7 @@ impl XRayConfig {
     }
 
     /// Construct defaults with an explicit ordered pair subset, avoiding unnecessary all-pair work in large domains.
-    /// Require distinct valid indices per pair, no exact duplicate pairs, and a valid bounded work plan.
+    /// Require distinct valid indices per pair, no exact duplicate pairs, and positive scalar work settings.
     pub fn with_pairs(
         variables: Vec<DesignVariable>,
         quantities: Vec<QuantityOfInterest>,
@@ -319,7 +319,7 @@ impl XRayConfig {
         Ok(result)
     }
 
-    /// Validate records, unique names and pairs, evaluator identity, options, and bounded projection work.
+    /// Validate records, unique names and pairs, evaluator identity, options, and positive scalar work settings.
     pub fn validate(&self) -> Result<()> {
         self.limits.validate()?;
         valid_name(&self.evaluator_id)?;
@@ -330,16 +330,9 @@ impl XRayConfig {
                 "monitor must be one-based and projection columns must be positive".into(),
             ));
         }
-        if self.variables.len() < 2
-            || self.variables.len() > self.limits.maximum_variables
-            || self
-                .quantities
-                .len()
-                .saturating_add(self.physical_quantities.len())
-                > self.limits.maximum_quantities
-        {
+        if self.variables.len() < 2 {
             return Err(XRayError::InvalidInput(
-                "variable or quantity count is outside resource limits".into(),
+                "X-Ray requires at least two design variables".into(),
             ));
         }
         unique_names(self.variables.iter().map(|x| x.name.as_str()))?;
@@ -376,59 +369,42 @@ impl XRayConfig {
                 ));
             }
         }
-        if self.desired_pairs.is_empty() || self.batch_size == 0 {
+        if self.desired_pairs.is_empty() || self.batch_size == 0 || self.samples_per_pair == 0 {
             return Err(XRayError::InvalidInput(
-                "select at least one pair and a positive evaluation batch size".into(),
+                "select at least one pair, positive samples per pair, and a positive evaluation batch size".into(),
             ));
         }
         self.optimization_options.validate()?;
-        self.plan_workload()?;
         Ok(())
     }
 
-    /// Estimate sample, evaluator, retained-channel, and working-array work with checked integer arithmetic.
-    /// Return an error before sampling when rows, memory, or declared exports exceed configured limits.
+    /// Count and admit one projection request before samples or evaluator arrays are allocated.
+    /// Configuration edits remain valid above this limit. Only a request applies the fixed two-million-row rule.
+    /// Return exact pair, row, and panel counts. The first evaluator batch adds its numeric channel layout.
     pub fn plan_workload(&self) -> Result<XRayWorkPlan> {
-        let rows = checked_mul(self.desired_pairs.len(), self.samples_per_pair)?;
-        let q = self.quantities.len() + self.physical_quantities.len();
-        let channels = checked_mul(q, if self.retain_raw_measures { 3 } else { 2 })?;
-        let row_bytes = checked_mul(
-            self.variables
-                .len()
-                .checked_add(channels)
-                .and_then(|v| v.checked_add(10))
-                .ok_or_else(overflow)?,
-            8,
-        )?;
-        let retained = checked_mul(rows, row_bytes)?;
-        let memory = retained
-            .checked_mul(2)
-            .ok_or_else(overflow)?
-            .checked_add(checked_mul(
-                self.batch_size.min(self.samples_per_pair),
-                row_bytes.checked_mul(2).ok_or_else(overflow)?,
-            )?)
-            .ok_or_else(overflow)?;
-        let export = checked_mul(rows, checked_mul(self.variables.len() + channels + 12, 32)?)?;
-        if self.samples_per_pair == 0
-            || self.samples_per_pair > self.limits.maximum_samples_per_pair
-            || self.desired_pairs.len() > self.limits.maximum_pairs
-            || rows > self.limits.maximum_total_evaluations
-            || rows > self.limits.maximum_output_rows
-            || memory > self.limits.maximum_memory_bytes
-            || export > self.limits.maximum_output_bytes
-        {
+        if self.samples_per_pair == 0 {
             return Err(XRayError::InvalidInput(
-                "projection request exceeds configured row, pair, memory, or export limits".into(),
+                "samples per pair must be positive".into(),
             ));
+        }
+        let rows = checked_mul(self.desired_pairs.len(), self.samples_per_pair)?;
+        if rows > MAXIMUM_TOTAL_PROJECTION_SAMPLES {
+            return Err(XRayError::InvalidInput(format!(
+                "{} projection pairs with {} samples each require {} total projection samples; the limit is {}. Select fewer pairs or fewer samples per pair.",
+                self.desired_pairs.len(),
+                self.samples_per_pair,
+                rows,
+                MAXIMUM_TOTAL_PROJECTION_SAMPLES
+            )));
         }
         Ok(XRayWorkPlan {
             pairs: self.desired_pairs.clone(),
             samples_per_pair: self.samples_per_pair,
             sample_count: rows,
             evaluation_count: rows,
-            memory_estimate_bytes: memory,
-            export_byte_estimate: export,
+            figure_count: self.desired_pairs.len(),
+            numeric_channel_layout: Vec::new(),
+            retained_numeric_bytes: 0,
             hard_deadline_enforced: false,
         })
     }
@@ -527,15 +503,17 @@ impl XRayConfig {
     }
 }
 
-/// Preflight counts and estimates. In-process evaluation cannot enforce a hard deadline.
+/// Exact admitted row/panel counts and retained numeric channel bytes. No memory or export heuristic appears here.
+/// In-process evaluation cannot enforce a hard deadline during an evaluator call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct XRayWorkPlan {
     pub pairs: Vec<[usize; 2]>,
     pub samples_per_pair: usize,
     pub sample_count: usize,
     pub evaluation_count: usize,
-    pub memory_estimate_bytes: usize,
-    pub export_byte_estimate: usize,
+    pub figure_count: usize,
+    pub numeric_channel_layout: Vec<crate::NumericChannelLayout>,
+    pub retained_numeric_bytes: usize,
     pub hard_deadline_enforced: bool,
 }
 

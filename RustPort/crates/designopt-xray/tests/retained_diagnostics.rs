@@ -88,7 +88,7 @@ fn retained_archive_preserves_exact_arrays_missing_fields_and_producing_inputs()
     let bytes = std::fs::read(&file.0).unwrap();
     assert!(session.export_diagnostics(&file.0).is_err());
     assert_eq!(bytes, std::fs::read(&file.0).unwrap());
-    let restored = read_diagnostic_archive(&file.0, &session.domain.config().limits).unwrap();
+    let restored = read_diagnostic_archive(&file.0, &Default::default()).unwrap();
     let samples = &restored.arrays["iteration_000000_samples"];
     assert_eq!(samples.shape, vec![12, 3]);
     assert!(
@@ -151,7 +151,12 @@ fn retained_archive_preserves_exact_arrays_missing_fields_and_producing_inputs()
 fn portable_session_restoration_keeps_detailed_diagnostics_unavailable() {
     let session = retained_session();
     let bytes = session.session_json().unwrap();
-    let restored = XRaySession::from_session_json(&bytes, &session.domain.config().limits).unwrap();
+    let restored = XRaySession::from_session_json(
+        &bytes,
+        &session.domain.config().limits,
+        &Default::default(),
+    )
+    .unwrap();
     assert!(restored.optimization_current());
     assert!(
         restored

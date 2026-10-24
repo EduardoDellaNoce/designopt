@@ -70,7 +70,8 @@ fn inactive_requirement_cannot_hide_rejected_model_rows() {
     assert_eq!(p.is_good_performance, vec![true, false]);
     assert_eq!(p.model_rejected, vec![false, true]);
     assert_eq!(p.violated_requirement, vec![None, None]);
-    assert_eq!(p.performance_deficit[(0, 0)], f64::NEG_INFINITY);
+    assert_eq!(p.performance_deficit[(0, 0)], 2.0);
+    assert_eq!(p.performance_active, vec![false]);
 }
 
 /// Session edits preserve earlier evidence as historical and reject late results without partial replacement.

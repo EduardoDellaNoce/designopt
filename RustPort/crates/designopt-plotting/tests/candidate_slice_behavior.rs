@@ -1,0 +1,213 @@
+//! Protect candidate plotting admission, label decisions, interpolation, and degenerate envelopes.
+//!
+//! These fixtures inspect detached geometry. They create no figures and require no graphical backend.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use designopt_core::DesignBox;
+use designopt_plotting::{CandidatePlotOptions, candidate_slice};
+use ndarray::{ArrayView2, array};
+
+/// Count default grids without allocating them, and reject invalid fractional steps.
+#[test]
+fn grid_admission_counts_queried_nodes_before_classification() {
+    assert_eq!(
+        CandidatePlotOptions::default().plan(2).unwrap().node_count,
+        1_002_001
+    );
+    assert_eq!(
+        CandidatePlotOptions::default().plan(3).unwrap().node_count,
+        1_030_301
+    );
+    for step in [0.0, -0.1, 2.0, f64::NAN, f64::INFINITY] {
+        assert!(
+            CandidatePlotOptions {
+                step_size: Some(step),
+                ..Default::default()
+            }
+            .plan(1)
+            .is_err()
+        );
+    }
+    for dimensions in 1usize..=3 {
+        let nodes = 3usize.pow(dimensions as u32);
+        let options = CandidatePlotOptions {
+            step_size: Some(0.5),
+            maximum_grid_points: Some(nodes - 1),
+            ..Default::default()
+        };
+        assert!(options.plan(dimensions).is_err());
+        assert_eq!(
+            CandidatePlotOptions {
+                maximum_grid_points: Some(nodes),
+                ..options
+            }
+            .plan(dimensions)
+            .unwrap()
+            .node_count,
+            nodes
+        );
+    }
+}
+
+/// Equal fractional segments and explicit query batches preserve the affine interval crossings.
+#[test]
+fn interval_crossings_and_membership_batches_preserve_raw_scores() {
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    let mut batches = Vec::new();
+    let mut query = |samples: ArrayView2<'_, f64>| {
+        batches.push(samples.column(0).to_vec());
+        let scores: Vec<_> = samples
+            .column(0)
+            .iter()
+            .map(|x| (x - 0.45).abs() - 0.25)
+            .collect();
+        Ok((scores.iter().map(|&score| score <= 0.0).collect(), scores))
+    };
+    let data = candidate_slice(
+        &bounds,
+        &bounds,
+        &[0],
+        &[f64::NAN],
+        &mut query,
+        &CandidatePlotOptions {
+            step_size: Some(0.3),
+            membership_batch_size: Some(2),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(batches, vec![vec![0.0, 0.25], vec![0.5, 0.75], vec![1.0]]);
+    assert_eq!(data.query_count, 5);
+    assert_eq!(data.classification_batches, 3);
+    assert_eq!(data.intervals.len(), 1);
+    assert!((data.intervals[0][0] - 0.2).abs() < 1e-12);
+    assert!((data.intervals[0][1] - 0.7).abs() < 1e-12);
+}
+
+/// Authoritative all-inside labels draw a complete square even when every interpolation score is NaN.
+#[test]
+fn unknown_scores_keep_the_entire_inside_envelope() {
+    let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
+    let mut query = |samples: ArrayView2<'_, f64>| {
+        Ok((vec![true; samples.nrows()], vec![f64::NAN; samples.nrows()]))
+    };
+    let data = candidate_slice(
+        &bounds,
+        &bounds,
+        &[0, 1],
+        &[f64::NAN; 2],
+        &mut query,
+        &CandidatePlotOptions {
+            step_size: Some(0.5),
+            membership_batch_size: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(data.query_count, 9);
+    assert_eq!(data.classification_batches, 1);
+    let area: f64 = data
+        .filled_triangles
+        .iter()
+        .map(|[a, b, c]| {
+            ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() / 2.0
+        })
+        .sum();
+    assert!((area - 1.0).abs() < 1e-12);
+}
+
+/// Affine scores place the closed plane exactly; a collapsed envelope produces one sheet or no drawable surface.
+#[test]
+fn closed_affine_surfaces_preserve_plane_position_and_fixed_intervals() {
+    let bounds = DesignBox::new(array![0.0, 0.0, 0.0], array![1.0, 1.0, 1.0]).unwrap();
+    let options = CandidatePlotOptions {
+        step_size: Some(0.25),
+        ..Default::default()
+    };
+    let mut plane = |samples: ArrayView2<'_, f64>| {
+        let scores: Vec<_> = samples.column(0).iter().map(|x| x - 0.2).collect();
+        Ok((scores.iter().map(|&score| score <= 0.0).collect(), scores))
+    };
+    let data = candidate_slice(
+        &bounds,
+        &bounds,
+        &[0, 1, 2],
+        &[f64::NAN; 3],
+        &mut plane,
+        &options,
+    )
+    .unwrap();
+    assert!(!data.faces.is_empty());
+    assert!(
+        data.vertices
+            .iter()
+            .all(|point| point[0] >= 0.0 && point[0] <= 0.2 + 1e-12)
+    );
+    assert!(
+        data.vertices
+            .iter()
+            .any(|point| (point[0] - 0.2).abs() < 1e-12)
+    );
+    let mut inside = |samples: ArrayView2<'_, f64>| {
+        Ok((vec![true; samples.nrows()], vec![f64::NAN; samples.nrows()]))
+    };
+    let sheet = DesignBox::new(array![0.0, 0.0, 0.0], array![1.0, 1.0, 0.0]).unwrap();
+    let data = candidate_slice(
+        &bounds,
+        &sheet,
+        &[0, 1, 2],
+        &[f64::NAN; 3],
+        &mut inside,
+        &options,
+    )
+    .unwrap();
+    assert!(!data.faces.is_empty());
+    assert!(data.vertices.iter().all(|point| point[2] == 0.0));
+    let line = DesignBox::new(array![0.0, 0.0, 0.0], array![1.0, 0.0, 0.0]).unwrap();
+    let data = candidate_slice(
+        &bounds,
+        &line,
+        &[0, 1, 2],
+        &[f64::NAN; 3],
+        &mut inside,
+        &options,
+    )
+    .unwrap();
+    assert!(data.faces.is_empty());
+}
+
+/// Tiny affine scores with exact zero nodes follow the documented zero replacement instead of an unconditional affine-exact claim.
+#[test]
+fn accepted_zero_replacement_keeps_the_one_step_accuracy_limit_explicit() {
+    let bounds = DesignBox::new(array![0.0, 0.0, 0.0], array![1.0, 1.0, 1.0]).unwrap();
+    let mut query = |samples: ArrayView2<'_, f64>| {
+        let scores: Vec<_> = samples
+            .column(0)
+            .iter()
+            .map(|x| 1e-20 * (x - 0.5))
+            .collect();
+        Ok((scores.iter().map(|&score| score <= 0.0).collect(), scores))
+    };
+    let data = candidate_slice(
+        &bounds,
+        &bounds,
+        &[0, 1, 2],
+        &[f64::NAN; 3],
+        &mut query,
+        &CandidatePlotOptions {
+            step_size: Some(0.5),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let expected = 0.5 + 0.5 * f64::EPSILON / (f64::EPSILON + 5e-21);
+    let maximum = data
+        .vertices
+        .iter()
+        .map(|point| point[0])
+        .fold(0.0f64, f64::max);
+    assert!((maximum - expected).abs() < 1e-12);
+    assert!(maximum <= 1.0 && maximum > 0.5);
+}

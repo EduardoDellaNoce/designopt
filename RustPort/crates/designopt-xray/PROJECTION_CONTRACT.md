@@ -1,0 +1,113 @@
+# XRay projection and evidence contract
+
+An XRay configuration stores valid records and positive scalar work settings.
+It can store more projection work than one request can admit.
+Changing samples and pairs in either order remains valid.
+
+`XRayConfig::plan_workload` checks one projection request.
+The fixed limit is 2,000,000 samples, summed over all selected pairs.
+The request rejects an excess before sampling or model evaluation.
+`XRayWorker::start` checks this limit before it creates a worker.
+Optimization does not apply the projection limit.
+
+## Projection fields and activation
+
+`Projection::performance_deficit` and `physical_deficit` contain raw normalized deficits.
+They preserve the finite margin of an inactive performance requirement.
+`performance_active` declares the performance columns used for labels, scores, and markers.
+Every physical deficit always determines physical feasibility.
+The `active` field of a physical quantity does not disable its requirement.
+The graphical editor exposes activation only for performance quantities.
+
+Classification uses a temporary performance copy.
+An inactive finite deficit becomes negative infinity in that copy.
+Positive infinity stays a model-rejection signal, including in an inactive column.
+Physical deficits are copied without masking.
+This keeps numerical margins separate from classification decisions.
+
+The optimizer receives the same performance mask inside its evaluator adapter.
+It does not need a second model evaluation.
+Native marker indices remain zero-based `Option<usize>` values.
+`None` means no ordinary violation or a model-rejected row.
+
+## Counts and retained evidence
+
+`XRayWorkPlan` stores exact pairs, rows, and panel counts.
+The first evaluator batch supplies `numeric_channel_layout`.
+Every later batch and pair must have the same layout and dtype.
+`retained_numeric_bytes` equals rows times the sum of `column_count * element_bytes` over retained channels.
+It counts retained deficits, retained raw measures, and extra numeric channels.
+It does not count samples, labels, arbitrary metadata, or allocation overhead.
+This value is an exact channel-byte count, not a process-memory estimate.
+
+`NumericChannel` stores row-major bytes with the original real dtype.
+Boolean, integer, float32, and float64 representations remain distinct.
+Integer channels never pass through float64 during batching.
+Both optional raw-measure channels remain native float64 matrices.
+
+`chunk_lengths` aligns each retained batch with its sample rows.
+`batch_metadata` retains every evaluator metadata payload in batch order.
+The Python binding returns a one-batch payload unchanged, apart from copied known numeric channels.
+For several batches, `evaluator_output` contains `chunk_lengths`, `batch_metadata`, and joined extra channels.
+Known normalization factors broadcast to sample rows.
+Known prediction-range masks use one column.
+Known numeric copies are read-only in Python.
+Unknown payload fields remain caller-owned, as in the target Python contract.
+
+Python declarations preserve the payload type through `XRayEvaluation[MetadataT]`.
+Projection, evaluator, result, and evidence declarations carry the same type parameter.
+Session, registry, worker, and checked-result wrappers accept this type parameter at runtime.
+Their runtime classes stay unchanged when parameterized.
+Numeric channel and portable JSON declarations use separate types.
+
+`EvaluatorMetadata` separates an in-memory payload from its portable declaration.
+The numerical crate stores a language-owned payload without calling that language.
+Portable serialization stores availability and portable values only.
+It never pickles or reconstructs an opaque object.
+After portable restoration, `retained_payload_present` can be true while `retained` is unavailable.
+The Python binding reports this distinction explicitly.
+
+## Optimization work plans
+
+`OptimizationWorkPlan` records phase iteration limits and the largest scheduled batch.
+Phase and total evaluation caps bound its planned row count.
+They do not reduce the iteration limits.
+The planned rows are an upper bound.
+Whole-batch admission can leave part of a cap unused.
+Actual completed iterations and model-work counts remain separate result fields.
+
+Schedule counting sums the explicit prefix and multiplies its repeated tail.
+It does not expand a long repeated schedule.
+Retained evaluation diagnostics remain supported.
+
+## Input and output policies
+
+`XRayResourceLimits` contains the cooperative job deadline only.
+The default is 3,600 seconds.
+A running evaluator call cannot be interrupted.
+
+`SessionInputLimits` independently bounds untrusted session JSON.
+Its default `maximum_bytes` is 200 MiB.
+`from_session_json` and `read_session` take this policy as their third native argument.
+Python callers pass `input_limits={"maximum_bytes": ...}` when needed.
+Workbook readers keep `WorkbookLimits`.
+Diagnostic readers take `ArchiveLimits`.
+These input-security policies do not limit exports.
+
+Portable session schema 3 stores the new primary deficits, activation, channel layout, and batch evidence.
+Older session schemas are rejected.
+Removed resource-limit keys and duplicate raw-deficit fields have no aliases.
+
+CSV output formats one row at a time into its destination buffer.
+XRay CSV, session, SVG, and diagnostic exports impose no study output-byte cap.
+Allocation and file failures still propagate.
+An existing file is never replaced by the native exclusive-file writer.
+Bundle export fills an owned staging directory and publishes it through one rename.
+A writer failure removes the owned staging directory.
+Native GUI pagination keeps complete panels accessible and imposes no per-panel sample cap.
+
+## Qualification status
+
+The alignment implementation was prepared as a source-only batch.
+Root owns compilation, tests, package qualification, and performance execution.
+Source review alone does not establish target parity.

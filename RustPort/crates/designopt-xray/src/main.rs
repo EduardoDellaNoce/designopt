@@ -52,7 +52,7 @@ fn run() -> Result<()> {
         return Ok(());
     }
     let mut session = if let Some(path) = &args.session {
-        XRaySession::read_session(path, &Default::default())?
+        XRaySession::read_session(path, &Default::default(), &Default::default())?
     } else {
         let config = if let Some(path) = &args.workbook {
             designopt_xray::workbook::read_xray_workbook(

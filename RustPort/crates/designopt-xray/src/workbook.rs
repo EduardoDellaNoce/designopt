@@ -52,7 +52,7 @@ pub fn read_xray_workbook(
     configuration_from_workbook(&data, evaluator_id, evaluator_version, limits)
 }
 
-/// Parse native workbook values into a validated domain, with explicit evaluator identity and resource caps.
+/// Parse native workbook values into a validated domain, with explicit evaluator identity and independently bounded input parsing.
 /// Blank solution bounds use interval quartiles. Blank quantity limits disable their respective sides.
 pub fn configuration_from_workbook(
     data: &WorkbookData,
@@ -106,12 +106,6 @@ pub fn configuration_from_workbook(
         &["Design Variable x-axis", "Design Variable y-axis"],
     )?;
     let options = Table::new(data, "Other Options", &["Description", "Value"])?;
-    if variables.rows.len() > limits.maximum_variables
-        || quantities.rows.len() > limits.maximum_quantities
-        || pairs.rows.len() > limits.maximum_pairs
-    {
-        return Err(invalid("workbook record counts exceed X-Ray limits"));
-    }
     let mut vars = Vec::new();
     for row in &variables.rows {
         let name = variables.text(row, "Variable Name")?;

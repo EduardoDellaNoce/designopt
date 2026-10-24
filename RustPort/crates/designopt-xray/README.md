@@ -109,7 +109,12 @@ Implement `XRayEvaluator` directly for custom models that need complete configur
 A matching mutable closure also implements that trait.
 Return `XRayEvaluation`, with core deficits and optional aligned raw-measure channels.
 Optional channels must keep their presence and column schema across every batch and pair.
+`NumericChannel` retains Boolean, integer, `f32`, or `f64` dtype with exact row-major bytes.
+In-memory metadata preserves complete per-batch payloads, chunk lengths, and batch metadata.
+Portable records declare availability and portable inputs. They do not pickle or reconstruct opaque payloads.
 Synchronous engine models need neither `Send` nor `Sync`.
+Python evaluator/result/session/registry/worker wrappers carry the caller's metadata type parameter.
+This typing preserves payload identity; portable serialization still stores declarations and availability only.
 
 ## Labels and requirement colors
 
@@ -118,7 +123,9 @@ The selected SSO `RequirementSpace` supplies acceptable and useful labels.
 The default is `Omega2`: performance controls acceptance; physical feasibility controls usefulness.
 Positive infinity in either deficit group marks model rejection.
 Negative infinity disables an ordinary requirement.
-Inactive quantities remove ordinary violations but preserve positive-infinity rejection.
+`performance_active` changes only performance labels, scores, and requirement markers.
+Every physical deficit remains mandatory. Positive-infinity rejection remains decisive.
+Primary deficit matrices preserve raw normalized margins; duplicate raw-deficit fields were removed.
 
 The default marker selects the largest violated active performance deficit.
 Ties select the first declared quantity.
@@ -276,8 +283,8 @@ Keyboard shortcuts are `U` for update, `O` for optimization, `E` for editor, and
 `Escape` requests cancellation.
 Variables and projection panels use pagination.
 The GUI draws complete visible sample sets and does not silently subsample them.
-Its default rendering limit is four panels per page and 100000 samples per panel.
-Set `XRayApp::render_limits` explicitly to change these limits.
+Its default pagination shows four panels per page. There is no separate per-panel sample cap.
+`XRayApp::render_limits` controls the panel pagination.
 `maximum_number_of_plots_per_row` controls the maximum grid column count.
 Narrow windows reduce the column count without dropping samples.
 `monitor` is a one-based native monitor ordinal.
@@ -290,10 +297,10 @@ Headless calculations and rendering never enumerate displays or request window p
 
 ## Native exports and workbooks
 
-`export_csv` writes full sample designs, all labels, scores, effective deficits, raw deficits, and available raw measures.
+`export_csv` writes full sample designs, all labels, scores, raw normalized primary deficits, and available raw measures.
 `export_svg` writes one projection with category colors and a solution rectangle.
 `export_session` writes versioned JSON configuration and current evidence.
-The current portable session schema is version `2`.
+The current portable session schema is version `3`. Earlier schemas are rejected.
 It separates producing numerical declarations from current display metadata and includes explicit freshness status.
 Restoration retains input declarations as data and does not attach a live observer or evaluator.
 It therefore remains unverifiable until the corresponding live declaration is bound.
@@ -311,13 +318,13 @@ Producing and accepted input stamps include optional evaluator and sampler decla
 Unavailable optional fields use `MetadataValue::Missing` and never become zero-filled arrays.
 Retained empty arrays preserve their exact shapes, including zero-column requirement groups.
 Historical diagnostic evidence remains exportable and is explicitly marked historical.
-`read_diagnostic_archive` reloads data for inspection within caller-selected X-Ray resource limits.
+`read_diagnostic_archive` reloads data for inspection under independent `ArchiveLimits` input controls.
 It does not restore an evaluator, install evidence into a session, or promise exact execution continuation.
 A session restored from portable JSON cannot fabricate the detailed arrays that JSON omitted.
 Diagnostic archives have a 16 MiB manifest cap and use the configured output/memory byte budgets.
 The GUI has a separate diagnostic archive path and export button.
 `export_bundle` writes CSV, JSON, and one SVG per pair into a new folder.
-It checks combined actual bytes and removes files from a failed bundle operation.
+It removes files from a failed bundle operation. X-Ray no longer imposes an encoded-output byte cap.
 Current projections are required for tables and SVG.
 Combined sessions also require any retained optimization evidence to be current.
 
@@ -348,12 +355,22 @@ It reads cached formula results and never calculates workbook formulas.
 
 ## Work limits and qualification
 
-`XRayResourceLimits` bounds variables, quantities, pairs, rows, estimated numerical memory,
-encoded output bytes, and cooperative elapsed time.
-The engine checks complete work plans before sampling or model calls.
-The estimates cover library-owned numerical channels and working arrays.
-They exclude allocations inside model and sampler callbacks, GUI drivers, and file-format parser internals.
-The native workbook reader applies its own archive, sheet, cell, and text limits.
+`XRayResourceLimits` contains only a positive finite cooperative deadline, defaulting to 3,600 seconds.
+It does not cap variables, quantities, pairs, retained arrays, evaluations, output bytes, or rendering samples.
+A running callback cannot be interrupted. Work plans report `hard_deadline_enforced=false`.
+Configuration can remain editable above the request limit.
+A projection request admits at most 2,000,000 samples in total across selected pairs.
+Background submission checks this bound before starting a worker.
+
+Projection plans report exact pair, sample, evaluation, and figure counts.
+They also expose numeric channel layout and retained channel bytes.
+Optimization plans cap scheduled row upper bounds independently of iteration limits and retain the largest uncapped batch.
+These reports describe library-owned numeric storage; they do not cap callback allocations.
+
+Portable-session readers use independent `SessionInputLimits`, defaulting to 200 MiB of untrusted JSON.
+Native readers receive that input policy separately; Python readers use `input_limits`.
+Diagnostic archives use `ArchiveLimits`. Workbook readers retain their own archive, sheet, cell, and text limits.
+Removed execution/output caps have no compatibility aliases.
 
 The crate uses full native SSO trimming defaults.
 Reducing iteration, sampling, or trimming limits can reduce solution quality.

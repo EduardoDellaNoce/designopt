@@ -5,7 +5,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::{Result, XRayError, XRayResourceLimits, XRaySession};
+use crate::{Result, XRayError, XRaySession};
 use designopt_core::DesignBox;
 use designopt_io::archive::{
     ArchiveLimits, MetadataValue, Number, NumericArray, RunArchive, ZipLimits, encode_archive,
@@ -16,34 +16,13 @@ use std::path::Path;
 
 const DIAGNOSTIC_SCHEMA: &str = "designopt-xray-optimization-v1";
 
-/// Convert X-Ray resource limits to bounded native diagnostic-archive limits.
-/// Limit the manifest to 16 MiB and all expanded bytes to the configured output budget.
-/// Item caps derive from that byte budget. No source inventory or manual array total is required.
-pub fn diagnostic_archive_limits(limits: &XRayResourceLimits) -> Result<ArchiveLimits> {
-    limits.validate()?;
-    let bytes = limits.maximum_output_bytes.min(limits.maximum_memory_bytes);
-    let result = ArchiveLimits {
-        zip: ZipLimits {
-            max_file_bytes: bytes,
-            max_entry_bytes: bytes,
-            max_total_bytes: bytes,
-            max_entries: (bytes / 8).max(1),
-        },
-        max_manifest_bytes: bytes.min(16 * 1024 * 1024),
-        max_arrays: (bytes / 16).max(1),
-        max_metadata: (bytes / 8).max(1),
-    };
-    result.validate()?;
-    Ok(result)
-}
-
 /// Read a bounded X-Ray diagnostic archive into typed metadata and exact numerical arrays.
 /// Require the X-Ray diagnostic schema marker. Do not restore models, change a session, or claim exact continuation.
 pub fn read_diagnostic_archive(
     path: impl AsRef<Path>,
-    limits: &XRayResourceLimits,
+    limits: &ArchiveLimits,
 ) -> Result<RunArchive> {
-    let run = read_archive(path, &diagnostic_archive_limits(limits)?)?;
+    let run = read_archive(path, limits)?;
     if run.metadata.get("xray_diagnostic_schema")
         != Some(&MetadataValue::Text(DIAGNOSTIC_SCHEMA.into()))
         || run.metadata.get("executable_model_included") != Some(&MetadataValue::Bool(false))
@@ -70,11 +49,9 @@ impl XRaySession {
                     .into(),
             )
         })?;
-        let limits = &self.domain.config().limits;
         let mut archive = DiagnosticBuilder {
             run: RunArchive::default(),
             array_bytes: 0,
-            maximum_array_bytes: limits.maximum_output_bytes.min(limits.maximum_memory_bytes),
         };
         archive.text("xray_diagnostic_schema", DIAGNOSTIC_SCHEMA);
         archive.boolean("executable_model_included", false);
@@ -290,14 +267,11 @@ impl XRaySession {
         Ok(archive.run)
     }
 
-    /// Encode retained native diagnostics as a bounded archive with bit-exact floating-point arrays.
+    /// Encode retained native diagnostics as an archive with bit-exact floating-point arrays.
     /// Preserve actual input provenance and unavailable fields. The result contains no executable model code.
     pub fn diagnostic_archive_bytes(&self) -> Result<Vec<u8>> {
         let archive = self.diagnostic_archive()?;
-        Ok(encode_archive(
-            &archive,
-            &diagnostic_archive_limits(&self.domain.config().limits)?,
-        )?)
+        Ok(encode_archive(&archive, &output_archive_limits())?)
     }
 
     /// Write a diagnostic archive exclusively to a new path. Refuse existing files and remove incomplete writes.
@@ -307,11 +281,10 @@ impl XRaySession {
     }
 }
 
-/// Build explicit numerical evidence with a byte check before every array copy.
+/// Build explicit numerical evidence with checked byte accounting before every array copy.
 struct DiagnosticBuilder {
     run: RunArchive,
     array_bytes: usize,
-    maximum_array_bytes: usize,
 }
 
 impl DiagnosticBuilder {
@@ -354,12 +327,6 @@ impl DiagnosticBuilder {
             .ok_or_else(|| {
                 XRayError::InvalidInput("diagnostic array byte count overflows".into())
             })?;
-        if bytes > self.maximum_array_bytes {
-            return Err(XRayError::InvalidInput(
-                "retained diagnostic arrays exceed the configured expanded output/memory budget"
-                    .into(),
-            ));
-        }
         if self.run.arrays.contains_key(name) {
             return Err(XRayError::InvalidInput(
                 "duplicate diagnostic array name".into(),
@@ -396,4 +363,20 @@ impl DiagnosticBuilder {
 /// Preserve a serialization failure as a typed X-Ray configuration failure.
 fn json_error(error: serde_json::Error) -> XRayError {
     XRayError::InvalidInput(error.to_string())
+}
+
+/// Admit representable output to the generic archive encoder. Security policies belong to archive readers.
+/// The sentinel-aware byte bound is the largest representable encoder value, not a study resource policy.
+fn output_archive_limits() -> ArchiveLimits {
+    ArchiveLimits {
+        zip: ZipLimits {
+            max_file_bytes: usize::MAX - 1,
+            max_entry_bytes: usize::MAX - 1,
+            max_total_bytes: usize::MAX - 1,
+            max_entries: usize::MAX,
+        },
+        max_manifest_bytes: usize::MAX - 1,
+        max_arrays: usize::MAX,
+        max_metadata: usize::MAX,
+    }
 }

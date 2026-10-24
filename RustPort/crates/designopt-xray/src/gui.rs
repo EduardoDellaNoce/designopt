@@ -19,15 +19,11 @@ use std::{
 #[derive(Debug, Clone)]
 pub struct GuiRenderLimits {
     pub panels_per_page: usize,
-    pub maximum_samples_per_panel: usize,
 }
 impl Default for GuiRenderLimits {
-    /// Show four panels per page and at most 100000 samples in each visible panel.
+    /// Show four complete panels per page, without a per-panel sample cap.
     fn default() -> Self {
-        Self {
-            panels_per_page: 4,
-            maximum_samples_per_panel: 100_000,
-        }
+        Self { panels_per_page: 4 }
     }
 }
 
@@ -443,7 +439,7 @@ impl XRayApp {
             .extension()
             .is_some_and(|x| x.eq_ignore_ascii_case("json"))
         {
-            XRaySession::read_session(&path, &config.limits)?
+            XRaySession::read_session(&path, &config.limits, &Default::default())?
         } else {
             let loaded = crate::workbook::read_xray_workbook(
                 &path,
@@ -516,10 +512,7 @@ impl XRayApp {
     }
     /// Draw a bounded page of complete cached projections and apply deferred selection or face edits.
     fn projection_panels(&mut self, ui: &mut egui::Ui) {
-        if self.render_limits.panels_per_page == 0
-            || self.render_limits.panels_per_page > 16
-            || self.render_limits.maximum_samples_per_panel == 0
-        {
+        if self.render_limits.panels_per_page == 0 || self.render_limits.panels_per_page > 16 {
             ui.colored_label(Color32::LIGHT_RED, "Invalid GUI render limits");
             return;
         }
@@ -563,44 +556,202 @@ impl XRayApp {
         self.displayed_columns = columns;
         let panel_width =
             ((ui.available_width() - 8.0 * (columns - 1) as f32) / columns as f32).max(280.0);
-        egui::ScrollArea::vertical().show(ui,|ui| {
-            egui::Grid::new("xray-projection-grid").num_columns(columns).spacing([8.0,12.0]).show(ui,|ui| {
-            for (i,p) in result.projections.iter().enumerate().skip(self.panel_page*self.render_limits.panels_per_page).take(self.render_limits.panels_per_page) {
-                if p.samples.nrows()>self.render_limits.maximum_samples_per_panel {ui.colored_label(Color32::YELLOW,format!("Panel {} has {} samples; GUI limit is {}. Reduce sample count or raise the explicit render limit.",i+1,p.samples.nrows(),self.render_limits.maximum_samples_per_panel));continue;}
-                self.displayed_panels+=1;self.displayed_samples+=p.samples.nrows();
-                let [a,b]=p.pair;let producing=&result.configuration;
-                let (rect,response)=ui.allocate_exact_size(Vec2::new(panel_width,310.0),Sense::click_and_drag());
-                let plot=Rect::from_min_max(rect.min+Vec2::new(65.0,28.0),rect.max-Vec2::new(22.0,45.0));let painter=ui.painter_at(rect);
-                painter.rect_filled(plot,0.0,Color32::from_rgb(17,24,39));
-                let map=|coordinate:usize,value:f64,horizontal:bool| {let v=&producing.variables[coordinate];let fraction=((value-v.lower)/(v.upper-v.lower)).clamp(0.0,1.0) as f32;if horizontal {plot.left()+fraction*plot.width()} else {plot.bottom()-fraction*plot.height()}};
-                for k in 0..=4 {let f=k as f32/4.0;let x=plot.left()+f*plot.width();let y=plot.top()+f*plot.height();painter.line_segment([Pos2::new(x,plot.top()),Pos2::new(x,plot.bottom())],Stroke::new(0.5_f32,Color32::DARK_GRAY));painter.line_segment([Pos2::new(plot.left(),y),Pos2::new(plot.right(),y)],Stroke::new(0.5_f32,Color32::DARK_GRAY));}
-                let clipped=painter.with_clip_rect(plot);
-                for r in 0..p.samples.nrows() {let color=sample_color(p,r,&display);clipped.circle_filled(Pos2::new(map(a,p.samples[(r,a)],true),map(b,p.samples[(r,b)],false)),2.1,Color32::from_rgb(color[0],color[1],color[2]));}
-                let geometry_matches=live.variables.len()==producing.variables.len() && live.variables.iter().zip(&producing.variables).all(|(current,prior)|current.name==prior.name);
-                let overlay=if geometry_matches {&live.variables} else {&producing.variables};let box_rect=Rect::from_two_pos(Pos2::new(map(a,overlay[a].box_lower,true),map(b,overlay[b].box_lower,false)),Pos2::new(map(a,overlay[a].box_upper,true),map(b,overlay[b].box_upper,false)));
-                clipped.rect_stroke(box_rect,0.0,Stroke::new(2.0_f32,Color32::LIGHT_BLUE),egui::StrokeKind::Inside);
-                painter.text(Pos2::new(plot.center().x,rect.top()+8.0),egui::Align2::CENTER_TOP,format!("{} × {}{}",display.variables[a].label(),display.variables[b].label(),if current {""} else {" · historical evidence"}),egui::FontId::proportional(14.0),Color32::WHITE);
-                painter.text(Pos2::new(plot.center().x,rect.bottom()-3.0),egui::Align2::CENTER_BOTTOM,display.variables[a].label(),egui::FontId::proportional(13.0),Color32::LIGHT_GRAY);
-                painter.text(Pos2::new(rect.left()+3.0,plot.center().y),egui::Align2::LEFT_CENTER,&display.variables[b].name,egui::FontId::proportional(12.0),Color32::LIGHT_GRAY);
-                for (at,text) in [(plot.left_bottom(),format!("{:.3}",producing.variables[a].lower)),(plot.right_bottom(),format!("{:.3}",producing.variables[a].upper))] {painter.text(at+Vec2::new(0.0,4.0),egui::Align2::CENTER_TOP,text,egui::FontId::monospace(11.0),Color32::LIGHT_GRAY);}
-                if !busy && geometry_matches {
-                    if response.drag_started() && let Some(pos)=response.interact_pointer_pos() {
-                        let candidates=[(a,false,(pos.x-box_rect.left()).abs()),(a,true,(pos.x-box_rect.right()).abs()),(b,false,(pos.y-box_rect.bottom()).abs()),(b,true,(pos.y-box_rect.top()).abs())];
-                        self.active_face=candidates.into_iter().filter(|(_,_,distance)|*distance<8.0).min_by(|a,b|a.2.total_cmp(&b.2)).map(|(coordinate,upper,_)|DragFace {projection:i,coordinate,upper});
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("xray-projection-grid")
+                .num_columns(columns)
+                .spacing([8.0, 12.0])
+                .show(ui, |ui| {
+                    for (i, p) in result
+                        .projections
+                        .iter()
+                        .enumerate()
+                        .skip(self.panel_page * self.render_limits.panels_per_page)
+                        .take(self.render_limits.panels_per_page)
+                    {
+                        self.displayed_panels += 1;
+                        self.displayed_samples += p.samples.nrows();
+                        let [a, b] = p.pair;
+                        let producing = &result.configuration;
+                        let (rect, response) = ui.allocate_exact_size(
+                            Vec2::new(panel_width, 310.0),
+                            Sense::click_and_drag(),
+                        );
+                        let plot = Rect::from_min_max(
+                            rect.min + Vec2::new(65.0, 28.0),
+                            rect.max - Vec2::new(22.0, 45.0),
+                        );
+                        let painter = ui.painter_at(rect);
+                        painter.rect_filled(plot, 0.0, Color32::from_rgb(17, 24, 39));
+                        let map = |coordinate: usize, value: f64, horizontal: bool| {
+                            let v = &producing.variables[coordinate];
+                            let fraction =
+                                ((value - v.lower) / (v.upper - v.lower)).clamp(0.0, 1.0) as f32;
+                            if horizontal {
+                                plot.left() + fraction * plot.width()
+                            } else {
+                                plot.bottom() - fraction * plot.height()
+                            }
+                        };
+                        for k in 0..=4 {
+                            let f = k as f32 / 4.0;
+                            let x = plot.left() + f * plot.width();
+                            let y = plot.top() + f * plot.height();
+                            painter.line_segment(
+                                [Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())],
+                                Stroke::new(0.5_f32, Color32::DARK_GRAY),
+                            );
+                            painter.line_segment(
+                                [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
+                                Stroke::new(0.5_f32, Color32::DARK_GRAY),
+                            );
+                        }
+                        let clipped = painter.with_clip_rect(plot);
+                        for r in 0..p.samples.nrows() {
+                            let color = sample_color(p, r, &display);
+                            clipped.circle_filled(
+                                Pos2::new(
+                                    map(a, p.samples[(r, a)], true),
+                                    map(b, p.samples[(r, b)], false),
+                                ),
+                                2.1,
+                                Color32::from_rgb(color[0], color[1], color[2]),
+                            );
+                        }
+                        let geometry_matches = live.variables.len() == producing.variables.len()
+                            && live
+                                .variables
+                                .iter()
+                                .zip(&producing.variables)
+                                .all(|(current, prior)| current.name == prior.name);
+                        let overlay = if geometry_matches {
+                            &live.variables
+                        } else {
+                            &producing.variables
+                        };
+                        let box_rect = Rect::from_two_pos(
+                            Pos2::new(
+                                map(a, overlay[a].box_lower, true),
+                                map(b, overlay[b].box_lower, false),
+                            ),
+                            Pos2::new(
+                                map(a, overlay[a].box_upper, true),
+                                map(b, overlay[b].box_upper, false),
+                            ),
+                        );
+                        clipped.rect_stroke(
+                            box_rect,
+                            0.0,
+                            Stroke::new(2.0_f32, Color32::LIGHT_BLUE),
+                            egui::StrokeKind::Inside,
+                        );
+                        painter.text(
+                            Pos2::new(plot.center().x, rect.top() + 8.0),
+                            egui::Align2::CENTER_TOP,
+                            format!(
+                                "{} × {}{}",
+                                display.variables[a].label(),
+                                display.variables[b].label(),
+                                if current {
+                                    ""
+                                } else {
+                                    " · historical evidence"
+                                }
+                            ),
+                            egui::FontId::proportional(14.0),
+                            Color32::WHITE,
+                        );
+                        painter.text(
+                            Pos2::new(plot.center().x, rect.bottom() - 3.0),
+                            egui::Align2::CENTER_BOTTOM,
+                            display.variables[a].label(),
+                            egui::FontId::proportional(13.0),
+                            Color32::LIGHT_GRAY,
+                        );
+                        painter.text(
+                            Pos2::new(rect.left() + 3.0, plot.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            &display.variables[b].name,
+                            egui::FontId::proportional(12.0),
+                            Color32::LIGHT_GRAY,
+                        );
+                        for (at, text) in [
+                            (
+                                plot.left_bottom(),
+                                format!("{:.3}", producing.variables[a].lower),
+                            ),
+                            (
+                                plot.right_bottom(),
+                                format!("{:.3}", producing.variables[a].upper),
+                            ),
+                        ] {
+                            painter.text(
+                                at + Vec2::new(0.0, 4.0),
+                                egui::Align2::CENTER_TOP,
+                                text,
+                                egui::FontId::monospace(11.0),
+                                Color32::LIGHT_GRAY,
+                            );
+                        }
+                        if !busy && geometry_matches {
+                            if response.drag_started()
+                                && let Some(pos) = response.interact_pointer_pos()
+                            {
+                                let candidates = [
+                                    (a, false, (pos.x - box_rect.left()).abs()),
+                                    (a, true, (pos.x - box_rect.right()).abs()),
+                                    (b, false, (pos.y - box_rect.bottom()).abs()),
+                                    (b, true, (pos.y - box_rect.top()).abs()),
+                                ];
+                                self.active_face = candidates
+                                    .into_iter()
+                                    .filter(|(_, _, distance)| *distance < 8.0)
+                                    .min_by(|a, b| a.2.total_cmp(&b.2))
+                                    .map(|(coordinate, upper, _)| DragFace {
+                                        projection: i,
+                                        coordinate,
+                                        upper,
+                                    });
+                            }
+                            if response.dragged()
+                                && let Some(face) = self.active_face.filter(|f| f.projection == i)
+                                && let Some(pos) = response.interact_pointer_pos()
+                            {
+                                let fraction = if face.coordinate == a {
+                                    (pos.x - plot.left()) / plot.width()
+                                } else {
+                                    (plot.bottom() - pos.y) / plot.height()
+                                };
+                                let variable = &producing.variables[face.coordinate];
+                                let value = variable.lower
+                                    * (1.0 - fraction.clamp(0.0, 1.0) as f64)
+                                    + variable.upper * fraction.clamp(0.0, 1.0) as f64;
+                                edit = Some((face.coordinate, face.upper, value));
+                            }
+                            if response.drag_stopped() {
+                                self.active_face = None;
+                            }
+                            if response.clicked()
+                                && current
+                                && let Some(pos) = response
+                                    .interact_pointer_pos()
+                                    .filter(|pos| plot.contains(*pos))
+                            {
+                                let fraction_x = ((pos.x - plot.left()) / plot.width()) as f64;
+                                let fraction_y = ((plot.bottom() - pos.y) / plot.height()) as f64;
+                                selection = Some((
+                                    i,
+                                    producing.variables[a].lower * (1.0 - fraction_x)
+                                        + producing.variables[a].upper * fraction_x,
+                                    producing.variables[b].lower * (1.0 - fraction_y)
+                                        + producing.variables[b].upper * fraction_y,
+                                ));
+                            }
+                        }
+                        if self.displayed_panels.is_multiple_of(columns) {
+                            ui.end_row();
+                        }
                     }
-                    if response.dragged() && let Some(face)=self.active_face.filter(|f|f.projection==i) && let Some(pos)=response.interact_pointer_pos() {
-                        let fraction=if face.coordinate==a {(pos.x-plot.left())/plot.width()} else {(plot.bottom()-pos.y)/plot.height()};let variable=&producing.variables[face.coordinate];
-                        let value=variable.lower*(1.0-fraction.clamp(0.0,1.0) as f64)+variable.upper*fraction.clamp(0.0,1.0) as f64;edit=Some((face.coordinate,face.upper,value));
-                    }
-                    if response.drag_stopped() {self.active_face=None;}
-                    if response.clicked() && current && let Some(pos)=response.interact_pointer_pos().filter(|pos|plot.contains(*pos)) {
-                        let fraction_x=((pos.x-plot.left())/plot.width()) as f64;let fraction_y=((plot.bottom()-pos.y)/plot.height()) as f64;
-                        selection=Some((i,producing.variables[a].lower*(1.0-fraction_x)+producing.variables[a].upper*fraction_x,producing.variables[b].lower*(1.0-fraction_y)+producing.variables[b].upper*fraction_y));
-                    }
-                }
-                if self.displayed_panels.is_multiple_of(columns) {ui.end_row();}
-            }
-            });
+                });
         });
         if let Some((i, x, y)) = selection {
             let answer = self.session.select_nearest(i, x, y).map(|_| ());
@@ -627,7 +778,7 @@ impl XRayApp {
             ui.add_enabled_ui(!self.worker.is_busy(),|ui| {
                 egui::ScrollArea::vertical().max_height(620.0).show(ui,|ui| {
                     ui.label("Inputs stay unchanged until Apply. Invalid rows leave the complete live configuration unchanged.");
-                    ui.horizontal(|ui| {ui.label("Samples per pair");ui.add(egui::DragValue::new(&mut self.draft.samples_per_pair).range(1..=self.draft.limits.maximum_samples_per_pair));ui.label("Batch size");ui.add(egui::DragValue::new(&mut self.draft.batch_size).range(1..=1_000_000));});
+                    ui.horizontal(|ui| {ui.label("Samples per pair");ui.add(egui::DragValue::new(&mut self.draft.samples_per_pair).range(1..=usize::MAX));ui.label("Batch size");ui.add(egui::DragValue::new(&mut self.draft.batch_size).range(1..=1_000_000));});
                     ui.horizontal(|ui| {ui.label("One-based monitor");ui.add(egui::DragValue::new(&mut self.draft.monitor).range(1..=128));ui.label("Maximum plot columns");ui.add(egui::DragValue::new(&mut self.draft.maximum_number_of_plots_per_row).range(1..=16));});
                     ui.horizontal(|ui| {
                         ui.label("Projection sampling policy");
@@ -646,7 +797,7 @@ impl XRayApp {
                     ui.horizontal(|ui| {ui.label("Registered Rust model");egui::ComboBox::from_id_salt("model").selected_text(&self.draft.evaluator_id).show_ui(ui,|ui| {for (id,version) in self.registry.models() {if ui.selectable_label(self.draft.evaluator_id==id,format!("{id} v{version}")).clicked() {self.draft.evaluator_id=id.into();self.draft.evaluator_version=version.into();}}});});
                     ui.collapsing("Design intervals and exact solution bounds",|ui| {for (i,v) in self.draft.variables.iter_mut().enumerate() {ui.push_id(i,|ui| {ui.label(v.label());ui.horizontal_wrapped(|ui| {for (label,value) in [("outer lower",&mut v.lower),("outer upper",&mut v.upper),("box lower",&mut v.box_lower),("box upper",&mut v.box_upper)] {ui.label(label);ui.add(egui::DragValue::new(value).speed(0.01).max_decimals(17));}});});}});
                     for (group,quantities) in [("Performance",&mut self.draft.quantities),("Physical feasibility",&mut self.draft.physical_quantities)] {
-                        ui.collapsing(format!("{group} quantities and inclusive limits"),|ui| {for (i,q) in quantities.iter_mut().enumerate() {ui.push_id((group,i),|ui| {ui.horizontal_wrapped(|ui| {ui.checkbox(&mut q.active,&q.name);ui.label("lower");ui.add(egui::TextEdit::singleline(self.qoi_limits.entry(format!("{group}:{i}:lower")).or_default()).desired_width(110.0));ui.label("upper");ui.add(egui::TextEdit::singleline(self.qoi_limits.entry(format!("{group}:{i}:upper")).or_default()).desired_width(110.0));ui.color_edit_button_srgb(&mut q.violation_color);});});}});
+                        ui.collapsing(format!("{group} quantities and inclusive limits"),|ui| {for (i,q) in quantities.iter_mut().enumerate() {ui.push_id((group,i),|ui| {ui.horizontal_wrapped(|ui| {if group == "Performance" { ui.checkbox(&mut q.active,&q.name); } else { ui.label(&q.name); }ui.label("lower");ui.add(egui::TextEdit::singleline(self.qoi_limits.entry(format!("{group}:{i}:lower")).or_default()).desired_width(110.0));ui.label("upper");ui.add(egui::TextEdit::singleline(self.qoi_limits.entry(format!("{group}:{i}:upper")).or_default()).desired_width(110.0));ui.color_edit_button_srgb(&mut q.violation_color);});});}});
                     }
                     ui.collapsing("Constant parameters",|ui| {for p in &mut self.draft.parameters {ui.horizontal(|ui| {ui.label(&p.name);ui.add(egui::DragValue::new(&mut p.value).speed(0.01).max_decimals(17));ui.label(&p.unit);});}});
                     ui.collapsing("Projection pairs",|ui| {

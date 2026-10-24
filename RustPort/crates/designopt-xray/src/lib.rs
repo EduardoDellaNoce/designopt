@@ -21,7 +21,7 @@ pub mod demo;
 #[cfg(feature = "gui")]
 pub mod gui;
 
-pub use diagnostics::{diagnostic_archive_limits, read_diagnostic_archive};
+pub use diagnostics::read_diagnostic_archive;
 pub use domain::*;
 pub use evaluator::*;
 #[cfg(feature = "gui")]

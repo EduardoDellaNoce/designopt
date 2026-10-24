@@ -13,7 +13,7 @@ use designopt_sso::{
     BoxIterationRecord, BoxOptimizationResult, BoxSsoCallbacks, BoxSsoOptions, IterationTimings,
     OptimizationPhase, SsoTerminationReason, label_evaluation, optimize_box_with,
 };
-use ndarray::{Array1, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView2};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
@@ -68,19 +68,18 @@ impl OptimizationResult {
     }
 }
 
-/// Maximum admitted optimization rows, batch size, and estimated library array memory.
+/// Scheduled iteration limits, a capped row upper bound, and the largest scheduled batch.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OptimizationWorkPlan {
     pub exploration_iterations: usize,
     pub consolidation_iterations: usize,
     pub evaluation_count: usize,
     pub largest_batch_size: usize,
-    pub memory_estimate_bytes: usize,
     pub hard_deadline_enforced: bool,
 }
 
 /// Plan the native SSO schedule without iterating its repeated tail or allocating sample matrices.
-/// Declared evaluator rows bound work, but evaluator-internal memory and time remain outside this estimate.
+/// Evaluation caps bound planned rows, not iteration limits. Whole-batch admission can use fewer rows. No X-Ray memory cap rejects work.
 pub fn plan_optimization(config: &XRayConfig) -> Result<OptimizationWorkPlan> {
     config.validate()?;
     let options = &config.optimization_options;
@@ -111,60 +110,27 @@ pub fn plan_optimization(config: &XRayConfig) -> Result<OptimizationWorkPlan> {
             *schedule[..explicit].iter().max().expect("positive count"),
         ))
     };
-    let (a, ma) = schedule_rows(&options.exploration_samples, exploration)?;
-    let (b, mb) = schedule_rows(&options.consolidation_samples, consolidation)?;
-    let rows = a
-        .checked_add(b)
-        .ok_or_else(|| XRayError::InvalidInput("optimization row count overflows".into()))?;
-    let largest = ma.max(mb);
-    let channels = config.variables.len()
-        + 2 * (config.quantities.len() + config.physical_quantities.len())
-        + 12;
-    // Retention can keep every iteration array. Otherwise only one working sample batch remains live.
-    let retained = if options.retain_history
-        && (options.save_evaluated_samples || options.save_evaluation || options.save_labels)
-    {
-        rows
-    } else {
-        0
-    };
-    let arrays = crate::domain::checked_mul(
-        crate::domain::checked_mul(
-            largest
-                .checked_mul(3)
-                .and_then(|x| x.checked_add(retained))
-                .ok_or_else(|| {
-                    XRayError::InvalidInput("optimization allocation count overflows".into())
-                })?,
-            channels,
-        )?,
-        8,
-    )?;
-    let records = crate::domain::checked_mul(
-        if options.retain_history {
-            exploration
-                .checked_add(consolidation)
-                .ok_or_else(|| XRayError::InvalidInput("iteration count overflows".into()))?
-        } else {
-            0
-        },
-        1024 + config.variables.len() * 32,
-    )?;
-    let memory = arrays
-        .checked_add(records)
-        .ok_or_else(|| XRayError::InvalidInput("optimization memory estimate overflows".into()))?;
-    if rows > config.limits.maximum_total_evaluations || memory > config.limits.maximum_memory_bytes
-    {
-        return Err(XRayError::InvalidInput(
-            "optimization exceeds configured evaluator-row or memory limits".into(),
-        ));
+    let (mut exploration_rows, ma) = schedule_rows(&options.exploration_samples, exploration)?;
+    let (mut consolidation_rows, mb) =
+        schedule_rows(&options.consolidation_samples, consolidation)?;
+    if let Some(cap) = options.maximum_exploration_evaluations {
+        exploration_rows = exploration_rows.min(cap);
     }
+    if let Some(cap) = options.maximum_consolidation_evaluations {
+        consolidation_rows = consolidation_rows.min(cap);
+    }
+    if let Some(cap) = options.maximum_function_evaluations {
+        exploration_rows = exploration_rows.min(cap);
+        consolidation_rows = consolidation_rows.min(cap - exploration_rows);
+    }
+    let rows = exploration_rows
+        .checked_add(consolidation_rows)
+        .ok_or_else(|| XRayError::InvalidInput("optimization row count overflows".into()))?;
     Ok(OptimizationWorkPlan {
         exploration_iterations: exploration,
         consolidation_iterations: consolidation,
         evaluation_count: rows,
-        largest_batch_size: largest,
-        memory_estimate_bytes: memory,
+        largest_batch_size: ma.max(mb),
         hard_deadline_enforced: false,
     })
 }
@@ -453,6 +419,20 @@ impl XRaySession {
 pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
     result.configuration.validate()?;
     let config = &result.configuration;
+    let mut expected_plan = config.plan_workload()?;
+    if let Some(projection) = result.projections.first() {
+        expected_plan.numeric_channel_layout = crate::projection::numeric_layout(
+            config.quantities.len(),
+            config.physical_quantities.len(),
+            projection.performance_measure.as_ref().map(Array2::ncols),
+            projection.physical_measure.as_ref().map(Array2::ncols),
+            &projection.numeric_channels,
+        )?;
+        expected_plan.retained_numeric_bytes = crate::projection::retained_numeric_bytes(
+            &expected_plan.numeric_channel_layout,
+            expected_plan.sample_count,
+        )?;
+    }
     if config.numerical_configuration()? != result.producing_configuration.numerical_configuration
         || result.sampling.calls != config.desired_pairs.len()
         || result.sampling.returned_rows != result.work_plan.sample_count
@@ -460,7 +440,7 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
             .sampling
             .prediction_work
             .is_some_and(|work| work.rows > 0 && work.batches == 0)
-        || result.work_plan != config.plan_workload()?
+        || result.work_plan != expected_plan
         || result.projections.len() != config.desired_pairs.len()
         || result.evaluation_batches
             != config.desired_pairs.len() * config.samples_per_pair.div_ceil(config.batch_size)
@@ -478,10 +458,10 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
         if p.pair != pair
             || p.samples.dim() != (n, config.variables.len())
             || p.samples.iter().any(|x| !x.is_finite())
-            || [&p.performance_deficit, &p.raw_performance_deficit]
+            || [&p.performance_deficit]
                 .iter()
                 .any(|m| m.dim() != (n, qp) || m.iter().any(|x| x.is_nan()))
-            || [&p.physical_deficit, &p.raw_physical_deficit]
+            || [&p.physical_deficit]
                 .iter()
                 .any(|m| m.dim() != (n, qf) || m.iter().any(|x| x.is_nan()))
             || [
@@ -502,6 +482,30 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
                 "projection record has invalid sample or channel alignment".into(),
             ));
         }
+        let layout = crate::projection::numeric_layout(
+            qp,
+            qf,
+            p.performance_measure.as_ref().map(Array2::ncols),
+            p.physical_measure.as_ref().map(Array2::ncols),
+            &p.numeric_channels,
+        )?;
+        let chunks: Vec<usize> = (0..n)
+            .step_by(config.batch_size)
+            .map(|offset| config.batch_size.min(n - offset))
+            .collect();
+        if layout != expected_plan.numeric_channel_layout
+            || p.numeric_channels.values().any(|channel| channel.rows != n)
+            || p.chunk_lengths != chunks
+            || p.batch_metadata.len() != chunks.len()
+            || p.performance_active
+                != config
+                    .quantities
+                    .iter()
+                    .map(|quantity| quantity.active)
+                    .collect::<Vec<_>>()
+        {
+            return Err(XRayError::InvalidInput("projection activation, batches, or numeric layout disagrees with its producing inputs".into()));
+        }
         for (channel, width) in [(&p.performance_measure, qp), (&p.physical_measure, qf)] {
             if let Some(m) = channel
                 && (m.dim() != (n, width) || m.iter().any(|x| x.is_nan()))
@@ -511,15 +515,10 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
                 ));
             }
         }
-        let raw = DesignEvaluation::new(
-            p.raw_performance_deficit.clone(),
-            p.raw_physical_deficit.clone(),
-        )?;
+        let raw = DesignEvaluation::new(p.performance_deficit.clone(), p.physical_deficit.clone())?;
         let effective = masked_evaluation(&raw, config)?;
         let labels = label_evaluation(&effective, config.requirement_space)?;
-        if p.performance_deficit != *effective.performance_deficit()
-            || p.physical_deficit != *effective.physical_feasibility_deficit()
-            || p.score != labels.score.to_vec()
+        if p.score != labels.score.to_vec()
             || p.is_good_performance != labels.is_good_performance.to_vec()
             || p.is_physically_feasible != labels.is_physically_feasible.to_vec()
             || p.is_acceptable != labels.is_acceptable.to_vec()
@@ -545,10 +544,10 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
                 }
             }
             let rejected = p
-                .raw_performance_deficit
+                .performance_deficit
                 .row(row)
                 .iter()
-                .chain(p.raw_physical_deficit.row(row).iter())
+                .chain(p.physical_deficit.row(row).iter())
                 .any(|&x| x == f64::INFINITY);
             if rejected != p.model_rejected[row] {
                 return Err(XRayError::InvalidInput(
@@ -567,14 +566,16 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
                         "bad sample requires an active violated requirement marker".into(),
                     ));
                 };
-                if p.performance_deficit[(row, marked)] <= 0.0 {
+                if effective.performance_deficit()[(row, marked)] <= 0.0 {
                     return Err(XRayError::InvalidInput(
                         "requirement marker does not identify a violation".into(),
                     ));
                 }
                 if config.marker_criterion == crate::MarkerCriterion::Worst {
                     let worst = (0..qp).reduce(|a, b| {
-                        if p.performance_deficit[(row, b)] > p.performance_deficit[(row, a)] {
+                        if effective.performance_deficit()[(row, b)]
+                            > effective.performance_deficit()[(row, a)]
+                        {
                             b
                         } else {
                             a

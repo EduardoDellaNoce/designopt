@@ -186,6 +186,9 @@ impl XRayWorker {
             ));
         }
         domain.config().validate()?;
+        if kind == JobKind::Projections {
+            domain.config().plan_workload()?;
+        }
         let control = JobControl::new(domain.config().limits.maximum_wall_time_seconds)?;
         let domain = registry.snapshot_for_job(domain)?;
         control.check()?;

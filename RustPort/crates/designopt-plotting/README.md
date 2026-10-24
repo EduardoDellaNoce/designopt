@@ -42,7 +42,8 @@ Automatic axes include these rectangles.
 
 `PlotOptions` exposes `title`, `x_label`, `y_label`, `width`, `height`, `x_limits`, `y_limits`, and `max_points`.
 Use `PlotOptions::default()` for a 900 by 600 pixel dark plot and 100000-item input limit.
-Image width accepts 240 through 8192 pixels. Height accepts 200 through 8192 pixels.
+Image width must be at least 240 pixels. Height must be at least 200 pixels.
+There is no fixed upper image-size cap; dimensions must remain representable.
 Optional axis bounds must be finite and strictly increasing.
 The item limit rejects oversized input. No silent sampling changes solution detail.
 
@@ -201,3 +202,25 @@ Run behavior tests with `cargo test -p designopt-plotting` from the Rust workspa
 Run static checks separately with `cargo clippy -p designopt-plotting --all-targets -- -D warnings`.
 Tests parse SVG XML and check missing data, category colors, shapes, and extreme coordinates.
 They do not use a window or browser.
+
+## Candidate-region slices
+
+`candidate_slice`, `candidate_slice_svg`, and `candidate_slice_scene` query a region classifier on a structured slice.
+The call fixes omitted coordinates. `CandidatePlotOptions` controls spacing, queried-node admission, and callback batching.
+Default fractional spacing is 0.001 in one or two displayed dimensions and 0.01 in three.
+Each displayed axis includes `ceil(1/step_size)+1` nodes.
+`maximum_grid_points` defaults to 2,000,000 queried nodes.
+`membership_batch_size` defaults to 10,000 rows. Either limit can be `None`.
+The node cap excludes synthetic outside layers. Planning checks counts before grid allocation.
+
+Membership labels determine inside/outside status. Scores locate crossings between differently labeled nodes.
+One dimension joins inside intervals. Two dimensions use marching squares with mean-corner-sign saddle decisions.
+Three dimensions use six-tetrahedron cell subdivision.
+In two and three dimensions, accepted exact-zero scores become `-spacing(border)`.
+This preprocessing can shift a crossing by nearly one grid step for very small neighboring scores.
+Affine exactness therefore requires unchanged, sign-consistent scores.
+Boundary-vertex bounds do not certify triangle interiors or features smaller than the grid.
+A fixed planar three-dimensional envelope gives one sheet; line or point envelopes give no triangles.
+The renderer does not widen fixed geometry.
+`CandidateSliceData` retains detached geometry and actual node/batch counts.
+Existing data-only contour and isosurface APIs keep their separate interpolation and `FieldLimits` contracts.

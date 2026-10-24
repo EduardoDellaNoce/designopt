@@ -34,7 +34,9 @@ fn session_roundtrip_retains_numeric_evidence_without_loading_model_code() {
     let text = std::str::from_utf8(&bytes).unwrap();
     assert!(text.contains("-Infinity"));
     assert!(!text.contains("NaN"));
-    let restored = XRaySession::from_session_json(&bytes, &XRayResourceLimits::default()).unwrap();
+    let restored =
+        XRaySession::from_session_json(&bytes, &XRayResourceLimits::default(), &Default::default())
+            .unwrap();
     assert!(restored.projections_current());
     assert_ne!(restored.domain.identity(), session.domain.identity());
     let a = session.projection_result().unwrap();
@@ -85,12 +87,13 @@ fn workbook_roundtrip_retains_labels_pairs_active_masks_and_native_settings() {
     assert_eq!(restored.evaluator_version, "2");
 }
 
-/// Configuration and file work limits reject excessive requests before model execution or export publication.
+/// Projection requests reject excessive work while configurations stay editable; stale exports preserve earlier evidence.
 #[test]
 fn resource_limits_reject_work_and_stale_exports_without_partial_results() {
     let mut config = demo::configuration().unwrap();
-    config.limits.maximum_total_evaluations = 1;
-    assert!(XRayDomain::new(config).is_err());
+    config.samples_per_pair = 666_667;
+    let oversized = XRayDomain::new(config).unwrap();
+    assert!(oversized.config().plan_workload().is_err());
     let mut session = current_session();
     let mut changed = session.domain.config().clone();
     changed.parameters[0].value = 2.0;

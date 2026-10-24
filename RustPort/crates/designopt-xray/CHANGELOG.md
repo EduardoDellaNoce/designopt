@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Request admission and evidence
+
+- Keep configurations editable above request admission.
+  Limit each projection request to two million total samples before worker submission.
+- Retain raw normalized primary deficits. Apply activation only to performance decisions and keep physical deficits mandatory.
+  Remove duplicate raw-deficit fields without aliases.
+- Add exact projection work plans, capped optimization row bounds, typed numeric channel bytes, and complete in-memory batch metadata.
+- Move portable sessions to schema 3 and reject older schemas.
+  Preserve portable availability declarations without serializing opaque callback objects.
+
+### Independent resource controls
+
+- Reduce XRayResourceLimits to its cooperative deadline, defaulting to one hour.
+  Remove execution, output-byte, and per-panel sample caps without aliases.
+- Add separate 200 MiB portable-session input limits and use ArchiveLimits for diagnostic readers.
+  Keep workbook input limits and failed-bundle cleanup independent.
+- Retain four-panel default pagination and truthful hard_deadline_enforced=false work-plan evidence.
+
 ## Worker completion — 2026-10-23
 
 - Add `JobCompletion` and `XRayWorker::poll_completion` with independent job and final-progress results.

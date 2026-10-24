@@ -11,7 +11,108 @@ use designopt_core::{
     DeficitConversionPolicy, DesignEvaluation, DesignEvaluator, measure_to_deficit,
 };
 use ndarray::{Array1, Array2, ArrayView2};
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
+
+/// Exact row layout of one retained numeric channel.
+/// Dtype identifies the element representation, including byte order. Samples and labels are not numeric evaluator channels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NumericChannelLayout {
+    pub name: String,
+    pub columns: usize,
+    pub element_bytes: usize,
+    pub dtype: String,
+}
+
+/// Row-major real numeric evidence with its original element representation.
+/// Bytes retain integer precision and Boolean masks. No floating-point conversion occurs during batching.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NumericChannel {
+    pub rows: usize,
+    pub columns: usize,
+    pub dtype: String,
+    pub bytes: Vec<u8>,
+}
+
+impl NumericChannel {
+    /// Construct an aligned real numeric matrix from row-major bytes.
+    /// Accept NumPy dtype strings for Boolean, signed/unsigned 8–64-bit integers, and 32/64-bit floats.
+    /// Return an error for an unsupported dtype, shape overflow, or a byte count that disagrees with the shape.
+    pub fn new(rows: usize, columns: usize, dtype: String, bytes: Vec<u8>) -> Result<Self> {
+        let channel = Self {
+            rows,
+            columns,
+            dtype,
+            bytes,
+        };
+        channel.validate()?;
+        Ok(channel)
+    }
+
+    /// Return the byte width of one supported real element, or an invalid-input error.
+    pub fn element_bytes(&self) -> Result<usize> {
+        let representation = self.dtype.as_bytes();
+        if representation.len() != 3 || !matches!(representation[0], b'<' | b'>' | b'|' | b'=') {
+            return Err(XRayError::InvalidInput(
+                "numeric channels require an explicit real dtype string".into(),
+            ));
+        }
+        if representation[0] == b'|' && representation[2] != b'1' {
+            return Err(XRayError::InvalidInput(
+                "multi-byte numeric channels require an explicit byte order".into(),
+            ));
+        }
+        match &self.dtype[1..] {
+            "b1" | "i1" | "u1" => Ok(1),
+            "i2" | "u2" => Ok(2),
+            "i4" | "u4" | "f4" => Ok(4),
+            "i8" | "u8" | "f8" => Ok(8),
+            _ => Err(XRayError::InvalidInput(
+                "numeric channels require Boolean, integer, or f32/f64 values".into(),
+            )),
+        }
+    }
+
+    /// Check that every byte belongs to one declared row and column.
+    pub fn validate(&self) -> Result<()> {
+        let bytes = self
+            .rows
+            .checked_mul(self.columns)
+            .and_then(|count| count.checked_mul(self.element_bytes().ok()?))
+            .ok_or_else(|| {
+                XRayError::InvalidInput("numeric channel shape or dtype is invalid".into())
+            })?;
+        if bytes != self.bytes.len() {
+            return Err(XRayError::InvalidInput(
+                "numeric channel bytes disagree with its row-major shape".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Complete evaluator metadata in memory, with an explicit portable declaration for serialization.
+/// A binding can retain an arbitrary caller-owned payload without making the numerical crate depend on that language.
+/// Serialization retains `portable` and records whether a language-owned payload was present. It cannot recreate that payload.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct EvaluatorMetadata {
+    pub portable: serde_json::Value,
+    pub retained_payload_present: bool,
+    #[serde(skip)]
+    pub retained: Option<Arc<dyn std::any::Any + Send + Sync>>,
+}
+
+impl std::fmt::Debug for EvaluatorMetadata {
+    /// Show the portable declaration and payload availability without inspecting arbitrary evaluator state.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EvaluatorMetadata")
+            .field("portable", &self.portable)
+            .field("retained_payload_present", &self.retained_payload_present)
+            .field("payload_available", &self.retained.is_some())
+            .finish()
+    }
+}
 
 /// Both normalized deficit groups and optional raw measures for a single aligned batch.
 #[derive(Debug, Clone)]
@@ -19,6 +120,8 @@ pub struct XRayEvaluation {
     pub evaluation: DesignEvaluation,
     pub performance_measure: Option<Array2<f64>>,
     pub physical_measure: Option<Array2<f64>>,
+    pub numeric_channels: BTreeMap<String, NumericChannel>,
+    pub metadata: EvaluatorMetadata,
 }
 
 impl XRayEvaluation {
@@ -28,6 +131,8 @@ impl XRayEvaluation {
             evaluation,
             performance_measure: None,
             physical_measure: None,
+            numeric_channels: BTreeMap::new(),
+            metadata: EvaluatorMetadata::default(),
         }
     }
 }
@@ -118,6 +223,8 @@ where
             evaluation: DesignEvaluation::new(performance, physical)?,
             performance_measure: Some(response.performance),
             physical_measure: Some(response.physical),
+            numeric_channels: BTreeMap::new(),
+            metadata: EvaluatorMetadata::default(),
         })
     }
 }
@@ -314,6 +421,23 @@ pub(crate) fn validate_batch(
     rows: usize,
     config: &XRayConfig,
 ) -> Result<()> {
+    for (name, channel) in &output.numeric_channels {
+        channel.validate()?;
+        if channel.rows != rows
+            || matches!(
+                name.as_str(),
+                "performance_deficit"
+                    | "physical_deficit"
+                    | "physical_feasibility_deficit"
+                    | "performance_measure"
+                    | "physical_measure"
+            )
+        {
+            return Err(XRayError::InvalidInput(
+                "extra numeric channels need aligned rows and distinct channel names".into(),
+            ));
+        }
+    }
     let evaluation = &output.evaluation;
     if evaluation.n_samples() != rows
         || evaluation.performance_deficit().ncols() != config.quantities.len()
@@ -346,20 +470,18 @@ pub(crate) fn masked_evaluation(
     config: &XRayConfig,
 ) -> Result<DesignEvaluation> {
     let mut performance = evaluation.performance_deficit().clone();
-    let mut physical = evaluation.physical_feasibility_deficit().clone();
-    for (matrix, quantities) in [
-        (&mut performance, &config.quantities),
-        (&mut physical, &config.physical_quantities),
-    ] {
-        for (i, q) in quantities.iter().enumerate() {
-            if !q.active {
-                for value in matrix.column_mut(i) {
-                    if *value != f64::INFINITY {
-                        *value = f64::NEG_INFINITY;
-                    }
+    for (i, quantity) in config.quantities.iter().enumerate() {
+        if !quantity.active {
+            for value in performance.column_mut(i) {
+                if *value != f64::INFINITY {
+                    *value = f64::NEG_INFINITY;
                 }
             }
         }
     }
-    Ok(DesignEvaluation::new(performance, physical)?)
+    // Physical feasibility is mandatory. Activation never removes a physical requirement.
+    Ok(DesignEvaluation::new(
+        performance,
+        evaluation.physical_feasibility_deficit().clone(),
+    )?)
 }

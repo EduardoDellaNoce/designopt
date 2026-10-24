@@ -7,7 +7,6 @@ use crate::{
     ConfigurationStamp, ConfigurationStatus, OptimizationResult, Projection, ProjectionResult,
     Result, XRayConfig, XRayDomain, XRayError, XRaySession,
 };
-use designopt_io::csv::{CsvOptions, write_csv};
 use designopt_plotting::{BoxOverlay, PlotOptions, SvgPlot, scatter_svg_colored_with_boxes};
 use ndarray::Array2;
 use serde::{Deserialize, Serialize};
@@ -17,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Version 2 portable session. Numerical declarations remain separate from current display metadata.
+/// Version 3 portable session. Numerical declarations remain separate from current display metadata.
 #[derive(Serialize, Deserialize)]
 struct SessionArchive {
     schema_version: u32,
@@ -37,33 +36,6 @@ struct SessionArchiveRef<'a> {
     optimization_configuration: Option<&'a ConfigurationStamp>,
     projection_freshness: ConfigurationStatus,
     optimization_freshness: ConfigurationStatus,
-}
-
-/// A bounded serializer destination. Reject excess encoded bytes before growing the output buffer.
-struct BoundedBytes {
-    bytes: Vec<u8>,
-    maximum: usize,
-}
-impl Write for BoundedBytes {
-    /// Append one serializer fragment only when the complete fragment fits the configured byte budget.
-    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-        if self
-            .bytes
-            .len()
-            .checked_add(buffer.len())
-            .is_none_or(|n| n > self.maximum)
-        {
-            return Err(std::io::Error::other(
-                "session output exceeds configured byte limit",
-            ));
-        }
-        self.bytes.extend_from_slice(buffer);
-        Ok(buffer.len())
-    }
-    /// Flush in-memory bytes. No external output resource exists at this stage.
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }
 
 /// Return the exact category color used by both the native GUI and SVG export.
@@ -124,7 +96,7 @@ impl XRaySession {
             height,
             x_limits: Some((va.lower, va.upper)),
             y_limits: Some((vb.lower, vb.upper)),
-            max_points: config.limits.maximum_samples_per_pair,
+            max_points: points.nrows().saturating_add(boxes.len()).max(1),
         };
         Ok(scatter_svg_colored_with_boxes(
             points.view(),
@@ -145,11 +117,6 @@ impl XRaySession {
             .as_ref()
             .expect("current projections exist");
         let config = self.domain.config();
-        if result.work_plan.sample_count > config.limits.maximum_output_rows {
-            return Err(XRayError::InvalidInput(
-                "CSV output row limit exceeded".into(),
-            ));
-        }
         let raw_p = result
             .projections
             .first()
@@ -186,8 +153,6 @@ impl XRaySession {
         for (prefix, quantities) in [
             ("performance_deficit", &config.quantities),
             ("physical_deficit", &config.physical_quantities),
-            ("raw_performance_deficit", &config.quantities),
-            ("raw_physical_deficit", &config.physical_quantities),
         ] {
             header.extend(quantities.iter().map(|q| format!("{prefix}:{}", q.name)));
         }
@@ -207,8 +172,8 @@ impl XRaySession {
                     .map(|q| format!("physical_measure:{}", q.name)),
             );
         }
-        let width = header.len();
-        let mut rows = vec![header];
+        let mut bytes = Vec::new();
+        append_csv_row(&mut bytes, &header);
         for (i, p) in result.projections.iter().enumerate() {
             for r in 0..p.samples.nrows() {
                 let mut row = vec![
@@ -234,12 +199,7 @@ impl XRaySession {
                         .map_or_else(String::new, |q| config.quantities[q].name.clone()),
                 );
                 row.push(p.score[r].to_string());
-                for channel in [
-                    &p.performance_deficit,
-                    &p.physical_deficit,
-                    &p.raw_performance_deficit,
-                    &p.raw_physical_deficit,
-                ] {
+                for channel in [&p.performance_deficit, &p.physical_deficit] {
                     row.extend(channel.row(r).iter().map(f64::to_string));
                 }
                 if let Some(channel) = &p.performance_measure {
@@ -248,21 +208,9 @@ impl XRaySession {
                 if let Some(channel) = &p.physical_measure {
                     row.extend(channel.row(r).iter().map(f64::to_string));
                 }
-                rows.push(row);
+                append_csv_row(&mut bytes, &row);
             }
         }
-        let options = CsvOptions {
-            max_bytes: config.limits.maximum_output_bytes,
-            max_rows: config
-                .limits
-                .maximum_output_rows
-                .checked_add(1)
-                .ok_or_else(|| XRayError::InvalidInput("CSV row limit overflows".into()))?,
-            max_columns: width.max(1),
-            ..Default::default()
-        };
-        let mut bytes = Vec::new();
-        write_csv(&mut bytes, &rows, &options)?;
         Ok(bytes)
     }
 
@@ -275,7 +223,7 @@ impl XRaySession {
             return Err(XRayError::StaleResult);
         }
         let archive = SessionArchiveRef {
-            schema_version: 2,
+            schema_version: 3,
             configuration: self.domain.config(),
             projections: self.projection_result.as_ref(),
             optimization: self.optimization_result.as_ref(),
@@ -283,27 +231,27 @@ impl XRaySession {
             projection_freshness: self.projections_configuration_status()?,
             optimization_freshness: self.optimization_configuration_status()?,
         };
-        let mut destination = BoundedBytes {
-            bytes: Vec::new(),
-            maximum: self.domain.config().limits.maximum_output_bytes,
-        };
-        serde_json::to_writer_pretty(&mut destination, &archive)
-            .map_err(|e| XRayError::InvalidInput(e.to_string()))?;
-        Ok(destination.bytes)
+        serde_json::to_vec_pretty(&archive)
+            .map_err(|error| XRayError::InvalidInput(error.to_string()))
     }
 
-    /// Restore a version 2 session from bounded JSON bytes with a fresh process-local identity and no executable model.
+    /// Restore a version 3 session from bounded JSON bytes with a fresh process-local identity and no executable model.
     /// Retain producing numerical declarations. Caller-selected limit changes make retained evidence historical instead of relabeling it current.
-    pub fn from_session_json(bytes: &[u8], limits: &crate::XRayResourceLimits) -> Result<Self> {
+    pub fn from_session_json(
+        bytes: &[u8],
+        limits: &crate::XRayResourceLimits,
+        input_limits: &crate::SessionInputLimits,
+    ) -> Result<Self> {
         limits.validate()?;
-        if bytes.len() > limits.maximum_output_bytes {
+        input_limits.validate()?;
+        if bytes.len() > input_limits.maximum_bytes {
             return Err(XRayError::InvalidInput(
-                "session input exceeds configured byte limit".into(),
+                "session input exceeds the independent maximum_bytes security limit".into(),
             ));
         }
         let mut archive: SessionArchive = serde_json::from_slice(bytes)
             .map_err(|e| XRayError::InvalidInput(format!("invalid session JSON: {e}")))?;
-        if archive.schema_version != 2 {
+        if archive.schema_version != 3 {
             return Err(XRayError::InvalidInput(
                 "unsupported X-Ray session schema version".into(),
             ));
@@ -385,9 +333,11 @@ impl XRaySession {
     pub fn read_session(
         path: impl AsRef<Path>,
         limits: &crate::XRayResourceLimits,
+        input_limits: &crate::SessionInputLimits,
     ) -> Result<Self> {
         limits.validate()?;
-        let maximum = u64::try_from(limits.maximum_output_bytes)
+        input_limits.validate()?;
+        let maximum = u64::try_from(input_limits.maximum_bytes)
             .ok()
             .and_then(|x| x.checked_add(1))
             .ok_or_else(|| {
@@ -400,14 +350,14 @@ impl XRaySession {
         file.take(maximum)
             .read_to_end(&mut bytes)
             .map_err(io_error)?;
-        Self::from_session_json(&bytes, limits)
+        Self::from_session_json(&bytes, limits, input_limits)
     }
 
     /// Write one current CSV file to a new path. Refuse existing files and remove incomplete writes.
     pub fn export_csv(&self, path: impl AsRef<Path>) -> Result<()> {
         write_new(path.as_ref(), &self.results_csv()?)
     }
-    /// Write one current SVG panel to a new path. Refuse existing files and check actual encoded bytes.
+    /// Write one current SVG panel to a new path. Refuse existing files and remove incomplete writes.
     pub fn export_svg(
         &self,
         path: impl AsRef<Path>,
@@ -416,11 +366,6 @@ impl XRaySession {
         height: u32,
     ) -> Result<()> {
         let svg = self.projection_svg(projection_index, width, height)?.svg;
-        if svg.len() > self.domain.config().limits.maximum_output_bytes {
-            return Err(XRayError::InvalidInput(
-                "SVG exceeds configured byte limit".into(),
-            ));
-        }
         write_new(path.as_ref(), svg.as_bytes())
     }
     /// Write a versioned session to a new path. Refuse existing files and remove incomplete writes.
@@ -429,23 +374,13 @@ impl XRaySession {
     }
 
     /// Create a new export directory containing CSV, versioned session JSON, and one SVG per pair.
-    /// Check combined actual bytes before publication. Existing paths are never overwritten.
+    /// Publish a complete staged directory through one rename. Existing paths are never overwritten.
     pub fn export_bundle(&self, path: impl AsRef<Path>) -> Result<Vec<PathBuf>> {
         let path = path.as_ref();
         let mut files = vec![
             ("results.csv".to_owned(), self.results_csv()?),
             ("session.json".to_owned(), self.session_json()?),
         ];
-        let maximum = self.domain.config().limits.maximum_output_bytes;
-        let mut total = files.iter().try_fold(0usize, |n, (_, data)| {
-            n.checked_add(data.len())
-                .ok_or_else(|| XRayError::InvalidInput("export bytes overflow".into()))
-        })?;
-        if total > maximum {
-            return Err(XRayError::InvalidInput(
-                "combined export exceeds configured byte limit".into(),
-            ));
-        }
         let count = self
             .projection_result
             .as_ref()
@@ -454,38 +389,47 @@ impl XRaySession {
             .len();
         for i in 0..count {
             let svg = self.projection_svg(i, 900, 600)?.svg.into_bytes();
-            total = total
-                .checked_add(svg.len())
-                .ok_or_else(|| XRayError::InvalidInput("export bytes overflow".into()))?;
-            if total > maximum {
-                return Err(XRayError::InvalidInput(
-                    "combined export exceeds configured byte limit".into(),
-                ));
-            }
             files.push((format!("projection-{}.svg", i + 1), svg));
         }
-        let total = files.iter().try_fold(0usize, |n, (_, data)| {
-            n.checked_add(data.len())
-                .ok_or_else(|| XRayError::InvalidInput("export bytes overflow".into()))
-        })?;
-        if total > self.domain.config().limits.maximum_output_bytes {
-            return Err(XRayError::InvalidInput(
-                "combined export exceeds configured byte limit".into(),
+        if path.exists() {
+            return Err(XRayError::Io(
+                "X-Ray export destination already exists".into(),
             ));
         }
-        fs::create_dir(path).map_err(io_error)?;
-        let mut created = Vec::new();
-        for (name, data) in files {
-            let destination = path.join(name);
-            if let Err(error) = write_new(&destination, &data) {
-                for own_file in &created {
-                    let _ = fs::remove_file(own_file);
-                }
-                let _ = fs::remove_dir(path);
-                return Err(error);
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent).map_err(io_error)?;
+        let name = path.file_name().ok_or_else(|| {
+            XRayError::InvalidInput("export destination requires a directory name".into())
+        })?;
+        static NEXT_STAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let staging = loop {
+            let serial = NEXT_STAGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let stage = parent.join(format!(
+                ".{}.{}.{}.stage",
+                name.to_string_lossy(),
+                std::process::id(),
+                serial
+            ));
+            match fs::create_dir(&stage) {
+                Ok(()) => break stage,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(io_error(error)),
             }
-            created.push(destination);
+        };
+        let publish = (|| -> Result<Vec<PathBuf>> {
+            let mut created = Vec::new();
+            for (name, data) in files {
+                write_new(&staging.join(&name), &data)?;
+                created.push(path.join(name));
+            }
+            fs::rename(&staging, path).map_err(io_error)?;
+            Ok(created)
+        })();
+        // The complete staging directory belongs to this call, including every failed writer path.
+        if staging.exists() {
+            fs::remove_dir_all(&staging).map_err(io_error)?;
         }
+        let created = publish?;
         Ok(created)
     }
 }
@@ -507,4 +451,30 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Convert a file-system failure into the crate's typed input/output failure.
 fn io_error(error: std::io::Error) -> XRayError {
     XRayError::Io(error.to_string())
+}
+
+/// Append one complete CSV row without a resource cap or an output-sized table of formatted strings.
+/// Quote commas, quotes, and line breaks. A double quote inside a quoted field is escaped by doubling it.
+fn append_csv_row(output: &mut Vec<u8>, fields: &[String]) {
+    for (index, field) in fields.iter().enumerate() {
+        if index > 0 {
+            output.push(b',');
+        }
+        let quote = field
+            .bytes()
+            .any(|byte| matches!(byte, b',' | b'"' | b'\r' | b'\n'));
+        if quote {
+            output.push(b'"');
+        }
+        for &byte in field.as_bytes() {
+            output.push(byte);
+            if quote && byte == b'"' {
+                output.push(b'"');
+            }
+        }
+        if quote {
+            output.push(b'"');
+        }
+    }
+    output.push(b'\n');
 }
