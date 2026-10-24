@@ -1073,8 +1073,10 @@ def _component_trim_pass(
     corner regions without anchor detachment) removes from the current members exactly the rows
     of a proposal's mask. Its proposals are ranked on their masks, without a trial region.
     Other regions can refit their geometry, so each proposal is ranked on a trial copy,
-    ``apply_trimming(..., trial=True)``. In both cases the selected cut is then applied in full;
-    the kept membership and diagnostics describe that applied region. A mask and the applied
+    ``apply_trimming(..., trial=True)``. A region whose ``trial_membership`` gives the exact trial
+    membership, such as the built-in box region, is ranked on that membership; its trial copy is
+    built only when a ranking reads a measure. In all cases the selected cut is then applied in
+    full; the kept membership and diagnostics describe that applied region. A mask and the applied
     membership can differ only for a row within rounding of the new boundary.
     A cut's region measures are computed only when a ranking reads them (see
     :class:`CutDiagnostics`). The default rankings use only counts, so mask ranking builds no
@@ -1103,6 +1105,7 @@ def _component_trim_pass(
         for component, (region, indices) in enumerate(zip(current, layout.indices, strict=True)):
             local = points[:, indices]
             exact_masks = bool(getattr(region, "exact_proposal_masks", False))
+            trial_membership = getattr(region, "trial_membership", None)
             try:
                 removal_masks, payloads = _region_removal_proposals(
                     region,
@@ -1134,12 +1137,16 @@ def _component_trim_pass(
                     # The mask gives the trial membership; the region is built only on demand.
                     component_inside = labels
                 else:
-                    proposal = trial()
-                    if proposal is None:
-                        continue
-                    component_inside = (
-                        inside_component[:, component] & proposal.classify(local).is_inside
+                    # A region that gives the exact trial membership defers its trial region.
+                    membership = (
+                        None if trial_membership is None else trial_membership(local, labels)
                     )
+                    if membership is None:
+                        proposal = trial()
+                        if proposal is None:
+                            continue
+                        membership = proposal.classify(local).is_inside
+                    component_inside = inside_component[:, component] & membership
                     if component_inside[remove_index]:
                         continue
                 # A proposal violates the anchor when it removes the anchor from this

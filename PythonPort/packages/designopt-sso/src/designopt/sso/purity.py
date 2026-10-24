@@ -197,7 +197,7 @@ def estimate_solution_space_purity(
     generator = np.random.default_rng(rng)
     draws = sample_box(sampling_box, sample_count, generator)
     if isinstance(region, Box):
-        in_region = region.classify(draws)[0]
+        in_region = region.contains(draws)
     else:
         assert component_layout is not None
         in_region = np.ones(sample_count, dtype=bool)

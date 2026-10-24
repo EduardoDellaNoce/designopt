@@ -193,6 +193,11 @@ def test_box_trial_copy_ranks_like_the_full_refit_without_evidence() -> None:
     )
     assert trial.definition is None
     assert full.definition is not None
+    new_rows = arguments[0]
+    np.testing.assert_array_equal(
+        original.trial_membership(new_rows, arguments[1]), full.classify(new_rows).is_inside
+    )
+    assert original.trial_membership(new_rows, [True, True, True]) is None
 
 
 def test_box_outside_only_update_retains_other_history() -> None:

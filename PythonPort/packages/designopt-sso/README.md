@@ -465,6 +465,7 @@ Component trimming therefore ranks these proposals on their masks and applies on
 A planar mask uses the same plane test as membership. The applied region keeps the envelope of the current region, so the mask equals the applied membership exactly.
 If the selected cut cannot be applied, the next-ranked component competes.
 Box and hull regions refit their geometry to the kept rows, so component trimming applies each of their proposals to a separate trial copy before it ranks the proposal.
+A built-in box region reports the exact trial membership with `trial_membership` instead, so its proposals are ranked without a trial copy.
 A cut's region measures (`CutDiagnostics.component_measure` and `total_measure`) are computed only when a ranking reads them.
 The default rankings use only sample counts, so mask ranking builds no trial region and computes no Monte Carlo measure.
 A ranking that reads a measure builds the trial copy of that proposal.

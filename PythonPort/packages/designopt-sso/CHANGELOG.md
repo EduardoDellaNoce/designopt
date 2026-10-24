@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Performance: `trim_box` builds all boundary moves of one removal sample as arrays. The built-in `box_measure_volume` measures
+  them with one `box_volumes` call; another measure is called once per allowed move, in ranking order. Results, errors, and
+  custom-measure calls do not change. Tradeoff: with 2 or 3 variables the array setup costs more than it saves, so the two-variable car-crash
+  settings ran 0.36 -> 0.57 s; with 5 variables the search ran 1.5 times faster and with 15 variables 3.5 to 4 times faster
+  (15-variable brachistochrone settings: 5.8 -> 1.5 s).
+- Behavior change: `trim_box` converts every accepted `slack` with `float(slack)`, so its type no longer changes the interpolation.
+  For example, a `float32` slack no longer rounds the interpolation term to single precision, a `Fraction` slack no longer
+  forms `1 - slack` exactly before rounding, and a `float64` slack no longer raises there under `np.errstate(under="raise")`.
+- New: `BoundingBoxRegion.trial_membership(samples, is_inside)` returns the exact membership of a mixed-label trimming trial, and
+  a built-in box trial copy holds that box. A mixed-label update keeps a prior inside row only inside the box of the new inside
+  rows, so that box is the refit unless a repeated outside row overrides a face row; that case falls back to the full merge.
+  Component trimming ranks a box proposal on this membership and builds a trial copy only when a ranking reads a measure. Before,
+  every proposal merged and deduplicated all retained evidence. A 15-variable component SSO with five box components ran
+  619 -> 25 s with identical regions.
+- Performance: the region samplers read each sampling box once per call, planar proposals check their cuts together, and
+  box-level membership tests use `Box.contains`. Results do not change.
 - Performance: box-region evidence merges restrict prior inside evidence with the fitted box alone, through the new
   private `_fitted_membership` of box and hull regions. Before, the merge built a complete preliminary region, with its
   evidence record and face-support rows, and classified the prior rows with violation scores. Hull regions keep the

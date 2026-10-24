@@ -34,6 +34,48 @@ from .planar import planar_trimming_candidates
 from .trimming import PlanarTrimmingOptions
 
 
+def _fitted_bounds(
+    bounds: Box, points: FloatArray, labels: BoolArray
+) -> tuple[FloatArray, FloatArray]:
+    """Return the lower and upper bounds of the tight box of the inside rows.
+
+    Parameters
+    ----------
+    bounds : Box
+        Design domain of the region.
+    points : FloatArray
+        Finite sample matrix with one column per domain coordinate.
+    labels : BoolArray
+        Aligned inside labels.
+
+    Returns
+    -------
+    tuple of FloatArray
+        Coordinate minima and maxima of the inside rows, clipped to ``bounds``.
+
+    Raises
+    ------
+    ValueError
+        An inside row lies outside ``bounds``, or no row is inside.
+    """
+    if not np.any(labels):
+        raise ValueError("at least one definition sample must be inside")
+    # A sample matrix has few columns and many rows; NumPy reduces such a matrix faster column
+    # by column than along its first axis. The extrema are the same.
+    columns = [points[labels, dimension] for dimension in range(points.shape[1])]
+    lower = np.array([np.min(column) for column in columns])
+    upper = np.array([np.max(column) for column in columns])
+    if np.any(lower == 0.0) or np.any(upper == 0.0):
+        # The coordinates -0.0 and +0.0 tie, and the reduction order decides which sign an
+        # extremum keeps. Repeat the matrix reduction of a full fit so that the sign agrees.
+        selected = points[labels]
+        lower, upper = np.min(selected, axis=0), np.max(selected, axis=0)
+    # Every inside row lies in the domain exactly when the coordinate extrema do.
+    if np.any(lower < bounds.lower) or np.any(upper > bounds.upper):
+        raise ValueError("inside definition samples must lie inside candidate-region bounds")
+    return np.maximum(lower, bounds.lower), np.minimum(upper, bounds.upper)
+
+
 def _fitted_box(bounds: Box, points: FloatArray, labels: BoolArray) -> Box:
     """Return the tight box of the inside rows, clipped to the design domain.
 
@@ -56,17 +98,68 @@ def _fitted_box(bounds: Box, points: FloatArray, labels: BoolArray) -> Box:
     ValueError
         An inside row lies outside ``bounds``, or no row is inside.
     """
-    # Inclusive membership alone decides containment; violation scores are not needed.
-    in_bounds = np.all((points >= bounds.lower) & (points <= bounds.upper), axis=1)
-    if np.any(labels & ~in_bounds):
-        raise ValueError("inside definition samples must lie inside candidate-region bounds")
-    selected = points[labels]
-    if selected.size == 0:
-        raise ValueError("at least one definition sample must be inside")
-    return Box(
-        np.maximum(np.min(selected, axis=0), bounds.lower),
-        np.minimum(np.max(selected, axis=0), bounds.upper),
-    )
+    return Box(*_fitted_bounds(bounds, points, labels))
+
+
+def _mixed_update(
+    bounds: Box, points: FloatArray, labels: BoolArray
+) -> tuple[FloatArray, FloatArray, BoolArray] | None:
+    """Return the box of a mixed-label evidence update without merging the prior evidence.
+
+    The update merges the new rows into the prior evidence and refits the box (see
+    :func:`~designopt.sso.regions.base._merge_labeled_evidence`). This function finds the
+    refitted box from the new rows alone, or returns ``None`` when it cannot prove the result.
+
+    Parameters
+    ----------
+    bounds : Box
+        Design domain of the region.
+    points : FloatArray
+        Validated finite new rows with one column per domain coordinate.
+    labels : BoolArray
+        Aligned new inside labels.
+
+    Returns
+    -------
+    tuple or None
+        Lower bounds, upper bounds, and the inclusive membership of each new row in the
+        refitted box; or ``None``. ``None`` also means that the labels are not mixed; the
+        caller then merges in full.
+
+    Raises
+    ------
+    ValueError
+        A new inside row lies outside ``bounds``, as in the full update.
+
+    Notes
+    -----
+    Let F be the box fitted to the new inside rows. A mixed-label update keeps a prior inside
+    row only when it lies in F, so the kept prior rows never reach beyond F. The merge gives
+    each coordinate its last label. A new inside row therefore stays inside unless a later
+    new row with the same coordinates is outside. Every face of F stays attained, and the
+    refitted box equals F, when no outside row equals a new inside row that lies on a face
+    of F. Such an outside row lies on a face of F itself, so only those rows need the
+    comparison. The test compares coordinates with ``==`` and ignores the row order. It can
+    only find more duplicates than the merge does, so a ``None`` result costs time but never
+    changes a box.
+    """
+    if not (np.any(labels) and np.any(~labels)):
+        return None
+    lower, upper = _fitted_bounds(bounds, points, labels)
+    # Inclusive box membership, column by column for the reason given in _fitted_bounds.
+    within = np.ones(points.shape[0], dtype=bool)
+    for dimension in range(points.shape[1]):
+        column = points[:, dimension]
+        within &= (column >= lower[dimension]) & (column <= upper[dimension])
+    # Only an outside row inside F can repeat a face row; usually there is none.
+    outside_within = within & ~labels
+    if np.any(outside_within):
+        on_face = within & np.any((points == lower) | (points == upper), axis=1)
+        inside_on_face = points[on_face & labels]
+        for row in points[on_face & outside_within]:
+            if np.any(np.all(inside_on_face == row, axis=1)):
+                return None
+    return lower, upper, within
 
 
 def _face_shape_rows(samples: FloatArray, box: Box) -> BoolArray:
@@ -374,6 +467,46 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         points, labels = _merge_labeled_evidence(self, samples, is_inside)
         return self.generated(points, labels)
 
+    def trial_membership(self, samples: ArrayLike, is_inside: ArrayLike) -> BoolArray | None:
+        """Return the membership of a trimming trial without building the trial region.
+
+        For mixed labels, return the membership of ``samples`` in the box that
+        ``apply_trimming(samples, is_inside, ...)`` would fit. Return ``None`` when the labels
+        are not mixed, when the region is a subclass that can change the fit, or when
+        :func:`_mixed_update` cannot prove the box; the caller then builds the trial.
+
+        Parameters
+        ----------
+        samples : array_like
+            Local component rows of the trial.
+        is_inside : array_like
+            Trial inside labels after the proposed removal.
+
+        Returns
+        -------
+        BoolArray or None
+            Inclusive membership of each row in the trial box, or ``None``.
+
+        Raises
+        ------
+        ValueError
+            Invalid rows or labels, or a new inside row outside the domain, as in
+            :meth:`apply_trimming`.
+
+        Notes
+        -----
+        The membership equals that of the full refit exactly (see :func:`_mixed_update`).
+        Its cost does not grow with the retained evidence. Component trimming ranks a box
+        proposal on this membership and builds a trial region only when a ranking reads a
+        measure.
+        """
+        if type(self) is not BoundingBoxRegion:
+            return None
+        points = _points(samples, self.bounds.dimension)
+        labels = _binary_labels(is_inside, points.shape[0])
+        update = _mixed_update(self.bounds, points, labels)
+        return None if update is None else update[2]
+
     def _fitted_membership(
         self, samples: FloatArray, is_inside: BoolArray, queries: FloatArray
     ) -> BoolArray:
@@ -515,7 +648,18 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         A mixed-label update also restricts prior inside evidence through the new fitted box.
         Component trimming ranks each proposal on a trial copy and then applies the selected
         proposal in full, so the retained region always carries its complete evidence.
+        A built-in trial copy with mixed labels takes its box from the new rows alone when
+        :func:`_mixed_update` proves that the merge keeps that box and no bound is zero; the
+        merge reorders the rows, so a zero bound could keep the other sign of zero there. Its
+        cost then does not grow with the retained evidence.
         """
+        if trial and type(self) is BoundingBoxRegion:
+            new_points = _points(samples, self.bounds.dimension)
+            new_labels = _binary_labels(is_inside, new_points.shape[0])
+            update = _mixed_update(self.bounds, new_points, new_labels)
+            # The merge reorders the rows, so a zero bound can keep another sign of zero there.
+            if update is not None and not (np.any(update[0] == 0.0) or np.any(update[1] == 0.0)):
+                return replace(self, box=Box(update[0], update[1]), definition=None)
         seed = (
             self.generated(self.box.as_array())
             if self.box is not None and self.definition is None
@@ -551,5 +695,5 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         if self.definition is None:
             return self.generated(grown_box.as_array())
         evidence = np.vstack((self.definition.samples, grown_box.as_array()))
-        labels = np.r_[grown_box.classify(self.definition.samples)[0], [True, True]]
+        labels = np.r_[grown_box.contains(self.definition.samples), [True, True]]
         return self.generated(evidence, labels)

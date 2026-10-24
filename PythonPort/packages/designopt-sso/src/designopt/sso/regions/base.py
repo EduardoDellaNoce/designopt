@@ -237,7 +237,7 @@ def _inside_evidence_box(definition: RegionDefinition, bounds: Box) -> Box:
         region.
     """
     rows = definition.samples
-    inside = rows[definition.is_inside & bounds.classify(rows)[0]]
+    inside = rows[definition.is_inside & bounds.contains(rows)]
     if inside.shape[0] == 0:
         raise ValueError("cut region needs an envelope or inside evidence")
     return Box(np.min(inside, axis=0), np.max(inside, axis=0))
@@ -970,6 +970,11 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
     without building trial regions. A region without the attribute, or with False, is ranked
     on trial copies; a region that refits its geometry, such as a box or a hull, can remove
     other rows too.
+
+    An optional method ``trial_membership(samples, is_inside)`` returns the exact membership of
+    the trial that ``apply_trimming(samples, is_inside, ...)`` would give, or ``None``. Component
+    trimming then ranks the proposal on that membership and builds the trial copy only when a
+    ranking reads a measure. The built-in box region provides it.
     """
 
     def initialize_from_box(self, initial_box: Box) -> Self:

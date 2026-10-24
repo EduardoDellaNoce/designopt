@@ -67,7 +67,10 @@
     total-sample rule at the projection request and drops its heuristic byte estimates. Performance: box-region fits
     test face projections by membership only, which about halves the cost of box component trimming. For the built-in
     `BoundingBoxRegion` only, evidence merges fit only the box and trial copies skip the evidence record; box trimming
-    validates measure weights once. Box component trimming runs about 1.8 times faster again.
+    validates measure weights once. Box component trimming runs about 1.8 times faster again. Realistic SSO:
+    box trimming measures all moves of a removal sample at once (3.5 to 4 times faster with 15 variables, about 1.6 times
+    slower with 2), and box component trimming ranks proposals on `trial_membership` (619 -> 25 s on a 15-variable case).
+    Behavior change: `trim_box` converts every `slack` with `float(slack)`, so its type no longer changes the interpolation.
   - Surrogate: see [packages/designopt-surrogate/CHANGELOG.md](packages/designopt-surrogate/CHANGELOG.md).
     Top-down learning skips unscheduled rounds and reports its region fallback truthfully; Gaussian-process searches
     score only folds of the named kernel and count only fits that run. New: `LearningStopReason` and
