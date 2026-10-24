@@ -1,7 +1,7 @@
 # Native point optimization
 
 `designopt-point` provides native local, population, multiobjective, constrained, and mathematical programming methods.
-The walkthrough below uses projected limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS) over finite box bounds.
+The walkthrough uses projected limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS) with explicit point bounds.
 The method uses recent design displacements and gradient changes to estimate inverse curvature.
 It is a local smooth method. It does not certify a global minimum.
 This method is not L-BFGS-B. It does not implement generalized Cauchy-point or bounded subspace minimization.
@@ -18,12 +18,12 @@ sequential programming, and moving asymptotes.
 ## Minimal native API
 
 ```rust
-use designopt_core::{DesignBox, Result};
-use designopt_point::{limited_memory_bfgs, LimitedMemoryBfgsOptions};
+use designopt_core::Result;
+use designopt_point::{limited_memory_bfgs, LimitedMemoryBfgsOptions, PointBounds};
 use ndarray::{array, ArrayView1};
 
 fn main() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0], array![2.0])?;
+    let bounds = PointBounds::new(array![-2.0], array![2.0])?;
     let mut calls = 0;
     let mut objective = |x: ArrayView1<'_, f64>| {
         calls += 1;
@@ -49,7 +49,7 @@ The complete function signature is:
 pub fn limited_memory_bfgs(
     objective: &mut dyn Objective,
     initial_point: ndarray::ArrayView1<'_, f64>,
-    bounds: &designopt_core::DesignBox,
+    bounds: &PointBounds,
     options: &LimitedMemoryBfgsOptions,
     gradient: Option<&mut dyn Gradient>,
     progress: Option<&mut ProgressCallback<'_>>,
@@ -64,7 +64,10 @@ The gradient must differentiate the complete objective scalar.
 The objective and gradient must remain consistent throughout a solve.
 Mutable state is useful for counters, caches, and external numerical models.
 
-The starting vector must be finite and lie inside the nonempty finite box.
+The starting vector must be finite and lie inside matching nonempty bounds.
+`PointBounds` permits negative-infinite lower endpoints and positive-infinite upper endpoints.
+NaN, inward infinities, and reversed intervals are invalid. Equal finite endpoints fix a coordinate.
+Sampling methods and methods that convert to `DesignBox` still require finite geometry.
 Fixed coordinates are valid. The solver removes their motion and skips their numerical probes.
 The solver borrows inputs and owns all returned arrays.
 
@@ -90,11 +93,10 @@ The Armijo test uses the actual bounded displacement, `g dot (trial - x)`.
 It requires `f(trial) < f(x)` and `f(trial) <= f(x) + c * g dot (trial - x)`.
 A smaller multiplier reduces the predicted decrease and can make the local linear approximation more accurate.
 
-The projected-gradient norm uses the available distance toward descent for each coordinate.
-For `g_i > 0`, its component is `min(g_i, x_i - lower_i)`.
-For `g_i <= 0`, its magnitude is `min(-g_i, upper_i - x_i)`.
-This equals `abs(x_i - clip(x_i - g_i))` in exact arithmetic.
-It avoids rounding a small gradient step away before measuring stationarity at a large coordinate.
+The stationarity calculation zeros a gradient component only when an active bound blocks descent.
+An interior component keeps its full gradient magnitude.
+The infinity norm is divided by `max(1, initial_projected_norm)` for relative stopping.
+Invalid evidence remains NaN and cannot pass the stopping test.
 
 ## Options and defaults
 
@@ -103,8 +105,9 @@ It avoids rounding a small gradient step away before measuring stationarity at a
 | `memory_size` | `10` | Positive retained-pair cap. |
 | `max_iterations` | `200` | Maximum attempted searches; zero evaluates only the initial scalar. |
 | `max_evaluations` | `None` | Optional objective-call cap, including probes. Zero prevents all model calls. |
-| `gradient_tolerance` | `1e-6` | Finite nonnegative projected-gradient tolerance. |
-| `gradient_step` | `sqrt(f64::EPSILON)` | Positive finite relative numerical step. |
+| `gradient_tolerance` | `1e-6` | Finite nonnegative relative projected-gradient tolerance. |
+| `gradient_step` | `CoordinateControl::Scalar(EPSILON.cbrt())` | Positive finite scalar or coordinate steps. |
+| `typical_x` | `CoordinateControl::Scalar(1.0)` | Positive finite coordinate scales. |
 | `curvature_tolerance` | `1e-10` | Relative curvature guard in `[0, 1)`. |
 | `sufficient_decrease_fraction` | `1e-4` | Armijo fraction in `(0, 1)`. |
 | `step_contraction_factor` | `0.5` | Backtracking multiplier in `(0, 1)`. |
@@ -118,59 +121,152 @@ Diagnostics do not change curvature memory, search decisions, or work counts.
 
 ## Numerical differences and supported domain
 
-Each free coordinate begins with `h = gradient_step * max(1, abs(x_i))`.
-Interior coordinates use central probes. Endpoints use three probes on the permitted side.
-The step shrinks when needed to keep one-sided probes inside the box.
-Weights differentiate the polynomial through the actual rounded probe positions.
-Each gradient uses the already-known center scalar and two objective calls per free coordinate.
-Fixed coordinates contribute zero without probes.
+Numerical steps use `relative_step_i * max(abs(x_i), typical_x_i)`.
+`CoordinateControl::{Scalar, PerCoordinate}` supplies positive finite scalar or per-coordinate controls.
+First derivatives default to `EPSILON.cbrt()`; second derivatives default to `1e-4`.
+Bound-aware three-point stencils shift or shrink within the permitted intervals.
+Fixed coordinates have zero derivatives and need no probes.
+The driver validates every stencil before evaluating any probe.
+Collapsed nodes or excessive nominal-offset rounding cause a numerical error before callback work.
+Derivative arithmetic divides by steps sequentially; it does not require a normal finite `h*h`.
+Smaller steps reduce truncation error but increase roundoff and model-noise sensitivity.
 
-The finite-difference domain is ordinary engineering magnitudes in double precision.
-Each free coordinate requires three distinct finite representable probes and normal finite `h*h`.
-A box one floating-point spacing wide cannot provide three probes.
-An unsupported stencil returns a numerical error that identifies the variable and step.
-Supply an analytic gradient for such a box.
-Smaller steps reduce truncation error but amplify rounding error and objective noise.
-The default assumes a locally smooth, deterministic objective at the probe scale.
+`finite_difference_gradient_and_hessian` shares unique probes between both derivative orders.
+The standalone derivative APIs accept optional `PointBounds`, coordinate controls, and a known center value.
+A known center is reused. Analytic callbacks remain useful when a narrow interval cannot resolve three nodes.
 
 ## Results, budgets, and feasibility
 
-`OptimizationResult` contains the retained point, optional scalar, status, success, box feasibility,
-initial point and scalar, attempted-step count, evaluation counts, projected-gradient norm, elapsed seconds, and history.
-`objective_value` and `initial_objective_value` are `None` only when a zero budget prevents the initial call.
-`projected_gradient_norm` is `None` when no gradient exists at the returned point.
-This includes budget exhaustion during the gradient after an accepted step.
-The improved accepted design remains the result even when its derivative cannot be completed.
+`OptimizationResult` retains the returned and initial designs, optional observed objectives, counts, timing, and optional history.
+`solver_status` preserves the method's stopping decision when required qualification is unavailable or budget-denied.
+Completed physical infeasibility changes nominal `Converged` or `Optimal` to `Infeasible` in both status fields.
+`feasible: Option<bool>` distinguishes verified true, verified false, and unavailable qualification.
+A denied required final check returns `MaxEvaluations`, `success=false`, and `feasible=None`.
+A known infeasible endpoint cannot retain nominal successful convergence.
+Box feasibility concerns supplied bounds. Penalty terms alone do not verify original physical constraints.
+The result keeps an accepted improved point when its next derivative cannot be completed.
 
-For limited-memory BFGS, `Converged` requires the projected-gradient tolerance.
-Its `success` requires that status and verified box feasibility.
-`MaxIterations`, `MaxEvaluations`, `NoFeasibleStep`, `NoRepresentableProgress`, `Stopped`, and `NumericalError` are non-success statuses.
-Invalid options, invalid callback values, unsupported stencils, and callback errors return `Err`.
-These errors never become successful solver results.
+`EvaluationBudget { total: None }` is unlimited; `Some(0)` admits no callback rows.
+Cloned `EvaluationLedger` handles share state.
+Reservations admit the complete declared callback operation before it starts.
+Constrained coordinators admit the objective channel before the constraint channel.
+Complete numerical stencil batches reserve all required rows separately for each channel.
+An endpoint does not reserve its objective and residual rows as one indivisible pair.
+Late residual denial preserves already invoked objective work and the prior accepted witness.
+Unstarted rows are released. Started failing callbacks still count.
+Exact use of the cap is distinct from denial of later requested work.
+Population and constrained entry points can join nested work through their explicit ledger options.
+Standalone local objective caps still include numerical probes and rejected trials.
+Nested transformed merit rows/batches use their own inner allowance and do not double-count physical work.
+Population policies can reserve a whole initialization or generation before starting that population work.
 
-`feasible` covers the supplied inclusive box only. General nonlinear constraints and Python scalarization are not implemented here.
-If a caller embeds penalties in its scalar, box feasibility does not certify those penalized constraints.
+Counts separate objective and constraint rows from actual callback batches.
+A scalar callback contributes one batch per row. A genuine vectorized call contributes one batch for its complete row set.
+Analytic derivative attempts use optional analytic counters and do not fabricate objective rows.
+Completed numerical derivative sweeps, Hessians, and subproblems retain their own counts.
+`None` denotes an unavailable analytic channel; `Some(0)` denotes an available unused channel.
+An observation witness attaches qualification to the actual accepted observation, including noisy or repeated coordinates.
 
-Objective counts record actual callback invocations, including numerical probes and rejected trials.
-Gradient counts record attempted analytic calls or numerical gradient calculations.
-The shared count type also provides constraint, Hessian, and subproblem fields.
-Limited-memory BFGS and box-only pattern search leave these unused-work counts at zero.
-A partially completed numerical gradient still counts as an attempted gradient.
-Budget checks occur before each objective call. The configured cap is never exceeded.
+Limited-memory BFGS requires its relative stationarity test for convergence.
+Its history reports direction fallback, curvature acceptance, searched trials, and observed endpoints.
+History thinning does not change work counts or solver decisions.
+Progress callbacks see attempted searches independently of retained history.
 
-`ProgressCallback` is `dyn FnMut(&LimitedMemoryBfgsIteration) -> bool`.
-It observes each attempted search independently of retained history. Returning true requests `Stopped`.
-A budget stop takes precedence over a callback stop.
-No callback runs before the first search, or when initial stationarity ends the solve.
+## Other local and programming methods
 
-History records include starting and retained designs, gradients, directions, searches, pairs used,
-inverse scale, restart evidence, curvature decisions, work counts, elapsed time, and stationarity evidence.
-Counts and attempted-step totals do not depend on history thinning.
+Golden-section and Armijo line searches start with absolute step one by default.
+Golden-section returns an actually observed strictly improving candidate.
+Armijo accepts equality in its sufficient-decrease inequality.
+A custom search with `converged=false` rejects its multiplier.
+Only a matching actual last probe can supply an accepted endpoint observation.
+The removed final-step evaluation toggle has no replacement alias.
+
+Dense BFGS uses `damped_bfgs_hessian_update`.
+Powell damping blends insufficient curvature with the current Hessian model before the rank-two update.
+The result includes `BfgsUpdateRecord` with skip, damping, and curvature evidence.
+Newton records its applied Hessian shift. Conjugate gradients record the effective recurrence coefficient.
+These decisions remain distinct from limited-memory descent fallback.
+The removed `ModifiedNewtonOptions` and undamped-update interface have no aliases.
+
+Gauss-Newton and Levenberg-Marquardt accept optional point bounds and use singular-value decomposition on free columns.
+Their rank and damping controls affect numerical steps; a finite iteration limit does not establish a least-squares optimum.
+Linear programming defaults to Dantzig pivots. Bland pivots remain an explicit alternative.
+Small reduced costs require attainable-gain checks before an optimality decision.
+Quadratic-program start preparation uses a scaled displacement program and at most 100 feasibility iterations by default.
+Results retain that program and its result. Its certificates use displacement coordinates.
+Callback LP/QP results retain separate recovery, validation, and final original-residual evidence.
+Unresolved coefficient outputs become finite constants with explicit evidence and a Python warning.
+Four independent validation designs are used by default.
+Coefficient certificates do not establish that a callback is globally affine or quadratic.
+Native binary-scaled coefficient products can retain a finite complete transform when an intermediate quotient underflows.
+That representable-domain extension differs from the target NumPy intermediate check.
+
+## Population decisions and availability
+
+Particle swarm uses inertia `0.7298`, cognitive/social coefficients `1.49618`, and independent positive-uniform draws.
+Velocity bounds are fractions of coordinate width; the default fraction is `0.2`.
+An optional velocity sampler receives the resulting physical velocity box.
+Zero iterations draw no velocities. Other population methods reject a supplied velocity sampler.
+The removed coefficient-normalization option has no alias.
+
+Differential evolution excludes the target from its three donor sources and clips full-factor donors.
+Default binomial crossover retains a forced coordinate. Unchanged projected trials reuse their observations.
+Genetic results identify reused observations and support singleton populations.
+Empty mutation selections invoke no callback. Inverse fitness requires positive finite values and uses `min(f)/f`.
+Its default permits positive-infinite rejected objectives.
+NaN and negative infinity remain errors under that policy.
+A one-member population uses best-objective change for its default convergence test.
+Larger populations use objective range. Explicit convergence tolerance overrides the active default.
+Complete initialization and generations reserve their objective and constraint rows together.
+Results distinguish planned initial rows from evaluated rows and preserve the loop's `solver_status`.
+Denied final archive verification retains observed evidence with unavailable qualification and `success=false`.
+A small population spread or a stalled archive does not certify global optimality.
+
+## Constrained algorithms
+
+Constrained methods accept `PointBounds` and one total objective-plus-constraint row budget.
+The removed per-channel constrained caps have no aliases.
+Final first-order verification solves a native feasible-direction linear program.
+Its result is local stationarity evidence, not a global certificate.
+Sequential linear programming uses elastic merit models and actual/predicted reduction ratios.
+Default move limit is 0.5 of coordinate width, update factor 0.5, and minimum move limit `1e-6`.
+Sequential quadratic programming defaults to diagonal curvature shifts and `use_bfgs=false`.
+It retains applied shifts, optional Powell-damped BFGS updates, rejected searches, and failed subproblem evidence.
+Both sequential methods default to 100 outer iterations.
+The moving-asymptotes method uses Svanberg's 2007 artificial-variable model and a perturbed optimality-system solver.
+Defaults use 1,000 outer iterations, asymptote fraction one, update 0.7, move fraction 0.1, and `raa0=1e-2`.
+Artificial linear/quadratic costs default to 1,000 and one; the subproblem uses tolerance `1e-7` and 200 iterations.
+These algorithms differ from older reciprocal-only or fixed-inner-solver descriptions.
+Their original residual checks remain separate from finite solver guidance and inner success flags.
+The default MMA objective-change stop requires feasibility. A true custom stop also ends an infeasible completed endpoint.
+Shared qualification then reports `Infeasible` in both status fields, with no success.
+Custom MMA probes need finite matching variables, with design coordinates strictly between reciprocal poles.
+Move bounds and nonnegative artificial variables constrain returned selections; they do not constrain every probe.
+Rounded pole or move-bound collisions return `NoRepresentableProgress` at the last accepted design.
+
+Penalty and augmented-Lagrangian inner solves default to limited-memory BFGS.
+Its constrained defaults use 300 iterations, gradient tolerance `1e-8`, step `1e-6`, and disabled inner history.
+Pattern search is an explicit alternative with its own controls. Inner merit limits remain separate from physical limits.
+Feasible-start recovery reserves its required final residual row before inner work.
+An inner limit ends one start and permits later restarts while physical capacity remains.
+A completed recovery-satisfying probe prevents unnecessary restarts, including after a custom inner own-limit error.
+Unavailable internal physical derivative evidence returns `NumericalError`; it does not create a zero derivative.
+
+Constrained results retain the accepted objective and `final_constraints` observation witness.
+An unlimited final residual query qualifies feasibility without replacing that witness or re-querying the objective.
+Final feasibility requires both the accepted witness and the fresh verdict to be feasible.
+Changed residual values preserve convergence when both verdicts remain feasible. Either infeasible verdict prevents success.
+This conservative conjunction is an explicit native extension for stateful callbacks that disagree between observations.
+It differs from the target's fresh-only feasibility field and keeps result status and feasibility consistent.
+See [constrained.md](constrained.md) for method-specific formulas and collaborator contracts.
+
+Generic mapped scalar and Pareto workflow wrappers are not yet available.
+The examples crate's deterministic beam recipe is a specific adapter, with an explicit one-design response cache.
 
 ## Derivative-free pattern search
 
 `pattern_search` minimizes a finite scalar without derivatives through positive and negative coordinate polls.
-It accepts the same mutable `Objective`, starting vector, and `DesignBox` as limited-memory BFGS.
+It accepts a mutable `Objective`, starting vector, and finite `DesignBox`.
 The complete native signature is:
 
 ```rust,ignore

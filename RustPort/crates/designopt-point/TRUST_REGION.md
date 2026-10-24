@@ -1,6 +1,6 @@
 # Native bounded trust-region optimization
 
-`trust_region` minimizes one finite scalar over a finite box.
+`trust_region` minimizes one finite scalar inside interval bounds.
 It accepts analytic derivatives or uses bounded three-point numerical derivatives.
 It returns the retained design and separates rejected model proposals from accepted motion.
 
@@ -12,7 +12,7 @@ use designopt_point::trust_region::{trust_region, TrustRegionOptions};
 let result = trust_region(
     objective,         // &mut dyn Objective
     initial_view,      // ArrayView1<'_, f64>
-    bounds,            // &DesignBox
+    bounds,            // &PointBounds
     &TrustRegionOptions::default(),
     gradient,          // Option<&mut dyn Gradient>
     hessian,           // Option<&mut dyn differentiation::Hessian>
@@ -29,7 +29,7 @@ Callback observation does not require retained history.
 ## Model and acceptance steps
 
 1. Calculate the stable projected-gradient norm at the retained design.
-2. Stop successfully only when that norm meets tolerance.
+2. Stop successfully only when that norm meets the initial-gradient-scaled tolerance.
 3. Form a finite symmetric analytic or numerical Hessian.
 4. Exclude fixed coordinates and active-bound coordinates whose negative gradient points outward.
 5. Approximately minimize the quadratic model inside a Euclidean ball by truncated conjugate gradient.
@@ -53,7 +53,8 @@ Radius-scaled sphere geometry avoids unnecessary overflow in the trust-boundary 
 
 A rejected trial leaves the retained design unchanged.
 Its gradient and Hessian remain valid and are reused for the next smaller-radius proposal.
-An accepted trial invalidates the old Hessian and obtains a new retained-design gradient.
+An accepted trial invalidates the old Hessian.
+The progress callback runs before obtaining the new retained-design gradient.
 The next model calculates a new Hessian only when another trial is required.
 
 ## Options
@@ -61,8 +62,8 @@ The next model calculates a new Hessian only when another trial is required.
 Defaults match the Python trust-region policy:
 
 - `max_iterations=100`, with an optional unlimited `max_evaluations=None`.
-- `gradient_tolerance=1e-6` and relative `gradient_step=sqrt(f64::EPSILON)`.
-- Relative `hessian_step=cbrt(f64::EPSILON)`.
+- `gradient_tolerance=1e-6` and relative `gradient_step=cbrt(f64::EPSILON)`.
+- Relative `hessian_step=1e-4`, with `typical_x=1`.
 - `initial_radius=1`, `maximum_radius=100`, and `minimum_radius=1e-12`.
 - `acceptance_threshold=0.1` and conjugate-gradient relative `cg_tolerance=0.1`.
 - `retain_history=true`, `retain_derivatives=true`, `history_stride=1`, and `history_limit=None`.
@@ -79,7 +80,8 @@ History spacing and any supplied cap must be positive.
 
 `TrustRegionResult` stores retained and initial points/scalars, status, success, box feasibility,
 attempted trials, counts, optional stable stationarity norm, final radius, elapsed seconds, and history.
-`feasible` refers only to the inclusive box.
+`feasible` refers to observed inclusive-bound feasibility. It is `None` before any permitted observation.
+`solver_status` preserves the solver reason before later shared qualification.
 `Converged` requires verified stable projected-gradient stationarity.
 No result certifies a global minimum or general constraint feasibility.
 
@@ -91,7 +93,7 @@ A zero objective budget prevents the initial call and leaves both initial and re
 An accepted design survives a budget stop during its numerical gradient, with unavailable stationarity evidence.
 
 Objective counts include numerical derivative probes and rejected trials.
-Gradient and Hessian counts include attempted calculations.
+Gradient and Hessian counts include completed calculations.
 Subproblem counts record truncated conjugate-gradient solves, one per constructed model proposal.
 History thinning does not change work totals or callback timing.
 
@@ -100,9 +102,20 @@ Dense Hessians require quadratic storage and numerical objective work in the fre
 Internal model arithmetic outside the finite supported range returns `NumericalError` with `success=false`.
 An overflowing actual-to-predicted reduction ratio uses `None` and stops with this status.
 It does not count as ordinary finite model disagreement or certify an accepted endpoint.
-No representable nonstationary proposal returns `NoRepresentableProgress`.
+A repeated rounded trial is evaluated. Rejection shrinks the radius until its minimum is reached.
 A radius below `minimum_radius` before stationarity returns `NoFeasibleStep`.
 
-See [GRADIENT_METHODS.md](GRADIENT_METHODS.md) for derivative domains and the cancellation-free stationarity formula.
+Interior projected-gradient components keep full derivative units.
+Only outward components at exact active faces are zeroed for the stationarity norm.
+The threshold is `gradient_tolerance * max(1, initial_projected_norm)`.
+
+The model holds outward components within eight relative rounding units of a finite face.
+Infinite endpoints have no rounding band.
+Held components are snapped to that face when the trial is formed.
+This model rule is distinct from the exact-face stationarity test.
+Derivative controls accept positive scalar or coordinate-vector `CoordinateControl` values.
+See [GRADIENT_METHODS.md](GRADIENT_METHODS.md) for their bounded three-point formulas.
+Denied trial work contributes no completed iteration.
+A progress-callback stop request takes precedence over later endpoint derivative work.
 
 Copyright 2026 Eduardo Rodrigues Della Noce. SPDX-License-Identifier: MIT OR Apache-2.0.

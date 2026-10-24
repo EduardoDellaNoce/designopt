@@ -1,4 +1,7 @@
 //! Poll real inequality/equality residuals before comparing objective values.
+//!
+//! Numerical selection keeps the nonrejected feasibility rule. Final feasibility uses the accepted
+//! constraint/domain witness alone. RejectedDesign separately identifies an infinite accepted objective.
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
@@ -11,16 +14,17 @@ use rand_chacha::ChaCha8Rng;
 
 use super::{PatternSearchOptions, poll_points};
 use crate::constrained::{ConstraintResiduals, NonlinearConstraints};
-use crate::evaluation::{box_feasible, validate_point};
-use crate::{EvaluationCounts, Objective, OptimizationStatus};
+use crate::evaluation::validate_point;
+use crate::{
+    EvaluationBudget, EvaluationCounts, EvaluationLedger, Objective, ObservationWitness,
+    OptimizationStatus, PointBounds, QualificationEvidence, qualify_result,
+};
 
-/// Configure feasibility-first coordinate polling with separate physical callback caps.
+/// Configure feasibility-first coordinate polling with one total physical callback-row cap.
 #[derive(Clone, Debug, Default)]
 pub struct ConstrainedPatternSearchOptions {
-    /// Existing coordinate mesh, objective cap, poll order, and history controls.
+    /// Coordinate mesh, total callback-row cap, poll order, and history controls.
     pub search: PatternSearchOptions,
-    /// Optional hard residual-callback cap. Zero prevents either initial callback.
-    pub max_constraint_evaluations: Option<usize>,
 }
 
 /// Retain one actual objective/residual pair for an evaluated physical design.
@@ -88,7 +92,7 @@ pub struct ConstrainedPatternSearchResult {
     pub objective_value: Option<f64>,
     /// Original validated starting design.
     pub initial_point: Array1<f64>,
-    /// Actual initial scalar, or None when either callback cap blocked the initial pair.
+    /// Actual initial scalar, or None when no complete initial endpoint was observed.
     pub initial_objective_value: Option<f64>,
     /// Actual initial residuals, aligned with the initial scalar.
     pub initial_constraints: Option<ConstraintResiduals>,
@@ -98,15 +102,17 @@ pub struct ConstrainedPatternSearchResult {
     pub violation: Option<f64>,
     /// Geometric convergence, callback stop, work limit, or unsupported mesh arithmetic.
     pub status: OptimizationStatus,
+    /// Algorithm termination before accepted-witness, rejection, and shared-budget qualification.
+    pub solver_status: OptimizationStatus,
     /// True only for geometric convergence and verified nonrejected physical feasibility.
     pub success: bool,
-    /// True only when actual retained residuals and the inclusive box meet feasibility conditions.
-    pub feasible: bool,
+    /// Accepted constraint/domain verdict, independent of objective rejection. None means no complete initial observation.
+    pub feasible: Option<bool>,
     /// Human-readable termination and physical-evidence limits.
     pub message: String,
     /// Attempted coordinate polls, including a budget-interrupted poll.
     pub n_iterations: usize,
-    /// Actual physical callback counts; objective and residual caps are separate.
+    /// Actual objective and combined residual callback rows and batches from one total ledger.
     pub counts: EvaluationCounts,
     /// Number of evaluated pairs rejected by objective or residual infinity.
     pub rejected_evaluations: usize,
@@ -125,26 +131,21 @@ struct Observation {
     constraints: ConstraintResiduals,
     violation: f64,
     feasible: bool,
+    witness: ObservationWitness,
 }
 
-/// Count paired physical calls without invoking either model once either cap is exhausted.
+/// Count actual physical callbacks in target order: objective admission, then combined residual admission.
 struct PollCalls<'a, 'c> {
     objective: &'a mut dyn Objective,
     constraints: &'a mut NonlinearConstraints<'c>,
-    objective_limit: Option<usize>,
-    constraint_limit: Option<usize>,
-    counts: EvaluationCounts,
+    ledger: EvaluationLedger,
     rejected: usize,
 }
 
 impl PollCalls<'_, '_> {
-    /// Report whether another complete pair cannot fit either physical callback cap.
+    /// Report a sticky denial or no remaining physical rows. One remaining row can still observe the objective.
     fn exhausted(&self) -> bool {
-        self.objective_limit
-            .is_some_and(|cap| self.counts.objective >= cap)
-            || self
-                .constraint_limit
-                .is_some_and(|cap| self.counts.constraints >= cap)
+        self.ledger.exhausted() || self.ledger.remaining() == Some(0)
     }
 
     /// Return an actual paired observation, None at a cap, or an explicit callback/data error.
@@ -152,7 +153,10 @@ impl PollCalls<'_, '_> {
         if self.exhausted() {
             return Ok(None);
         }
-        self.counts.objective += 1;
+        let Ok(mut objective_reservation) = self.ledger.reserve(1, 0) else {
+            return Ok(None);
+        };
+        objective_reservation.begin_objective(1)?;
         let objective = self.objective.evaluate(point.view())?;
         if objective.is_nan() || objective == f64::NEG_INFINITY {
             return Err(DesignOptError::Evaluation(
@@ -160,13 +164,17 @@ impl PollCalls<'_, '_> {
                     .into(),
             ));
         }
-        self.counts.constraints += 1;
+        let Ok(mut constraint_reservation) = self.ledger.reserve(0, 1) else {
+            return Ok(None);
+        };
+        constraint_reservation.begin_constraints(1)?;
         let constraints = self.constraints.evaluate(point.view())?;
         let rejected = objective == f64::INFINITY
             || constraints.inequality.iter().any(|&c| c == f64::INFINITY)
             || constraints.equality.iter().any(|h| !h.is_finite());
         self.rejected += usize::from(rejected);
-        let feasible = !rejected && constraints.feasible(&self.constraints.tolerances)?;
+        let physical_feasible = constraints.feasible(&self.constraints.tolerances)?;
+        let feasible = !rejected && physical_feasible;
         let violation = if rejected {
             f64::INFINITY
         } else {
@@ -190,6 +198,12 @@ impl PollCalls<'_, '_> {
             ));
         }
         Ok(Some(Observation {
+            witness: ObservationWitness::new(
+                point.clone(),
+                Some(objective),
+                physical_feasible,
+                None,
+            )?,
             objective,
             constraints,
             violation,
@@ -224,7 +238,8 @@ fn improves(candidate: &Observation, current: &Observation, objective_tolerance:
 /// Constraint inequalities use c<=tolerance; equalities use abs(h)<=tolerance. Tolerances must be finite and nonnegative.
 /// NaN residuals and NaN/negative-infinite objectives return errors. Positive infinity rejects; negative-infinite inequalities are inactive.
 /// Return actual retained objective/residual evidence, separate counts, geometric status, time, and optional history.
-/// Neither callback is invoked when its paired evaluation cannot fit either cap. Errors propagate without replacement merits.
+/// Admit the objective row before the combined residual row. A later denial preserves charged objective work.
+/// A denied trial retains the preceding accepted witness. Errors propagate without replacement merits.
 ///
 /// A feasible observation beats an infeasible observation. Otherwise compare actual violation beyond each source tolerance,
 /// then the objective for close infeasible violations. Qualify against the incumbent once before complete-poll ranking.
@@ -241,7 +256,7 @@ pub fn pattern_search_with_constraints(
 ) -> Result<ConstrainedPatternSearchResult> {
     let start = Instant::now();
     options.search.validate()?;
-    validate_point(initial_point, bounds)?;
+    validate_point(initial_point, &PointBounds::from(bounds))?;
     let widths = bounds.lengths();
     if widths.iter().any(|w| !w.is_finite()) {
         return Err(DesignOptError::InvalidInput(
@@ -262,9 +277,9 @@ pub fn pattern_search_with_constraints(
     let mut calls = PollCalls {
         objective,
         constraints,
-        objective_limit: search.max_evaluations,
-        constraint_limit: options.max_constraint_evaluations,
-        counts: EvaluationCounts::default(),
+        ledger: EvaluationLedger::new(EvaluationBudget {
+            total: search.max_evaluations,
+        }),
         rejected: 0,
     };
     let mut current = initial_point.to_owned();
@@ -364,7 +379,7 @@ pub fn pattern_search_with_constraints(
             n_poll_evaluations: evaluated,
             poll_evaluations: evaluations,
             accepted,
-            counts: calls.counts,
+            counts: calls.ledger.counts(),
             elapsed_seconds: start.elapsed().as_secs_f64(),
         };
         current = selected_point;
@@ -410,14 +425,39 @@ pub fn pattern_search_with_constraints(
             break;
         }
     }
-    if status == OptimizationStatus::MaxEvaluations {
-        message = "Objective or residual callback budget exhausted; no incomplete poll certified convergence.";
+    let evidence = observation
+        .as_ref()
+        .map_or(QualificationEvidence::BudgetDenied, |accepted| {
+            QualificationEvidence::Known(accepted.witness.feasible)
+        });
+    let mut qualified = qualify_result(
+        status,
+        status == OptimizationStatus::Converged && observation.as_ref().is_some_and(|v| v.feasible),
+        evidence,
+        calls.ledger.exhausted(),
+    );
+    if qualified.solver_status == OptimizationStatus::Converged
+        && qualified.status != OptimizationStatus::MaxEvaluations
+        && observation
+            .as_ref()
+            .is_some_and(|accepted| accepted.objective == f64::INFINITY)
+    {
+        qualified.status = OptimizationStatus::RejectedDesign;
+        qualified.success = false;
     }
-    let feasible =
-        box_feasible(current.view(), bounds) && observation.as_ref().is_some_and(|v| v.feasible);
+    if qualified.status == OptimizationStatus::MaxEvaluations {
+        message = "Total callback-row budget exhausted; no incomplete poll certified convergence.";
+    }
     let mut message = message.to_owned();
-    if !feasible {
-        message.push_str(" No nonrejected physically feasible retained observation is available.");
+    if qualified.status == OptimizationStatus::RejectedDesign {
+        message.push_str(
+            " The accepted objective explicitly rejected this design with positive infinity.",
+        );
+    } else if qualified.feasible == Some(false) {
+        message.push_str(" The accepted physical residuals violate a required constraint.");
+    } else if qualified.feasible.is_none() {
+        message
+            .push_str(" No complete initial observation supplies physical feasibility evidence.");
     }
     Ok(ConstrainedPatternSearchResult {
         point: current,
@@ -427,12 +467,13 @@ pub fn pattern_search_with_constraints(
         initial_constraints: initial.map(|v| v.constraints),
         final_constraints: observation.as_ref().map(|v| v.constraints.clone()),
         violation: observation.as_ref().map(|v| v.violation),
-        status,
-        success: status == OptimizationStatus::Converged && feasible,
-        feasible,
+        status: qualified.status,
+        solver_status: qualified.solver_status,
+        success: qualified.success,
+        feasible: qualified.feasible,
         message,
         n_iterations,
-        counts: calls.counts,
+        counts: calls.ledger.counts(),
         rejected_evaluations: calls.rejected,
         final_mesh_size: mesh,
         elapsed_seconds: start.elapsed().as_secs_f64(),

@@ -3,11 +3,13 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignBox, DesignOptError, Result};
-use ndarray::{Array1, Array2, ArrayView1};
+use designopt_core::{DesignOptError, Result};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use std::cmp::Ordering;
 
-use crate::evaluation::{CountedObjective, CountedScalar, validate_point};
-use crate::{EvaluationCounts, Gradient, Objective};
+use crate::PointBounds;
+use crate::evaluation::{CountedObjective, CountedScalar};
+use crate::{Gradient, Objective};
 
 /// Evaluate a finite symmetric Hessian of the complete objective scalar at one bounded design.
 pub trait Hessian {
@@ -71,94 +73,277 @@ where
     }
 }
 
-/// Approximate a bounded scalar gradient with central or one-sided three-point differences.
+/// Relative step balancing truncation and rounding in a three-point first derivative.
+pub const DEFAULT_GRADIENT_STEP: f64 = 6.055454452393343e-6;
+/// Relative step balancing truncation and rounding in a three-point second derivative.
+pub const DEFAULT_HESSIAN_STEP: f64 = 1e-4;
+
+/// Specify one numerical control for all coordinates, or a distinct control per coordinate.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CoordinateControl {
+    /// Repeat this positive finite scalar over all design coordinates.
+    Scalar(f64),
+    /// Use one positive finite value per design coordinate.
+    PerCoordinate(Array1<f64>),
+}
+impl From<f64> for CoordinateControl {
+    /// Store a scalar. Numerical boundaries validate it before model work.
+    fn from(value: f64) -> Self {
+        Self::Scalar(value)
+    }
+}
+impl CoordinateControl {
+    /// Expand a positive finite scalar/vector to exactly `size` coordinates.
+    ///
+    /// Return an owned vector, or InvalidInput for an empty dimension or invalid entries/width.
+    pub fn expand(&self, size: usize, name: &str) -> Result<Array1<f64>> {
+        let values = match self {
+            Self::Scalar(value) => Array1::from_elem(size, *value),
+            Self::PerCoordinate(values) if values.len() == size => values.clone(),
+            Self::PerCoordinate(_) => {
+                return Err(DesignOptError::InvalidInput(format!(
+                    "{name} must have one value per design variable"
+                )));
+            }
+        };
+        if size == 0
+            || values
+                .iter()
+                .any(|value| !value.is_finite() || *value <= 0.0)
+        {
+            return Err(DesignOptError::InvalidInput(format!(
+                "{name} must contain positive finite values"
+            )));
+        }
+        Ok(values)
+    }
+    /// Validate values before a design is known. Numerical boundaries also check vector width.
+    pub fn validate(&self, name: &str) -> Result<()> {
+        let size = match self {
+            Self::Scalar(_) => 1,
+            Self::PerCoordinate(values) => values.len(),
+        };
+        self.expand(size, name).map(|_| ())
+    }
+}
+
+/// Validate a finite nonempty design and optional interval domain before numerical work.
+pub(crate) fn validate_domain(
+    point: ArrayView1<'_, f64>,
+    bounds: Option<&PointBounds>,
+) -> Result<()> {
+    if point.is_empty() || point.iter().any(|x| !x.is_finite()) {
+        return Err(DesignOptError::InvalidInput(
+            "point must be a nonempty finite vector".into(),
+        ));
+    }
+    if let Some(bounds) = bounds
+        && (point.len() != bounds.dimension()
+            || point
+                .iter()
+                .enumerate()
+                .any(|(i, &x)| x < bounds.lower()[i] || x > bounds.upper()[i]))
+    {
+        return Err(DesignOptError::InvalidInput(
+            "point must lie inside matching bounds".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Keep represented probes, nominal dimensionless weights, and their physical coordinate step.
+#[derive(Clone, Copy, Debug)]
+struct Stencil {
+    probes: [f64; 3],
+    first: [f64; 3],
+    second: [f64; 3],
+    step: f64,
+}
+
+/// Prepare every bounded stencil before any objective evaluation.
 ///
-/// Supply a finite bounded vector and a positive finite relative step.
-/// An optional finite `value_at_point` must equal the objective at the supplied design.
-/// Return one derivative per coordinate; fixed coordinates contribute zero without probes.
-/// Each free coordinate uses two bounded objective calls, reusing the center value.
-/// Three distinct finite probes and normal finite squared steps are required.
-/// Assume local smoothness and ordinary engineering magnitudes in double precision.
-/// Smaller steps reduce truncation error but increase rounding error and callback noise.
+/// Coordinate i uses h = relative_step[i] * max(abs(x[i]), typical_x[i]).
+/// Use central probes inside the interval and the side with more room near a face.
+/// Upper-side ties select forward probes. Fixed coordinates use zero weights.
+/// Nominal weights require represented offsets within relative 1e-6 of nominal offsets.
+fn prepare_stencils(
+    point: ArrayView1<'_, f64>,
+    bounds: Option<&PointBounds>,
+    relative_step: &CoordinateControl,
+    typical_x: &CoordinateControl,
+) -> Result<Vec<Stencil>> {
+    validate_domain(point, bounds)?;
+    let steps = relative_step.expand(point.len(), "relative_step")?;
+    let typical = typical_x.expand(point.len(), "typical_x")?;
+    (0..point.len()).map(|i| {
+        let x = point[i];
+        let lower = bounds.map_or(f64::NEG_INFINITY, |b| b.lower()[i]) - x;
+        let upper = bounds.map_or(f64::INFINITY, |b| b.upper()[i]) - x;
+        if lower == upper {
+            return Ok(Stencil { probes: [x;3], first:[0.0;3], second:[0.0;3], step:0.0 });
+        }
+        let mut h = steps[i] * x.abs().max(typical[i]);
+        let (nominal, first):([f64;3],[f64;3]) = if lower <= -h && upper >= h {
+            ([-1.0,0.0,1.0],[-0.5,0.0,0.5])
+        } else if upper >= -lower {
+            h = h.min(upper / 2.0);
+            ([0.0,1.0,2.0],[-1.5,2.0,-0.5])
+        } else {
+            h = h.min(-lower / 2.0);
+            ([-2.0,-1.0,0.0],[0.5,-2.0,1.5])
+        };
+        let probes = nominal.map(|o| x + o*h);
+        if !h.is_finite() || h <= 0.0 || probes.iter().any(|p| !p.is_finite())
+            || probes[0] == probes[1] || probes[1] == probes[2] || probes[0] == probes[2] {
+            return Err(DesignOptError::Numerical(format!(
+                "relative_step={} cannot place three distinct finite probes for design variable {i}", steps[i])));
+        }
+        let spacing = if nominal.iter().any(|o| o.abs() == 2.0) {
+            2.0_f64.next_up()-2.0
+        } else { 1.0_f64.next_up()-1.0 };
+        for j in 0..3 {
+            let represented = (probes[j]-x)/h;
+            let tolerance = (1e-6*nominal[j].abs()).max(32.0*spacing);
+            if !represented.is_finite() || (represented-nominal[j]).abs() > tolerance {
+                return Err(DesignOptError::Numerical(format!(
+                    "relative_step={} distorts a nominal probe for design variable {i}; choose a larger representable step", steps[i])));
+            }
+        }
+        Ok(Stencil { probes, first, second:[1.0,-2.0,1.0], step:h })
+    }).collect()
+}
+
+/// Approximate a scalar gradient with bounded nominal three-point differences.
+///
+/// Inputs are a finite nonempty point, optional bounds, positive scalar/vector controls, and an optional known scalar.
+/// Return one finite derivative per coordinate. Fixed coordinates return zero.
+/// Preflight all probes before objective work. Reuse the center, sum differences, then divide by h.
+/// The formula is exact for quadratics. Smoothness controls truncation error; callback noise limits useful small steps.
 pub fn finite_difference_gradient(
     objective: &mut dyn Objective,
     point: ArrayView1<'_, f64>,
-    bounds: &DesignBox,
-    relative_step: f64,
+    bounds: Option<&PointBounds>,
+    relative_step: &CoordinateControl,
+    typical_x: &CoordinateControl,
     value_at_point: Option<f64>,
 ) -> Result<Array1<f64>> {
-    validate_derivative_input(point, bounds, relative_step, value_at_point)?;
+    let stencils = prepare_stencils(point, bounds, relative_step, typical_x)?;
+    let mut calls = CountedObjective::new(objective, None);
     let point = point.to_owned();
-    let mut calls = CountedObjective {
-        objective,
-        limit: None,
-        counts: EvaluationCounts::default(),
-    };
-    let value = match value_at_point {
-        Some(value) => value,
-        None => calls.evaluate(&point)?.expect("unlimited objective"),
-    };
-    calculate_gradient(&mut calls, &point, value, bounds, relative_step, &mut None)?.ok_or_else(
-        || {
-            DesignOptError::Numerical(
-                "unexpected budget exhaustion in an unlimited gradient".into(),
-            )
-        },
-    )
+    let value = center_value(&mut calls, &point, value_at_point)?;
+    gradient_sweep(&mut calls, &point, value, bounds, &stencils)?.ok_or_else(|| {
+        DesignOptError::Numerical("unexpected unlimited derivative budget stop".into())
+    })
 }
 
-/// Approximate a symmetric bounded scalar Hessian from tensor-product three-point stencils.
+/// Approximate a symmetric scalar Hessian, reusing known center and axial values.
 ///
-/// Inputs follow `finite_difference_gradient`; the output has shape `(dimension, dimension)`.
-/// Fixed variables contribute zero rows and columns. All objective probes remain inside the box.
-/// Reuse the optional center value and axial probes across mixed derivatives.
-/// Quadratic interpolation determines diagonal weights. Products of first-derivative weights
-/// determine mixed entries. Numerical work grows quadratically with free coordinates.
-/// Require local smoothness, three representable probes per free coordinate, and finite arithmetic.
+/// Inputs follow finite_difference_gradient. Return a finite square matrix with zero fixed-coordinate rows/columns.
+/// Sum weighted differences before dividing twice by h. Mixed entries divide by the smaller step first.
+/// This avoids forming h squared, so narrow representable intervals remain usable.
 pub fn finite_difference_hessian(
     objective: &mut dyn Objective,
     point: ArrayView1<'_, f64>,
-    bounds: &DesignBox,
-    relative_step: f64,
+    bounds: Option<&PointBounds>,
+    relative_step: &CoordinateControl,
+    typical_x: &CoordinateControl,
     value_at_point: Option<f64>,
 ) -> Result<Array2<f64>> {
-    validate_derivative_input(point, bounds, relative_step, value_at_point)?;
+    let stencils = prepare_stencils(point, bounds, relative_step, typical_x)?;
+    let mut calls = CountedObjective::new(objective, None);
     let point = point.to_owned();
-    let mut calls = CountedObjective {
-        objective,
-        limit: None,
-        counts: EvaluationCounts::default(),
-    };
-    let value = match value_at_point {
-        Some(value) => value,
-        None => calls.evaluate(&point)?.expect("unlimited objective"),
-    };
-    calculate_hessian(&mut calls, &point, value, bounds, relative_step, &mut None)?.ok_or_else(
-        || DesignOptError::Numerical("unexpected budget exhaustion in an unlimited Hessian".into()),
-    )
+    let value = center_value(&mut calls, &point, value_at_point)?;
+    second_order_sweep(&mut calls, &point, value, bounds, &stencils)?
+        .map(|(_, hessian)| hessian)
+        .ok_or_else(|| {
+            DesignOptError::Numerical("unexpected unlimited derivative budget stop".into())
+        })
 }
 
-/// Return stable box-stationarity evidence for finite matching design and gradient vectors.
+/// Return a gradient and symmetric Hessian from one common second-order probe sweep.
 ///
-/// Return the infinity norm of the exact-arithmetic mapping `x - clip(x - g)`.
-/// Compute magnitudes from derivatives and available bound distances before coordinate subtraction.
-/// This preserves small nonzero derivatives at large coordinates.
+/// Inputs follow finite_difference_gradient. The returned gradient uses the supplied second-order step.
+/// No additional objective call is needed beyond the Hessian sweep. Both outputs must remain finite.
+pub fn finite_difference_gradient_and_hessian(
+    objective: &mut dyn Objective,
+    point: ArrayView1<'_, f64>,
+    bounds: Option<&PointBounds>,
+    relative_step: &CoordinateControl,
+    typical_x: &CoordinateControl,
+    value_at_point: Option<f64>,
+) -> Result<(Array1<f64>, Array2<f64>)> {
+    let stencils = prepare_stencils(point, bounds, relative_step, typical_x)?;
+    let mut calls = CountedObjective::new(objective, None);
+    let point = point.to_owned();
+    let value = center_value(&mut calls, &point, value_at_point)?;
+    let (gradient, hessian) = second_order_sweep(&mut calls, &point, value, bounds, &stencils)?
+        .ok_or_else(|| {
+            DesignOptError::Numerical("unexpected unlimited derivative budget stop".into())
+        })?;
+    if let Some(i) = gradient.iter().position(|g| !g.is_finite()) {
+        return Err(DesignOptError::Numerical(format!(
+            "finite-difference gradient entry {i} is not finite"
+        )));
+    }
+    Ok((gradient, hessian))
+}
+
+/// Use a supplied finite center value, or evaluate it once through the counted objective.
+fn center_value(
+    calls: &mut CountedObjective<'_>,
+    point: &Array1<f64>,
+    known: Option<f64>,
+) -> Result<f64> {
+    match known {
+        Some(value) if value.is_finite() => Ok(value),
+        Some(_) => Err(DesignOptError::InvalidInput(
+            "value_at_point must be finite".into(),
+        )),
+        None => calls.evaluate(point)?.ok_or_else(|| {
+            DesignOptError::Numerical("unexpected unlimited center budget stop".into())
+        }),
+    }
+}
+
+/// Zero components whose negative-gradient motion is blocked at an exact bound.
+///
+/// Return the projected vector and a Boolean blocked-coordinate mask.
+/// This first-order stationarity test is independent of the width of the box.
+pub(crate) fn projected_gradient(
+    point: &Array1<f64>,
+    gradient: &Array1<f64>,
+    bounds: &PointBounds,
+) -> (Array1<f64>, Vec<bool>) {
+    let blocked = (0..point.len())
+        .map(|i| {
+            (point[i] <= bounds.lower()[i] && gradient[i] > 0.0)
+                || (point[i] >= bounds.upper()[i] && gradient[i] < 0.0)
+        })
+        .collect::<Vec<_>>();
+    let projected =
+        Array1::from_iter((0..point.len()).map(|i| if blocked[i] { 0.0 } else { gradient[i] }));
+    (projected, blocked)
+}
+
+/// Return the infinity norm of the feasible first-order gradient.
+///
+/// Inputs are matching finite point/gradient vectors and inclusive bounds. Return a nonnegative norm.
+/// Only an exactly active bound blocks a component. A narrow interior interval does not imply stationarity.
 pub fn projected_gradient_norm(
     point: ArrayView1<'_, f64>,
     gradient: ArrayView1<'_, f64>,
-    bounds: &DesignBox,
+    bounds: &PointBounds,
 ) -> Result<f64> {
-    validate_point(point, bounds)?;
+    validate_domain(point, Some(bounds))?;
     if gradient.len() != point.len() || gradient.iter().any(|g| !g.is_finite()) {
         return Err(DesignOptError::InvalidInput(
-            "gradient must have one finite entry per design coordinate".into(),
+            "gradient must match the finite point dimension".into(),
         ));
     }
-    Ok(crate::evaluation::projected_gradient_norm(
-        &point.to_owned(),
-        &gradient.to_owned(),
-        bounds,
-    ))
+    let (projected, _) = projected_gradient(&point.to_owned(), &gradient.to_owned(), bounds);
+    Ok(projected
+        .iter()
+        .fold(0.0_f64, |norm, value| norm.max(value.abs())))
 }
 
 /// Update a finite symmetric inverse Hessian when a secant pair has usable positive curvature.
@@ -184,10 +369,10 @@ pub fn bfgs_inverse_update(
             .chain(change.iter())
             .any(|x| !x.is_finite())
         || !curvature_tolerance.is_finite()
-        || !(0.0..1.0).contains(&curvature_tolerance)
+        || curvature_tolerance < 0.0
     {
         return Err(DesignOptError::InvalidInput(
-            "BFGS update requires matching finite dimensions and curvature_tolerance in [0, 1)"
+            "BFGS update requires matching finite dimensions and a finite nonnegative curvature_tolerance"
                 .into(),
         ));
     }
@@ -237,564 +422,655 @@ pub fn bfgs_inverse_update(
     Ok((updated, true))
 }
 
-/// Update a finite symmetric Hessian with guarded Broyden-Fletcher-Goldfarb-Shanno (BFGS) curvature.
+/// Explain a Powell-damped direct Broyden-Fletcher-Goldfarb-Shanno (BFGS) update.
+#[derive(Clone, Copy, Debug)]
+pub struct BfgsUpdateRecord {
+    /// True when the step is zero or the model curvature is not positive.
+    pub skipped: bool,
+    /// Mixing factor theta for y and B*s. One means no damping.
+    pub damping: f64,
+    /// Secant curvature s^T*y.
+    pub curvature: f64,
+    /// Model curvature s^T*B*s.
+    pub model_curvature: f64,
+}
+
+/// Update a symmetric Hessian using Powell damping when secant curvature is weak or negative.
 ///
-/// Supply a nonempty square matrix and matching finite displacement `step` and `gradient_change`.
-/// Require symmetry within relative `1e-8` and absolute `1e-12`, and `curvature_tolerance` in `[0, 1)`.
-/// A usual tolerance is `1e-12`. Invalid input returns `InvalidInput` without modifying caller data.
-/// Return an owned matrix and an application flag. Rejected curvature or arithmetic returns an unchanged copy and false.
-/// Both `s^T*y > tolerance*norm(s)*norm(y)` and `s^T*B*s > tolerance*norm(s)*norm(B*s)` must pass.
-/// The update is `B - (B*s)*(B*s)^T/(s^T*B*s) + y*y^T/(s^T*y)`.
-/// Normalize each rank-one vector by its denominator's square root before multiplying components.
-/// This avoids forming unnecessarily large or small raw outer products.
-/// Unrepresentable inner products, scale products, normalized components, or rank-one terms reject the update conservatively.
-/// The direct secant relation is `B_new*s = y` in exact arithmetic.
-/// If the input is positive definite, positive curvature preserves that property in exact arithmetic.
-pub fn bfgs_hessian_update(
+/// Supply a finite square matrix and matching finite step/gradient-change vectors.
+/// Return an owned matrix and diagnostic record. Zero steps or nonpositive model curvature are skipped.
+/// If s^T*y < 0.2*s^T*B*s, mix y with B*s so the new curvature is 0.2*s^T*B*s.
+/// Positive model curvature preserves positive definiteness in exact arithmetic.
+/// Nonfinite update arithmetic returns Numerical instead of claiming an ordinary skipped update.
+pub fn damped_bfgs_hessian_update(
     hessian: &Array2<f64>,
     step: ArrayView1<'_, f64>,
-    gradient_change: ArrayView1<'_, f64>,
-    curvature_tolerance: f64,
-) -> Result<(Array2<f64>, bool)> {
+    change: ArrayView1<'_, f64>,
+) -> Result<(Array2<f64>, BfgsUpdateRecord)> {
     let n = step.len();
     if n == 0
-        || gradient_change.len() != n
+        || change.len() != n
         || hessian.dim() != (n, n)
         || hessian
             .iter()
             .chain(step.iter())
-            .chain(gradient_change.iter())
+            .chain(change.iter())
             .any(|x| !x.is_finite())
-        || !curvature_tolerance.is_finite()
-        || !(0.0..1.0).contains(&curvature_tolerance)
     {
         return Err(DesignOptError::InvalidInput(
-            "direct BFGS update requires matching finite nonempty dimensions and curvature_tolerance in [0, 1)"
-                .into(),
+            "damped BFGS needs matching finite nonempty dimensions".into(),
         ));
     }
+    let symmetry_scale = hessian
+        .iter()
+        .fold(0.0_f64, |scale, value| scale.max(value.abs()));
     for i in 0..n {
         for j in i + 1..n {
-            if (hessian[(i, j)] - hessian[(j, i)]).abs()
-                > 1e-12 + 1e-8 * hessian[(i, j)].abs().max(hessian[(j, i)].abs())
-            {
+            if (hessian[(i, j)] - hessian[(j, i)]).abs() > 1e-8 * symmetry_scale {
                 return Err(DesignOptError::InvalidInput(
-                    "BFGS Hessian matrix must be symmetric".into(),
+                    "damped BFGS Hessian must be symmetric".into(),
                 ));
             }
         }
     }
-    let step_vector = step.to_owned();
-    let change_vector = gradient_change.to_owned();
-    let hessian_step = hessian.dot(&step_vector);
-    let gradient_curvature = step_vector.dot(&change_vector);
-    let hessian_curvature = step_vector.dot(&hessian_step);
-    let step_norm = stable_norm(&step_vector);
-    let gradient_scale = step_norm * stable_norm(&change_vector);
-    let hessian_scale = step_norm * stable_norm(&hessian_step);
-    if !gradient_curvature.is_finite()
-        || !hessian_curvature.is_finite()
-        || !gradient_scale.is_finite()
-        || !hessian_scale.is_finite()
-        || gradient_scale == 0.0
-        || hessian_scale == 0.0
-        || gradient_curvature <= curvature_tolerance * gradient_scale
-        || hessian_curvature <= curvature_tolerance * hessian_scale
+    let product = hessian.dot(&step);
+    let model_curvature = step.dot(&product);
+    let curvature = step.dot(&change);
+    let mut record = BfgsUpdateRecord {
+        skipped: true,
+        damping: 1.0,
+        curvature,
+        model_curvature,
+    };
+    if step.iter().all(|s| *s == 0.0)
+        || model_curvature.partial_cmp(&0.0) != Some(Ordering::Greater)
     {
-        return Ok((hessian.clone(), false));
+        return Ok((hessian.clone(), record));
     }
-    let removal_vector = hessian_step.mapv(|value| value / hessian_curvature.sqrt());
-    let addition_vector = change_vector.mapv(|value| value / gradient_curvature.sqrt());
-    for (original, scaled) in hessian_step
-        .iter()
-        .zip(&removal_vector)
-        .chain(change_vector.iter().zip(&addition_vector))
-    {
-        if !scaled.is_finite() || (*original != 0.0 && *scaled == 0.0) {
-            return Ok((hessian.clone(), false));
-        }
+    if curvature < 0.2 * model_curvature {
+        record.damping = 0.8 * model_curvature / (model_curvature - curvature);
     }
+    let damped = &change * record.damping + &product * (1.0 - record.damping);
+    let damped_curvature = step.dot(&damped);
+    // Normalize rank-one vectors before outer products to avoid avoidable raw-square overflow.
+    let removal = product.mapv(|v| v / model_curvature.sqrt());
+    let addition = damped.mapv(|v| v / damped_curvature.sqrt());
     let mut updated = hessian.clone();
     for i in 0..n {
         for j in 0..n {
-            let removal = removal_vector[i] * removal_vector[j];
-            let addition = addition_vector[i] * addition_vector[j];
-            if !removal.is_finite()
-                || !addition.is_finite()
-                || (removal_vector[i] != 0.0 && removal_vector[j] != 0.0 && removal == 0.0)
-                || (addition_vector[i] != 0.0 && addition_vector[j] != 0.0 && addition == 0.0)
-            {
-                return Ok((hessian.clone(), false));
-            }
-            updated[(i, j)] = hessian[(i, j)] - removal + addition;
+            updated[(i, j)] = hessian[(i, j)] - removal[i] * removal[j] + addition[i] * addition[j];
         }
     }
-    if updated.iter().any(|value| !value.is_finite()) {
-        return Ok((hessian.clone(), false));
-    }
     for i in 0..n {
-        for j in i + 1..n {
-            let a = updated[(i, j)];
-            let b = updated[(j, i)];
-            let symmetric = if a == b { a } else { 0.5 * a + 0.5 * b };
+        for j in i..n {
+            let symmetric = 0.5 * updated[(i, j)] + 0.5 * updated[(j, i)];
             updated[(i, j)] = symmetric;
             updated[(j, i)] = symmetric;
         }
     }
-    Ok((updated, true))
+    if updated.iter().any(|value| !value.is_finite()) {
+        return Err(DesignOptError::Numerical(
+            "damped BFGS update produced a nonfinite Hessian".into(),
+        ));
+    }
+    record.skipped = false;
+    Ok((updated, record))
 }
 
-/// Classify a finite displacement with a reference-scaled floating-point threshold.
+/// Classify a displacement using ten floating-point spacings of each reference coordinate.
 ///
-/// Supply finite step and reference vectors. Their lengths are independent; either can be empty.
-/// Return `(negligible, step_norm, tolerance)`, where both numerical outputs are finite and nonnegative.
-/// The decision is `norm(step) <= sqrt(f64::EPSILON) * max(1, norm(reference))`, using Euclidean norms.
-/// Empty vectors have norm zero. Nonfinite inputs return `InvalidInput`.
-/// Scaled squares preserve tiny nonzero steps and avoid raw-square overflow.
-/// Scale the reference before its norm so an overflowing reference norm can still give a finite tolerance.
-/// An unrepresentable returned norm or tolerance returns `Numerical` rather than a false classification.
-/// A negligible step indicates numerical stagnation only. It does not certify feasibility or stationarity.
+/// Supply a finite step and finite reference rows with one column per step coordinate.
+/// Return (negligible, Euclidean step norm, per-coordinate tolerances).
+/// Empty reference rows use the spacing at zero. Every coordinate must satisfy its own tolerance.
+/// A large coordinate therefore cannot hide meaningful motion in a small coordinate.
 pub fn is_negligible_step(
     step: ArrayView1<'_, f64>,
-    reference: ArrayView1<'_, f64>,
-) -> Result<(bool, f64, f64)> {
-    if step
-        .iter()
-        .chain(reference.iter())
-        .any(|value| !value.is_finite())
+    reference: ArrayView2<'_, f64>,
+) -> Result<(bool, f64, Array1<f64>)> {
+    if reference.ncols() != step.len()
+        || step.iter().chain(reference.iter()).any(|x| !x.is_finite())
     {
         return Err(DesignOptError::InvalidInput(
-            "step classification requires finite step and reference vectors".into(),
+            "reference rows must match the finite step width".into(),
         ));
     }
-    let norm = stable_norm(&step.to_owned());
-    let relative_tolerance = f64::EPSILON.sqrt();
-    let tolerance =
-        stable_norm(&reference.mapv(|value| value * relative_tolerance)).max(relative_tolerance);
-    if !norm.is_finite() || !tolerance.is_finite() {
-        return Err(DesignOptError::Numerical(
-            "step norm or reference-scaled tolerance exceeds the finite supported range".into(),
-        ));
-    }
-    Ok((norm <= tolerance, norm, tolerance))
+    let tolerance = Array1::from_iter((0..step.len()).map(|i| {
+        let scale = reference
+            .column(i)
+            .iter()
+            .fold(0.0_f64, |m, v| m.max(v.abs()));
+        10.0 * (scale.next_up() - scale)
+    }));
+    let negligible = step.iter().zip(&tolerance).all(|(s, t)| s.abs() <= *t);
+    Ok((negligible, stable_norm(&step.to_owned()), tolerance))
 }
 
-/// Validate derivative domains and a supplied center scalar before objective work.
-fn validate_derivative_input(
-    point: ArrayView1<'_, f64>,
-    bounds: &DesignBox,
-    relative_step: f64,
-    center: Option<f64>,
-) -> Result<()> {
-    validate_point(point, bounds)?;
-    if !relative_step.is_finite()
-        || relative_step <= 0.0
-        || center.is_some_and(|value| !value.is_finite())
-    {
-        return Err(DesignOptError::InvalidInput(
-            "relative_step must be finite and positive; a supplied center scalar must be finite"
-                .into(),
+/// Validate a finite symmetric analytic Hessian and average its two triangle values.
+///
+/// Symmetry uses the global relative tolerance 1e-8*max(abs(H)), with no absolute floor.
+fn validated_hessian(mut matrix: Array2<f64>, n: usize) -> Result<Array2<f64>> {
+    if matrix.dim() != (n, n) || matrix.iter().any(|x| !x.is_finite()) {
+        return Err(DesignOptError::Evaluation(
+            "Hessian must be a finite square variable matrix".into(),
         ));
     }
-    Ok(())
+    let scale = matrix.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    for i in 0..n {
+        for j in i + 1..n {
+            if matches!(
+                (matrix[(i, j)] - matrix[(j, i)])
+                    .abs()
+                    .partial_cmp(&(1e-8 * scale)),
+                None | Some(Ordering::Greater)
+            ) {
+                return Err(DesignOptError::Evaluation(
+                    "Hessian must be symmetric".into(),
+                ));
+            }
+            let value = 0.5 * matrix[(i, j)] + 0.5 * matrix[(j, i)];
+            matrix[(i, j)] = value;
+            matrix[(j, i)] = value;
+        }
+    }
+    Ok(matrix)
 }
 
-/// Calculate and count an analytic or bounded numerical Hessian. None denotes a budget stop.
+/// Calculate a complete analytic or numerical Hessian. None indicates a denied objective row.
 pub(crate) fn calculate_hessian(
     objective: &mut CountedObjective<'_>,
     point: &Array1<f64>,
     value: f64,
-    bounds: &DesignBox,
-    relative_step: f64,
+    bounds: &PointBounds,
+    relative_step: &CoordinateControl,
+    typical_x: &CoordinateControl,
     analytic: &mut Option<&mut dyn Hessian>,
 ) -> Result<Option<Array2<f64>>> {
-    objective.counts.hessian += 1;
-    let n = point.len();
-    if let Some(callback) = analytic.as_mut() {
+    let result = if let Some(callback) = analytic.as_mut() {
         let mut scalar = CountedScalar::new(objective, point.len());
         let computed = callback.evaluate_with_objective(&mut scalar, point.view());
         if scalar.exhausted() {
             return Ok(None);
         }
-        let mut matrix = computed?;
-        if matrix.dim() != (n, n) || matrix.iter().any(|x| !x.is_finite()) {
-            return Err(DesignOptError::Evaluation(
-                "Hessian must be a finite square matrix matching the design dimension".into(),
-            ));
-        }
-        for i in 0..n {
-            for j in i + 1..n {
-                let a = matrix[(i, j)];
-                let b = matrix[(j, i)];
-                if (a - b).abs() > 1e-12 + 1e-8 * a.abs().max(b.abs()) {
-                    return Err(DesignOptError::Evaluation("Hessian must be symmetric within relative 1e-8 and absolute 1e-12 tolerance".into()));
-                }
-                let symmetric = 0.5 * a + 0.5 * b;
-                matrix[(i, j)] = symmetric;
-                matrix[(j, i)] = symmetric;
-            }
-        }
-        return Ok(Some(matrix));
+        Some(validated_hessian(computed?, point.len())?)
+    } else {
+        let stencils = prepare_stencils(point.view(), Some(bounds), relative_step, typical_x)?;
+        second_order_sweep(objective, point, value, Some(bounds), &stencils)?.map(|(_, h)| h)
+    };
+    if result.is_some() {
+        objective.counts.hessian += 1;
     }
-    let mut matrix = Array2::<f64>::zeros((n, n));
-    let mut stencils = Vec::with_capacity(n);
-    let mut axial_values = Vec::with_capacity(n);
-    for i in 0..n {
-        if bounds.lower()[i] == bounds.upper()[i] {
-            stencils.push(None);
-            axial_values.push([value; 3]);
-            continue;
-        }
-        let (probes, weights) = derivative_stencil(
-            point[i],
-            bounds.lower()[i],
-            bounds.upper()[i],
-            relative_step,
-            i,
-        )?;
-        let mut values = [value; 3];
-        for j in 0..3 {
-            if probes[j] != point[i] {
-                let mut trial = point.clone();
-                trial[i] = probes[j];
-                let Some(scalar) = objective.evaluate(&trial)? else {
-                    return Ok(None);
-                };
-                values[j] = scalar;
-            }
-            let k = (j + 1) % 3;
-            let l = (j + 2) % 3;
-            let second_weight = 2.0 / (probes[j] - probes[k]) / (probes[j] - probes[l]);
-            matrix[(i, i)] += second_weight * (values[j] - value);
-        }
-        stencils.push(Some((probes, weights)));
-        axial_values.push(values);
-    }
-    for i in 0..n {
-        let Some((probes, weights)) = stencils[i] else {
-            continue;
-        };
-        for j in i + 1..n {
-            let Some((other_probes, other_weights)) = stencils[j] else {
-                continue;
-            };
-            for a in 0..3 {
-                for b in 0..3 {
-                    let weight = weights[a] * other_weights[b];
-                    if weight == 0.0 {
-                        continue;
-                    }
-                    let scalar = if probes[a] == point[i] {
-                        axial_values[j][b]
-                    } else if other_probes[b] == point[j] {
-                        axial_values[i][a]
-                    } else {
-                        let mut trial = point.clone();
-                        trial[i] = probes[a];
-                        trial[j] = other_probes[b];
-                        let Some(scalar) = objective.evaluate(&trial)? else {
-                            return Ok(None);
-                        };
-                        scalar
-                    };
-                    matrix[(i, j)] += weight * (scalar - value);
-                }
-            }
-            matrix[(j, i)] = matrix[(i, j)];
-        }
-    }
-    if matrix.iter().any(|x| !x.is_finite()) {
-        return Err(DesignOptError::Numerical(
-            "finite-difference Hessian contains a nonfinite entry".into(),
-        ));
-    }
-    Ok(Some(matrix))
+    Ok(result)
 }
 
-/// Calculate a finite analytic or bounded numerical gradient; None indicates budget exhaustion.
+/// Calculate a complete finite gradient. None indicates a denied objective probe.
 pub(crate) fn calculate_gradient(
     objective: &mut CountedObjective<'_>,
     point: &Array1<f64>,
     value: f64,
-    bounds: &DesignBox,
-    relative_step: f64,
+    bounds: &PointBounds,
+    relative_step: &CoordinateControl,
+    typical_x: &CoordinateControl,
     analytic: &mut Option<&mut dyn Gradient>,
 ) -> Result<Option<Array1<f64>>> {
-    objective.counts.gradient += 1;
-    if let Some(callback) = analytic.as_mut() {
+    let result = if let Some(callback) = analytic.as_mut() {
         let mut scalar = CountedScalar::new(objective, point.len());
         let computed = callback.evaluate_with_objective(&mut scalar, point.view());
         if scalar.exhausted() {
             return Ok(None);
         }
-        let result = computed?;
-        if result.len() != point.len() || result.iter().any(|x| !x.is_finite()) {
+        let gradient = computed?;
+        if gradient.len() != point.len() || gradient.iter().any(|x| !x.is_finite()) {
             return Err(DesignOptError::Evaluation(
-                "gradient must return one finite derivative per variable".into(),
+                "gradient must return one finite value per variable".into(),
             ));
         }
-        return Ok(Some(result));
+        Some(gradient)
+    } else {
+        let stencils = prepare_stencils(point.view(), Some(bounds), relative_step, typical_x)?;
+        gradient_sweep(objective, point, value, Some(bounds), &stencils)?
+    };
+    if result.is_some() {
+        objective.counts.gradient += 1;
     }
-    let mut result = Array1::zeros(point.len());
-    for i in 0..point.len() {
-        if bounds.lower()[i] == bounds.upper()[i] {
-            continue;
-        }
-        let (probes, weights) = derivative_stencil(
-            point[i],
-            bounds.lower()[i],
-            bounds.upper()[i],
-            relative_step,
-            i,
-        )?;
-        let mut derivative = 0.0_f64;
-        for j in 0..3 {
-            if probes[j] == point[i] {
-                continue;
-            }
-            let mut trial = point.clone();
-            trial[i] = probes[j];
-            let Some(trial_value) = objective.evaluate(&trial)? else {
-                return Ok(None);
-            };
-            // Subtract the known center value to reduce cancellation of constant offsets.
-            derivative += weights[j] * (trial_value - value);
-        }
-        if !derivative.is_finite() {
-            return Err(DesignOptError::Numerical(format!(
-                "finite-difference gradient entry {i} is not finite"
-            )));
-        }
-        result[i] = derivative;
-    }
-    Ok(Some(result))
+    Ok(result)
 }
 
-/// Fit derivative weights through three bounded, representable coordinates for one variable.
-///
-/// Return absolute probes and first-derivative weights. Fixed variables are handled by the caller.
-/// Use central probes inside the interval and one-sided probes near an endpoint.
-pub(crate) fn derivative_stencil(
-    x: f64,
-    lower: f64,
-    upper: f64,
-    relative_step: f64,
-    index: usize,
-) -> Result<([f64; 3], [f64; 3])> {
-    let mut h = relative_step * x.abs().max(1.0);
-    let left = lower - x;
-    let right = upper - x;
-    let offsets = if left <= -h && right >= h {
-        [-1.0, 0.0, 1.0]
-    } else if right >= -left {
-        h = h.min(right / 2.0);
-        [0.0, 1.0, 2.0]
-    } else {
-        h = h.min(-left / 2.0);
-        [-2.0, -1.0, 0.0]
-    };
-    let probes = offsets.map(|offset| x + offset * h);
-    if !h.is_finite()
-        || !(h * h).is_normal()
-        || probes
-            .iter()
-            .any(|&p| !p.is_finite() || p < lower || p > upper)
-        || probes[0] == probes[1]
-        || probes[1] == probes[2]
-        || probes[0] == probes[2]
+/// Calculate both numerical derivatives with one stencil and count only a completed sweep.
+pub(crate) fn calculate_gradient_and_hessian(
+    objective: &mut CountedObjective<'_>,
+    point: &Array1<f64>,
+    value: f64,
+    bounds: &PointBounds,
+    relative_step: &CoordinateControl,
+    typical_x: &CoordinateControl,
+) -> Result<Option<(Array1<f64>, Array2<f64>)>> {
+    let stencils = prepare_stencils(point.view(), Some(bounds), relative_step, typical_x)?;
+    let result = second_order_sweep(objective, point, value, Some(bounds), &stencils)?;
+    if let Some((gradient, _)) = &result
+        && let Some(i) = gradient.iter().position(|g| !g.is_finite())
     {
         return Err(DesignOptError::Numerical(format!(
-            "gradient_step={relative_step} cannot place three valid probes for variable {index}; use an analytic gradient or a representable box/step"
+            "finite-difference gradient entry {i} is not finite"
         )));
     }
-    // Lagrange polynomial derivatives use the actual rounded probe positions.
-    let t = probes.map(|p| (p - x) / h);
-    let mut weights = [0.0; 3];
-    for j in 0..3 {
-        let k = (j + 1) % 3;
-        let l = (j + 2) % 3;
-        weights[j] = -(t[k] + t[l]) / ((t[j] - t[k]) * (t[j] - t[l])) / h;
+    if result.is_some() {
+        objective.counts.gradient += 1;
+        objective.counts.hessian += 1;
     }
-    if weights.iter().any(|w| !w.is_finite()) {
-        return Err(DesignOptError::Numerical(format!(
-            "finite-difference weights are not finite for variable {index}"
-        )));
-    }
-    Ok((probes, weights))
+    Ok(result)
 }
 
-/// Remove outward direction entries at active bounds, including relative rounding-scale proximity.
+/// Identify an axial probe or a mixed probe without copying its complete design.
+struct NumericalProbe {
+    coordinate: usize,
+    sample: usize,
+    cross: Option<(usize, usize)>,
+}
+
+/// Materialize every planned finite-difference row in the existing probe order.
+/// Return one design per row. Bounds remove only last-bit endpoint excursions.
+fn probe_matrix(
+    point: &Array1<f64>,
+    bounds: Option<&PointBounds>,
+    stencils: &[Stencil],
+    probes: &[NumericalProbe],
+) -> Array2<f64> {
+    Array2::from_shape_fn((probes.len(), point.len()), |(row, column)| {
+        let probe = &probes[row];
+        let value = if column == probe.coordinate {
+            stencils[column].probes[probe.sample]
+        } else if let Some((coordinate, sample)) = probe.cross {
+            if column == coordinate {
+                stencils[column].probes[sample]
+            } else {
+                point[column]
+            }
+        } else {
+            point[column]
+        };
+        bounds.map_or(value, |domain| {
+            value.clamp(domain.lower()[column], domain.upper()[column])
+        })
+    })
+}
+
+/// Sum nominal first-derivative differences, then divide by the coordinate step.
+/// Admit the complete explicit probe batch before its first callback.
+fn gradient_sweep(
+    calls: &mut CountedObjective<'_>,
+    point: &Array1<f64>,
+    center: f64,
+    bounds: Option<&PointBounds>,
+    stencils: &[Stencil],
+) -> Result<Option<Array1<f64>>> {
+    let mut probes = Vec::new();
+    for (i, stencil) in stencils.iter().enumerate() {
+        for a in 0..3 {
+            if stencil.step != 0.0 && stencil.first[a] != 0.0 && stencil.probes[a] != point[i] {
+                probes.push(NumericalProbe {
+                    coordinate: i,
+                    sample: a,
+                    cross: None,
+                });
+            }
+        }
+    }
+    let values = if probes.is_empty() {
+        Array1::zeros(0)
+    } else {
+        let Some(values) =
+            calls.evaluate_batch(probe_matrix(point, bounds, stencils, &probes).view())?
+        else {
+            return Ok(None);
+        };
+        values
+    };
+    let mut gradient = Array1::<f64>::zeros(point.len());
+    for (probe, value) in probes.iter().zip(values.iter()) {
+        gradient[probe.coordinate] +=
+            stencils[probe.coordinate].first[probe.sample] * (value - center);
+    }
+    for (i, stencil) in stencils.iter().enumerate() {
+        if stencil.step != 0.0 {
+            gradient[i] /= stencil.step;
+        }
+        if !gradient[i].is_finite() {
+            return Err(DesignOptError::Numerical(format!(
+                "finite-difference derivative of output 0 with respect to design variable {i} is not finite"
+            )));
+        }
+    }
+    Ok(Some(gradient))
+}
+
+/// Reuse axial samples in tensor-product derivatives while admitting all explicit probes as one batch.
+/// Keep the original weighted-sum order and divide after each sum, without forming h squared.
+fn second_order_sweep(
+    calls: &mut CountedObjective<'_>,
+    point: &Array1<f64>,
+    center: f64,
+    bounds: Option<&PointBounds>,
+    stencils: &[Stencil],
+) -> Result<Option<(Array1<f64>, Array2<f64>)>> {
+    let n = point.len();
+    let mut probes = Vec::new();
+    let mut axial_indices = vec![[None; 3]; n];
+    for i in 0..n {
+        if stencils[i].step == 0.0 {
+            continue;
+        }
+        for (a, index) in axial_indices[i].iter_mut().enumerate() {
+            if stencils[i].probes[a] != point[i] {
+                *index = Some(probes.len());
+                probes.push(NumericalProbe {
+                    coordinate: i,
+                    sample: a,
+                    cross: None,
+                });
+            }
+        }
+    }
+    let axial_count = probes.len();
+    for i in 0..n {
+        if stencils[i].step == 0.0 {
+            continue;
+        }
+        for j in i + 1..n {
+            if stencils[j].step == 0.0 {
+                continue;
+            }
+            for a in 0..3 {
+                for b in 0..3 {
+                    if stencils[i].first[a] * stencils[j].first[b] != 0.0
+                        && stencils[i].probes[a] != point[i]
+                        && stencils[j].probes[b] != point[j]
+                    {
+                        probes.push(NumericalProbe {
+                            coordinate: i,
+                            sample: a,
+                            cross: Some((j, b)),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    let values = if probes.is_empty() {
+        Array1::zeros(0)
+    } else {
+        let Some(values) =
+            calls.evaluate_batch(probe_matrix(point, bounds, stencils, &probes).view())?
+        else {
+            return Ok(None);
+        };
+        values
+    };
+    let mut gradient = Array1::<f64>::zeros(n);
+    let mut hessian = Array2::<f64>::zeros((n, n));
+    let mut axial = vec![[center; 3]; n];
+    for i in 0..n {
+        let stencil = stencils[i];
+        if stencil.step == 0.0 {
+            continue;
+        }
+        let mut first = 0.0;
+        let mut second = 0.0;
+        for a in 0..3 {
+            if let Some(index) = axial_indices[i][a] {
+                axial[i][a] = values[index];
+            }
+            first += stencil.first[a] * (axial[i][a] - center);
+            second += stencil.second[a] * (axial[i][a] - center);
+        }
+        gradient[i] = first / stencil.step;
+        hessian[(i, i)] = (second / stencil.step) / stencil.step;
+    }
+    let mut mixed_index = axial_count;
+    for i in 0..n {
+        let a_stencil = stencils[i];
+        if a_stencil.step == 0.0 {
+            continue;
+        }
+        for j in i + 1..n {
+            let b_stencil = stencils[j];
+            if b_stencil.step == 0.0 {
+                continue;
+            }
+            let mut sum = 0.0;
+            for a in 0..3 {
+                for b in 0..3 {
+                    let weight = a_stencil.first[a] * b_stencil.first[b];
+                    if weight == 0.0 {
+                        continue;
+                    }
+                    let value = if a_stencil.probes[a] == point[i] {
+                        axial[j][b]
+                    } else if b_stencil.probes[b] == point[j] {
+                        axial[i][a]
+                    } else {
+                        let value = values[mixed_index];
+                        mixed_index += 1;
+                        value
+                    };
+                    sum += weight * (value - center);
+                }
+            }
+            let smaller = a_stencil.step.min(b_stencil.step);
+            let larger = a_stencil.step.max(b_stencil.step);
+            hessian[(i, j)] = (sum / smaller) / larger;
+            hessian[(j, i)] = hessian[(i, j)];
+        }
+    }
+    for i in 0..n {
+        for j in 0..n {
+            if !hessian[(i, j)].is_finite() {
+                return Err(DesignOptError::Numerical(format!(
+                    "finite-difference Hessian entry ({i},{j}) is not finite"
+                )));
+            }
+        }
+    }
+    Ok(Some((gradient, hessian)))
+}
+
+/// Remove outward components only at exact active bounds.
 pub(crate) fn project_direction(
     direction: &mut Array1<f64>,
     point: &Array1<f64>,
-    bounds: &DesignBox,
+    bounds: &PointBounds,
 ) {
     for i in 0..point.len() {
-        let lower_allowance = 8.0 * f64::EPSILON * point[i].abs().max(bounds.lower()[i].abs());
-        let upper_allowance = 8.0 * f64::EPSILON * point[i].abs().max(bounds.upper()[i].abs());
-        if (point[i] <= bounds.lower()[i] + lower_allowance && direction[i] < 0.0)
-            || (point[i] >= bounds.upper()[i] - upper_allowance && direction[i] > 0.0)
+        if (point[i] <= bounds.lower()[i] && direction[i] < 0.0)
+            || (point[i] >= bounds.upper()[i] && direction[i] > 0.0)
         {
             direction[i] = 0.0;
         }
     }
 }
 
-/// Test finite strict descent after positive rescaling avoids raw dot-product overflow.
+/// Test the target's plain floating-point directional derivative.
+///
+/// Underflow to zero and NaN provide no descent evidence. Negative infinity still satisfies the test.
 pub(crate) fn is_descent(direction: &Array1<f64>, gradient: &Array1<f64>) -> bool {
-    if direction.iter().any(|x| !x.is_finite()) {
-        return false;
-    }
-    let ds = direction.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
-    let gs = gradient.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
-    ds > 0.0
-        && gs > 0.0
-        && direction
-            .iter()
-            .zip(gradient)
-            .map(|(d, g)| (d / ds) * (g / gs))
-            .sum::<f64>()
-            < 0.0
+    direction
+        .iter()
+        .chain(gradient.iter())
+        .all(|v| v.is_finite())
+        && direction.dot(gradient) < 0.0
 }
 
-/// Calculate a Euclidean norm with scaled squares to avoid avoidable overflow or underflow.
+/// Compute a Euclidean norm with scaled squares, preserving finite extreme magnitudes where possible.
 pub(crate) fn stable_norm(vector: &Array1<f64>) -> f64 {
-    let scale = vector.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
+    let scale = vector.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
     if scale == 0.0 {
         0.0
     } else {
         scale
             * vector
                 .iter()
-                .map(|x| (x / scale).powi(2))
+                .map(|v| (v / scale).powi(2))
                 .sum::<f64>()
                 .sqrt()
     }
 }
 
-/// Return a finite nonnegative ray multiplier, capped by finite floating-point representability.
+/// Return the largest nonnegative feasible multiplier, including infinity for an unrestricted ray.
 pub(crate) fn maximum_step(
     point: &Array1<f64>,
     direction: &Array1<f64>,
-    bounds: &DesignBox,
+    bounds: &PointBounds,
 ) -> f64 {
-    let mut maximum = f64::MAX;
-    for i in 0..point.len() {
-        if direction[i] == 0.0 {
-            continue;
-        }
-        let bound = if direction[i] > 0.0 {
-            bounds.upper()[i]
-        } else {
-            bounds.lower()[i]
-        };
-        let distance = if direction[i] > 0.0 {
-            bound - point[i]
-        } else {
-            point[i] - bound
-        };
-        let mut limit = distance / direction[i].abs();
-        if !distance.is_finite() {
-            let scale = bound.abs().max(point[i].abs()).max(direction[i].abs());
-            limit = ((bound / scale - point[i] / scale) / (direction[i] / scale)).abs();
-        }
-        maximum = maximum.min(limit);
-    }
-    maximum.max(0.0)
+    bounds
+        .maximum_step(point.view(), direction.view())
+        .expect("validated finite point and direction")
 }
 
-/// Normalize a finite nonzero vector through scaled squares without overflowing its raw norm.
-pub(crate) fn normalize_direction(direction: &mut Array1<f64>) {
-    let scale = direction.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
-    if scale == 0.0 {
-        return;
-    }
-    *direction /= scale;
-    let norm = direction.iter().map(|x| x * x).sum::<f64>().sqrt();
-    *direction /= norm;
-}
-
-/// Evaluate one finite vector response at one finite design vector.
+/// Clip an endpoint and snap reached finite faces within four rounding units.
 ///
-/// Keep the response dimension constant across numerical probes. Empty response vectors are valid.
-/// Mutable implementations can hold counters, caches, or external numerical models.
-pub trait VectorFunction {
-    /// Return finite response components for the supplied design, with a stable output dimension.
-    fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<Array1<f64>>;
+/// The stored endpoint is the evaluated design. Snapping never moves opposite the proposed direction.
+pub(crate) fn bounded_step_point(
+    point: &Array1<f64>,
+    step: f64,
+    direction: &Array1<f64>,
+    bounds: &PointBounds,
+) -> Array1<f64> {
+    let mut trial = point + &(direction * step);
+    for i in 0..point.len() {
+        trial[i] = trial[i].clamp(bounds.lower()[i], bounds.upper()[i]);
+        if step > 0.0 {
+            let lo = bounds.lower()[i];
+            let hi = bounds.upper()[i];
+            if direction[i] < 0.0
+                && lo.is_finite()
+                && trial[i] - lo <= 4.0 * f64::EPSILON * point[i].abs().max(lo.abs())
+            {
+                trial[i] = lo;
+            }
+            if direction[i] > 0.0
+                && hi.is_finite()
+                && hi - trial[i] <= 4.0 * f64::EPSILON * point[i].abs().max(hi.abs())
+            {
+                trial[i] = hi;
+            }
+        }
+    }
+    trial
 }
 
+/// Normalize a finite nonzero direction without overflowing its raw squared norm.
+pub(crate) fn normalize_direction(direction: &mut Array1<f64>) {
+    let scale = direction.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    if scale != 0.0 {
+        *direction /= scale;
+        let norm = direction.iter().map(|x| x * x).sum::<f64>().sqrt();
+        *direction /= norm;
+    }
+}
+
+/// Evaluate one finite vector response at one finite design. Responses keep a constant width.
+pub trait VectorFunction {
+    /// Return the response. Empty vectors are valid for general numerical differentiation.
+    fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<Array1<f64>>;
+
+    /// Evaluate response rows for a complete finite design matrix.
+    /// The default invokes one callback per row. Counted adapters can preflight the complete batch.
+    fn evaluate_batch(&mut self, points: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
+        let mut rows = Vec::with_capacity(points.nrows());
+        let mut width = None;
+        for point in points.rows() {
+            let values = self.evaluate(point)?;
+            if values.iter().any(|value| !value.is_finite())
+                || width.is_some_and(|size| values.len() != size)
+            {
+                return Err(DesignOptError::Evaluation(
+                    "vector responses must keep their finite output width".into(),
+                ));
+            }
+            width = Some(values.len());
+            rows.push(values);
+        }
+        Ok(Array2::from_shape_fn(
+            (points.nrows(), width.unwrap_or(0)),
+            |(i, j)| rows[i][j],
+        ))
+    }
+}
 impl<F> VectorFunction for F
 where
     F: FnMut(ArrayView1<'_, f64>) -> Result<Array1<f64>>,
 {
-    /// Invoke the mutable vector-response closure at the supplied finite design.
+    /// Invoke the mutable vector callback with the supplied finite design.
     fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<Array1<f64>> {
         self(point)
     }
 }
 
-/// Approximate a bounded vector-response Jacobian with three-point coordinate differences.
+/// Approximate a vector Jacobian with bounded nominal three-point differences.
 ///
-/// Supply a finite bounded design, positive finite relative step, and mutable vector callback.
-/// An optional finite `value_at_point` must equal the callback response at that design.
-/// Return derivatives with response components in rows and design coordinates in columns.
-/// Output width must remain constant, including an empty response with a zero-row Jacobian.
-/// Fixed coordinates contribute zero columns. Every numerical probe remains inside the box.
-/// Reuse a known center response and evaluate twice per free coordinate.
-/// Require local smoothness, three representable probes per free coordinate, and normal squared steps.
-/// Callback failures and invalid outputs return errors. Smaller steps can amplify noise and rounding.
+/// Inputs follow finite_difference_gradient. A known center response avoids its callback.
+/// Return one response per row and one variable per column. Responses must remain finite and keep their width.
+/// Preflight all stencils, sum differences, then divide by h. Fixed coordinates produce zero columns.
 pub fn finite_difference_jacobian(
     function: &mut dyn VectorFunction,
     point: ArrayView1<'_, f64>,
-    bounds: &DesignBox,
-    relative_step: f64,
+    bounds: Option<&PointBounds>,
+    relative_step: &CoordinateControl,
+    typical_x: &CoordinateControl,
     value_at_point: Option<ArrayView1<'_, f64>>,
 ) -> Result<Array2<f64>> {
-    validate_derivative_input(point, bounds, relative_step, None)?;
+    let stencils = prepare_stencils(point, bounds, relative_step, typical_x)?;
     let center = match value_at_point {
-        Some(values) => values.to_owned(),
+        Some(v) => v.to_owned(),
         None => function.evaluate(point)?,
     };
-    if center.iter().any(|value| !value.is_finite()) {
+    if center.iter().any(|v| !v.is_finite()) {
         return Err(DesignOptError::Evaluation(
-            "vector response must contain finite values".into(),
+            "vector center must be finite".into(),
         ));
     }
     let point = point.to_owned();
-    let mut matrix = Array2::<f64>::zeros((center.len(), point.len()));
-    for coordinate in 0..point.len() {
-        if bounds.lower()[coordinate] == bounds.upper()[coordinate] {
-            continue;
-        }
-        let (probes, weights) = derivative_stencil(
-            point[coordinate],
-            bounds.lower()[coordinate],
-            bounds.upper()[coordinate],
-            relative_step,
-            coordinate,
-        )?;
-        for probe in 0..3 {
-            if probes[probe] == point[coordinate] {
-                continue;
-            }
-            let mut trial = point.clone();
-            trial[coordinate] = probes[probe];
-            let values = function.evaluate(trial.view())?;
-            if values.len() != center.len() || values.iter().any(|value| !value.is_finite()) {
-                return Err(DesignOptError::Evaluation(
-                    "vector response must keep its finite output dimension across probes".into(),
-                ));
-            }
-            for response in 0..center.len() {
-                matrix[(response, coordinate)] +=
-                    weights[probe] * (values[response] - center[response]);
+    let mut probes = Vec::new();
+    for (j, stencil) in stencils.iter().enumerate() {
+        for a in 0..3 {
+            if stencil.step != 0.0 && stencil.first[a] != 0.0 && stencil.probes[a] != point[j] {
+                probes.push(NumericalProbe {
+                    coordinate: j,
+                    sample: a,
+                    cross: None,
+                });
             }
         }
     }
-    if matrix.iter().any(|value| !value.is_finite()) {
-        return Err(DesignOptError::Numerical(
-            "finite-difference Jacobian contains a nonfinite entry".into(),
-        ));
+    let mut matrix = Array2::<f64>::zeros((center.len(), point.len()));
+    if !probes.is_empty() {
+        let values =
+            function.evaluate_batch(probe_matrix(&point, bounds, &stencils, &probes).view())?;
+        if values.dim() != (probes.len(), center.len())
+            || values.iter().any(|value| !value.is_finite())
+        {
+            return Err(DesignOptError::Evaluation(
+                "vector responses must keep their finite output width".into(),
+            ));
+        }
+        for (row, probe) in probes.iter().enumerate() {
+            for i in 0..center.len() {
+                matrix[(i, probe.coordinate)] +=
+                    stencils[probe.coordinate].first[probe.sample] * (values[(row, i)] - center[i]);
+            }
+        }
+    }
+    for (j, stencil) in stencils.iter().enumerate() {
+        if stencil.step == 0.0 {
+            continue;
+        }
+        for i in 0..center.len() {
+            matrix[(i, j)] /= stencil.step;
+            if !matrix[(i, j)].is_finite() {
+                return Err(DesignOptError::Numerical(format!(
+                    "finite-difference derivative of output {i} with respect to design variable {j} is not finite"
+                )));
+            }
+        }
     }
     Ok(matrix)
 }

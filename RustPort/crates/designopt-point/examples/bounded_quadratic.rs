@@ -4,8 +4,10 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignBox, Result};
-use designopt_point::{LimitedMemoryBfgsIteration, LimitedMemoryBfgsOptions, limited_memory_bfgs};
+use designopt_core::Result;
+use designopt_point::{
+    LimitedMemoryBfgsIteration, LimitedMemoryBfgsOptions, PointBounds, limited_memory_bfgs,
+};
 use ndarray::{ArrayView1, array};
 
 /// Minimize a two-variable quadratic and print its bounded stationary result.
@@ -13,7 +15,7 @@ use ndarray::{ArrayView1, array};
 /// The first unconstrained coordinate optimum lies outside the finite design box.
 /// Projection permits convergence at the upper face while the second coordinate remains free.
 fn main() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0, -1.0], array![1.0, 2.0])?;
+    let bounds = PointBounds::new(array![-2.0, -1.0], array![1.0, 2.0])?;
     let mut calls = 0;
     let mut objective = |x: ArrayView1<'_, f64>| {
         calls += 1;
@@ -39,7 +41,7 @@ fn main() -> Result<()> {
         Some(&mut progress),
     )?;
     println!(
-        "status={}, success={}, box feasible={}",
+        "status={}, success={}, feasibility={:?}",
         result.status.as_str(),
         result.success,
         result.feasible

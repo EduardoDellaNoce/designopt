@@ -3,8 +3,9 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignBox, Result};
+use designopt_core::Result;
 use designopt_point::OptimizationStatus;
+use designopt_point::PointBounds;
 use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstrainedOptions, ConstraintResiduals, ConstraintTolerances,
     FeasibleStartOptions, MovingAsymptotesOptions, NonlinearConstraints, PenaltyMode,
@@ -17,7 +18,7 @@ use ndarray::{ArrayView1, array};
 /// Enforce an equality and active inequality while retaining the original objective scalar.
 #[test]
 fn augmented_lagrangian_reaches_a_known_mixed_constraint_solution() -> Result<()> {
-    let bounds = DesignBox::new(array![-3.0, -3.0], array![3.0, 3.0])?;
+    let bounds = PointBounds::new(array![-3.0, -3.0], array![3.0, 3.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 2.0).powi(2) + (x[1] - 2.0).powi(2));
     let mut residuals =
         |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![x[1] - 1.0]);
@@ -36,7 +37,7 @@ fn augmented_lagrangian_reaches_a_known_mixed_constraint_solution() -> Result<()
         "{}: {:?}, stationarity {:?}, complementarity {:?}, point {:?}",
         result.message, result.status, result.stationarity, result.complementarity, result.point
     );
-    assert!(result.final_checked && result.feasible && result.converged);
+    assert!(result.final_checked && result.feasible == Some(true) && result.converged);
     assert!((result.point[0] - 0.5).abs() < 2e-6);
     assert!((result.point[1] - 1.0).abs() < 2e-6);
     assert!((result.objective_value.unwrap() - 3.25).abs() < 1e-5);
@@ -48,7 +49,7 @@ fn augmented_lagrangian_reaches_a_known_mixed_constraint_solution() -> Result<()
 /// Exterior penalties and strict barriers use different defining terms but the same physical optimum.
 #[test]
 fn penalty_and_barrier_keep_physical_objectives_and_first_order_evidence() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0], array![2.0])?;
+    let bounds = PointBounds::new(array![-2.0], array![2.0])?;
     for mode in [PenaltyMode::Exterior, PenaltyMode::LogBarrier] {
         let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2));
         let mut residuals =
@@ -82,7 +83,7 @@ fn penalty_and_barrier_keep_physical_objectives_and_first_order_evidence() -> Re
 /// Raw rejection must remain visible, and neither callback may cross its hard cap.
 #[test]
 fn rejected_models_and_budget_exhaustion_cannot_report_convergence() -> Result<()> {
-    let bounds = DesignBox::new(array![-1.0], array![1.0])?;
+    let bounds = PointBounds::new(array![-1.0], array![1.0])?;
     let mut objective_calls = 0;
     let mut residual_calls = 0;
     let mut objective = |_x: ArrayView1<'_, f64>| {
@@ -98,7 +99,7 @@ fn rejected_models_and_budget_exhaustion_cannot_report_convergence() -> Result<(
     let options = AugmentedLagrangianOptions {
         common: ConstrainedOptions {
             max_evaluations: Some(8),
-            max_constraint_evaluations: Some(7),
+
             ..Default::default()
         },
         ..Default::default()
@@ -111,7 +112,7 @@ fn rejected_models_and_budget_exhaustion_cannot_report_convergence() -> Result<(
         &options,
         None,
     )?;
-    assert!(!result.success && !result.feasible && !result.converged);
+    assert!(!result.success && result.feasible == Some(false) && !result.converged);
     assert_eq!(result.objective_value, Some(f64::INFINITY));
     assert_eq!(
         result.final_constraints.unwrap().inequality[0],
@@ -120,14 +121,14 @@ fn rejected_models_and_budget_exhaustion_cannot_report_convergence() -> Result<(
     assert!(result.finite_view_clips > 0 && result.rejected_evaluations > 0);
     assert_eq!(result.counts.objective, objective_calls);
     assert_eq!(result.counts.constraints, residual_calls);
-    assert!(objective_calls <= 8 && residual_calls <= 7);
+    assert!(objective_calls + residual_calls <= 8);
     Ok(())
 }
 
 /// A zero budget cannot silently run either model, including final verification.
 #[test]
 fn zero_budget_returns_no_constraint_evidence() -> Result<()> {
-    let bounds = DesignBox::new(array![-1.0], array![1.0])?;
+    let bounds = PointBounds::new(array![-1.0], array![1.0])?;
     let mut objective =
         |_x: ArrayView1<'_, f64>| -> Result<f64> { panic!("zero objective budget") };
     let mut residuals = |_x: ArrayView1<'_, f64>| -> Result<ConstraintResiduals> {
@@ -151,15 +152,28 @@ fn zero_budget_returns_no_constraint_evidence() -> Result<()> {
         None,
     )?;
     assert_eq!(result.status, OptimizationStatus::MaxEvaluations);
-    assert!(!result.final_checked && !result.success && !result.feasible);
+    assert!(!result.final_checked && !result.success && result.feasible.is_none());
     assert!(result.objective_value.is_none() && result.final_constraints.is_none());
+    let recovery = feasible_start(
+        array![0.0].view(),
+        &bounds,
+        &mut constraints,
+        &FeasibleStartOptions {
+            max_evaluations: Some(0),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(recovery.status, OptimizationStatus::MaxEvaluations);
+    assert_eq!(recovery.solver_status, OptimizationStatus::MaxEvaluations);
+    assert!(recovery.feasible.is_none() && recovery.constraints.is_none());
+    assert!(!recovery.success && !recovery.final_checked);
     Ok(())
 }
 
 /// Recovery finds strict inequality interiors while respecting equality tolerances and fixed coordinates.
 #[test]
 fn feasible_start_recovers_an_interior_without_an_objective() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0, 3.0], array![2.0, 3.0])?;
+    let bounds = PointBounds::new(array![-2.0, 3.0], array![2.0, 3.0])?;
     let mut residuals =
         |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![x[1] - 3.0]);
     let mut constraints =
@@ -171,7 +185,7 @@ fn feasible_start_recovers_an_interior_without_an_objective() -> Result<()> {
         ..Default::default()
     };
     let result = feasible_start(array![1.5, 3.0].view(), &bounds, &mut constraints, &options)?;
-    assert!(result.success && result.feasible && result.final_checked);
+    assert!(result.success && result.feasible == Some(true) && result.final_checked);
     assert!(result.point[0] <= 0.4);
     assert_eq!(result.point[1], 3.0);
     assert_eq!(result.counts.objective, 0);
@@ -182,7 +196,7 @@ fn feasible_start_recovers_an_interior_without_an_objective() -> Result<()> {
 /// A changed final physical callback invalidates cached first-order evidence.
 #[test]
 fn final_independent_residual_check_rejects_changed_physical_models() -> Result<()> {
-    let bounds = DesignBox::new(array![0.0], array![0.0])?;
+    let bounds = PointBounds::new(array![0.0], array![0.0])?;
     let mut calls = 0;
     let mut objective = |_x: ArrayView1<'_, f64>| Ok(0.0);
     let mut residuals = |_x: ArrayView1<'_, f64>| {
@@ -200,15 +214,15 @@ fn final_independent_residual_check_rejects_changed_physical_models() -> Result<
         None,
     )?;
     assert!(result.final_checked);
-    assert!(!result.success && !result.feasible && !result.converged);
-    assert_eq!(result.status, OptimizationStatus::Stalled);
+    assert!(!result.success && result.feasible == Some(false) && !result.converged);
+    assert_eq!(result.status, OptimizationStatus::Infeasible);
     Ok(())
 }
 
 /// Native affine and quadratic subproblems both reach an analytic constrained optimum.
 #[test]
 fn sequential_models_reach_a_known_mixed_constraint_solution() -> Result<()> {
-    let bounds = DesignBox::new(array![-3.0, -3.0], array![3.0, 3.0])?;
+    let bounds = PointBounds::new(array![-3.0, -3.0], array![3.0, 3.0])?;
     for quadratic in [false, true] {
         let mut objective =
             |x: ArrayView1<'_, f64>| Ok((x[0] - 2.0).powi(2) + (x[1] - 2.0).powi(2));
@@ -259,7 +273,7 @@ fn sequential_models_reach_a_known_mixed_constraint_solution() -> Result<()> {
 /// A tiny squared residual can underflow, but physical feasibility still uses the original residual.
 #[test]
 fn recovery_does_not_confuse_squared_underflow_with_feasibility() -> Result<()> {
-    let bounds = DesignBox::new(array![0.0], array![0.0])?;
+    let bounds = PointBounds::new(array![0.0], array![0.0])?;
     let mut residuals =
         |_x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![1e-200], array![]);
     let mut constraints =
@@ -273,7 +287,7 @@ fn recovery_does_not_confuse_squared_underflow_with_feasibility() -> Result<()> 
             ..Default::default()
         },
     )?;
-    assert!(!result.success && !result.feasible);
+    assert!(!result.success && result.feasible == Some(false));
     assert_eq!(result.constraints.unwrap().inequality[0], 1e-200);
     Ok(())
 }
@@ -281,7 +295,7 @@ fn recovery_does_not_confuse_squared_underflow_with_feasibility() -> Result<()> 
 /// Reciprocal models handle an active inequality, a moving equality coordinate, and a fixed coordinate.
 #[test]
 fn moving_asymptotes_reaches_a_known_inequality_solution() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0, -2.0, 3.0], array![2.0, 3.0, 3.0])?;
+    let bounds = PointBounds::new(array![-2.0, -2.0, 3.0], array![2.0, 3.0, 3.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2) + (x[1] - 2.0).powi(2));
     let mut residuals =
         |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![x[1] - 1.0]);
@@ -318,7 +332,7 @@ fn moving_asymptotes_reaches_a_known_inequality_solution() -> Result<()> {
 fn moving_asymptotes_preserves_free_optimization_with_large_fixed_coordinates() -> Result<()> {
     let mut reference_point: Option<f64> = None;
     for fixed in [3.0, 1e20] {
-        let bounds = DesignBox::new(array![-2.0, fixed], array![2.0, fixed])?;
+        let bounds = PointBounds::new(array![-2.0, fixed], array![2.0, fixed])?;
         let mut objective = |x: ArrayView1<'_, f64>| {
             assert_eq!(x[1], fixed);
             Ok((x[0] - 1.0).powi(2))
@@ -338,7 +352,7 @@ fn moving_asymptotes_preserves_free_optimization_with_large_fixed_coordinates() 
             None,
         )?;
         assert!(
-            result.success && result.feasible && result.converged,
+            result.success && result.feasible == Some(true) && result.converged,
             "fixed={fixed}: {:?}, {:?}",
             result.status,
             result.point

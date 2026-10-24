@@ -50,8 +50,8 @@ fn bounded_affine_groups_keep_original_units_and_observed_work() {
     let validation =
         validate_affine_coefficients(&mut callback, &recovery.models, &options, 1e-10).unwrap();
     assert!(validation.passed, "{validation:?}");
-    assert_eq!(validation.counts.rows, 3);
-    assert_eq!(validation.counts.batches, 3);
+    assert_eq!(validation.counts.rows, 4);
+    assert_eq!(validation.counts.batches, 4);
     assert_eq!(
         observed,
         recovery.evidence.counts.rows + validation.counts.rows
@@ -127,10 +127,70 @@ fn invalid_probe_geometry_never_calls_the_model() {
             scale: Some(array![-1.0]),
             ..Default::default()
         },
+        CoefficientProbeOptions {
+            center: Some(array![1e16]),
+            scale: Some(array![3.0]),
+            ..Default::default()
+        },
+        CoefficientProbeOptions {
+            bounds: Some(ProgramBounds::new(array![0.0], array![1.0]).unwrap()),
+            center: Some(array![0.0]),
+            ..Default::default()
+        },
     ] {
         assert!(extract_affine_coefficients(Some(&mut callback), 1, &options).is_err());
+        assert!(extract_quadratic_coefficients(Some(&mut callback), 1, &options).is_err());
     }
     assert_eq!(calls, 0);
+}
+
+/// Keep finite constant models and identify unresolved columns independently from resolved outputs.
+#[test]
+fn large_constants_return_models_with_per_output_resolution_evidence() {
+    for constant in [1e20, 1e308] {
+        let mut callback = |points: ArrayView2<'_, f64>| -> Result<FunctionEvaluation> {
+            Ok(FunctionEvaluation::single(Array2::from_shape_fn(
+                (points.nrows(), 2),
+                |(i, j)| {
+                    if j == 0 { constant } else { points[(i, 0)] }
+                },
+            )))
+        };
+        let affine = extract_affine_coefficients(
+            Some(&mut callback),
+            1,
+            &CoefficientProbeOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(affine.evidence.unresolved_outputs, vec![vec![0]]);
+        assert_eq!(affine.models[0].constant, array![constant, 0.0]);
+        assert_eq!(affine.models[0].linear, array![[0.0], [1.0]]);
+        let quadratic = extract_quadratic_coefficients(
+            Some(&mut callback),
+            1,
+            &CoefficientProbeOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(quadratic.evidence.unresolved_outputs, vec![vec![0]]);
+        assert_eq!(quadratic.models[0].constant, array![constant, 0.0]);
+        assert_eq!(quadratic.models[0].quadratic, Array3::zeros((2, 1, 1)));
+    }
+}
+
+/// Independent validation observes a center and the new fourth design, rather than only the old three roots.
+#[test]
+fn validation_exposes_a_polynomial_hidden_at_the_old_designs() {
+    let mut callback = |points: ArrayView2<'_, f64>| -> Result<FunctionEvaluation> {
+        Ok(FunctionEvaluation::single(points.mapv(|x| {
+            x * (x - 1.0) * (x + 0.73) * (x - 0.4893) * (x + 0.6461)
+        })))
+    };
+    let options = CoefficientProbeOptions::default();
+    let recovery = extract_affine_coefficients(Some(&mut callback), 1, &options).unwrap();
+    let validation =
+        validate_affine_coefficients(&mut callback, &recovery.models, &options, 1e-8).unwrap();
+    assert!(!validation.passed);
+    assert_eq!(validation.counts.rows, 4);
 }
 
 /// Reject group-count and width changes even when every callback value is individually finite.

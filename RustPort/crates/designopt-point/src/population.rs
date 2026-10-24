@@ -17,6 +17,7 @@ use nalgebra::{DMatrix, DVector, SymmetricEigen};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice};
 use rand::{Rng, RngCore};
 
+use crate::accounting::{EvaluationBudget, EvaluationLedger, EvaluationReservation};
 use crate::constrained::{ConstraintResiduals, ConstraintTolerances, NonlinearConstraints};
 use crate::{EvaluationCounts, Objective};
 
@@ -25,6 +26,8 @@ use crate::{EvaluationCounts, Objective};
 pub enum InvalidObjectivePolicy {
     /// Return an evaluation error on NaN or either infinity. This is the default.
     Error,
+    /// Accept positive-infinite merits as rejected search candidates. Reject NaN and negative infinity.
+    PositiveInfinity,
     /// Count the observation, mark it invalid, and rank it after every finite observation.
     /// Callback errors still propagate. Invalid observations never establish convergence.
     Reject,
@@ -66,19 +69,24 @@ impl Default for PopulationHistoryOptions {
     }
 }
 
-/// Shared scalar population controls. All methods use a hard objective-call budget.
+/// Shared scalar population controls with a hard total objective and constraint callback-row budget.
 #[derive(Debug, Clone)]
 pub struct PopulationOptions {
+    /// Optional clone-shared total callback-row ledger. None starts an unlimited per-run ledger.
+    pub evaluation_ledger: Option<EvaluationLedger>,
     /// Number of members. Method-specific minimum sizes also apply.
     pub population_size: usize,
     /// Maximum completed generations, excluding initialization.
     pub max_iterations: usize,
-    /// Maximum invoked objective calls, including invalid observations and initialization.
+    /// Maximum total objective and constraint callback rows, including initialization and invalid observations.
     pub max_evaluations: usize,
     /// Optional absolute current-population objective-range tolerance. None disables this test.
     pub population_tolerance: Option<f64>,
     /// Policy for nonfinite objective observations.
     pub invalid_objective: InvalidObjectivePolicy,
+    /// Override the active default convergence tolerance. None uses the method's default.
+    /// A singleton uses best-objective change with tolerance 1e-6; larger populations use their range.
+    pub convergence_tolerance: Option<f64>,
     /// Sampling method for missing initial rows.
     pub sampling: PopulationSampling,
     /// Keep the initial and final evaluated populations in the result.
@@ -90,10 +98,12 @@ pub struct PopulationOptions {
 impl Default for PopulationOptions {
     fn default() -> Self {
         Self {
+            evaluation_ledger: None,
             population_size: 40,
             max_iterations: 100,
             max_evaluations: 100_000,
             population_tolerance: Some(1e-5),
+            convergence_tolerance: None,
             invalid_objective: InvalidObjectivePolicy::Error,
             sampling: PopulationSampling::Uniform,
             retain_populations: true,
@@ -107,6 +117,8 @@ impl Default for PopulationOptions {
 pub enum PopulationStop {
     /// Every current scalar observation is finite and its absolute range passed the requested test.
     PopulationSpread,
+    /// Successive finite best objectives of a one-member population changed within tolerance.
+    BestObjectiveChange,
     /// CMA-ES passed both sampling-scale and offspring-objective-spread tests.
     SamplingSpread,
     /// Every box coordinate is fixed and a finite observation is available.
@@ -125,6 +137,8 @@ pub enum PopulationStop {
     Stopped,
     /// A fixed box had no finite observation from which to report a usable result.
     NoValidObjective,
+    /// Genetic selection has no finite objective from which to form weights.
+    NoFiniteCandidate,
     /// CMA-ES observed fewer finite offspring than its required positive-weight parent count.
     InsufficientValidOffspring,
     /// Internal arithmetic lost the finite search distribution or movement.
@@ -136,6 +150,7 @@ impl PopulationStop {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::PopulationSpread => "population_spread",
+            Self::BestObjectiveChange => "best_objective_change",
             Self::SamplingSpread => "sampling_spread",
             Self::FixedBounds => "fixed_bounds",
             Self::ObjectiveThreshold => "objective_threshold",
@@ -145,6 +160,7 @@ impl PopulationStop {
             Self::SamplesExhausted => "samples_exhausted",
             Self::Stopped => "stopped",
             Self::NoValidObjective => "no_valid_objective",
+            Self::NoFiniteCandidate => "no_finite_candidate",
             Self::InsufficientValidOffspring => "insufficient_valid_offspring",
             Self::NumericalError => "numerical_error",
         }
@@ -156,6 +172,7 @@ impl PopulationStop {
         matches!(
             self,
             Self::PopulationSpread
+                | Self::BestObjectiveChange
                 | Self::SamplingSpread
                 | Self::FixedBounds
                 | Self::ObjectiveThreshold
@@ -169,7 +186,7 @@ impl PopulationStop {
 pub struct ScalarPopulation {
     /// Finite box-feasible designs, with one design per row.
     pub points: Array2<f64>,
-    /// One finite objective or explicit invalid marker per row. No unevaluated rows occur.
+    /// One admitted scalar or explicit invalid marker per row. No unevaluated rows occur.
     pub objectives: Vec<Option<f64>>,
 }
 
@@ -180,14 +197,16 @@ pub enum PopulationDetails {
     DifferentialEvolution {
         /// Source population before target replacement.
         starting_population: Array2<f64>,
-        /// Three distinct source indices per target. The target itself may be a source.
+        /// Three distinct source indices per target, all different from that target.
         donor_indices: Vec<[usize; 3]>,
-        /// Box-feasible shortened donors before crossover and any integer projection.
+        /// Coordinate-projected donors before crossover, including declared integer projection.
         donors: Array2<f64>,
         /// Crossover output, including unchanged targets. Domain entry points project integer coordinates.
         trials: Array2<f64>,
         /// Per-coordinate crossover decisions, including choices equal to target coordinates.
         donor_coordinates: Array2<bool>,
+        /// Forced donor coordinate per target. None applies to explicit whole-vector crossover.
+        forced_coordinates: Vec<Option<usize>>,
         /// Accepted target replacements. The original solver requires strict finite scalar improvement.
         /// Domain entry points use their declared feasible-first comparison.
         accepted: Vec<bool>,
@@ -196,7 +215,7 @@ pub enum PopulationDetails {
     ParticleSwarm {
         /// Positions before movement.
         starting_population: Array2<f64>,
-        /// Actual feasible displacements, after velocity clipping and ray shortening.
+        /// Actual projected displacements after independent velocity and position clipping.
         velocities: Array2<f64>,
         /// Personal memories used to compute this movement.
         starting_personal_best: Array2<f64>,
@@ -223,6 +242,8 @@ pub enum PopulationDetails {
         crossed: Vec<bool>,
         /// Rows selected for mutation.
         mutated: Vec<bool>,
+        /// Changed rows that reuse the first equal generation-start population observation.
+        evaluation_is_reused: Vec<bool>,
         /// Accepted replacements, including non-improving age replacements.
         accepted: Vec<bool>,
         /// Ages after replacement. New members have age one.
@@ -283,15 +304,23 @@ pub type PopulationProgressCallback<'a> = dyn FnMut(&PopulationIteration) -> boo
 /// Best finite observation, termination evidence, and optional populations/history.
 #[derive(Debug, Clone)]
 pub struct PopulationResult {
-    /// Best finite evaluated design across the complete run. None means none was observed.
+    /// Nominal termination before a shared nested callback denial overrides public status.
+    pub solver_status: PopulationStop,
+    /// Actual shared callback rows and callback invocations, including nested work.
+    pub counts: EvaluationCounts,
+    /// Planned projected initial designs, retained independently from evaluated rows.
+    pub planned_initial_population: Option<Array2<f64>>,
+    /// False means the initial or required final observation was unavailable.
+    pub qualification_available: bool,
+    /// Best finite observed design, admitted infinite-merit fallback, or planned point when initialization was denied.
     pub point: Option<Array1<f64>>,
-    /// Finite objective at point, or None without a finite observation.
+    /// Observed scalar at point, including an admitted infinite-merit fallback. None means no selected observation.
     pub objective_value: Option<f64>,
     /// Termination reason. Budget exhaustion never implies convergence.
     pub status: PopulationStop,
     /// True only when a stated convergence/threshold test passed with a finite incumbent.
     pub success: bool,
-    /// Whether the finite incumbent exists and satisfies the supplied box.
+    /// Whether the selected observed design satisfies the box. Read qualification_available before using this flag.
     pub feasible: bool,
     /// Number of completed generations or sampling batches, independent of history retention.
     pub n_iterations: usize,
@@ -301,7 +330,7 @@ pub struct PopulationResult {
     pub invalid_evaluations: usize,
     /// Wall-clock duration in seconds.
     pub elapsed_seconds: f64,
-    /// Evaluated initialization rows, optionally retained. It can be partial under a short budget.
+    /// Evaluated initialization rows, optionally retained. It is empty when complete initialization is denied.
     pub initial_population: Option<ScalarPopulation>,
     /// Evaluated final rows, optionally retained.
     pub final_population: Option<ScalarPopulation>,
@@ -309,7 +338,7 @@ pub struct PopulationResult {
     pub history: Vec<PopulationIteration>,
 }
 
-/// Whole-vector crossover preserves the Python default. Binomial crossover is a named alternative.
+/// Choose binomial crossover by default, or explicitly request whole-vector crossover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DifferentialCrossover {
     /// Choose the complete donor with the crossover probability, otherwise retain the target.
@@ -318,12 +347,12 @@ pub enum DifferentialCrossover {
     Binomial,
 }
 
-/// Differential-evolution controls. Mutation uses three distinct random rows, including the target.
+/// Differential-evolution controls. Each target uses three distinct other population rows.
 #[derive(Debug, Clone)]
 pub struct DifferentialEvolutionOptions {
-    /// Population, budget, convergence, and retention controls. At least three members are required.
+    /// Population, budget, convergence, and retention controls. At least four members are required.
     pub population: PopulationOptions,
-    /// Difference-vector factor in (0, 1). The feasible-ray limit can shorten it further.
+    /// Difference-vector factor in (0, 2]. Project the resulting donor coordinate by coordinate.
     pub mutation_factor: f64,
     /// Probability in `[0, 1]` used by the chosen crossover strategy.
     pub crossover_probability: f64,
@@ -337,7 +366,7 @@ impl Default for DifferentialEvolutionOptions {
             population: PopulationOptions::default(),
             mutation_factor: 0.8,
             crossover_probability: 0.5,
-            crossover: DifferentialCrossover::WholeVector,
+            crossover: DifferentialCrossover::Binomial,
         }
     }
 }
@@ -345,8 +374,8 @@ impl Default for DifferentialEvolutionOptions {
 /// Minimize a finite scalar over a finite-width box with differential evolution.
 ///
 /// `initial` supplies zero or more feasible design rows. Missing rows use the chosen sampler.
-/// Each donor is `a + F*(b-c)` from three distinct population rows. Shorten F to remain feasible.
-/// The chosen crossover combines donors and targets. Only selected trials use objective calls.
+/// Each donor is `a + F*(b-c)` from three distinct rows excluding its target. Clip each coordinate.
+/// Default binomial crossover forces one donor coordinate. Only changed trials use objective calls.
 /// Strict improvement replaces a target. The entire selected trial batch must fit the remaining
 /// budget. Return a finite incumbent when available, counts, stop reason, and optional diagnostics.
 /// The caller supplies mutable objective and RNG state. Seeded RNG replay does not reproduce NumPy.
@@ -358,10 +387,10 @@ pub fn differential_evolution(
     options: &DifferentialEvolutionOptions,
     mut progress: Option<&mut PopulationProgressCallback<'_>>,
 ) -> Result<PopulationResult> {
-    validate_population(bounds, initial, &options.population, 3)?;
+    validate_population(bounds, initial, &options.population, 4)?;
     positive(options.mutation_factor, "mutation_factor")?;
-    if options.mutation_factor >= 1.0 {
-        return input_error("mutation_factor must lie in (0, 1)");
+    if options.mutation_factor > 2.0 {
+        return input_error("mutation_factor must lie in (0, 2]");
     }
     probability(options.crossover_probability, "crossover_probability")?;
     let mut run = ScalarRun::new(objective, &options.population);
@@ -379,13 +408,13 @@ pub fn differential_evolution(
             let mut sources = Vec::with_capacity(n);
             let mut mask = Array2::from_elem((n, d), false);
             let mut evaluate = vec![false; n];
+            let mut forced_coordinates = Vec::with_capacity(n);
             for row in 0..n {
-                let indices = distinct_three(n, rng);
+                let indices = distinct_three_excluding(n, row, rng);
                 let [a, b, c] = indices;
                 sources.push(indices);
                 let direction = &starting.row(b) - &starting.row(c);
-                let factor = ray_limit(starting.row(a), direction.view(), bounds)
-                    .min(options.mutation_factor);
+                let factor = options.mutation_factor;
                 for column in 0..d {
                     donors[(row, column)] = (starting[(a, column)] + factor * direction[column])
                         .clamp(bounds.lower()[column], bounds.upper()[column]);
@@ -396,6 +425,7 @@ pub fn differential_evolution(
                 } else {
                     None
                 };
+                forced_coordinates.push(forced);
                 for column in 0..d {
                     let use_donor = match options.crossover {
                         DifferentialCrossover::WholeVector => whole,
@@ -407,9 +437,9 @@ pub fn differential_evolution(
                     mask[(row, column)] = use_donor;
                     if use_donor {
                         trials[(row, column)] = donors[(row, column)];
-                        evaluate[row] = true;
                     }
                 }
+                evaluate[row] = trials.row(row) != starting.row(row);
             }
             if !run.fits(evaluate.iter().filter(|&&x| x).count()) {
                 status = Some(PopulationStop::MaxEvaluations);
@@ -433,6 +463,7 @@ pub fn differential_evolution(
                     donors,
                     trials,
                     donor_coordinates: mask,
+                    forced_coordinates,
                     accepted,
                 }
             });
@@ -440,8 +471,17 @@ pub fn differential_evolution(
                 status = Some(PopulationStop::Stopped);
                 break;
             }
-            if scalar_spread(&state.objectives, options.population.population_tolerance) {
-                status = Some(PopulationStop::PopulationSpread);
+            if default_population_converged(
+                &state.objectives,
+                None,
+                run.best.as_ref().map(|(_, value)| *value),
+                &options.population,
+            ) {
+                status = Some(if state.objectives.len() == 1 {
+                    PopulationStop::BestObjectiveChange
+                } else {
+                    PopulationStop::PopulationSpread
+                });
                 break;
             }
         }
@@ -449,18 +489,18 @@ pub fn differential_evolution(
     Ok(run.finish(initial_state, state, status.unwrap(), bounds))
 }
 
-/// Choose how swarm cognitive and social weights vary between particles.
+/// Choose how swarm cognitive and social weights vary between particles and coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwarmCoefficients {
-    /// Use the configured weights directly. This preserves the Python default.
+    /// Use the configured weights directly as an explicit deterministic alternative.
     Fixed,
-    /// Draw each particle's signed weights uniformly from `[-weight, weight]`.
+    /// Draw independent signed weights per particle and coordinate from `[-weight, weight]`.
     SignedUniform,
-    /// Draw each particle's nonnegative weights uniformly from `[0, weight]`.
+    /// Draw independent nonnegative weights per particle and coordinate from `[0, weight]`. This is the default.
     PositiveUniform,
 }
 
-/// Bound physical velocity components before shortening the complete feasible ray.
+/// Bound velocity components using fractions of the corresponding design widths.
 #[derive(Debug, Clone)]
 pub enum VelocityBounds {
     /// One finite nonnegative magnitude for every coordinate.
@@ -474,7 +514,7 @@ pub enum VelocityBounds {
     },
 }
 
-/// Swarm controls. The default uses ten particles and fixed weights, matching Python.
+/// Swarm controls. The default uses ten particles and independent uniform coordinate attraction factors.
 #[derive(Debug, Clone)]
 pub struct ParticleSwarmOptions {
     /// Population, call budget, objective-spread test, and diagnostics.
@@ -487,9 +527,7 @@ pub struct ParticleSwarmOptions {
     pub social: f64,
     /// Select fixed, signed random, or nonnegative random memory weights.
     pub coefficients: SwarmCoefficients,
-    /// Normalize each particle's three weights to unit Euclidean norm before movement.
-    pub normalize_coefficients: bool,
-    /// Velocity limits in physical design units. The default magnitude is 0.3.
+    /// Velocity limits as fractions of each box width. The default fraction is 0.2.
     /// Fixed coordinates override these limits with zero velocity.
     pub velocity_bounds: VelocityBounds,
 }
@@ -501,12 +539,11 @@ impl Default for ParticleSwarmOptions {
                 population_size: 10,
                 ..PopulationOptions::default()
             },
-            inertia: 0.5,
-            cognitive: 0.5,
-            social: 0.5,
-            coefficients: SwarmCoefficients::Fixed,
-            normalize_coefficients: false,
-            velocity_bounds: VelocityBounds::Magnitude(0.3),
+            inertia: 0.7298,
+            cognitive: 1.49618,
+            social: 1.49618,
+            coefficients: SwarmCoefficients::PositiveUniform,
+            velocity_bounds: VelocityBounds::Magnitude(0.2),
         }
     }
 }
@@ -517,7 +554,7 @@ impl Default for ParticleSwarmOptions {
 /// caller-owned RNG, options, and optional progress callback. Return the best finite observation,
 /// counts, stop reason, and optional histories. Memory updates require strict improvement.
 /// Each velocity combines inertia, personal memory, and global memory. Clip its components,
-/// shorten the complete ray to the box, and retain the actual displacement as the next velocity.
+/// clip proposed coordinates to the box, and zero only velocity components that crossed a bound.
 /// The global incumbent can be absent from the final current population. A complete moved swarm
 /// must fit the remaining evaluation budget. Objective spread is not a stationarity certificate.
 pub fn particle_swarm(
@@ -526,6 +563,23 @@ pub fn particle_swarm(
     initial: Option<ArrayView2<'_, f64>>,
     rng: &mut impl Rng,
     options: &ParticleSwarmOptions,
+    progress: Option<&mut PopulationProgressCallback<'_>>,
+) -> Result<PopulationResult> {
+    particle_swarm_with_velocity_sampling(objective, bounds, initial, rng, options, None, progress)
+}
+
+/// Minimize a scalar with an optional initial-velocity sampler.
+/// The sampler receives physical velocity limits, particle count, and the caller's random stream.
+/// It returns finite aligned rows inside those limits. Zero iterations never call it.
+/// Other inputs, output evidence, and finite-box assumptions follow particle_swarm.
+#[allow(clippy::too_many_arguments)]
+pub fn particle_swarm_with_velocity_sampling(
+    objective: &mut dyn Objective,
+    bounds: &DesignBox,
+    initial: Option<ArrayView2<'_, f64>>,
+    rng: &mut impl Rng,
+    options: &ParticleSwarmOptions,
+    mut velocity_sampling: Option<&mut PopulationSamplingCallback<'_>>,
     mut progress: Option<&mut PopulationProgressCallback<'_>>,
 ) -> Result<PopulationResult> {
     validate_population(bounds, initial, &options.population, 1)?;
@@ -533,8 +587,8 @@ pub fn particle_swarm(
     nonnegative(options.cognitive, "cognitive")?;
     nonnegative(options.social, "social")?;
     let (mut velocity_lower, mut velocity_upper) =
-        velocity_limits(&options.velocity_bounds, bounds.dimension())?;
-    // Fixed coordinates cannot move. Remove their velocity before the common ray limit.
+        velocity_limits(&options.velocity_bounds, bounds)?;
+    // Fixed coordinates cannot move. Remove their velocity before componentwise motion.
     for column in 0..bounds.dimension() {
         if bounds.lower()[column] == bounds.upper()[column] {
             velocity_lower[column] = 0.0;
@@ -549,16 +603,17 @@ pub fn particle_swarm(
     let mut status = initial_stop(bounds, &state, &run, n);
     if status.is_none() {
         let mut personal = state.clone();
-        let mut velocities = Array2::zeros((n, d));
-        for row in 0..n {
-            for column in 0..d {
-                let fraction = rng.random::<f64>();
-                velocities[(row, column)] =
-                    velocity_lower[column] * (1.0 - fraction) + velocity_upper[column] * fraction;
-            }
-        }
+        let mut velocities = initialize_swarm_velocities(
+            &velocity_lower,
+            &velocity_upper,
+            n,
+            options.population.max_iterations,
+            rng,
+            &mut velocity_sampling,
+        )?;
         status = Some(PopulationStop::MaxIterations);
         for iteration in 1..=options.population.max_iterations {
+            let previous_best = run.best.as_ref().map(|(_, value)| *value);
             if !run.fits(n) {
                 status = Some(PopulationStop::MaxEvaluations);
                 break;
@@ -567,25 +622,12 @@ pub fn particle_swarm(
             let starting_personal = personal.points.clone();
             let starting_global = run.best.as_ref().map(|(point, _)| point.clone());
             let mut moved = starting.clone();
+            let mut displacement = Array2::zeros((n, d));
             let mut movement_finite = true;
             for row in 0..n {
-                let mut w = options.inertia;
-                let mut c = draw_swarm_weight(options.cognitive, options.coefficients, rng);
-                let mut s = draw_swarm_weight(options.social, options.coefficients, rng);
-                if options.normalize_coefficients {
-                    // Scale first so even finite weights near f64::MAX have a defined norm.
-                    let scale = w.max(c.abs()).max(s.abs());
-                    if scale > 0.0 {
-                        w /= scale;
-                        c /= scale;
-                        s /= scale;
-                        let norm = w.hypot(c).hypot(s);
-                        w /= norm;
-                        c /= norm;
-                        s /= norm;
-                    }
-                }
                 for column in 0..d {
+                    let c = draw_swarm_weight(options.cognitive, options.coefficients, rng);
+                    let s = draw_swarm_weight(options.social, options.coefficients, rng);
                     let cognitive = if personal.objectives[row].is_some() {
                         c * (personal.points[(row, column)] - starting[(row, column)])
                     } else {
@@ -594,7 +636,7 @@ pub fn particle_swarm(
                     let social = starting_global
                         .as_ref()
                         .map_or(0.0, |point| s * (point[column] - starting[(row, column)]));
-                    let velocity = w * velocities[(row, column)] + cognitive + social;
+                    let velocity = options.inertia * velocities[(row, column)] + cognitive + social;
                     if velocity.is_nan() {
                         movement_finite = false;
                         break;
@@ -605,12 +647,14 @@ pub fn particle_swarm(
                 if !movement_finite {
                     break;
                 }
-                let factor = ray_limit(starting.row(row), velocities.row(row), bounds).min(1.0);
                 for column in 0..d {
-                    moved[(row, column)] = (starting[(row, column)]
-                        + factor * velocities[(row, column)])
-                        .clamp(bounds.lower()[column], bounds.upper()[column]);
-                    velocities[(row, column)] = moved[(row, column)] - starting[(row, column)];
+                    let trial = starting[(row, column)] + velocities[(row, column)];
+                    moved[(row, column)] =
+                        trial.clamp(bounds.lower()[column], bounds.upper()[column]);
+                    if trial < bounds.lower()[column] || trial > bounds.upper()[column] {
+                        velocities[(row, column)] = 0.0;
+                    }
+                    displacement[(row, column)] = moved[(row, column)] - starting[(row, column)];
                 }
             }
             if !movement_finite {
@@ -635,7 +679,7 @@ pub fn particle_swarm(
             let details = options.population.history.algorithm_details.then(|| {
                 PopulationDetails::ParticleSwarm {
                     starting_population: starting,
-                    velocities: velocities.clone(),
+                    velocities: displacement,
                     starting_personal_best: starting_personal,
                     starting_global_best: starting_global,
                     personal_best: personal.clone(),
@@ -646,8 +690,17 @@ pub fn particle_swarm(
                 status = Some(PopulationStop::Stopped);
                 break;
             }
-            if scalar_spread(&state.objectives, options.population.population_tolerance) {
-                status = Some(PopulationStop::PopulationSpread);
+            if default_population_converged(
+                &state.objectives,
+                previous_best,
+                run.best.as_ref().map(|(_, value)| *value),
+                &options.population,
+            ) {
+                status = Some(if state.objectives.len() == 1 {
+                    PopulationStop::BestObjectiveChange
+                } else {
+                    PopulationStop::PopulationSpread
+                });
                 break;
             }
         }
@@ -656,8 +709,12 @@ pub fn particle_swarm(
 }
 
 /// Produce checked per-coordinate physical velocity limits from the named input representation.
-fn velocity_limits(value: &VelocityBounds, dimension: usize) -> Result<(Array1<f64>, Array1<f64>)> {
-    let (lower, upper) = match value {
+fn velocity_limits(
+    value: &VelocityBounds,
+    bounds: &DesignBox,
+) -> Result<(Array1<f64>, Array1<f64>)> {
+    let dimension = bounds.dimension();
+    let (mut lower, mut upper) = match value {
         VelocityBounds::Magnitude(value) => {
             nonnegative(*value, "velocity magnitude")?;
             (
@@ -689,10 +746,20 @@ fn velocity_limits(value: &VelocityBounds, dimension: usize) -> Result<(Array1<f
             (lower.clone(), upper.clone())
         }
     };
+    for column in 0..dimension {
+        let width = bounds.upper()[column] - bounds.lower()[column];
+        lower[column] *= width;
+        upper[column] *= width;
+        if !lower[column].is_finite() || !upper[column].is_finite() {
+            return input_error(
+                "velocity fractions require finite physical limits after width scaling",
+            );
+        }
+    }
     Ok((lower, upper))
 }
 
-/// Draw one shared-across-coordinates memory weight for a particle, using the selected strategy.
+/// Draw one independent coordinate memory weight for a particle, using the selected strategy.
 fn draw_swarm_weight(weight: f64, strategy: SwarmCoefficients, rng: &mut impl Rng) -> f64 {
     match strategy {
         SwarmCoefficients::Fixed => weight,
@@ -701,27 +768,73 @@ fn draw_swarm_weight(weight: f64, strategy: SwarmCoefficients, rng: &mut impl Rn
     }
 }
 
-/// Map a nonempty finite scalar vector to normalized fitness in `[0,1]` using a positive exponent.
-/// Lower objectives receive higher fitness. A constant vector receives all ones.
-pub fn normalized_fitness(objectives: ArrayView1<'_, f64>, exponent: f64) -> Result<Array1<f64>> {
-    positive(exponent, "fitness exponent")?;
-    if objectives.is_empty() || objectives.iter().any(|x| !x.is_finite()) {
-        return input_error("normalized fitness requires a nonempty finite objective vector");
+/// Draw or request finite physical initial velocities only when at least one swarm update follows.
+/// The sampler must return count rows inside the inclusive velocity box, with one column per coordinate.
+fn initialize_swarm_velocities(
+    lower: &Array1<f64>,
+    upper: &Array1<f64>,
+    count: usize,
+    iterations: usize,
+    rng: &mut impl Rng,
+    sampler: &mut Option<&mut PopulationSamplingCallback<'_>>,
+) -> Result<Array2<f64>> {
+    if iterations == 0 {
+        return Ok(Array2::zeros((count, lower.len())));
     }
-    let values: Vec<_> = objectives.iter().copied().map(Some).collect();
+    let limits = DesignBox::new(lower.clone(), upper.clone())?;
+    let velocities = if let Some(callback) = sampler.as_mut() {
+        callback(&limits, count, rng)?
+    } else {
+        sample_box(&limits, count, rng)?
+    };
+    if velocities.dim() != (count, lower.len())
+        || velocities.rows().into_iter().any(|row| {
+            row.iter()
+                .enumerate()
+                .any(|(j, value)| !value.is_finite() || *value < lower[j] || *value > upper[j])
+        })
+    {
+        return input_error(
+            "velocity sampler must return one finite row per particle inside the velocity limits",
+        );
+    }
+    Ok(velocities)
+}
+
+/// Map finite objectives and positive-infinite rejection merits to fitness in `[0,1]`.
+/// Require one finite objective and a finite nonnegative exponent. Rejected rows receive zero.
+/// Equal finite values receive one. Exponent zero gives every finite row weight one.
+pub fn normalized_fitness(objectives: ArrayView1<'_, f64>, exponent: f64) -> Result<Array1<f64>> {
+    nonnegative(exponent, "fitness exponent")?;
+    if objectives
+        .iter()
+        .any(|x| x.is_nan() || *x == f64::NEG_INFINITY)
+        || !objectives.iter().any(|x| x.is_finite())
+    {
+        return input_error(
+            "normalized fitness requires finite values or positive infinity, with at least one finite value",
+        );
+    }
+    let values: Vec<_> = objectives
+        .iter()
+        .map(|&x| x.is_finite().then_some(x))
+        .collect();
     Ok(Array1::from_vec(genetic_fitness(
         &values,
         GeneticFitness::Normalized { exponent },
     )))
 }
 
-/// Return the reciprocal of each finite original scalar, preserving signed IEEE infinity at zero.
-/// Negative objectives produce negative fitness. Weighted selection separately requires finite nonnegative weights.
+/// Return `min(objectives)/objectives` for finite strictly positive original scalars.
+/// The common positive scale avoids reciprocal overflow. Empty input returns an empty vector.
 pub fn inverse_fitness(objectives: ArrayView1<'_, f64>) -> Result<Array1<f64>> {
-    if objectives.iter().any(|x| !x.is_finite()) {
-        return input_error("inverse fitness requires finite original objectives");
+    if objectives.iter().any(|x| !x.is_finite() || *x <= 0.0) {
+        return input_error(
+            "inverse fitness requires finite strictly positive original objectives",
+        );
     }
-    Ok(objectives.mapv(|x| 1.0 / x))
+    let minimum = objectives.iter().copied().fold(f64::INFINITY, f64::min);
+    Ok(objectives.mapv(|x| minimum / x))
 }
 
 /// Draw weighted zero-based parent pairs with distinct members within each pair.
@@ -965,7 +1078,10 @@ pub struct GeneticAlgorithmOptions {
 impl Default for GeneticAlgorithmOptions {
     fn default() -> Self {
         Self {
-            population: PopulationOptions::default(),
+            population: PopulationOptions {
+                invalid_objective: InvalidObjectivePolicy::PositiveInfinity,
+                ..PopulationOptions::default()
+            },
             crossover_rate: 1.0,
             mutation_rate: 0.5,
             maximum_population_age: 10,
@@ -982,9 +1098,10 @@ impl Default for GeneticAlgorithmOptions {
 /// Inputs are a mutable objective, finite-width box, optional feasible initial rows, mutable RNG,
 /// options, and optional progress callback. Return the global finite incumbent, counts, stop reason,
 /// and optional population/operator records. The incumbent survives non-improving age replacements.
-/// Only rows selected for crossover or mutation require new objective calls. Form floor(n/2) pairs;
+/// Selected projected proposals reuse the first equal generation-start observation. New siblings are not cached.
+/// Form floor(n/2) pairs;
 /// an odd final slot remains available for mutation. Evaluate a complete variation batch or stop
-/// before it. Invalid trials cannot replace finite members, including through the age rule.
+/// before it. Age replacement can accept positive-infinite rejection merits. A population with no finite member stops.
 pub fn genetic_algorithm(
     objective: &mut dyn Objective,
     bounds: &DesignBox,
@@ -993,11 +1110,11 @@ pub fn genetic_algorithm(
     options: &GeneticAlgorithmOptions,
     mut progress: Option<&mut PopulationProgressCallback<'_>>,
 ) -> Result<PopulationResult> {
-    validate_population(bounds, initial, &options.population, 2)?;
+    validate_population(bounds, initial, &options.population, 1)?;
     probability(options.crossover_rate, "crossover_rate")?;
     probability(options.mutation_rate, "mutation_rate")?;
     if let GeneticFitness::Normalized { exponent } = options.fitness {
-        positive(exponent, "fitness exponent")?;
+        nonnegative(exponent, "fitness exponent")?;
     }
     if options.selection == (GeneticSelection::Tournament { size: 0 }) {
         return input_error("tournament size must be positive");
@@ -1015,6 +1132,16 @@ pub fn genetic_algorithm(
         let mut ages = vec![1usize; n];
         status = Some(PopulationStop::MaxIterations);
         for iteration in 1..=options.population.max_iterations {
+            if !state
+                .objectives
+                .iter()
+                .any(|value| value.is_some_and(f64::is_finite))
+            {
+                status = Some(PopulationStop::NoFiniteCandidate);
+                break;
+            }
+            let previous_best = run.best.as_ref().map(|(_, value)| *value);
+            let previous_values = state.objectives.clone();
             let fitness = genetic_fitness(&state.objectives, options.fitness);
             let starting = state.points.clone();
             let mut offspring = starting.clone();
@@ -1093,24 +1220,36 @@ pub fn genetic_algorithm(
                 status = Some(PopulationStop::NumericalError);
                 break;
             }
-            if !run.fits(changed.iter().filter(|&&x| x).count()) {
+            // Reuse only generation-start observations. New duplicate siblings remain separate calls.
+            let reused = matching_population_rows(&candidates, &starting, &changed);
+            let evaluation_is_reused: Vec<_> = reused.iter().map(Option::is_some).collect();
+            let required = changed
+                .iter()
+                .zip(&reused)
+                .filter(|(changed, known)| **changed && known.is_none())
+                .count();
+            if !run.fits(required) {
                 status = Some(PopulationStop::MaxEvaluations);
                 break;
             }
             let mut accepted = vec![false; n];
             for row in 0..n {
-                let value = if changed[row] {
+                let value = if let Some(known) = reused[row] {
+                    previous_values[known]
+                } else if changed[row] {
                     run.evaluate(candidates.row(row))?
                 } else {
-                    state.objectives[row]
+                    previous_values[row]
                 };
                 ages[row] = ages[row].saturating_add(1);
                 if better(value, state.objectives[row])
-                    || (value.is_some() && ages[row] > options.maximum_population_age)
+                    || ages[row] > options.maximum_population_age
                 {
                     state.points.row_mut(row).assign(&candidates.row(row));
                     state.objectives[row] = value;
-                    ages[row] = 1;
+                    if changed[row] {
+                        ages[row] = 1;
+                    }
                     accepted[row] = true;
                 }
             }
@@ -1127,6 +1266,7 @@ pub fn genetic_algorithm(
                         candidates,
                         crossed,
                         mutated,
+                        evaluation_is_reused,
                         accepted,
                         ages: ages.clone(),
                     });
@@ -1134,21 +1274,35 @@ pub fn genetic_algorithm(
                 status = Some(PopulationStop::Stopped);
                 break;
             }
-            if scalar_spread(&state.objectives, options.population.population_tolerance) {
-                status = Some(PopulationStop::PopulationSpread);
+            if default_population_converged(
+                &state.objectives,
+                previous_best,
+                run.best.as_ref().map(|(_, value)| *value),
+                &options.population,
+            ) {
+                status = Some(if state.objectives.len() == 1 {
+                    PopulationStop::BestObjectiveChange
+                } else {
+                    PopulationStop::PopulationSpread
+                });
                 break;
             }
         }
+    }
+    if run.best.is_none() && !state.objectives.is_empty() {
+        status = Some(PopulationStop::NoFiniteCandidate);
     }
     Ok(run.finish(initial_state, state, status.unwrap(), bounds))
 }
 
 /// Convert finite minimization values to stable normalized or rank weights. Invalid rows get zero.
 fn genetic_fitness(values: &[Option<f64>], strategy: GeneticFitness) -> Vec<f64> {
-    let finite: Vec<usize> = (0..values.len()).filter(|&i| values[i].is_some()).collect();
+    let finite: Vec<usize> = (0..values.len())
+        .filter(|&i| values[i].is_some_and(f64::is_finite))
+        .collect();
     let mut fitness = vec![0.0; values.len()];
     if finite.is_empty() {
-        return vec![1.0; values.len()];
+        return fitness;
     }
     match strategy {
         GeneticFitness::Normalized { exponent } => {
@@ -1269,9 +1423,11 @@ pub enum CovarianceBoundaryRepair {
 /// Covariance matrix adaptation evolution strategy (CMA-ES) controls.
 #[derive(Debug, Clone)]
 pub struct CovarianceMatrixAdaptationOptions {
+    /// Optional clone-shared total callback-row ledger. None starts an unlimited per-run ledger.
+    pub evaluation_ledger: Option<EvaluationLedger>,
     /// Maximum complete offspring generations. The default is 300.
     pub max_iterations: usize,
-    /// Hard callback-call budget, including the initial mean. The default is 100000.
+    /// Hard total objective and constraint callback-row budget, including the initial mean. Default 100000.
     pub max_evaluations: usize,
     /// Offspring count, at least four. None uses 4 + floor(3*ln(free_dimension)).
     pub population_size: Option<usize>,
@@ -1294,6 +1450,7 @@ pub struct CovarianceMatrixAdaptationOptions {
 impl Default for CovarianceMatrixAdaptationOptions {
     fn default() -> Self {
         Self {
+            evaluation_ledger: None,
             max_iterations: 300,
             max_evaluations: 100_000,
             population_size: None,
@@ -1330,7 +1487,7 @@ pub fn covariance_matrix_adaptation(
     mut progress: Option<&mut PopulationProgressCallback<'_>>,
 ) -> Result<PopulationResult> {
     validate_widths(bounds)?;
-    crate::evaluation::validate_point(initial_mean, bounds)?;
+    crate::evaluation::validate_point(initial_mean, &crate::PointBounds::from(bounds))?;
     positive(options.initial_step_size, "initial_step_size")?;
     nonnegative(options.point_tolerance, "point_tolerance")?;
     nonnegative(options.objective_tolerance, "objective_tolerance")?;
@@ -1352,7 +1509,9 @@ pub fn covariance_matrix_adaptation(
         population_size: n,
         max_iterations: options.max_iterations,
         max_evaluations: options.max_evaluations,
+        evaluation_ledger: options.evaluation_ledger.clone(),
         population_tolerance: None,
+        convergence_tolerance: None,
         invalid_objective: options.invalid_objective,
         retain_populations: options.retain_populations,
         history: options.history.clone(),
@@ -1363,6 +1522,7 @@ pub fn covariance_matrix_adaptation(
         points: Array2::zeros((0, bounds.dimension())),
         objectives: Vec::new(),
     };
+    run.initial_plan = Some(initial_mean.insert_axis(Axis(0)).to_owned());
     if run.fits(1) {
         let value = run.evaluate(initial_mean)?;
         state.points = initial_mean.insert_axis(ndarray::Axis(0)).to_owned();
@@ -1459,7 +1619,9 @@ pub fn covariance_matrix_adaptation(
             points,
             objectives: values,
         };
-        let mut order: Vec<usize> = (0..n).filter(|&i| state.objectives[i].is_some()).collect();
+        let mut order: Vec<usize> = (0..n)
+            .filter(|&i| state.objectives[i].is_some_and(f64::is_finite))
+            .collect();
         order.sort_by(|&a, &b| {
             state.objectives[a]
                 .unwrap()
@@ -1608,11 +1770,13 @@ fn matrix_to_array(matrix: &DMatrix<f64>) -> Array2<f64> {
 /// Direct sample comparison controls. No population-update model is used.
 #[derive(Debug, Clone)]
 pub struct BruteForceOptions {
-    /// Hard call budget for generated and explicit designs. Explicit samples never override it.
+    /// Optional clone-shared total callback-row ledger. None starts an unlimited per-run ledger.
+    pub evaluation_ledger: Option<EvaluationLedger>,
+    /// Hard total callback-row budget for generated and explicit designs. Explicit samples never override it.
     pub max_evaluations: usize,
-    /// Maximum number of rows per completed stopping batch. None uses Python's threshold-aware rule.
+    /// Maximum rows per stopping batch. None uses ceil(sqrt(sample_count)), with or without a threshold.
     pub batch_size: Option<usize>,
-    /// Optional finite target. Reaching it is threshold success, without an optimality claim.
+    /// Optional non-NaN threshold. Negative infinity disables success; positive infinity accepts any finite feasible scalar.
     pub objective_threshold: Option<f64>,
     /// Sampler for generated rows after any supplied initial designs.
     pub sampling: PopulationSampling,
@@ -1627,6 +1791,7 @@ pub struct BruteForceOptions {
 impl Default for BruteForceOptions {
     fn default() -> Self {
         Self {
+            evaluation_ledger: None,
             max_evaluations: 1000,
             batch_size: None,
             objective_threshold: None,
@@ -1645,10 +1810,10 @@ impl Default for BruteForceOptions {
 /// no extra initial design. Return the best finite observation, counts, stop reason, and optional
 /// evaluated sample/batch records. A zero budget performs no evaluations and has no incumbent.
 /// Check the finite objective threshold only after a complete batch. Without an explicit batch
-/// size, use one batch without a threshold, or ceil(sqrt(sample_count)) rows with a threshold.
+/// size, use ceil(sqrt(sample_count)) rows, independently of the threshold.
 /// Finishing explicit samples or exhausting a call budget is unsuccessful completion. A threshold
-/// hit is success but does not prove stationarity or global optimality. Unlike Python, explicit
-/// samples cannot bypass the hard budget, and outside-box sweeps are not accepted.
+/// hit is success but does not prove stationarity or global optimality. Explicit samples remain capped.
+/// This entry point requires box-feasible samples; the domain entry point exposes raw sweep semantics.
 pub fn brute_force_sampling(
     objective: &mut dyn Objective,
     bounds: &DesignBox,
@@ -1662,8 +1827,8 @@ pub fn brute_force_sampling(
     if options.batch_size == Some(0) {
         return input_error("batch_size must be positive when supplied");
     }
-    if options.objective_threshold.is_some_and(|x| !x.is_finite()) {
-        return input_error("objective_threshold must be finite when supplied");
+    if options.objective_threshold.is_some_and(f64::is_nan) {
+        return input_error("objective_threshold must not be NaN");
     }
     validate_initial(bounds, points, usize::MAX)?;
     let planned = points.map_or(options.max_evaluations, |x| x.nrows());
@@ -1675,35 +1840,36 @@ pub fn brute_force_sampling(
     };
     let batch = options
         .batch_size
-        .unwrap_or_else(|| {
-            if options.objective_threshold.is_some() {
-                (count as f64).sqrt().ceil() as usize
-            } else {
-                count
-            }
-        })
+        .unwrap_or_else(|| (count as f64).sqrt().ceil() as usize)
         .max(1);
     let shared = PopulationOptions {
         population_size: count.max(1),
         max_iterations: usize::MAX,
         max_evaluations: options.max_evaluations,
+        evaluation_ledger: options.evaluation_ledger.clone(),
         population_tolerance: None,
+        convergence_tolerance: None,
         invalid_objective: options.invalid_objective,
         sampling: options.sampling,
         retain_populations: options.retain_populations,
         history: options.history.clone(),
     };
     let mut run = ScalarRun::new(objective, &shared);
+    run.initial_plan = Some(candidates.clone());
     let mut values = Vec::with_capacity(count);
     let mut processed = 0;
     let mut iteration = 0;
-    let mut status = if points.is_some() && planned <= options.max_evaluations {
+    let mut status = if points.is_some() && planned < options.max_evaluations {
         PopulationStop::SamplesExhausted
     } else {
         PopulationStop::MaxEvaluations
     };
     while processed < count {
         let end = processed.saturating_add(batch).min(count);
+        if !run.fits(end - processed) {
+            status = PopulationStop::MaxEvaluations;
+            break;
+        }
         for row in processed..end {
             values.push(run.evaluate(candidates.row(row))?);
         }
@@ -1809,7 +1975,7 @@ pub enum InfeasibleSpreadPolicy {
 /// Explicit domain policies shared by constrained/integer differential evolution and direct sampling.
 #[derive(Clone, Debug)]
 pub struct PopulationFeasibilityOptions {
-    /// Hard residual-callback cap, independent of the objective cap in the existing solver options.
+    /// Additional hard residual-callback cap. The solver's total objective-plus-constraint cap also applies.
     /// This cap is ignored when no residual callback is declared.
     pub max_constraint_evaluations: usize,
     /// Round integer proposals, then clip them to ceil(lower) through floor(upper).
@@ -1862,6 +2028,8 @@ pub struct FeasiblePopulationCandidate {
 pub enum FeasiblePopulationStop {
     /// The configured finite objective-range test passed. Feasibility remains a separate result flag.
     PopulationSpread,
+    /// Successive finite best objectives of a one-member population changed within tolerance.
+    BestObjectiveChange,
     /// CMA-ES passed its sampling-scale and finite objective-spread tests.
     SamplingSpread,
     /// A caller's convergence criterion passed. Physical qualification remains separate.
@@ -1874,18 +2042,18 @@ pub enum FeasiblePopulationStop {
     ObjectiveThreshold,
     /// The configured completed-generation count ended.
     MaxIterations,
-    /// The next complete evaluation batch cannot fit the remaining objective-call budget.
-    MaxObjectiveEvaluations,
     /// The next complete evaluation batch cannot fit the remaining constraint-call budget.
     MaxConstraintEvaluations,
-    /// Neither remaining callback budget can accommodate the next complete batch.
-    MaxObjectiveAndConstraintEvaluations,
+    /// The shared total callback-row budget denied the next complete operation.
+    MaxTotalEvaluations,
     /// All explicit samples were evaluated. This does not certify optimality.
     SamplesExhausted,
     /// The progress callback requested termination after a completed generation or batch.
     Stopped,
     /// Internal proposal arithmetic lost finite representable coordinates.
     NumericalError,
+    /// Genetic selection has no finite current objective; an earlier incumbent remains available.
+    NoFiniteCandidate,
     /// CMA-ES had fewer finite offspring than its positive-weight parent count.
     InsufficientValidOffspring,
 }
@@ -1895,17 +2063,16 @@ impl FeasiblePopulationStop {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::PopulationSpread => "population_spread",
+            Self::BestObjectiveChange => "best_objective_change",
             Self::SamplingSpread => "sampling_spread",
             Self::CustomConvergence => "custom_convergence",
+            Self::NoFiniteCandidate => "no_finite_candidate",
             Self::ArchiveStall => "archive_stall",
             Self::FixedDomain => "fixed_domain",
             Self::ObjectiveThreshold => "objective_threshold",
             Self::MaxIterations => "max_iterations",
-            Self::MaxObjectiveEvaluations => "max_objective_evaluations",
             Self::MaxConstraintEvaluations => "max_constraint_evaluations",
-            Self::MaxObjectiveAndConstraintEvaluations => {
-                "max_objective_and_constraint_evaluations"
-            }
+            Self::MaxTotalEvaluations => "max_evaluations",
             Self::SamplesExhausted => "samples_exhausted",
             Self::Stopped => "stopped",
             Self::NumericalError => "numerical_error",
@@ -1951,6 +2118,12 @@ pub type FeasiblePopulationProgressCallback<'a> =
 /// Return physically qualified incumbents without hiding infeasible or invalid evidence.
 #[derive(Clone, Debug)]
 pub struct FeasiblePopulationResult {
+    /// Nominal termination before a shared nested callback denial overrides public status.
+    pub solver_status: FeasiblePopulationStop,
+    /// Planned projected initial designs, retained independently from evaluated rows.
+    pub planned_initial_population: Option<Array2<f64>>,
+    /// False means the initial or required final observation was unavailable.
+    pub qualification_available: bool,
     /// Best feasible design when one exists; otherwise the lowest-violation observed design.
     /// None means no complete objective/constraint observation could fit the budgets.
     pub point: Option<Array1<f64>>,
@@ -2052,10 +2225,14 @@ pub fn differential_evolution_with_callbacks(
     callbacks: &mut PopulationCallbacks<'_>,
     mut progress: Option<&mut FeasiblePopulationProgressCallback<'_>>,
 ) -> Result<FeasiblePopulationResult> {
-    validate_population(problem.bounds, initial, &options.population, 3)?;
+    if callbacks.velocity_sampling.is_some() {
+        return input_error("velocity sampling is supported only by particle swarm");
+    }
+
+    validate_population(problem.bounds, initial, &options.population, 4)?;
     positive(options.mutation_factor, "mutation_factor")?;
-    if options.mutation_factor >= 1.0 {
-        return input_error("mutation_factor must lie in (0, 1)");
+    if options.mutation_factor > 2.0 {
+        return input_error("mutation_factor must lie in (0, 2]");
     }
     probability(options.crossover_probability, "crossover_probability")?;
     let domain = IntegerDomain::new(problem, feasibility.integer_projection)?;
@@ -2079,13 +2256,13 @@ pub fn differential_evolution_with_callbacks(
                 let mut sources = Vec::with_capacity(n);
                 let mut donor_coordinates = Array2::from_elem((n, d), false);
                 let mut evaluate = vec![false; n];
+                let mut forced_coordinates = Vec::with_capacity(n);
                 for row in 0..n {
-                    let indices = distinct_three(n, rng);
+                    let indices = distinct_three_excluding(n, row, rng);
                     let [a, b, c] = indices;
                     sources.push(indices);
                     let direction = &starting.row(b) - &starting.row(c);
-                    let factor = ray_limit(starting.row(a), direction.view(), problem.bounds)
-                        .min(options.mutation_factor);
+                    let factor = options.mutation_factor;
                     for column in 0..d {
                         donors[(row, column)] =
                             (starting[(a, column)] + factor * direction[column]).clamp(
@@ -2099,6 +2276,9 @@ pub fn differential_evolution_with_callbacks(
                     } else {
                         None
                     };
+                    let projected_donor = domain.project(donors.row(row), problem.bounds)?;
+                    donors.row_mut(row).assign(&projected_donor);
+                    forced_coordinates.push(forced);
                     for column in 0..d {
                         let use_donor = match options.crossover {
                             DifferentialCrossover::WholeVector => whole,
@@ -2110,14 +2290,14 @@ pub fn differential_evolution_with_callbacks(
                         donor_coordinates[(row, column)] = use_donor;
                         if use_donor {
                             trials[(row, column)] = donors[(row, column)];
-                            evaluate[row] = true;
                         }
                     }
                     let projected = domain.project(trials.row(row), problem.bounds)?;
                     trials.row_mut(row).assign(&projected);
+                    evaluate[row] = trials.row(row) != starting.row(row);
                 }
                 let required = evaluate.iter().filter(|&&x| x).count();
-                if let Some(stop) = run.budget_stop(required, problem.constraints.is_some()) {
+                if let Some(stop) = run.reserve_batch(required, problem.constraints.is_some()) {
                     status = stop;
                     break;
                 }
@@ -2138,6 +2318,7 @@ pub fn differential_evolution_with_callbacks(
                         donors,
                         trials,
                         donor_coordinates,
+                        forced_coordinates,
                         accepted,
                     }
                 });
@@ -2232,6 +2413,10 @@ pub fn brute_force_sampling_with_callbacks(
     callbacks: &mut PopulationCallbacks<'_>,
     mut progress: Option<&mut FeasiblePopulationProgressCallback<'_>>,
 ) -> Result<FeasiblePopulationResult> {
+    if callbacks.velocity_sampling.is_some() {
+        return input_error("velocity sampling is supported only by particle swarm");
+    }
+
     validate_widths(problem.bounds)?;
     validate_history(&options.history)?;
     if callbacks.convergence.is_some() {
@@ -2258,17 +2443,14 @@ pub fn brute_force_sampling_with_callbacks(
     if options.batch_size == Some(0) {
         return input_error("batch_size must be positive when supplied");
     }
-    if options.objective_threshold.is_some_and(|x| !x.is_finite()) {
-        return input_error("objective_threshold must be finite when supplied");
+    if options.objective_threshold.is_some_and(f64::is_nan) {
+        return input_error("objective_threshold must not be NaN");
     }
     let domain = IntegerDomain::new(problem, feasibility.integer_projection)?;
     let planned = points.map_or(options.max_evaluations, |x| x.nrows());
     let objective_count = planned.min(options.max_evaluations);
-    let pair_count = if problem.constraints.is_some() {
-        objective_count.min(feasibility.max_constraint_evaluations)
-    } else {
-        objective_count
-    };
+    // Plan the requested sample set before callback admission. Constraint caps do not resize batches.
+    let pair_count = objective_count;
     let candidates = if let Some(points) = points {
         points
             .slice_axis(Axis(0), Slice::from(..pair_count))
@@ -2306,19 +2488,15 @@ pub fn brute_force_sampling_with_callbacks(
     };
     let batch = options
         .batch_size
-        .unwrap_or_else(|| {
-            if options.objective_threshold.is_some() {
-                (pair_count as f64).sqrt().ceil() as usize
-            } else {
-                pair_count
-            }
-        })
+        .unwrap_or_else(|| (pair_count as f64).sqrt().ceil() as usize)
         .max(1);
     let shared = PopulationOptions {
         population_size: pair_count.max(1),
         max_iterations: usize::MAX,
         max_evaluations: options.max_evaluations,
+        evaluation_ledger: options.evaluation_ledger.clone(),
         population_tolerance: None,
+        convergence_tolerance: None,
         invalid_objective: options.invalid_objective,
         sampling: options.sampling,
         retain_populations: options.retain_populations,
@@ -2326,27 +2504,28 @@ pub fn brute_force_sampling_with_callbacks(
     };
     let mut run = PhysicalPopulationRun::new(&shared, feasibility);
     run.outside_points = extension.outside_points;
-    run.allow_outside = points.is_some()
-        && extension.outside_points == SamplingOutsidePolicy::Sweep
-        && problem.integer_variables.is_empty();
+    run.allow_outside =
+        points.is_some() && extension.outside_points == SamplingOutsidePolicy::Sweep;
+    let mut initial_plan = candidates.clone();
+    if !run.allow_outside {
+        for mut row in initial_plan.rows_mut() {
+            let point = domain.project(row.view(), problem.bounds)?;
+            row.assign(&point);
+        }
+    }
+    run.initial_plan = Some(initial_plan);
     let mut state = Vec::with_capacity(pair_count);
     let mut processed = 0usize;
     let mut iteration = 0;
-    let mut status = if points.is_some() && planned <= pair_count {
+    let mut status = if points.is_some() && planned < options.max_evaluations {
         FeasiblePopulationStop::SamplesExhausted
     } else {
-        run.budget_stop(pair_count.saturating_add(1), problem.constraints.is_some())
-            .unwrap_or(FeasiblePopulationStop::MaxObjectiveEvaluations)
+        FeasiblePopulationStop::MaxTotalEvaluations
     };
     while processed < pair_count {
         let remaining = pair_count - processed;
-        let count = if options.batch_size.is_some() && remaining < batch && pair_count < planned {
-            // A declared batch may be truncated only by the end of the explicit/planned sample set.
-            batch.min(planned - processed)
-        } else {
-            batch.min(remaining)
-        };
-        if let Some(stop) = run.budget_stop(count, problem.constraints.is_some()) {
+        let count = batch.min(remaining);
+        if let Some(stop) = run.reserve_batch(count, problem.constraints.is_some()) {
             status = stop;
             break;
         }
@@ -2475,6 +2654,9 @@ impl IntegerDomain {
 
 /// Keep domain-solver callback accounting and evidence separate from differential mutation decisions.
 struct PhysicalPopulationRun<'options> {
+    ledger: EvaluationLedger,
+    reservation: Option<EvaluationReservation>,
+    reserved_rows: usize,
     options: &'options PopulationOptions,
     feasibility: &'options PopulationFeasibilityOptions,
     counts: EvaluationCounts,
@@ -2485,6 +2667,7 @@ struct PhysicalPopulationRun<'options> {
     best_infeasible: Option<FeasiblePopulationCandidate>,
     best_objective: Option<FeasiblePopulationCandidate>,
     history: Vec<FeasiblePopulationIteration>,
+    initial_plan: Option<Array2<f64>>,
     started: Instant,
     outside_points: SamplingOutsidePolicy,
     allow_outside: bool,
@@ -2497,6 +2680,12 @@ impl<'options> PhysicalPopulationRun<'options> {
         feasibility: &'options PopulationFeasibilityOptions,
     ) -> Self {
         Self {
+            ledger: options
+                .evaluation_ledger
+                .clone()
+                .unwrap_or_else(|| EvaluationLedger::new(EvaluationBudget::default())),
+            reservation: None,
+            reserved_rows: 0,
             options,
             feasibility,
             counts: EvaluationCounts::default(),
@@ -2507,6 +2696,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             best_infeasible: None,
             best_objective: None,
             history: Vec::new(),
+            initial_plan: None,
             started: Instant::now(),
             outside_points: SamplingOutsidePolicy::Reject,
             allow_outside: false,
@@ -2515,33 +2705,63 @@ impl<'options> PhysicalPopulationRun<'options> {
 
     /// Return which independent hard cap cannot reserve count complete original-model observations.
     fn budget_stop(&self, count: usize, has_constraints: bool) -> Option<FeasiblePopulationStop> {
-        let objective = count
-            > self
-                .options
-                .max_evaluations
-                .saturating_sub(self.counts.objective);
-        let constraints = has_constraints
+        let requested = count.checked_mul(if has_constraints { 2 } else { 1 });
+        if self.ledger.exhausted()
+            || requested.is_none_or(|rows| {
+                rows > self
+                    .options
+                    .max_evaluations
+                    .saturating_sub(self.ledger.counts().total())
+            })
+        {
+            return Some(FeasiblePopulationStop::MaxTotalEvaluations);
+        }
+        if has_constraints
             && count
                 > self
                     .feasibility
                     .max_constraint_evaluations
-                    .saturating_sub(self.counts.constraints);
-        match (objective, constraints) {
-            (true, true) => Some(FeasiblePopulationStop::MaxObjectiveAndConstraintEvaluations),
-            (true, false) => Some(FeasiblePopulationStop::MaxObjectiveEvaluations),
-            (false, true) => Some(FeasiblePopulationStop::MaxConstraintEvaluations),
-            (false, false) => None,
+                    .saturating_sub(self.ledger.counts().constraints)
+        {
+            return Some(FeasiblePopulationStop::MaxConstraintEvaluations);
+        }
+        None
+    }
+
+    /// Reserve a complete paired observation batch before either callback channel starts.
+    fn reserve_batch(
+        &mut self,
+        count: usize,
+        has_constraints: bool,
+    ) -> Option<FeasiblePopulationStop> {
+        if let Some(stop) = self.budget_stop(count, has_constraints) {
+            return Some(stop);
+        }
+        match self
+            .ledger
+            .reserve(count, if has_constraints { count } else { 0 })
+        {
+            Ok(reservation) => {
+                self.reservation = Some(reservation);
+                self.reserved_rows = count;
+                None
+            }
+            Err(_) => Some(FeasiblePopulationStop::MaxTotalEvaluations),
         }
     }
 
-    /// Invoke physical constraints then the original objective at one fully projected reserved design.
+    /// Invoke the original objective then physical constraints at one fully projected reserved design.
     fn evaluate(
         &mut self,
         problem: &mut PopulationProblem<'_, '_>,
         domain: &IntegerDomain,
         point: Array1<f64>,
     ) -> Result<FeasiblePopulationCandidate> {
-        if self.budget_stop(1, problem.constraints.is_some()).is_some() {
+        if self.reserved_rows == 0
+            && self
+                .reserve_batch(1, problem.constraints.is_some())
+                .is_some()
+        {
             return input_error("internal domain-solver reservation exceeded a callback cap");
         }
         let domain_feasible = domain.contains(point.view(), problem.bounds);
@@ -2550,9 +2770,19 @@ impl<'options> PhysicalPopulationRun<'options> {
                 "a projected proposal failed domain verification".into(),
             ));
         }
+        self.reservation
+            .as_mut()
+            .expect("paired operation was reserved")
+            .begin_objective(1)?;
+        self.counts = self.ledger.counts();
+        let scalar = problem.objective.evaluate(point.view())?;
         let (residuals, physical, scale, scaled) =
             if let Some(constraints) = problem.constraints.as_mut() {
-                self.counts.constraints += 1;
+                self.reservation
+                    .as_mut()
+                    .expect("paired operation was reserved")
+                    .begin_constraints(1)?;
+                self.counts = self.ledger.counts();
                 let residuals = constraints.evaluate(point.view())?;
                 let feasible = residuals.feasible(&constraints.tolerances)?;
                 let (scale, scaled) = physical_violation(
@@ -2569,22 +2799,30 @@ impl<'options> PhysicalPopulationRun<'options> {
                     0.0,
                 )
             };
-        self.counts.objective += 1;
-        let scalar = problem.objective.evaluate(point.view())?;
+        self.reserved_rows -= 1;
+        self.counts = self.ledger.counts();
         let objective_value = if scalar.is_finite() {
             Some(scalar)
         } else {
-            if self.options.invalid_objective == InvalidObjectivePolicy::Error {
-                return Err(DesignOptError::Evaluation("objective must return a finite scalar; Reject retains physical evidence for nonfinite observations".into()));
+            if self.options.invalid_objective != InvalidObjectivePolicy::Reject
+                && !(self.options.invalid_objective == InvalidObjectivePolicy::PositiveInfinity
+                    && scalar == f64::INFINITY)
+            {
+                return Err(DesignOptError::Evaluation(
+                    "objective must be finite or an explicitly accepted positive-infinite merit"
+                        .into(),
+                ));
             }
             self.invalid += 1;
-            None
+            (scalar == f64::INFINITY
+                && self.options.invalid_objective == InvalidObjectivePolicy::PositiveInfinity)
+                .then_some(scalar)
         };
         let candidate = FeasiblePopulationCandidate {
             point,
             objective_value,
             domain_feasible,
-            physically_feasible: (domain_feasible || self.allow_outside) && physical,
+            physically_feasible: domain_feasible && physical,
             raw_violation: residuals.violation(),
             residuals,
             violation: if scale == 0.0 { 0.0 } else { scale * scaled },
@@ -2592,6 +2830,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             scaled_violation: scaled,
         };
         if candidate.physically_feasible
+            && candidate.objective_value.is_some_and(f64::is_finite)
             && self
                 .best_feasible
                 .as_ref()
@@ -2614,7 +2853,7 @@ impl<'options> PhysicalPopulationRun<'options> {
         {
             self.best_infeasible = Some(candidate.clone());
         }
-        if candidate.objective_value.is_some()
+        if candidate.objective_value.is_some_and(f64::is_finite)
             && self
                 .best_objective
                 .as_ref()
@@ -2633,6 +2872,7 @@ impl<'options> PhysicalPopulationRun<'options> {
         details: Option<PopulationDetails>,
         progress: &mut Option<&mut FeasiblePopulationProgressCallback<'_>>,
     ) -> bool {
+        self.counts = self.ledger.counts();
         self.completed = iteration;
         if !self.options.history.retain && progress.is_none() {
             return false;
@@ -2645,7 +2885,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             best_violation: self.best_violation.clone(),
             best_infeasible: self.best_infeasible.clone(),
             best_objective: self.best_objective.clone(),
-            counts: self.counts,
+            counts: self.ledger.counts(),
             invalid_objectives: self.invalid,
             population_spread_satisfied: spread,
             all_physical_feasible: physical,
@@ -2654,6 +2894,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             elapsed_seconds: self.started.elapsed().as_secs_f64(),
         };
         let stop = progress.as_mut().is_some_and(|callback| callback(&record));
+        self.counts = self.ledger.counts();
         if self.options.history.retain {
             retain_record(&mut self.history, record, &self.options.history, |x| {
                 x.iteration
@@ -2671,31 +2912,53 @@ impl<'options> PhysicalPopulationRun<'options> {
         status: FeasiblePopulationStop,
     ) -> FeasiblePopulationResult {
         let selected = self.best_feasible.as_ref().or(self.best_violation.as_ref());
-        let point = selected.map(|x| x.point.clone());
+        let point = selected.map(|x| x.point.clone()).or_else(|| {
+            self.initial_plan
+                .as_ref()
+                .and_then(|rows| (rows.nrows() > 0).then(|| rows.row(0).to_owned()))
+        });
         let objective_value = selected.and_then(|x| x.objective_value);
         let feasible = selected.is_some_and(|x| x.physically_feasible);
         let (spread, physical) =
             physical_population_checks(&state, self.options.population_tolerance);
-        let qualified =
-            match status {
-                FeasiblePopulationStop::PopulationSpread => spread && physical,
-                FeasiblePopulationStop::SamplingSpread
-                | FeasiblePopulationStop::CustomConvergence => physical,
-                FeasiblePopulationStop::FixedDomain
-                | FeasiblePopulationStop::ObjectiveThreshold => true,
-                _ => false,
-            };
+        let qualified = match status {
+            FeasiblePopulationStop::PopulationSpread => spread && physical,
+            FeasiblePopulationStop::BestObjectiveChange
+            | FeasiblePopulationStop::SamplingSpread
+            | FeasiblePopulationStop::CustomConvergence => physical,
+            FeasiblePopulationStop::FixedDomain | FeasiblePopulationStop::ObjectiveThreshold => {
+                true
+            }
+            _ => false,
+        };
+        let solver_status = status;
+        let denied = self.ledger.exhausted();
+        let status = if denied {
+            FeasiblePopulationStop::MaxTotalEvaluations
+        } else {
+            status
+        };
         FeasiblePopulationResult {
+            solver_status,
+            qualification_available: !initial.is_empty() || !state.is_empty(),
+            planned_initial_population: self
+                .options
+                .retain_populations
+                .then_some(self.initial_plan)
+                .flatten(),
             point,
             objective_value,
             feasible,
-            success: qualified && feasible && objective_value.is_some(),
+            success: !denied
+                && qualified
+                && feasible
+                && objective_value.is_some_and(f64::is_finite),
             status,
             best_feasible: self.best_feasible,
             best_violation: self.best_violation,
             best_infeasible: self.best_infeasible,
             best_objective: self.best_objective,
-            counts: self.counts,
+            counts: self.ledger.counts(),
             invalid_objectives: self.invalid,
             n_iterations: self.completed,
             population_spread_satisfied: spread,
@@ -2838,6 +3101,8 @@ pub struct PopulationCallbacks<'a> {
     pub sampling: Option<&'a mut PopulationSamplingCallback<'a>>,
     /// Replace the default convergence criterion after each completed generation.
     pub convergence: Option<&'a mut PopulationConvergenceCallback<'a>>,
+    /// Sample initial physical velocities for particle swarm only. Other methods reject this hook.
+    pub velocity_sampling: Option<&'a mut PopulationSamplingCallback<'a>>,
 }
 
 /// Check finite current-population objective agreement against a nonnegative finite tolerance.
@@ -2887,7 +3152,7 @@ fn physical_scalar_population(
     }
 }
 
-/// Fill missing initialization rows, then project and observe only rows fitting both hard caps.
+/// Fill and project initialization rows, then admit the complete paired batch before callbacks.
 fn initialize_physical(
     problem: &mut PopulationProblem<'_, '_>,
     initial: Option<ArrayView2<'_, f64>>,
@@ -2922,12 +3187,18 @@ fn initialize_physical(
     } else {
         initial_designs(problem.bounds, initial, n, run.options.sampling, rng)?
     };
+    let mut projected = planned;
+    for mut row in projected.rows_mut() {
+        let point = domain.project(row.view(), problem.bounds)?;
+        row.assign(&point);
+    }
+    run.initial_plan = Some(projected.clone());
     let mut state = Vec::with_capacity(n);
-    for row in planned.rows() {
-        if let Some(stop) = run.budget_stop(1, problem.constraints.is_some()) {
-            return Ok((state, Some(stop)));
-        }
-        state.push(run.evaluate(problem, domain, domain.project(row, problem.bounds)?)?);
+    if let Some(stop) = run.reserve_batch(n, problem.constraints.is_some()) {
+        return Ok((state, Some(stop)));
+    }
+    for row in projected.rows() {
+        state.push(run.evaluate(problem, domain, row.to_owned())?);
     }
     let stop = domain
         .is_fixed(problem.bounds)
@@ -2955,11 +3226,22 @@ fn physical_convergence(
         })?;
         return Ok(converged.then_some(FeasiblePopulationStop::CustomConvergence));
     }
-    let (spread, feasible) = physical_population_checks(state, run.options.population_tolerance);
+    let values: Vec<_> = state.iter().map(|row| row.objective_value).collect();
+    let spread = default_population_converged(
+        &values,
+        previous_best.and_then(|row| row.objective_value),
+        physical_incumbent(run).and_then(|row| row.objective_value),
+        run.options,
+    );
+    let feasible = !state.is_empty() && state.iter().all(|row| row.physically_feasible);
     Ok((spread
         && (feasible
             || run.feasibility.infeasible_spread == InfeasibleSpreadPolicy::StopWithEvidence))
-        .then_some(FeasiblePopulationStop::PopulationSpread))
+        .then_some(if state.len() == 1 {
+            FeasiblePopulationStop::BestObjectiveChange
+        } else {
+            FeasiblePopulationStop::PopulationSpread
+        }))
 }
 
 /// Minimize a scalar over a mixed domain using physical feasible-first swarm memories.
@@ -3006,7 +3288,7 @@ pub fn particle_swarm_with_callbacks(
     let bounds = problem.bounds;
     let d = bounds.dimension();
     let n = options.population.population_size;
-    let (mut lower, mut upper) = velocity_limits(&options.velocity_bounds, d)?;
+    let (mut lower, mut upper) = velocity_limits(&options.velocity_bounds, bounds)?;
     for column in 0..d {
         if bounds.lower()[column] == bounds.upper()[column]
             || domain
@@ -3026,13 +3308,17 @@ pub fn particle_swarm_with_callbacks(
         return Ok(run.finish(problem, initial_state, state, status));
     }
     let mut personal = state.clone();
-    let mut velocities = Array2::from_shape_fn((n, d), |(_, j)| {
-        let fraction = rng.random::<f64>();
-        lower[j] * (1.0 - fraction) + upper[j] * fraction
-    });
+    let mut velocities = initialize_swarm_velocities(
+        &lower,
+        &upper,
+        n,
+        options.population.max_iterations,
+        rng,
+        &mut callbacks.velocity_sampling,
+    )?;
     let mut status = FeasiblePopulationStop::MaxIterations;
     for iteration in 1..=options.population.max_iterations {
-        if let Some(stop) = run.budget_stop(n, problem.constraints.is_some()) {
+        if let Some(stop) = run.reserve_batch(n, problem.constraints.is_some()) {
             status = stop;
             break;
         }
@@ -3042,25 +3328,13 @@ pub fn particle_swarm_with_callbacks(
         let starting_personal = physical_points(&personal, d);
         let starting_global = previous_best.as_ref().map(|x| x.point.clone());
         let mut moved = starting.clone();
+        let mut displacement = Array2::zeros((n, d));
         let mut finite = true;
         for row in 0..n {
-            let mut w = options.inertia;
-            let mut c = draw_swarm_weight(options.cognitive, options.coefficients, rng);
-            let mut s = draw_swarm_weight(options.social, options.coefficients, rng);
-            if options.normalize_coefficients {
-                let scale = w.max(c.abs()).max(s.abs());
-                if scale > 0.0 {
-                    w /= scale;
-                    c /= scale;
-                    s /= scale;
-                    let norm = w.hypot(c).hypot(s);
-                    w /= norm;
-                    c /= norm;
-                    s /= norm;
-                }
-            }
             for column in 0..d {
-                let velocity = w * velocities[(row, column)]
+                let c = draw_swarm_weight(options.cognitive, options.coefficients, rng);
+                let s = draw_swarm_weight(options.social, options.coefficients, rng);
+                let velocity = options.inertia * velocities[(row, column)]
                     + c * (personal[row].point[column] - starting[(row, column)])
                     + starting_global
                         .as_ref()
@@ -3074,15 +3348,18 @@ pub fn particle_swarm_with_callbacks(
             if !finite {
                 break;
             }
-            let factor = ray_limit(starting.row(row), velocities.row(row), bounds).min(1.0);
-            let proposal = Array1::from_shape_fn(d, |j| {
-                (starting[(row, j)] + factor * velocities[(row, j)])
-                    .clamp(bounds.lower()[j], bounds.upper()[j])
-            });
+            let proposal = Array1::from_shape_fn(d, |j| starting[(row, j)] + velocities[(row, j)]);
+            for column in 0..d {
+                if proposal[column] < bounds.lower()[column]
+                    || proposal[column] > bounds.upper()[column]
+                {
+                    velocities[(row, column)] = 0.0;
+                }
+            }
             let projected = domain.project(proposal.view(), bounds)?;
             for column in 0..d {
                 moved[(row, column)] = projected[column];
-                velocities[(row, column)] = projected[column] - starting[(row, column)];
+                displacement[(row, column)] = projected[column] - starting[(row, column)];
             }
         }
         if !finite {
@@ -3102,7 +3379,7 @@ pub fn particle_swarm_with_callbacks(
         let details = options.population.history.algorithm_details.then(|| {
             PopulationDetails::ParticleSwarm {
                 starting_population: starting,
-                velocities: velocities.clone(),
+                velocities: displacement,
                 starting_personal_best: starting_personal,
                 starting_global_best: starting_global,
                 personal_best: physical_scalar_population(&personal, d),
@@ -3206,11 +3483,15 @@ pub fn genetic_algorithm_with_callbacks(
     operators: &mut GeneticOperators<'_>,
     mut progress: Option<&mut FeasiblePopulationProgressCallback<'_>>,
 ) -> Result<FeasiblePopulationResult> {
-    validate_population(problem.bounds, initial, &options.population, 2)?;
+    if callbacks.velocity_sampling.is_some() {
+        return input_error("velocity sampling is supported only by particle swarm");
+    }
+
+    validate_population(problem.bounds, initial, &options.population, 1)?;
     probability(options.crossover_rate, "crossover_rate")?;
     probability(options.mutation_rate, "mutation_rate")?;
     if let GeneticFitness::Normalized { exponent } = options.fitness {
-        positive(exponent, "fitness exponent")?;
+        nonnegative(exponent, "fitness exponent")?;
     }
     if options.selection == (GeneticSelection::Tournament { size: 0 }) {
         return input_error("tournament size must be positive");
@@ -3227,11 +3508,27 @@ pub fn genetic_algorithm_with_callbacks(
         initialize_physical(problem, initial, rng, &domain, &mut run, callbacks)?;
     let initial_state = state.clone();
     if let Some(status) = stop {
+        let status = if !state.is_empty()
+            && !state
+                .iter()
+                .any(|row| row.objective_value.is_some_and(f64::is_finite))
+        {
+            FeasiblePopulationStop::NoFiniteCandidate
+        } else {
+            status
+        };
         return Ok(run.finish(problem, initial_state, state, status));
     }
     let mut ages = vec![1usize; n];
     let mut status = FeasiblePopulationStop::MaxIterations;
     for iteration in 1..=options.population.max_iterations {
+        if !state
+            .iter()
+            .any(|row| row.objective_value.is_some_and(f64::is_finite))
+        {
+            status = FeasiblePopulationStop::NoFiniteCandidate;
+            break;
+        }
         let previous = state.clone();
         let previous_best = physical_incumbent(&run).cloned();
         let values: Vec<_> = state.iter().map(|x| x.objective_value).collect();
@@ -3371,7 +3668,9 @@ pub fn genetic_algorithm_with_callbacks(
         let selected_points = Array2::from_shape_fn((selected_rows.len(), d), |(i, j)| {
             offspring[(selected_rows[i], j)]
         });
-        let mutation = if let Some(callback) = operators.mutation.as_mut() {
+        let mutation = if selected_rows.is_empty() {
+            selected_points.clone()
+        } else if let Some(callback) = operators.mutation.as_mut() {
             callback(selected_points.view(), bounds, rng)?
         } else {
             let mut mutation = selected_points.clone();
@@ -3414,27 +3713,34 @@ pub fn genetic_algorithm_with_callbacks(
             .zip(&mutated)
             .map(|(a, b)| *a || *b)
             .collect();
-        if let Some(stop) = run.budget_stop(
-            changed.iter().filter(|&&x| x).count(),
-            problem.constraints.is_some(),
-        ) {
+        let reused = matching_population_rows(&candidates, &starting, &changed);
+        let evaluation_is_reused: Vec<_> = reused.iter().map(Option::is_some).collect();
+        let required = changed
+            .iter()
+            .zip(&reused)
+            .filter(|(changed, known)| **changed && known.is_none())
+            .count();
+        if let Some(stop) = run.reserve_batch(required, problem.constraints.is_some()) {
             status = stop;
             break;
         }
         let mut accepted = vec![false; n];
         for row in 0..n {
-            let trial = if changed[row] {
+            let trial = if let Some(known) = reused[row] {
+                previous[known].clone()
+            } else if changed[row] {
                 run.evaluate(problem, &domain, candidates.row(row).to_owned())?
             } else {
-                state[row].clone()
+                previous[row].clone()
             };
             ages[row] = ages[row].saturating_add(1);
-            let age_replace = trial.objective_value.is_some()
-                && ages[row] > options.maximum_population_age
+            let age_replace = ages[row] > options.maximum_population_age
                 && (trial.physically_feasible || !state[row].physically_feasible);
             if candidate_better(&trial, &state[row]) || age_replace {
                 state[row] = trial;
-                ages[row] = 1;
+                if changed[row] {
+                    ages[row] = 1;
+                }
                 accepted[row] = true;
             }
         }
@@ -3451,6 +3757,7 @@ pub fn genetic_algorithm_with_callbacks(
                     candidates,
                     crossed,
                     mutated,
+                    evaluation_is_reused,
                     accepted,
                     ages: ages.clone(),
                 });
@@ -3469,6 +3776,9 @@ pub fn genetic_algorithm_with_callbacks(
             status = stop;
             break;
         }
+    }
+    if run.best_objective.is_none() && !state.is_empty() {
+        status = FeasiblePopulationStop::NoFiniteCandidate;
     }
     Ok(run.finish(problem, initial_state, state, status))
 }
@@ -3527,6 +3837,10 @@ pub fn covariance_matrix_adaptation_with_callbacks(
     callbacks: &mut PopulationCallbacks<'_>,
     mut progress: Option<&mut FeasiblePopulationProgressCallback<'_>>,
 ) -> Result<FeasiblePopulationResult> {
+    if callbacks.velocity_sampling.is_some() {
+        return input_error("velocity sampling is supported only by particle swarm");
+    }
+
     if callbacks.sampling.is_some() {
         return input_error(
             "CMA-ES uses its Gaussian distribution; initialization sampling callbacks are unsupported",
@@ -3535,7 +3849,7 @@ pub fn covariance_matrix_adaptation_with_callbacks(
     let bounds = problem.bounds;
     let domain = IntegerDomain::new(problem, feasibility.integer_projection)?;
     validate_widths(bounds)?;
-    crate::evaluation::validate_point(initial_mean, bounds)?;
+    crate::evaluation::validate_point(initial_mean, &crate::PointBounds::from(bounds))?;
     let projected_mean = domain.project(initial_mean, bounds)?;
     let initial_mean = projected_mean.view();
     positive(options.initial_step_size, "initial_step_size")?;
@@ -3559,6 +3873,7 @@ pub fn covariance_matrix_adaptation_with_callbacks(
         population_size: n,
         max_iterations: options.max_iterations,
         max_evaluations: options.max_evaluations,
+        evaluation_ledger: options.evaluation_ledger.clone(),
         population_tolerance: Some(options.objective_tolerance),
         invalid_objective: options.invalid_objective,
         retain_populations: options.retain_populations,
@@ -3567,7 +3882,8 @@ pub fn covariance_matrix_adaptation_with_callbacks(
     };
     let mut run = PhysicalPopulationRun::new(&shared, feasibility);
     let mut state = Vec::new();
-    if let Some(stop) = run.budget_stop(1, problem.constraints.is_some()) {
+    run.initial_plan = Some(initial_mean.insert_axis(Axis(0)).to_owned());
+    if let Some(stop) = run.reserve_batch(1, problem.constraints.is_some()) {
         return Ok(run.finish(problem, Vec::new(), state, stop));
     }
     state.push(run.evaluate(problem, &domain, initial_mean.to_owned())?);
@@ -3609,7 +3925,7 @@ pub fn covariance_matrix_adaptation_with_callbacks(
     let mut sigma = options.initial_step_size;
     let mut status = FeasiblePopulationStop::MaxIterations;
     for iteration in 1..=options.max_iterations {
-        if let Some(stop) = run.budget_stop(n, problem.constraints.is_some()) {
+        if let Some(stop) = run.reserve_batch(n, problem.constraints.is_some()) {
             status = stop;
             break;
         }
@@ -3666,7 +3982,7 @@ pub fn covariance_matrix_adaptation_with_callbacks(
             .map(|row| run.evaluate(problem, &domain, row.to_owned()))
             .collect::<Result<Vec<_>>>()?;
         let mut order: Vec<usize> = (0..n)
-            .filter(|&i| state[i].objective_value.is_some())
+            .filter(|&i| state[i].objective_value.is_some_and(f64::is_finite))
             .collect();
         order.sort_by(|&a, &b| candidate_order(&state[a], &state[b]));
         if order.len() < mu {
@@ -3813,13 +4129,15 @@ pub struct MultiobjectivePopulation {
 /// Pareto search controls. All objectives are minimized in their raw units.
 #[derive(Debug, Clone)]
 pub struct ParetoSearchOptions {
+    /// Optional clone-shared total callback-row ledger. None starts an unlimited per-run ledger.
+    pub evaluation_ledger: Option<EvaluationLedger>,
     /// Population size, at least two. The default is 100.
     pub population_size: usize,
     /// Offspring rows per generation. None matches population_size.
     pub offspring_size: Option<usize>,
     /// Maximum completed generations. The default is 100.
     pub max_iterations: usize,
-    /// Hard objective callback-call budget, including initialization.
+    /// Hard total objective and constraint callback-row budget, including initialization.
     pub max_evaluations: usize,
     /// Per-child probability of convex parental crossover, in `[0, 1]`.
     pub crossover_rate: f64,
@@ -3846,6 +4164,7 @@ pub struct ParetoSearchOptions {
 impl Default for ParetoSearchOptions {
     fn default() -> Self {
         Self {
+            evaluation_ledger: None,
             population_size: 100,
             offspring_size: None,
             max_iterations: 100,
@@ -3900,6 +4219,14 @@ pub type ParetoProgressCallback<'a> = dyn FnMut(&ParetoIteration) -> bool + 'a;
 /// Finite nondominated archive, stopping evidence, and optional population diagnostics.
 #[derive(Debug, Clone)]
 pub struct ParetoResult {
+    /// Solver stop before any shared-ledger denial overrides public qualification.
+    pub solver_status: PopulationStop,
+    /// Actual shared callback rows and callback invocations, including nested work.
+    pub counts: EvaluationCounts,
+    /// Planned projected initial designs, retained independently from evaluated rows.
+    pub planned_initial_population: Option<Array2<f64>>,
+    /// False means the initial or required final observation was unavailable.
+    pub qualification_available: bool,
     /// Finite box-feasible archive designs. Zero rows means no finite tradeoff was observed.
     pub pareto_designs: Array2<f64>,
     /// Finite archive objectives, one objective per column. All columns are minimized.
@@ -3920,7 +4247,7 @@ pub struct ParetoResult {
     pub invalid_evaluations: usize,
     /// Total elapsed seconds.
     pub elapsed_seconds: f64,
-    /// Optional evaluated initialization rows. It can be partial under a short call budget.
+    /// Optional evaluated initialization rows. Empty when complete initialization is denied.
     pub initial_population: Option<MultiobjectivePopulation>,
     /// Optional evaluated final survivor rows.
     pub final_population: Option<MultiobjectivePopulation>,
@@ -3979,6 +4306,12 @@ pub fn pareto_search(
     validate_matrix_size(combined_count, d)?;
     let started = Instant::now();
     let mut calls = MultiobjectiveCalls {
+        ledger: options
+            .evaluation_ledger
+            .clone()
+            .unwrap_or_else(|| EvaluationLedger::new(EvaluationBudget::default())),
+        reservation: None,
+        reserved_rows: 0,
         objective,
         expected: None,
         evaluations: 0,
@@ -3992,7 +4325,12 @@ pub fn pareto_search(
         options.sampling,
         rng,
     )?;
-    let initial_count = options.population_size.min(options.max_evaluations);
+    let initial_plan = planned.clone();
+    let initial_count = if calls.reserve_batch(options.population_size, options.max_evaluations) {
+        options.population_size
+    } else {
+        0
+    };
     let points = planned
         .slice_axis(Axis(0), Slice::from(..initial_count))
         .to_owned();
@@ -4012,7 +4350,7 @@ pub fn pareto_search(
         &state,
         options.front_tolerance,
         options.archive_size_limit,
-    );
+    )?;
     let mut history = Vec::new();
     let mut completed = 0;
     let mut stall = 0;
@@ -4025,11 +4363,11 @@ pub fn pareto_search(
     };
     if status == PopulationStop::MaxIterations {
         for iteration in 1..=options.max_iterations {
-            if offspring_count > options.max_evaluations.saturating_sub(calls.evaluations) {
+            if !calls.reserve_batch(offspring_count, options.max_evaluations) {
                 status = PopulationStop::MaxEvaluations;
                 break;
             }
-            let (ranks, crowding) = rank_and_crowding(&state.objectives, options.front_tolerance);
+            let (ranks, crowding) = rank_and_crowding(&state.objectives, options.front_tolerance)?;
             let mut offspring = Array2::zeros((offspring_count, d));
             for row in 0..offspring_count {
                 let a = pareto_tournament(&ranks, &crowding, rng);
@@ -4072,7 +4410,7 @@ pub fn pareto_search(
                 &children,
                 options.front_tolerance,
                 options.archive_size_limit,
-            );
+            )?;
             let change = archive_change(&previous, &archive);
             stall = if change <= options.front_tolerance {
                 stall + 1
@@ -4088,7 +4426,7 @@ pub fn pareto_search(
                 .assign(&children.points);
             let mut combined_values = state.objectives;
             combined_values.extend(children.objectives);
-            let (ranks, crowding) = rank_and_crowding(&combined_values, options.front_tolerance);
+            let (ranks, crowding) = rank_and_crowding(&combined_values, options.front_tolerance)?;
             let mut ordered: Vec<usize> = (0..combined_count).collect();
             ordered.sort_by(|&a, &b| {
                 ranks[a]
@@ -4150,7 +4488,15 @@ pub fn pareto_search(
     let (pareto_designs, pareto_objectives) =
         archive_arrays(&archive, d, calls.expected.unwrap_or(0));
     let feasible = !archive.is_empty();
+    let solver_status = status;
+    if calls.ledger.exhausted() {
+        status = PopulationStop::MaxEvaluations;
+    }
     Ok(ParetoResult {
+        solver_status,
+        counts: calls.ledger.counts(),
+        qualification_available: initial_count > 0,
+        planned_initial_population: options.retain_populations.then_some(initial_plan),
         pareto_designs,
         pareto_objectives,
         objective_count: calls.expected,
@@ -4162,7 +4508,7 @@ pub fn pareto_search(
             ),
         feasible,
         n_iterations: completed,
-        evaluations: calls.evaluations,
+        evaluations: calls.ledger.counts().objective,
         invalid_evaluations: calls.invalid,
         elapsed_seconds: started.elapsed().as_secs_f64(),
         initial_population: options.retain_populations.then_some(initial_state),
@@ -4192,6 +4538,9 @@ pub fn nondominated_mask(objectives: ArrayView2<'_, f64>, tolerance: f64) -> Res
 
 /// Count vector callback invocations and enforce stable response width and finite-value policy.
 struct MultiobjectiveCalls<'a> {
+    ledger: EvaluationLedger,
+    reservation: Option<EvaluationReservation>,
+    reserved_rows: usize,
     objective: &'a mut dyn MultiObjective,
     expected: Option<usize>,
     evaluations: usize,
@@ -4201,9 +4550,34 @@ struct MultiobjectiveCalls<'a> {
 
 impl MultiobjectiveCalls<'_> {
     /// Evaluate one design and return its finite objective vector or an explicit invalid marker.
+    /// Admit all scalar objective callbacks in the next complete vector-objective batch.
+    fn reserve_batch(&mut self, count: usize, limit: usize) -> bool {
+        if self.ledger.exhausted() || count > limit.saturating_sub(self.ledger.counts().total()) {
+            return false;
+        }
+        match self.ledger.reserve(count, 0) {
+            Ok(reservation) => {
+                self.reservation = Some(reservation);
+                self.reserved_rows = count;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
     fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<Option<Array1<f64>>> {
-        self.evaluations += 1;
-        let value = self.objective.evaluate(point)?;
+        if self.reserved_rows == 0 {
+            return input_error("vector objective batch was not admitted");
+        }
+        self.reservation
+            .as_mut()
+            .expect("vector objective batch was reserved")
+            .begin_objective(1)?;
+        self.reserved_rows -= 1;
+        self.evaluations = self.ledger.counts().objective;
+        let evaluated = self.objective.evaluate(point);
+        self.evaluations = self.ledger.counts().objective;
+        let value = evaluated?;
         if value.len() < 2 || self.expected.is_some_and(|count| count != value.len()) {
             return Err(DesignOptError::Evaluation(
                 "Pareto objective must return at least two columns with a constant vector length"
@@ -4212,7 +4586,7 @@ impl MultiobjectiveCalls<'_> {
         }
         self.expected = Some(value.len());
         if value.iter().any(|x| !x.is_finite()) {
-            if self.policy == InvalidObjectivePolicy::Error {
+            if self.policy != InvalidObjectivePolicy::Reject {
                 return Err(DesignOptError::Evaluation("Pareto objective must return finite values; use Reject to mark nonfinite vectors invalid".into()));
             }
             self.invalid += 1;
@@ -4229,7 +4603,10 @@ fn dominates(a: ArrayView1<'_, f64>, b: ArrayView1<'_, f64>, tolerance: f64) -> 
 
 /// Rank finite rows through their lexicographically earlier dominators, then compute front crowding.
 /// Invalid observations rank after all finite fronts and receive zero crowding.
-fn rank_and_crowding(values: &[Option<Array1<f64>>], tolerance: f64) -> (Vec<usize>, Vec<f64>) {
+fn rank_and_crowding(
+    values: &[Option<Array1<f64>>],
+    tolerance: f64,
+) -> Result<(Vec<usize>, Vec<f64>)> {
     let mut order: Vec<usize> = (0..values.len()).filter(|&i| values[i].is_some()).collect();
     order.sort_by(|&a, &b| {
         values[a]
@@ -4275,20 +4652,20 @@ fn rank_and_crowding(values: &[Option<Array1<f64>>], tolerance: f64) -> (Vec<usi
             .iter()
             .map(|&i| values[i].as_ref().unwrap().clone())
             .collect();
-        let distances = crowding_distances(&front);
+        let distances = crowding_distances(&front)?;
         for (&i, distance) in indices.iter().zip(distances) {
             crowding[i] = distance;
         }
     }
-    (ranks, crowding)
+    Ok((ranks, crowding))
 }
 
 /// Compute normalized neighboring objective gaps within one finite nondominated front.
-/// Boundary rows receive infinite distance. Rescale each objective first to avoid span overflow.
-fn crowding_distances(values: &[Array1<f64>]) -> Vec<f64> {
+/// Boundary rows receive infinite distance. Reject overflowing raw spans, then scale accepted arithmetic.
+fn crowding_distances(values: &[Array1<f64>]) -> Result<Vec<f64>> {
     let count = values.len();
     if count <= 2 {
-        return vec![f64::INFINITY; count];
+        return Ok(vec![f64::INFINITY; count]);
     }
     let mut distances = vec![0.0; count];
     for (column, _) in values[0].iter().enumerate() {
@@ -4298,6 +4675,11 @@ fn crowding_distances(values: &[Array1<f64>]) -> Vec<f64> {
         distances[order[count - 1]] = f64::INFINITY;
         let low = values[order[0]][column];
         let high = values[order[count - 1]][column];
+        if !(high - low).is_finite() {
+            return Err(DesignOptError::Numerical(format!(
+                "Pareto objective span of column {column} exceeds the finite f64 range; rescale the objectives"
+            )));
+        }
         let scale = low.abs().max(high.abs());
         if scale == 0.0 || low == high {
             continue;
@@ -4309,7 +4691,7 @@ fn crowding_distances(values: &[Array1<f64>]) -> Vec<f64> {
                 / span;
         }
     }
-    distances
+    Ok(distances)
 }
 
 /// Select the better of two uniformly drawn members by front rank, then decreasing crowding.
@@ -4329,7 +4711,7 @@ fn merge_archive(
     population: &MultiobjectivePopulation,
     tolerance: f64,
     limit: Option<usize>,
-) {
+) -> Result<()> {
     for (row, value) in population.objectives.iter().enumerate() {
         let Some(value) = value else {
             continue;
@@ -4347,11 +4729,12 @@ fn merge_archive(
         && archive.len() > limit
     {
         let values: Vec<Array1<f64>> = archive.iter().map(|(_, y)| y.clone()).collect();
-        let crowding = crowding_distances(&values);
+        let crowding = crowding_distances(&values)?;
         let mut order: Vec<usize> = (0..archive.len()).collect();
         order.sort_by(|&a, &b| crowding[b].total_cmp(&crowding[a]));
         *archive = order[..limit].iter().map(|&i| archive[i].clone()).collect();
     }
+    Ok(())
 }
 
 /// Return the symmetric raw-objective Hausdorff distance, or infinity for different/empty front sizes.
@@ -4499,6 +4882,10 @@ pub type FeasibleParetoProgressCallback<'a> = dyn FnMut(&FeasibleParetoIteration
 /// Return observed tradeoffs, independent final constraint checks, and exact physical work evidence.
 #[derive(Clone, Debug)]
 pub struct FeasibleParetoResult {
+    /// Planned projected initial designs, retained independently from evaluated rows.
+    pub planned_initial_population: Option<Array2<f64>>,
+    /// False means the initial or required final observation was unavailable.
+    pub qualification_available: bool,
     /// Finite feasible archive after independent final residual checks. Unverified rows are omitted.
     pub archive: Vec<FeasibleParetoCandidate>,
     /// Archive before final verification, retained even if its complete verification cannot fit the cap.
@@ -4514,7 +4901,7 @@ pub struct FeasibleParetoResult {
     /// Stop reason. Final residual-budget exhaustion overrides search termination.
     pub status: FeasiblePopulationStop,
     /// Reason search ended before final verification.
-    pub search_status: FeasiblePopulationStop,
+    pub solver_status: FeasiblePopulationStop,
     /// Vector length, or None if no objective callback fit the budgets.
     pub objective_count: Option<usize>,
     /// Actual objective and residual calls, including final residual-only verification.
@@ -4539,7 +4926,7 @@ pub struct FeasibleParetoResult {
     pub integer_projection: IntegerProjection,
     /// Infeasible-rank grouping used during search. It does not change physical tolerances.
     pub violation_ties: ParetoViolationTies,
-    /// Optional evaluated initialization population, possibly partial under short budgets.
+    /// Optional evaluated initialization population, empty when complete initialization is denied.
     pub initial_population: Option<Vec<FeasibleParetoCandidate>>,
     /// Optional evaluated final survivors.
     pub final_population: Option<Vec<FeasibleParetoCandidate>>,
@@ -4575,7 +4962,7 @@ pub fn pareto_search_with_domain(
 /// Run constrained mixed-domain Pareto search with optional missing-row initialization sampling.
 /// Inputs and outputs follow pareto_search_with_domain. Custom scalar convergence is rejected;
 /// Pareto search uses objective-front stall. Final verification never exceeds the constraint cap.
-/// If the complete archive cannot be checked, return its observations separately and omit unverified rows.
+/// If the complete archive cannot be checked, retain its observed rows with unavailable qualification and no success.
 #[allow(clippy::too_many_arguments)]
 pub fn pareto_search_with_callbacks(
     problem: &mut ParetoProblem<'_, '_>,
@@ -4586,6 +4973,10 @@ pub fn pareto_search_with_callbacks(
     callbacks: &mut PopulationCallbacks<'_>,
     mut progress: Option<&mut FeasibleParetoProgressCallback<'_>>,
 ) -> Result<FeasibleParetoResult> {
+    if callbacks.velocity_sampling.is_some() {
+        return input_error("velocity sampling is supported only by particle swarm");
+    }
+
     if callbacks.convergence.is_some() {
         return input_error(
             "Pareto search uses its archive-stall criterion, not scalar convergence callbacks",
@@ -4652,16 +5043,21 @@ pub fn pareto_search_with_callbacks(
     let mut run = PhysicalParetoRun::new(options, feasibility);
     let mut state = Vec::with_capacity(n);
     let mut status = FeasiblePopulationStop::MaxIterations;
-    for row in planned.rows() {
-        if let Some(stop) = run.budget_stop(1, problem.constraints.is_some()) {
-            status = stop;
-            break;
+    let mut initial_plan = planned;
+    for mut row in initial_plan.rows_mut() {
+        let point = domain.project(row.view(), bounds)?;
+        row.assign(&point);
+    }
+    if let Some(stop) = run.reserve_batch(n, problem.constraints.is_some()) {
+        status = stop;
+    } else {
+        for row in initial_plan.rows() {
+            state.push(run.evaluate(problem, &domain, row.to_owned())?);
         }
-        state.push(run.evaluate(problem, &domain, domain.project(row, bounds)?)?);
     }
     let initial_state = state.clone();
     let mut archive = Vec::new();
-    merge_physical_archive(&mut archive, &state, options);
+    merge_physical_archive(&mut archive, &state, options)?;
     let mut history = Vec::new();
     let mut completed = 0;
     let mut stall = 0;
@@ -4670,7 +5066,8 @@ pub fn pareto_search_with_callbacks(
             status = FeasiblePopulationStop::FixedDomain;
         } else {
             for iteration in 1..=options.max_iterations {
-                if let Some(stop) = run.budget_stop(offspring_count, problem.constraints.is_some())
+                if let Some(stop) =
+                    run.reserve_batch(offspring_count, problem.constraints.is_some())
                 {
                     status = stop;
                     break;
@@ -4679,7 +5076,7 @@ pub fn pareto_search_with_callbacks(
                     &state,
                     options.front_tolerance,
                     problem.violation_ties,
-                );
+                )?;
                 let mut children = Array2::zeros((offspring_count, d));
                 let mut finite = true;
                 for mut row in children.rows_mut() {
@@ -4722,7 +5119,7 @@ pub fn pareto_search_with_callbacks(
                     .into_iter()
                     .map(|row| run.evaluate(problem, &domain, row.to_owned()))
                     .collect::<Result<Vec<_>>>()?;
-                merge_physical_archive(&mut archive, &offspring, options);
+                merge_physical_archive(&mut archive, &offspring, options)?;
                 let pairs: Vec<_> = archive
                     .iter()
                     .map(|x| (x.point.clone(), x.objectives.as_ref().unwrap().clone()))
@@ -4738,7 +5135,7 @@ pub fn pareto_search_with_callbacks(
                     &state,
                     options.front_tolerance,
                     problem.violation_ties,
-                );
+                )?;
                 let mut order: Vec<_> = (0..state.len()).collect();
                 order.sort_by(|&a, &b| {
                     ranks[a]
@@ -4785,23 +5182,38 @@ pub fn pareto_search_with_callbacks(
             }
         }
     }
-    let search_status = status;
+    let solver_status = status;
     let observed_archive = archive.clone();
     let mut verified = true;
     let mut verification_rejections = Vec::new();
     if let Some(constraints) = problem.constraints.as_mut() {
-        if archive.len()
-            > feasibility
-                .max_constraint_evaluations
-                .saturating_sub(run.counts.constraints)
+        let final_reservation = run.ledger.reserve(0, archive.len());
+        if final_reservation.is_err()
+            || archive.len()
+                > options
+                    .max_evaluations
+                    .saturating_sub(run.ledger.counts().total())
+            || archive.len()
+                > feasibility
+                    .max_constraint_evaluations
+                    .saturating_sub(run.counts.constraints)
         {
-            status = FeasiblePopulationStop::MaxConstraintEvaluations;
+            status = if final_reservation.is_err()
+                || archive.len()
+                    > options
+                        .max_evaluations
+                        .saturating_sub(run.ledger.counts().total())
+            {
+                FeasiblePopulationStop::MaxTotalEvaluations
+            } else {
+                FeasiblePopulationStop::MaxConstraintEvaluations
+            };
             verified = false;
-            archive.clear();
-        } else {
+        } else if let Ok(mut reservation) = final_reservation {
             let mut checked = Vec::new();
             for mut candidate in archive {
-                run.counts.constraints += 1;
+                reservation.begin_constraints(1)?;
+                run.counts = run.ledger.counts();
                 let residuals = constraints.evaluate(candidate.point.view())?;
                 let physical = residuals.feasible(&constraints.tolerances)?;
                 let (scale, scaled) = physical_violation(
@@ -4832,8 +5244,13 @@ pub fn pareto_search_with_callbacks(
             archive = checked;
         }
     }
+    if run.ledger.exhausted() {
+        status = FeasiblePopulationStop::MaxTotalEvaluations;
+    }
     let feasible = !archive.is_empty();
     Ok(FeasibleParetoResult {
+        qualification_available: verified && !state.is_empty(),
+        planned_initial_population: options.retain_populations.then_some(initial_plan),
         feasible,
         success: feasible
             && verified
@@ -4842,13 +5259,13 @@ pub fn pareto_search_with_callbacks(
                 FeasiblePopulationStop::ArchiveStall | FeasiblePopulationStop::FixedDomain
             ),
         status,
-        search_status,
+        solver_status,
         archive,
         observed_archive,
         archive_verification_complete: verified,
         verification_rejections,
         objective_count: run.expected,
-        counts: run.counts,
+        counts: run.ledger.counts(),
         invalid_objectives: run.invalid,
         best_violation: run.best_violation,
         best_infeasible: run.best_infeasible,
@@ -4868,6 +5285,9 @@ pub fn pareto_search_with_callbacks(
 
 /// Account original physical/vector work without scalarization or hidden final objective probes.
 struct PhysicalParetoRun<'a> {
+    ledger: EvaluationLedger,
+    reservation: Option<EvaluationReservation>,
+    reserved_rows: usize,
     options: &'a ParetoSearchOptions,
     feasibility: &'a PopulationFeasibilityOptions,
     counts: EvaluationCounts,
@@ -4885,6 +5305,12 @@ impl<'a> PhysicalParetoRun<'a> {
         feasibility: &'a PopulationFeasibilityOptions,
     ) -> Self {
         Self {
+            ledger: options
+                .evaluation_ledger
+                .clone()
+                .unwrap_or_else(|| EvaluationLedger::new(EvaluationBudget::default())),
+            reservation: None,
+            reserved_rows: 0,
             options,
             feasibility,
             counts: EvaluationCounts::default(),
@@ -4897,33 +5323,63 @@ impl<'a> PhysicalParetoRun<'a> {
     }
     /// Reserve complete original constraint/objective pairs independently.
     fn budget_stop(&self, count: usize, has_constraints: bool) -> Option<FeasiblePopulationStop> {
-        match (
-            count
-                > self
+        let requested = count.checked_mul(if has_constraints { 2 } else { 1 });
+        if self.ledger.exhausted()
+            || requested.is_none_or(|rows| {
+                rows > self
                     .options
                     .max_evaluations
-                    .saturating_sub(self.counts.objective),
-            has_constraints
-                && count
-                    > self
-                        .feasibility
-                        .max_constraint_evaluations
-                        .saturating_sub(self.counts.constraints),
-        ) {
-            (true, true) => Some(FeasiblePopulationStop::MaxObjectiveAndConstraintEvaluations),
-            (true, false) => Some(FeasiblePopulationStop::MaxObjectiveEvaluations),
-            (false, true) => Some(FeasiblePopulationStop::MaxConstraintEvaluations),
-            (false, false) => None,
+                    .saturating_sub(self.ledger.counts().total())
+            })
+        {
+            return Some(FeasiblePopulationStop::MaxTotalEvaluations);
+        }
+        if has_constraints
+            && count
+                > self
+                    .feasibility
+                    .max_constraint_evaluations
+                    .saturating_sub(self.ledger.counts().constraints)
+        {
+            return Some(FeasiblePopulationStop::MaxConstraintEvaluations);
+        }
+        None
+    }
+
+    /// Reserve a complete paired observation batch before either callback channel starts.
+    fn reserve_batch(
+        &mut self,
+        count: usize,
+        has_constraints: bool,
+    ) -> Option<FeasiblePopulationStop> {
+        if let Some(stop) = self.budget_stop(count, has_constraints) {
+            return Some(stop);
+        }
+        match self
+            .ledger
+            .reserve(count, if has_constraints { count } else { 0 })
+        {
+            Ok(reservation) => {
+                self.reservation = Some(reservation);
+                self.reserved_rows = count;
+                None
+            }
+            Err(_) => Some(FeasiblePopulationStop::MaxTotalEvaluations),
         }
     }
-    /// Invoke original constraints then the vector objective at one reserved projected design.
+
+    /// Invoke the vector objective then original constraints at one reserved projected design.
     fn evaluate(
         &mut self,
         problem: &mut ParetoProblem<'_, '_>,
         domain: &IntegerDomain,
         point: Array1<f64>,
     ) -> Result<FeasibleParetoCandidate> {
-        if self.budget_stop(1, problem.constraints.is_some()).is_some() {
+        if self.reserved_rows == 0
+            && self
+                .reserve_batch(1, problem.constraints.is_some())
+                .is_some()
+        {
             return input_error("internal Pareto reservation exceeded a callback cap");
         }
         let domain_feasible = domain.contains(point.view(), problem.bounds);
@@ -4932,26 +5388,37 @@ impl<'a> PhysicalParetoRun<'a> {
                 "Pareto proposal failed projected-domain verification".into(),
             ));
         }
-        let (residuals, physical, scale, scaled) = if let Some(c) = problem.constraints.as_mut() {
-            self.counts.constraints += 1;
-            let residuals = c.evaluate(point.view())?;
-            let feasible = residuals.feasible(&c.tolerances)?;
-            let (scale, scaled) = physical_violation(
-                &residuals,
-                &c.tolerances,
-                self.feasibility.violation_measure,
-            );
-            (residuals, feasible, scale, scaled)
-        } else {
-            (
-                ConstraintResiduals::new(Array1::zeros(0), Array1::zeros(0))?,
-                true,
-                0.0,
-                0.0,
-            )
-        };
-        self.counts.objective += 1;
+        self.reservation
+            .as_mut()
+            .expect("paired operation was reserved")
+            .begin_objective(1)?;
+        self.counts = self.ledger.counts();
         let values = problem.objective.evaluate(point.view())?;
+        let (residuals, physical, scale, scaled) =
+            if let Some(constraints) = problem.constraints.as_mut() {
+                self.reservation
+                    .as_mut()
+                    .expect("paired operation was reserved")
+                    .begin_constraints(1)?;
+                self.counts = self.ledger.counts();
+                let residuals = constraints.evaluate(point.view())?;
+                let feasible = residuals.feasible(&constraints.tolerances)?;
+                let (scale, scaled) = physical_violation(
+                    &residuals,
+                    &constraints.tolerances,
+                    self.feasibility.violation_measure,
+                );
+                (residuals, feasible, scale, scaled)
+            } else {
+                (
+                    ConstraintResiduals::new(Array1::zeros(0), Array1::zeros(0))?,
+                    true,
+                    0.0,
+                    0.0,
+                )
+            };
+        self.reserved_rows -= 1;
+        self.counts = self.ledger.counts();
         if values.len() < 2 || self.expected.is_some_and(|n| n != values.len()) {
             return input_error("Pareto objectives require a stable vector length of at least two");
         }
@@ -4959,7 +5426,7 @@ impl<'a> PhysicalParetoRun<'a> {
         let objectives = if values.iter().all(|x| x.is_finite()) {
             Some(values)
         } else {
-            if self.options.invalid_objective == InvalidObjectivePolicy::Error {
+            if self.options.invalid_objective != InvalidObjectivePolicy::Reject {
                 return Err(DesignOptError::Evaluation(
                     "Pareto objective vector must be finite".into(),
                 ));
@@ -5019,7 +5486,7 @@ fn physical_pareto_ranking(
     state: &[FeasibleParetoCandidate],
     tolerance: f64,
     ties: ParetoViolationTies,
-) -> (Vec<usize>, Vec<f64>) {
+) -> Result<(Vec<usize>, Vec<f64>)> {
     let feasible: Vec<_> = state
         .iter()
         .enumerate()
@@ -5029,7 +5496,7 @@ fn physical_pareto_ranking(
         .iter()
         .map(|&i| state[i].objectives.clone())
         .collect();
-    let (local_ranks, local_crowding) = rank_and_crowding(&values, tolerance);
+    let (local_ranks, local_crowding) = rank_and_crowding(&values, tolerance)?;
     let mut ranks = vec![0; state.len()];
     let mut crowding = vec![0.0; state.len()];
     for (j, &i) in feasible.iter().enumerate() {
@@ -5081,7 +5548,7 @@ fn physical_pareto_ranking(
             }
         }
     }
-    (ranks, crowding)
+    Ok((ranks, crowding))
 }
 
 /// Apply exact or NumPy-style adjacent-violation rank grouping with stable scaled magnitudes.
@@ -5112,7 +5579,7 @@ fn merge_physical_archive(
     archive: &mut Vec<FeasibleParetoCandidate>,
     state: &[FeasibleParetoCandidate],
     options: &ParetoSearchOptions,
-) {
+) -> Result<()> {
     for candidate in state
         .iter()
         .filter(|x| x.physically_feasible && x.objectives.is_some())
@@ -5145,15 +5612,19 @@ fn merge_physical_archive(
             .iter()
             .map(|x| x.objectives.as_ref().unwrap().clone())
             .collect();
-        let crowding = crowding_distances(&values);
+        let crowding = crowding_distances(&values)?;
         let mut order: Vec<_> = (0..archive.len()).collect();
         order.sort_by(|&a, &b| crowding[b].total_cmp(&crowding[a]));
         *archive = order[..limit].iter().map(|&i| archive[i].clone()).collect();
     }
+    Ok(())
 }
 
 /// Internal scalar work state shares accounting, not algorithm decisions.
 struct ScalarRun<'a> {
+    ledger: EvaluationLedger,
+    reservation: Option<EvaluationReservation>,
+    reserved_rows: usize,
     objective: &'a mut dyn Objective,
     options: &'a PopulationOptions,
     started: Instant,
@@ -5162,12 +5633,19 @@ struct ScalarRun<'a> {
     completed: usize,
     best: Option<(Array1<f64>, f64)>,
     history: Vec<PopulationIteration>,
+    initial_plan: Option<Array2<f64>>,
 }
 
 impl<'a> ScalarRun<'a> {
     /// Start zero-count accounting for the supplied callback and validated options.
     fn new(objective: &'a mut dyn Objective, options: &'a PopulationOptions) -> Self {
         Self {
+            ledger: options
+                .evaluation_ledger
+                .clone()
+                .unwrap_or_else(|| EvaluationLedger::new(EvaluationBudget::default())),
+            reservation: None,
+            reserved_rows: 0,
             objective,
             options,
             started: Instant::now(),
@@ -5176,32 +5654,60 @@ impl<'a> ScalarRun<'a> {
             completed: 0,
             best: None,
             history: Vec::new(),
+            initial_plan: None,
         }
     }
 
     /// Test whether `count` additional objective calls fit the hard remaining budget.
-    fn fits(&self, count: usize) -> bool {
-        count
-            <= self
-                .options
-                .max_evaluations
-                .saturating_sub(self.evaluations)
+    fn fits(&mut self, count: usize) -> bool {
+        if self.ledger.exhausted()
+            || count
+                > self
+                    .options
+                    .max_evaluations
+                    .saturating_sub(self.ledger.counts().total())
+        {
+            return false;
+        }
+        match self.ledger.reserve(count, 0) {
+            Ok(reservation) => {
+                self.reservation = Some(reservation);
+                self.reserved_rows = count;
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     /// Invoke one feasible design and record its finite incumbent or explicit invalid observation.
     /// The algorithm must reserve its complete batch with fits before using this method.
     fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<Option<f64>> {
-        if !self.fits(1) {
+        if self.reserved_rows == 0 && !self.fits(1) {
             return input_error("internal objective reservation exceeded the call budget");
         }
-        self.evaluations += 1;
-        let value = self.objective.evaluate(point)?;
+        self.reservation
+            .as_mut()
+            .expect("complete operation was reserved")
+            .begin_objective(1)?;
+        self.reserved_rows -= 1;
+        self.evaluations = self.ledger.counts().objective;
+        let evaluated = self.objective.evaluate(point);
+        self.evaluations = self.ledger.counts().objective;
+        let value = evaluated?;
         if !value.is_finite() {
-            if self.options.invalid_objective == InvalidObjectivePolicy::Error {
-                return Err(DesignOptError::Evaluation("objective must return a finite scalar; use Reject to mark nonfinite observations invalid".into()));
+            if self.options.invalid_objective != InvalidObjectivePolicy::Reject
+                && !(self.options.invalid_objective == InvalidObjectivePolicy::PositiveInfinity
+                    && value == f64::INFINITY)
+            {
+                return Err(DesignOptError::Evaluation(
+                    "objective must be finite or an explicitly accepted positive-infinite merit"
+                        .into(),
+                ));
             }
             self.invalid += 1;
-            return Ok(None);
+            return Ok((value == f64::INFINITY
+                && self.options.invalid_objective == InvalidObjectivePolicy::PositiveInfinity)
+                .then_some(value));
         }
         if self.best.as_ref().is_none_or(|(_, old)| value < *old) {
             self.best = Some((point.to_owned(), value));
@@ -5225,7 +5731,7 @@ impl<'a> ScalarRun<'a> {
             iteration,
             point: self.best.as_ref().map(|(x, _)| x.clone()),
             objective_value: self.best.as_ref().map(|(_, y)| *y),
-            evaluations: self.evaluations,
+            evaluations: self.ledger.counts().objective,
             invalid_evaluations: self.invalid,
             elapsed_seconds: self.started.elapsed().as_secs_f64(),
             population: self.options.history.populations.then(|| state.clone()),
@@ -5248,20 +5754,53 @@ impl<'a> ScalarRun<'a> {
         status: PopulationStop,
         bounds: &DesignBox,
     ) -> PopulationResult {
-        let feasible = self.best.as_ref().is_some_and(|(point, _)| {
+        let mut feasible = self.best.as_ref().is_some_and(|(point, _)| {
             point
                 .iter()
                 .enumerate()
                 .all(|(i, x)| x.is_finite() && *x >= bounds.lower()[i] && *x <= bounds.upper()[i])
         });
+        let fallback = initial
+            .objectives
+            .iter()
+            .position(|value| *value == Some(f64::INFINITY));
+        feasible |= fallback.is_some();
+        let planned_point = self
+            .initial_plan
+            .as_ref()
+            .filter(|_| final_state.points.nrows() == 0)
+            .and_then(|rows| (rows.nrows() > 0).then(|| rows.row(0).to_owned()));
+        let solver_status = status;
+        let status = if self.ledger.exhausted() {
+            PopulationStop::MaxEvaluations
+        } else {
+            status
+        };
         PopulationResult {
-            point: self.best.as_ref().map(|(x, _)| x.clone()),
-            objective_value: self.best.as_ref().map(|(_, y)| *y),
+            solver_status,
+            counts: self.ledger.counts(),
+            qualification_available: final_state.points.nrows() > 0,
+            planned_initial_population: self
+                .options
+                .retain_populations
+                .then_some(self.initial_plan)
+                .flatten(),
+            point: self
+                .best
+                .as_ref()
+                .map(|(x, _)| x.clone())
+                .or_else(|| fallback.map(|row| initial.points.row(row).to_owned()))
+                .or(planned_point),
+            objective_value: self
+                .best
+                .as_ref()
+                .map(|(_, y)| *y)
+                .or_else(|| fallback.map(|_| f64::INFINITY)),
             status,
-            success: status.is_convergence() && feasible,
+            success: status.is_convergence() && self.best.is_some() && feasible,
             feasible,
             n_iterations: self.completed,
-            evaluations: self.evaluations,
+            evaluations: self.ledger.counts().objective,
             invalid_evaluations: self.invalid,
             elapsed_seconds: self.started.elapsed().as_secs_f64(),
             initial_population: self.options.retain_populations.then_some(initial),
@@ -5271,7 +5810,7 @@ impl<'a> ScalarRun<'a> {
     }
 }
 
-/// Fill missing initial rows and evaluate as many initialization rows as the budget permits.
+/// Fill missing initial rows and admit the complete initialization before any objective callback.
 fn initialize(
     bounds: &DesignBox,
     initial: Option<ArrayView2<'_, f64>>,
@@ -5285,8 +5824,13 @@ fn initialize(
         run.options.sampling,
         rng,
     )?;
-    let count = points.nrows().min(run.options.max_evaluations);
-    let points = points.slice_axis(Axis(0), Slice::from(..count)).to_owned();
+    run.initial_plan = Some(points.clone());
+    if !run.fits(points.nrows()) {
+        return Ok(ScalarPopulation {
+            points: Array2::zeros((0, bounds.dimension())),
+            objectives: Vec::new(),
+        });
+    }
     let objectives = points
         .rows()
         .into_iter()
@@ -5352,6 +5896,9 @@ fn validate_population(
     validate_history(&options.history)?;
     if let Some(tolerance) = options.population_tolerance {
         nonnegative(tolerance, "population_tolerance")?;
+    }
+    if let Some(tolerance) = options.convergence_tolerance {
+        nonnegative(tolerance, "convergence tolerance")?;
     }
     validate_initial(bounds, initial, options.population_size)?;
     validate_matrix_size(options.population_size, bounds.dimension())
@@ -5419,7 +5966,11 @@ fn scalar_spread(values: &[Option<f64>], tolerance: Option<f64>) -> bool {
     let Some(tolerance) = tolerance else {
         return false;
     };
-    if values.is_empty() || values.iter().any(Option::is_none) {
+    if values.is_empty()
+        || values
+            .iter()
+            .any(|value| !value.is_some_and(f64::is_finite))
+    {
         return false;
     }
     let low = values
@@ -5436,12 +5987,63 @@ fn scalar_spread(values: &[Option<f64>], tolerance: Option<f64>) -> bool {
     high - low <= tolerance
 }
 
+/// Find the first equal source row for each changed proposal after domain projection.
+/// Inputs contain finite aligned rows and one changed flag per proposal. New siblings are not cached.
+fn matching_population_rows(
+    candidates: &Array2<f64>,
+    starting: &Array2<f64>,
+    changed: &[bool],
+) -> Vec<Option<usize>> {
+    candidates
+        .rows()
+        .into_iter()
+        .enumerate()
+        .map(|(row, point)| {
+            if changed[row] {
+                starting.rows().into_iter().position(|known| known == point)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Apply the default finite range criterion or successive-best change for a singleton.
+/// None disables default convergence unless an explicit convergence tolerance overrides it.
+fn default_population_converged(
+    values: &[Option<f64>],
+    previous_best: Option<f64>,
+    current_best: Option<f64>,
+    options: &PopulationOptions,
+) -> bool {
+    let tolerance = options.convergence_tolerance.or_else(|| {
+        options
+            .population_tolerance
+            .map(|value| if values.len() == 1 { 1e-6 } else { value })
+    });
+    if values.len() == 1 {
+        tolerance
+            .zip(previous_best.zip(current_best))
+            .is_some_and(|(tolerance, (old, next))| {
+                old.is_finite() && next.is_finite() && (next - old).abs() <= tolerance
+            })
+    } else {
+        scalar_spread(values, tolerance)
+    }
+}
+
 /// Compare finite objectives while ranking invalid observations after every finite observation.
 fn better(candidate: Option<f64>, previous: Option<f64>) -> bool {
     candidate.is_some_and(|candidate| previous.is_none_or(|old| candidate < old))
 }
 
-/// Draw three distinct population indices without changing the population or excluding the target.
+/// Draw three distinct source indices while excluding a target in a population of at least four rows.
+fn distinct_three_excluding(count: usize, excluded: usize, rng: &mut impl Rng) -> [usize; 3] {
+    let [a, b, c] = distinct_three(count - 1, rng);
+    [a, b, c].map(|index| index + usize::from(index >= excluded))
+}
+
+/// Draw three distinct indices from a population of at least three members.
 fn distinct_three(count: usize, rng: &mut impl Rng) -> [usize; 3] {
     let a = rng.random_range(0..count);
     let mut b = rng.random_range(0..count - 1);
@@ -5455,23 +6057,6 @@ fn distinct_three(count: usize, rng: &mut impl Rng) -> [usize; 3] {
         }
     }
     [a, b, c]
-}
-
-/// Return the largest nonnegative feasible ray multiplier from an already feasible point.
-fn ray_limit(
-    point: ArrayView1<'_, f64>,
-    direction: ArrayView1<'_, f64>,
-    bounds: &DesignBox,
-) -> f64 {
-    let mut limit = f64::INFINITY;
-    for i in 0..point.len() {
-        if direction[i] > 0.0 {
-            limit = limit.min((bounds.upper()[i] - point[i]) / direction[i]);
-        } else if direction[i] < 0.0 {
-            limit = limit.min((bounds.lower()[i] - point[i]) / direction[i]);
-        }
-    }
-    limit.max(0.0)
 }
 
 /// Validate a proposed dense matrix's byte count before allocation.

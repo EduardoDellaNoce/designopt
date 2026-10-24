@@ -3,18 +3,19 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignBox, Result};
+use designopt_core::Result;
 use designopt_point::OptimizationStatus;
+use designopt_point::PointBounds;
 use designopt_point::gradient_methods::{
-    GradientCallbacks, GradientMethod, LocalOptions, ModifiedNewtonOptions, conjugate_gradient,
-    modified_newton, quasi_newton, steepest_descent,
+    GradientCallbacks, GradientMethod, LocalOptions, conjugate_gradient, modified_newton,
+    quasi_newton, steepest_descent,
 };
 use ndarray::{ArrayView1, array};
 
 /// All four distinct direction methods solve an anisotropic bounded quadratic with analytic derivatives.
 #[test]
 fn native_gradient_methods_solve_a_bounded_quadratic() -> Result<()> {
-    let bounds = DesignBox::new(array![-3.0, -3.0], array![3.0, 3.0])?;
+    let bounds = PointBounds::new(array![-3.0, -3.0], array![3.0, 3.0])?;
     for method in [
         GradientMethod::SteepestDescent,
         GradientMethod::ConjugateGradient,
@@ -29,8 +30,11 @@ fn native_gradient_methods_solve_a_bounded_quadratic() -> Result<()> {
         let mut gradient =
             |x: ArrayView1<'_, f64>| Ok(array![2.0 * (x[0] + 0.5), 8.0 * (x[1] - 0.25)]);
         let mut hessian = |_x: ArrayView1<'_, f64>| Ok(array![[2.0, 0.0], [0.0, 8.0]]);
+        // The target scales tolerance by the initial gradient norm, which is 10 here.
+        // Request a 1e-6 absolute gradient bound to retain the coordinate accuracy checks below.
         let options = LocalOptions {
             objective_tolerance: 1e-16,
+            gradient_tolerance: 1e-7,
             max_iterations: 200,
             ..Default::default()
         };
@@ -58,16 +62,13 @@ fn native_gradient_methods_solve_a_bounded_quadratic() -> Result<()> {
                 &mut objective,
                 initial.view(),
                 &bounds,
-                &ModifiedNewtonOptions {
-                    local: options,
-                    ..Default::default()
-                },
+                &options,
                 callbacks,
                 Some(&mut hessian),
             )?,
         };
         assert!(
-            result.success && result.feasible,
+            result.success && (result.feasible == Some(true)),
             "{method:?}: {:?}, {}, {:?}",
             result.status,
             result.message,
@@ -83,7 +84,7 @@ fn native_gradient_methods_solve_a_bounded_quadratic() -> Result<()> {
 /// A requested progress stop cannot turn a remaining nonzero derivative into success.
 #[test]
 fn progress_stop_is_stalled_until_stationarity_is_verified() -> Result<()> {
-    let bounds = DesignBox::new(array![0.0], array![2.0])?;
+    let bounds = PointBounds::new(array![0.0], array![2.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0].exp());
     let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![x[0].exp()]);
     let mut stop = |_previous: f64, _next: f64, _iteration: usize| true;
@@ -92,6 +93,7 @@ fn progress_stop_is_stalled_until_stationarity_is_verified() -> Result<()> {
         line_search: designopt_point::line_search::LineSearchOptions::GoldenSection(
             designopt_point::line_search::GoldenSectionOptions {
                 max_iterations: 1,
+                initial_step: 1e-4,
                 initial_step_relative_factor: 1e-4,
                 ..Default::default()
             },
@@ -119,10 +121,10 @@ fn progress_stop_is_stalled_until_stationarity_is_verified() -> Result<()> {
     Ok(())
 }
 
-/// Interrupted bracketing retains its best evaluated candidate and does not exceed the hard cap.
+/// Interrupted bracketing retains its last accepted design and does not exceed the hard cap.
 #[test]
-fn local_line_search_budget_keeps_the_best_available_candidate() -> Result<()> {
-    let bounds = DesignBox::new(array![-3.0], array![3.0])?;
+fn local_line_search_budget_keeps_the_last_accepted_design() -> Result<()> {
+    let bounds = PointBounds::new(array![-3.0], array![3.0])?;
     let mut calls = 0;
     let mut objective = |x: ArrayView1<'_, f64>| {
         calls += 1;
@@ -144,18 +146,20 @@ fn local_line_search_budget_keeps_the_best_available_candidate() -> Result<()> {
         },
     )?;
     assert_eq!(result.status, OptimizationStatus::MaxEvaluations);
-    assert!(!result.success && result.feasible);
+    assert!(!result.success && (result.feasible == Some(true)));
     assert_eq!(result.counts.objective, 2);
     assert_eq!(calls, 2);
-    assert!(result.objective_value.is_some_and(|value| value < 1.0));
-    assert_eq!(result.projected_gradient_norm, None);
+    assert_eq!(result.point, array![1.0]);
+    assert_eq!(result.objective_value, Some(1.0));
+    assert_eq!(result.projected_gradient_norm, Some(2.0));
+    assert_eq!(result.n_iterations, 0);
     Ok(())
 }
 
 /// Every gradient method uses the stable mapping even when a unit-coordinate derivative rounds away.
 #[test]
 fn small_nonzero_derivative_does_not_pass_a_stricter_stationarity_tolerance() -> Result<()> {
-    let bounds = DesignBox::new(array![0.0], array![2.0])?;
+    let bounds = PointBounds::new(array![0.0], array![2.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok(1e-17 * x[0]);
     let mut gradient = |_x: ArrayView1<'_, f64>| Ok(array![1e-17]);
     let options = LocalOptions {

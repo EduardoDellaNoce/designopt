@@ -2,11 +2,13 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignBox, Result};
+use designopt_core::Result;
+use designopt_point::PointBounds;
+use designopt_point::differentiation::CoordinateControl;
 use designopt_point::differentiation::{ObjectiveHessian, finite_difference_gradient};
 use designopt_point::gradient_methods::{
-    GradientCallbacks, LocalOptions, ModifiedNewtonOptions, conjugate_gradient, modified_newton,
-    quasi_newton, steepest_descent,
+    GradientCallbacks, LocalOptions, conjugate_gradient, modified_newton, quasi_newton,
+    steepest_descent,
 };
 use designopt_point::trust_region::{TrustRegionOptions, trust_region};
 use designopt_point::{
@@ -17,7 +19,7 @@ use ndarray::{ArrayView1, array};
 /// All gradient methods can differentiate the actual scalar through a mutable counted callback.
 #[test]
 fn scalar_aware_derivative_callbacks_solve_with_exact_physical_objective_counts() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0], array![2.0])?;
+    let bounds = PointBounds::new(array![-2.0], array![2.0])?;
     for method in ["lbfgs", "steepest", "conjugate", "quasi", "newton", "trust"] {
         let mut physical_calls = 0;
         let mut gradient_calls = 0;
@@ -29,7 +31,14 @@ fn scalar_aware_derivative_callbacks_solve_with_exact_physical_objective_counts(
         let mut gradient =
             ObjectiveGradient::new(|scalar: &mut dyn Objective, point: ArrayView1<'_, f64>| {
                 gradient_calls += 1;
-                finite_difference_gradient(scalar, point, &bounds, f64::EPSILON.sqrt(), None)
+                finite_difference_gradient(
+                    scalar,
+                    point,
+                    Some(&bounds),
+                    &CoordinateControl::Scalar(f64::EPSILON.sqrt()),
+                    &CoordinateControl::Scalar(1.0),
+                    None,
+                )
             });
         let mut hessian =
             ObjectiveHessian::new(|scalar: &mut dyn Objective, point: ArrayView1<'_, f64>| {
@@ -104,10 +113,7 @@ fn scalar_aware_derivative_callbacks_solve_with_exact_physical_objective_counts(
                         &mut objective,
                         array![1.0].view(),
                         &bounds,
-                        &ModifiedNewtonOptions {
-                            local,
-                            ..Default::default()
-                        },
+                        &local,
                         callbacks,
                         Some(&mut hessian),
                     )?,
@@ -128,7 +134,7 @@ fn scalar_aware_derivative_callbacks_solve_with_exact_physical_objective_counts(
 /// A callback that swallows objective exhaustion cannot fabricate stationarity with a zero gradient.
 #[test]
 fn swallowed_gradient_probe_budget_error_cannot_certify_convergence() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0], array![2.0])?;
+    let bounds = PointBounds::new(array![-2.0], array![2.0])?;
     for method in ["lbfgs", "steepest", "trust"] {
         let mut calls = 0;
         let mut objective = |x: ArrayView1<'_, f64>| {
@@ -219,7 +225,7 @@ fn swallowed_gradient_probe_budget_error_cannot_certify_convergence() -> Result<
 /// A Hessian callback cannot bypass the objective cap by swallowing its blocked scalar probe.
 #[test]
 fn swallowed_hessian_probe_budget_error_stops_without_an_unverified_step() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0], array![2.0])?;
+    let bounds = PointBounds::new(array![-2.0], array![2.0])?;
     for trust in [false, true] {
         let mut calls = 0;
         let mut objective = |x: ArrayView1<'_, f64>| {
@@ -252,11 +258,8 @@ fn swallowed_hessian_probe_budget_error_stops_without_an_unverified_step() -> Re
                 &mut objective,
                 array![1.0].view(),
                 &bounds,
-                &ModifiedNewtonOptions {
-                    local: LocalOptions {
-                        max_evaluations: Some(2),
-                        ..Default::default()
-                    },
+                &LocalOptions {
+                    max_evaluations: Some(2),
                     ..Default::default()
                 },
                 GradientCallbacks {
@@ -271,7 +274,7 @@ fn swallowed_hessian_probe_budget_error_stops_without_an_unverified_step() -> Re
         assert!(!success);
         assert_eq!(point, array![1.0]);
         assert_eq!(counts.objective, 2);
-        assert_eq!(counts.hessian, 1);
+        assert_eq!(counts.hessian, 0);
         assert_eq!(calls, 2);
     }
     Ok(())

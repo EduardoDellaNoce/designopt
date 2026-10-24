@@ -47,10 +47,48 @@ pub fn rastrigin(points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
 /// Return one scalar per row. The global minimum is zero at the origin, up to rounding.
 /// The mean terms make the formula valid for every positive coordinate count.
 pub fn ackley(points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
+    ackley_with_parameters(points, &AckleyParameters::default())
+}
+
+/// Set finite coefficients of Ackley's radial funnel and cosine modulation.
+/// Changing these values changes the landscape. Registry output limits describe only the defaults.
+#[derive(Clone, Copy, Debug)]
+pub struct AckleyParameters {
+    /// Finite radial amplitude, default 20.
+    pub a: f64,
+    /// Finite radial decay, default 0.2. Negative values are permitted.
+    pub b: f64,
+    /// Finite cosine frequency, default 2*pi.
+    pub c: f64,
+}
+
+impl Default for AckleyParameters {
+    /// Return the published Ackley coefficients (20, 0.2, 2*pi).
+    fn default() -> Self {
+        Self {
+            a: 20.0,
+            b: 0.2,
+            c: TAU,
+        }
+    }
+}
+
+/// Evaluate parameterized Ackley values for finite sample rows with at least one coordinate.
+/// Return one finite value per row. Reject nonfinite coefficients and unrepresentable outputs.
+/// The formula is -a*exp(-b*rms(x))-exp(mean(cos(c*x)))+a+e. Use scaled norms to avoid squaring overflow.
+pub fn ackley_with_parameters(
+    points: ArrayView2<'_, f64>,
+    parameters: &AckleyParameters,
+) -> Result<Array1<f64>> {
+    finite_parameters(&[
+        ("a", parameters.a),
+        ("b", parameters.b),
+        ("c", parameters.c),
+    ])?;
     rows(points, None, 1, |x| {
         let norm = x.iter().fold(0.0f64, |norm, &x| norm.hypot(x)) / (x.len() as f64).sqrt();
-        let cosine = x.iter().map(|x| (TAU * x).cos()).sum::<f64>() / x.len() as f64;
-        -20.0 * (-0.2 * norm).exp() - cosine.exp() + 20.0 + E
+        let cosine = x.iter().map(|x| (parameters.c * x).cos()).sum::<f64>() / x.len() as f64;
+        -parameters.a * (-parameters.b * norm).exp() - cosine.exp() + parameters.a + E
     })
 }
 
@@ -300,11 +338,74 @@ pub fn goldstein_price(points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
 /// Return one scalar per row. On `[-5,10]` by `[0,15]`, the three global minima are
 /// approximately 0.397887 at (-pi,12.275), (pi,2.275), and (3*pi,2.475).
 pub fn branin(points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
+    branin_with_parameters(points, &BraninParameters::default())
+}
+
+/// Set finite valley and cosine coefficients of the two-coordinate Branin function.
+/// Registry minima and output limits apply only to the published defaults.
+#[derive(Clone, Copy, Debug)]
+pub struct BraninParameters {
+    /// Squared-valley weight, default 1.
+    pub a: f64,
+    /// Quadratic valley coefficient, default 5.1/(4*pi^2).
+    pub b: f64,
+    /// Linear valley coefficient, default 5/pi.
+    pub c: f64,
+    /// Valley shift, default 6.
+    pub r: f64,
+    /// Cosine weight and additive offset, default 10.
+    pub s: f64,
+    /// Cosine offset factor, default 1/(8*pi).
+    pub t: f64,
+}
+
+impl Default for BraninParameters {
+    /// Return the published Branin coefficients.
+    fn default() -> Self {
+        Self {
+            a: 1.0,
+            b: 5.1 / (4.0 * PI * PI),
+            c: 5.0 / PI,
+            r: 6.0,
+            s: 10.0,
+            t: 1.0 / (8.0 * PI),
+        }
+    }
+}
+
+/// Evaluate parameterized Branin values for finite two-coordinate sample rows.
+/// Return one finite value per row. All coefficients may have either sign but must be finite.
+/// The squared valley and cosine combine as a*(x1-b*x0^2+c*x0-r)^2+s*(1-t)*cos(x0)+s.
+pub fn branin_with_parameters(
+    points: ArrayView2<'_, f64>,
+    parameters: &BraninParameters,
+) -> Result<Array1<f64>> {
+    finite_parameters(&[
+        ("a", parameters.a),
+        ("b", parameters.b),
+        ("c", parameters.c),
+        ("r", parameters.r),
+        ("s", parameters.s),
+        ("t", parameters.t),
+    ])?;
     rows(points, Some(2), 2, |x| {
-        (x[1] - 5.1 * x[0] * x[0] / (4.0 * PI * PI) + 5.0 * x[0] / PI - 6.0).powi(2)
-            + 10.0 * (1.0 - 1.0 / (8.0 * PI)) * x[0].cos()
-            + 10.0
+        parameters.a
+            * (x[1] - parameters.b * x[0] * x[0] + parameters.c * x[0] - parameters.r).powi(2)
+            + parameters.s * (1.0 - parameters.t) * x[0].cos()
+            + parameters.s
     })
+}
+
+/// Reject nonfinite named benchmark coefficients before formula evaluation. Return no transformed data.
+fn finite_parameters(parameters: &[(&str, f64)]) -> Result<()> {
+    for &(name, value) in parameters {
+        if !value.is_finite() {
+            return Err(DesignOptError::InvalidInput(format!(
+                "{name} must be a finite real scalar"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Evaluate McCormick's sine and polynomial objective for finite real two-coordinate rows.

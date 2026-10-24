@@ -1,343 +1,318 @@
-# Native constrained point optimization
+# Constrained point optimization
 
-The `designopt_point::constrained` module minimizes a scalar objective over a finite design box.
-It also evaluates nonlinear inequality and equality residuals.
-Every numerical step runs in Rust.
-
-## Callback and tolerance contract
-
-`ConstraintCallback::evaluate` receives one design as `ArrayView1<f64>`.
-It returns `ConstraintResiduals` with separate inequality and equality vectors.
+The constrained methods minimize a scalar objective with inequality and equality residuals.
 Inequalities use `c(x) <= 0`. Equalities use `h(x) = 0`.
-`ConstraintTolerances` supplies one finite, nonnegative absolute tolerance for every residual.
-The tolerance vector lengths define the callback output dimensions.
-Empty vectors represent absent constraint families.
-`NonlinearConstraints::new` binds the stateful callback to those tolerances.
+All numerical models and solvers run in Rust.
 
-The constrained entry points use the existing `Objective` callback type.
-They accept positive infinity as an explicit raw objective rejection signal.
-This accepted superset applies only to constrained entry points.
-Existing finite-only point methods keep their finite scalar contract.
-NaN and negative infinite objectives return callback errors.
-Positive infinite inequality residuals reject a design.
-Negative infinite inequalities are inactive requirements.
-An infinite equality residual rejects a design. NaN residuals return callback errors.
-Callback errors and dimension changes return `Err`.
+## Inputs, callbacks, and evidence
 
-Residual tolerances check physical feasibility. They do not shift the optimization constraint boundary.
-For example, the mathematical inequality remains `c <= 0` when its acceptance tolerance is `1e-6`.
-Store scaled residuals in the callback when different engineering units need comparable numerical conditioning.
+Each objective callback receives one finite design vector.
+`ConstraintCallback` returns inequality and equality vectors in physical row order.
+`ConstraintTolerances` supplies one finite nonnegative tolerance per physical residual.
+These tolerances qualify feasibility. They do not shift the mathematical constraint boundary.
 
-```rust
-use designopt_core::{DesignBox, Result};
-use designopt_point::constrained::{
-    augmented_lagrangian, AugmentedLagrangianOptions, ConstraintResiduals,
-    ConstraintTolerances, NonlinearConstraints,
-};
-use ndarray::{array, ArrayView1};
+`PointBounds` permits outward infinite endpoints and finite fixed coordinates.
+Sequential linear programming (SLP), sequential quadratic programming (SQP), and augmented Lagrangian accept these bounds.
+Penalty continuation accepts the bounds supported by its selected inner optimizer.
+The Method of Moving Asymptotes (MMA) and randomized feasible-start recovery require finite bounds.
+Core `DesignBox` remains a finite geometry type.
 
-fn solve() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0], array![2.0])?;
-    let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2));
-    let mut residuals = |x: ArrayView1<'_, f64>| {
-        ConstraintResiduals::new(array![x[0] - 0.5], array![])
-    };
-    let mut constraints = NonlinearConstraints::new(
-        &mut residuals,
-        ConstraintTolerances::uniform(1, 0, 1e-6)?,
-    )?;
-    let result = augmented_lagrangian(
-        &mut objective, array![0.0].view(), &bounds, &mut constraints,
-        &AugmentedLagrangianOptions::default(), None,
-    )?;
-    assert!(result.success);
-    assert!((result.point[0] - 0.5).abs() < 2e-6);
-    Ok(())
-}
-```
+`max_evaluations` limits objective and constraint callback rows together.
+The shared ledger admits the objective callback first, then the combined constraint callback.
+An initial constraint denial preserves the scalar for SLP, SQP, and MMA, with unavailable feasibility.
+Penalty and augmented Lagrangian hide this incomplete initial scalar, but retain its charged row.
+An incomplete trial never replaces an accepted endpoint.
+It records each actual callback before invocation. Failed callbacks still consume rows.
+Analytic derivative arithmetic does not consume rows. Its requested model probes do.
+A caught denial remains visible to the enclosing solver.
+Separate objective and constraint counts describe actual work; they are not separate budgets.
+Explicit derivative batches admit all objective probes before all constraint probes.
+Native scalar providers each count as one actual callback batch.
+The nested solver counts merit rows in its own diagnostics, without charging another physical row.
+Its own merit limit stays separate from the shared physical row limit.
+The convergence callback's final tolerance argument defaults to `common.objective_tolerance`.
+Final stationarity controls remain in `common.stationarity`.
 
-## Feasible-start recovery
+A true custom convergence decision has these method-specific effects:
+Karush-Kuhn-Tucker (KKT) conditions combine feasibility, stationarity, multiplier signs, and complementary slackness.
 
-`feasible_start` evaluates only constraint residuals.
-It minimizes the squared positive tolerance excess of inequalities and equalities.
-It tries the supplied design before optional reproducible uniform box restarts.
-`strict_margin > 0` instead requires every active inequality to satisfy `c <= -strict_margin`.
-This option can prepare an interior design for a logarithmic barrier.
-Equalities retain their configured absolute tolerances.
+| Method | Effect of a true custom decision |
+| --- | --- |
+| MMA | Stop at the completed endpoint. An infeasible endpoint produces `Infeasible`. |
+| Exterior penalty | Request termination. Physical qualification produces `Infeasible` when needed. |
+| Logarithmic or inverse barrier | Require the duality gap, then qualify the requested stop physically. |
+| SLP and SQP | Require feasibility before declaring convergence. Their zero-step failure rules remain separate. |
+| Augmented Lagrangian | Return `Stalled` when the requested stop fails physical KKT conditions. |
 
-The result reports the best observed recovery design and independently evaluated residuals.
-Its `success` means only that the requested start criterion passed.
-It makes no objective-optimality claim.
-An unsuccessful local recovery does not prove that the problem is infeasible.
-`retain_history` controls storage of the actual recovery inner results.
+Feasible success still uses the selected first-order checks.
 
-## Exterior penalties and logarithmic barriers
+Completed endpoints retain their objective and residuals as one accepted observation.
+A budget-limited finalizer reuses that observation.
+An unlimited finalizer checks residuals once more for the final feasibility verdict.
+It retains the accepted objective and residual witness in the result.
+Publication combines accepted feasibility and fresh feasibility with logical AND.
+Both must pass before `feasible=Some(true)` is published.
+An accepted infeasible observation remains infeasible even when the stateful callback later returns feasible residuals.
+A fresh infeasible verdict also prevents success and removes cached optimality measures.
+When both verdicts are feasible, changed residual values preserve convergence.
+This is an explicit native extension of the Python target's fresh-verdict-only publication for unlimited runs.
+It keeps the published feasibility consistent with the retained physical evidence under stateful callbacks.
+The fresh callback still runs and consumes its actual rows. Its errors retain their original identity.
+Unavailable feasibility is `None`, not false.
+`solver_status` retains the algorithm decision before a budget or stop qualification.
+Final infeasibility replaces both converged status fields with `Infeasible`, as in the Python target.
+`budget_exhausted` reports a denied required physical operation.
+The iteration count describes completed outer records, including records omitted by retention controls.
 
-`penalty_barrier` solves a sequence of bounded transformed objectives.
-The default exterior penalty is:
+Feasible-start recovery uses residual-only callback rows and a required final residual observation.
+Its `feasible` value is `Some(bool)` after that observation and `None` when admission is denied.
+Its `solver_status` preserves the nominal recovery outcome before final qualification.
+Denial produces `MaxEvaluations` and prevents success.
+Recovery reserves the final residual row before the inner solves.
+An inner merit-row limit ends one start and permits later restarts when physical capacity remains.
+It does not become a shared physical budget denial.
+A qualifying physical probe ends recovery before another restart, even when the custom inner method then reaches its own limit.
+The reserved final residual observation still qualifies that retained design.
+
+The native scalar domain deliberately extends the finite Python reference domain.
+Positive infinite objectives reject a design. NaN and negative infinite objectives raise errors.
+Positive infinite inequalities reject a design. Negative infinite inequalities are inactive rows.
+Infinite equalities reject a design. NaN residuals raise errors.
+Inactive rows are omitted from finite LP, QP, and MMA models.
+An MMA candidate rejected by the original model does not replace the last accepted endpoint.
+Clipped solver values never establish physical feasibility or convergence.
+Unavailable analytic merit derivatives produce a `NumericalError` result at the accepted design.
+This includes finite centers whose numerical physical probes are all rejected.
+
+## Final stationarity verification
+
+Penalty, SLP, SQP, and MMA first apply their own stopping rules.
+A feasible convergence claim then uses one shared feasible-direction linear program (LP):
 
 ```text
-f(x) + [sum(max(c_i(x), 0)^2) + sum(h_j(x)^2)] / factor
+minimize    gradient(f) dot d
+subject to  J_active d <= 0
+            J_equality d = 0
+            norm(d, 1) <= radius
+            d_i >= 0 at an active lower bound
+            d_i <= 0 at an active upper bound
+            d_i = 0 for a fixed coordinate
 ```
 
-The default update halves the positive `factor` after each outer solve.
-This increases the cost of physical violations.
-It also makes the subproblem more ill-conditioned near a narrow feasible set.
-The final physical multipliers are `lambda_i = 2*max(c_i,0)/factor` and `mu_j = 2*h_j/factor`.
+The implementation splits each direction into allowed nonnegative positive and negative parts.
+Inactive bounds do not truncate a direction by their remaining distance.
+The descent rate is `max(0,-gradient(f) dot d)/radius`.
+Without active nonlinear constraints, it equals the projected-gradient infinity norm.
+This follows from the duality of the one-norm ball and the infinity norm.
 
-`PenaltyMode::LogBarrier` uses:
+`StationarityOptions` defaults to verification, radius one, and native simplex controls.
+The default relative tolerance is `max(sqrt(constraint_tolerance),1e-6)`.
+The threshold multiplies it by `max(1,norm(projected_initial_gradient,infinity))`.
+The default activity tolerance is `max(constraint_tolerance,1e-8)`.
+Physical row tolerances supply their strictest common scale.
+Bound activity scales by positive finite coordinate width, or one otherwise.
+Barrier multipliers can also activate nearby inequalities when their derivative contribution exceeds the threshold.
 
-```text
-f(x) - factor*sum(log(-c_i(x))) + sum(h_j(x)^2)/factor
-```
+An LP that ends without an optimum cannot certify stationarity.
+Failed verification changes a convergence claim to `Stalled`.
+A denied probe changes it to `MaxEvaluations`.
+An all-fixed feasible design needs no derivative or verification LP.
+These checks establish tolerance-limited first-order evidence. They do not prove a minimum.
 
-It rejects active inequalities at or outside `c_i = 0`.
-The initial design must therefore have strictly negative active inequality residuals.
-Smaller factors weaken the inequality barrier and strengthen the equality penalty.
-Its physical inequality multipliers are `lambda_i = -factor/c_i`.
-An inactive negative infinite inequality contributes no barrier term and has zero multiplier.
-For a smooth inner solve, physical residual derivatives estimate the nearest linearized inequality boundary.
-The solver caps its numerical derivative step at one thousandth of that estimated interior distance.
-This reduces barrier crossings as the interior shrinks.
-The estimate is local. Strong constraint curvature can still invalidate distant probes.
+## Penalty and barrier continuation
 
-`ConstrainedInnerSolver` selects projected limited-memory BFGS or coordinate pattern search.
-BFGS means Broyden-Fletcher-Goldfarb-Shanno inverse-curvature updates.
-It is the default for smooth transformed objectives.
-Pattern search polls coordinate directions and can handle nonsmooth transformed objectives.
-Its geometric inner convergence does not establish constrained stationarity.
-Changing the inner method can change computational cost and the final solution quality.
+Exterior mode minimizes `f + [sum(P(c))+sum(h^2)]/factor`.
+The default elementwise penalty is `P(c)=max(c,0)^2`.
+`PenaltyFunction` can supply another elementwise transformation.
+It must return one nonnegative value per residual. Positive infinity can reject a residual.
+
+Barrier mode minimizes `f + factor*sum(B(c)) + sum(h^2)/factor`.
+The default logarithmic barrier is `B(c)=-log(-c)` for `c<0`.
+The inverse barrier is `B(c)=-1/c` on the same domain.
+Both reject `c>=0`. A custom barrier may return negative finite values.
+The direct squared, logarithmic, and inverse formulas retain efficient native paths.
+
+The first predecessor objective is positive infinity.
+An unchanged initial design cannot terminate the first solved subproblem.
+An objective plateau must also be physically feasible.
+Barrier mode additionally requires `sum(lambda_i*(-c_i)) <= duality_gap_tolerance`.
+The default gap tolerance is `1e-6`.
+Multiplier estimates use `lambda_i=factor*B'(c_i)`.
+Custom barrier derivatives use central differences in `log(-c)` with offset `1e-3`.
+These probes stay inside the barrier domain.
+
+The default factor update halves the factor.
+It runs only when another subproblem will run.
+No minimum-factor floor replaces the continuation criterion.
+An outer stop request takes priority over an inner numerical failure.
+History retains the actual factor and optional duality gap.
 
 ## Augmented Lagrangian
 
-`augmented_lagrangian` adds physical multipliers to quadratic violation terms.
-For penalty strength `p > 0`, it solves:
+The Powell-Hestenes-Rockafellar objective is
 
 ```text
-f + mu^T h + p*||h||^2/2
-  + [||max(0, lambda+p*c)||^2 - ||lambda||^2]/(2*p)
+f + mu dot h + penalty*norm(h,2)^2/2
+  + [norm(max(0,lambda+penalty*c),2)^2-norm(lambda,2)^2]/(2*penalty)
 ```
 
-It then applies `lambda = max(0, lambda+p*c)` and `mu = mu+p*h`.
-These multiplier updates can enforce constraints without continually increasing penalty strength.
-The method increases `p` when feasibility and inactive-multiplier progress decrease too slowly.
-The penalty cap prevents unlimited numerical growth. Reaching it does not establish convergence.
+After each inner solve, update `lambda=max(0,lambda+penalty*c)` and `mu=mu+penalty*h`.
+Raise the penalty only when feasibility and inactive-multiplier progress are insufficient.
+The stable native multiplier arithmetic remains unchanged.
 
-## Sequential linear and quadratic programming
+Stationarity uses the Lagrangian gradient with only bound-blocked components set to zero.
+It does not clip gradient magnitude by bound distance.
+The threshold is `stationarity_tolerance*max(1,norm(projected_initial_objective_gradient,infinity))`.
+The default stationarity tolerance remains `1e-5`.
+History reports the actual threshold.
+Physical feasibility, stationarity, and complementary slackness must all pass.
+A candidate becomes accepted only after its required endpoint evidence completes.
 
-`SequentialOptions` controls both sequential programming entry points.
-Each method builds constraint derivatives from one bounded physical stencil sweep.
-The methods omit inactive negative infinite inequalities from their finite affine models.
-Their original-row multiplier mapping remains explicit.
+## Sequential linear programming
 
-`sequential_linear_programming` minimizes `gradient(f)^T s` over a bounded displacement `s`.
-Its constraints are `J_c*s <= -c` and `J_h*s = -h`.
-The native two-phase simplex method solves this linear program.
-Coordinate move limits prevent unlimited reliance on a local affine model.
-Accepted full steps expand those limits. Short or rejected steps contract them.
-
-`sequential_quadratic_programming` minimizes `gradient(f)^T s + s^T B s/2` with the same affine constraints.
-The native convex active-set solver computes this quadratic step.
-Its phase-I linear program can repair an infeasible affine starting point.
-The Hessian model `B` starts as the identity matrix.
-Guarded BFGS secant updates use physical Lagrangian gradient changes after accepted steps.
-Both endpoint gradients use the same updated physical multipliers.
-This avoids mixing multiplier changes into a curvature secant.
-The update must also admit a triangular matrix factorization that verifies numerical positive curvature.
-This Cholesky factorization prevents roundoff from passing an indefinite model to the convex solver.
-
-Both methods search the physical merit `f + weight*(sum(max(c,0)) + sum(abs(h)))`.
-The merit weight increases when physical model multipliers require a larger penalty.
-Backtracking requires an actual merit decrease and an Armijo fraction of predicted decrease.
-An infeasible affine model can trigger larger moves before termination.
-Such a failed local model never proves nonlinear physical infeasibility.
-Final physical first-order checks qualify convergence, even when a subproblem has an optimality certificate.
-Optional outer records retain the actual native `ProgramResult` and its original-row multipliers.
-
-## Method of moving asymptotes
-
-`method_of_moving_asymptotes` builds convex separable reciprocal models for the objective and inequalities:
+SLP uses a linearized exact-penalty model with variables `[d,t,u,v]`:
 
 ```text
-model(x) = sum(p_i/(U_i-x_i) + q_i/(x_i-L_i)) + r
+minimize    gradient(f) dot d + weight*sum(t,u,v)
+subject to  c + J_c d - t <= 0
+            h + J_h d - u + v = 0
+            move_lower <= d <= move_upper
+            t,u,v >= 0
 ```
 
-The positive coefficients match each row's current value and gradient.
-Positive derivatives contribute to `p`; negative derivatives contribute to `q`.
-Equal regularization additions preserve the matched gradient and add local convex curvature.
-Equality residuals use affine models.
-Fixed coordinates retain their physical bounds and have zero numerical derivatives.
-Reciprocal coefficient construction, pole checks, and reciprocal evaluation include only free coordinates.
-This prevents unused fixed-coordinate magnitudes from blocking optimization of free coordinates.
-Diagnostics list `free_coordinates` explicitly. Sum reciprocal terms only over these indices.
-Fixed-coordinate coefficient columns are zero, and their pole entries equal the physical fixed value.
+This elastic LP remains feasible when no physical feasible step exists inside the move box.
+At an infeasible design, SLP also solves a violation-only LP.
+It raises the weight by ten, at most ten times, until restoration and merit decrease are sufficient.
+This feasibility steering permits progress through infeasible physical endpoints.
 
-The asymptotes `L` and `U` are reciprocal poles where denominators vanish.
-Free-coordinate move bounds stay strictly between those poles and inside the physical box.
-Consecutive direction reversals shrink pole distances.
-Consecutive same-sign moves expand them.
-Distance caps limit numerical growth and collapse.
-Nonfinite reciprocal coefficients produce an explicit numerical termination before approximation evaluation.
+SLP accepts an actual/predicted merit-reduction ratio of at least `0.1`.
+It expands the move allowance at ratios of at least `0.75`.
+It contracts the allowance at ratios below `0.25`.
+Rejected trials retry inside the same outer iteration.
+At the smallest allowance, a scaled predicted slope distinguishes zero steps from unavailable descent.
+A repeated infeasible zero step returns `Infeasible` when the stopping criterion passes.
+This is a termination signal, not a global infeasibility proof.
 
-The native augmented-Lagrangian method solves each reciprocal approximation.
-A subsequent physical L1 merit search accepts only improving original-model designs.
-Physical stationarity and complementarity checks use original derivatives and candidate physical multipliers.
-Each retained record includes approximation results, poles, move bounds, and reciprocal coefficients.
-Approximation callbacks have separate counts. They do not consume the original-model callback budget.
-This basic method does not implement globally conservative approximation updates.
-It can fail on poor local models without proving physical infeasibility.
+Defaults are move allowance `0.5`, update `0.5`, minimum allowance `1e-6`, and initial weight one.
+The default optimality tolerance is `1e-6`.
+Relative moves use `allowance*max(abs(x),1)`.
+Absolute moves use `allowance*(upper-lower)`.
+The resulting move box must be finite and inside the physical bounds.
+A supplied move callback overrides both selections.
+SLP has no line-search callback in this interface.
+History retains move allowance, weight, actual/predicted reductions, rejected trials, and the elastic LP result.
 
-## Analytic providers and policy callbacks
+## Sequential quadratic programming
 
-Every existing entry point retains its original signature and native defaults.
-The additive `*_with_callbacks` entry points accept a mutable `ConstrainedCallbacks` record before the progress callback.
-`feasible_start_with_callbacks` appends that record after its options argument.
-Missing fields select the native behavior.
-Analytic providers and custom policies can change the optimization path, computational cost, and final solution quality.
-Callbacks can retain local state. They do not require thread-safe state or global lifetimes.
+SQP solves a quadratic objective model with hard linearized residual constraints.
+Displacement bounds are the full physical bounds minus the current design.
+An infeasible QP linearization returns `NoFeasibleStep`.
+An unsuccessful QP with another status returns `NumericalError`.
+The result retains the failed QP, its status, and its message.
+Custom program results retain the actual `initial_point`, optional `preparation_program`, and recursive `preparation_result` evidence.
+The Python parser requires these fields and reads the same native linear-program objects and nested dictionaries that the serializer returns.
+A QP iteration limit does not exhaust the outer physical callback budget.
+Contradictory custom results claiming success with an explicit work-limit or stop status retain that non-successful native status.
 
-`gradient` accepts the shared `Gradient` trait.
-A point-only provider returns the original objective gradient.
-`ObjectiveGradient::new` also supplies the actual original scalar through `evaluate_with_objective`.
-Each scalar probe consumes the enclosing objective budget and must remain inside the physical box.
-Objective-only derivative probes do not invoke physical constraints.
-The original scalar context preserves positive infinity as raw rejection, including probes away from the current point.
-It rejects NaN and negative infinity. It does not replace rejection with a finite merit value.
+The default curvature policy is `DiagonalShift` with minimum curvature `1e-8`.
+It scales the symmetric matrix before eigenvalue calculation.
+It raises the smallest eigenvalue to `max(minimum_curvature,100*spacing(max_abs_entry))`.
+This also handles zero and weak positive curvature.
+`Strict` passes the assembled matrix unchanged to the convex QP validator.
+The shift changes only the current step model, not the stored BFGS approximation.
+History and the final result report shifts.
 
-`jacobian` accepts `ConstraintJacobian` and returns `ConstraintJacobians { inequality, equality }`.
-Each matrix has one row per physical residual and one column per design coordinate.
-`ContextConstraintJacobian::new` supplies the actual residual callback through `evaluate_with_constraints`.
-Its probes consume only the residual budget.
-Provider dimensions and finite values are checked before use.
-Fixed-coordinate derivatives are zeroed because those coordinates have no feasible motion.
-Inactive negative infinite inequality rows also have zero derivative contributions.
+When `use_bfgs` is true, SQP uses Powell-damped Broyden-Fletcher-Goldfarb-Shanno updates.
+Both secant gradients use the newest physical multipliers.
+For `s dot y < 0.2*s dot B s`, damping mixes `y` with `B s`.
+This retains weak or negative curvature information while preserving positive model curvature.
+The result records damping and both curvature measures.
+Numerical or supplied objective/Lagrangian Hessians remain available when BFGS is disabled.
 
-Sequential methods and moving asymptotes use these providers in model construction and endpoint stationarity checks.
-Penalty and augmented-Lagrangian smooth inner solves combine them through the transformed objective's chain rule.
-Their final stationarity checks use the same original providers with physical multipliers.
-Omitted derivative families use bounded numerical differences independently.
-Analytic providers must describe the supplied physical functions accurately. Their accuracy is a caller contract.
+Each merit row receives `abs(lambda)+max(1,abs(lambda))`.
+Later weights use the larger of that value and its average with the previous weight.
+A line search with `converged=false` rejects the step even when it returns a positive multiplier.
+SQP keeps the design and records step size zero.
+Only a rejected evaluated zero trial can still satisfy the stopping rule.
+Other rejection returns `NoFeasibleStep`.
+Tiny QP steps use coordinate rounding scales and `10*QP_tolerance*finite_width`.
 
-`hessian` accepts the shared `Hessian` trait for sequential quadratic programming.
-`ObjectiveHessian::new` receives the actual scalar selected by `hessian_model`.
-`ConstrainedHessianModel::Lagrangian` uses the current physical multipliers. `Objective` selects the original scalar alone.
-Both contexts preserve positive infinite rejection. Lagrangian probes consume both physical callback budgets.
-The provider must return a finite symmetric design-sized matrix.
-Resolved negative curvature receives a diagonal shift before the convex quadratic subproblem.
-That shifted curvature is a step model. It does not change original physical values or final stationarity evidence.
-Without an explicit Hessian provider, guarded Lagrangian BFGS updates remain the default.
+## Method of Moving Asymptotes
 
-The following policy fields replace specific native decisions:
+MMA matches each finite objective and inequality row with reciprocal terms.
+For width `w`, derivative `df`, and poles `L,U`, the 2007 coefficients are
 
-- `linear_solver` receives a `LinearProgram` and `SimplexOptions`. It returns `ProgramResult`.
-- `quadratic_solver` receives a `QuadraticProgram`, displacement start, and `ActiveSetOptions`. It returns `ProgramResult`.
-- `move_limits` receives the physical point, current allowance, and physical box. It returns a physical move sub-box.
-- `line_search` uses the shared `LineSearch` trait with the actual counted physical L1 merit and maximum multiplier one.
-- `convergence` receives consecutive original scalars, actual endpoint residuals, iteration, and a configured tolerance.
-- `penalty_update` receives the initial divisor, current divisor, and completed iteration. It must return a positive finite divisor.
-- `inner_optimizer` receives the actual counted transformed scalar, bounded start, physical box, and remaining evaluation allowance.
-- `mma_solver` receives a complete `MmaSubproblem` and its native augmented-Lagrangian options.
+```text
+common = 0.001*abs(df) + raa0/w
+p = (max(df,0)+common)*(U-x)^2
+q = (max(-df,0)+common)*(x-L)^2
+r = f-sum(p/(U-x)+q/(x-L))
+```
 
-Custom program endpoints must independently satisfy their coefficient model and dimensions.
-Custom line-search multipliers must lie in `[0,1]`. Their physical endpoints are evaluated independently.
-A search completion flag does not replace a physical merit acceptance test.
-A convergence request can stop the method, but failed physical first-order checks produce `Stalled`.
-`convergence_tolerance` can supply a hook tolerance separately from physical stationarity and complementarity tolerances.
+The common addition cancels in the first derivative and adds curvature to both reciprocal sides.
+The default `raa0=1e-2` gives conservative near-stationary steps on normally scaled problems.
+It supports interior optima that the earlier nearly monotone approximation could miss.
+Larger regularization changes step quality and speed. It is an exposed mathematical choice.
 
-`CustomInnerResult` stores `point`, `status`, optional `n_iterations`, and `message`.
-It makes no physical success claim.
-Stopped, numerical failure, and exhausted evaluation statuses propagate to enclosing methods.
-Known objective and residual work comes from the enclosing ledger, not provider-reported totals.
-Custom internal iteration and derivative work remains provider-owned when it is not observable through these callbacks.
-The inner optimizer receives `None` when neither enclosing callback family has a hard evaluation cap.
-The same custom inner optimizer contract is available for residual-only feasible-start recovery.
-Recovery can report physical feasibility while retaining an unsuccessful work-limit status.
+The first two iterations place poles one design width from the point.
+Later sign reversals contract distances by `asymptote_update=0.7`.
+Equal motion signs relax them by `(1/asymptote_update)^asymptote_relaxation_exponent`, with exponent `0.5`.
+Zero motion participates in the sign comparison.
+Distances are clamped to `(0.01,10)` widths on every iteration.
+Update one and exponent zero are valid endpoints.
+Move bounds lie `move_limit_fraction=0.1` of the way from each pole toward the design.
+They intersect physical bounds. There is no additional width-based move cap.
 
-Protected scalar and residual contexts retain an exhaustion flag.
-A callback cannot catch a blocked-probe error and then manufacture a successful work-limit result.
-The reserved independent final checks remain inside both hard callback caps.
+Each equality becomes two affine inequalities.
+One nonnegative artificial variable relaxes each approximation row:
 
-## Standalone reciprocal subproblems
+```text
+minimize    f0_approx(x) + sum(c*y+d*y^2/2)
+subject to  fi_approx(x)-y_i <= 0
+            alpha <= x <= beta
+            y >= 0
+```
 
-`MmaSubproblem` stores the matching point, positive and negative coefficient matrices, constants, poles,
-finite move bounds, affine equality values and gradients, and residual tolerances.
-Row zero is the objective. Later rows are nonpositive reciprocal inequalities.
-Objective-only subproblems are valid.
-All free-coordinate move bounds must lie strictly between their poles.
-Fixed-coordinate coefficient columns must be zero. Their physical fixed values remain unchanged.
+Defaults are `c=1000` and `d=1`.
+Large enough `c` gives an exact penalty with `y=0` at a solution.
+Smaller costs can trade physical violation for objective improvement.
+Final physical feasibility reports that tradeoff.
+Hard-constraint augmented Lagrangian subproblems are not equivalent to this model.
 
-`mma_subproblem(&problem, &options, optional_solver)` uses the same path as outer moving asymptotes.
-The default solver is native augmented Lagrangian.
-It returns the actual coefficient-model objective, residuals, physical feasibility, multipliers, and first-order evidence.
-An optional `MmaSubproblemSolver` can replace the coefficient-model solve.
-Its status and candidate are independently checked against the coefficient model.
-An out-of-box custom candidate cannot report success and has no verified objective value.
-Approximation arithmetic and checks have separate counts from original physical model callbacks.
+The native primal-dual interior-point solver follows barrier parameters `1,0.1,...`.
+It reaches the first parameter at most `subproblem_tolerance=1e-7`.
+Each level allows `subproblem_max_iterations=200` Newton steps.
+The reduced Newton system has one row per free coordinate and soft inequality.
+A fraction-to-boundary step keeps positive variables positive and designs strictly inside move bounds.
+Up to 50 halvings seek a smaller Euclidean residual norm.
+Success requires the largest final perturbed Karush-Kuhn-Tucker residual to be at most `0.9*epsilon`.
+Intermediate levels guide the path; they do not determine final success.
 
-## Physical results and stopping evidence
+MMA evaluates a successful subproblem design directly. It has no physical merit backtracking.
+Explicit subproblem failure returns `NumericalError` at the last accepted physical point.
+Failed subproblem evidence remains available.
+The outer default is 1000 iterations, with objective-change stopping and final feasible-direction verification.
+The default stopping rule requires feasibility.
+A custom convergence callback returning true stops MMA even when the endpoint is infeasible.
+That completed physical check produces `Infeasible` in both status fields, without success.
+SLP keeps its feasibility prerequisite for custom stops.
+Rounded move bounds that collide with a pole or each other produce `NoRepresentableProgress`.
+They do not raise an invalid-input error for an otherwise valid problem.
 
-`objective_value` and `final_constraints` always describe the original physical model.
-Inner results describe the transformed merit and use a separate finite scalar view.
-Finite merit values are clipped to `[-1e100, 1e100]`.
-Rejected or invalid positive merits receive `1e110`.
-Every clipped or rejected merit increments `finite_view_clips`.
-This clipping preserves a finite inner interface. It can flatten extremely large merit values.
-Analytic inner derivatives are zero on the finite view's clipped constant regions.
-Physical stationarity always uses original derivatives and residuals.
-Use sensible physical scaling to avoid that loss of search information.
-Raw rejection remains visible in the physical result and `rejected_evaluations`.
+Fixed coordinates never enter reciprocal arithmetic or the subproblem.
+Their diagnostic poles are NaN, meaning unavailable.
+An all-fixed design creates one record without derivatives or a subproblem.
+It returns `Converged`, `Infeasible`, or `NoFeasibleStep` according to feasibility and the criterion.
+Stop callbacks retain priority.
 
-`feasible` reports fresh physical residual and box feasibility.
-`final_checked` reports whether independent final callbacks ran.
-`converged` and `success` require all of these checks:
-
-- The independently evaluated physical residuals pass their own tolerances.
-- The raw objective is finite.
-- The projected Lagrangian-gradient infinity norm passes `stationarity_tolerance`.
-- `max(abs(lambda_i*c_i))` passes `complementarity_tolerance`.
-- The final model matches the model used for the stationarity check.
-
-The Lagrangian is `f + lambda^T c + mu^T h`.
-Projected stationarity measures `max(abs(x - clip(x - gradient(L))))` in exact arithmetic.
-The implementation evaluates the equivalent bound-distance expression to reduce cancellation.
-Configured analytic providers or bound-aware differences supply derivatives inside the physical box.
-At a bound, or after a rejected probe, an available one-sided difference can replace a central difference.
-An unavailable derivative cannot produce a convergence certificate.
-
-These are Karush-Kuhn-Tucker first-order checks.
-They assume locally smooth, deterministic model outputs and meaningful derivative scales.
-They do not prove a local minimum, global optimality, or physical infeasibility.
-Stateful callbacks are supported, but callbacks must return the same physical values at repeated designs.
-A changed independent final evaluation invalidates cached stationarity evidence.
-
-## Budgets and diagnostics
-
-`max_evaluations` caps invoked original objective callbacks.
-`max_constraint_evaluations` separately caps invoked residual callbacks.
-Inner solves, derivative probes, and independent final checks all consume these budgets.
-The implementation reserves one objective and residual call for independent final verification.
-A zero budget prevents both callbacks and returns no physical evidence.
-Budget exhaustion is an ordinary result with `success = false`.
-Counts report actual work even when history retention is disabled or thinned.
-
-Optional outer records retain original values, multipliers, first-order measures, inner results, counts, and time.
-`history_stride` and `history_limit` change storage only.
-The progress callback observes every completed outer endpoint and can request a non-successful stop.
-Inner history follows the selected inner optimizer's own controls.
-
-## Component release notes
-
-- Fixed original gradient and objective/Lagrangian Hessian contexts to preserve counted positive infinite rejection.
-- Retained finite-only transformed merit contexts, invalid-scalar errors, caught work-limit flags, and independent physical final checks.
-- Added analytic objective gradients, constraint Jacobians, and explicit objective/Lagrangian SQP Hessians through additive callback entry points.
-- Added counted derivative contexts, independent derivative-family probes, and work-limit flags that survive caught callback errors.
-- Added custom coefficient solvers, physical merit searches, move boxes, convergence policies, inner optimizers, and penalty updates.
-- Added standalone reciprocal MMA subproblems and a shared outer/standalone native solve path.
-- Fixed moving asymptotes for large unused fixed coordinates by excluding them from reciprocal arithmetic and pole checks.
-- Added native typed nonlinear residuals and per-residual physical tolerances.
-- Added residual-only feasible-start recovery with optional strict inequality margins.
-- Added exterior penalties, logarithmic barriers, and augmented-Lagrangian multiplier updates.
-- Added native sequential linear and quadratic programming with physical merit search.
-- Added reciprocal moving-asymptotes models, adaptive poles, and native approximation solves.
-- Added separate physical verification, first-order evidence, callback budgets, and optional outer diagnostics.
-- The parent maintains the shared component and workspace changelogs during parallel integration.
+`mma_subproblem` accepts finite positive-width coefficient models.
+It returns design, artificial variables, complete objective, tri-state success, message, and final numerical evidence.
+That evidence includes Newton iterations, residual norm, barrier parameter, and multipliers.
+A custom native solver receives an owned `MmaSubproblemContext` with a feasible `[x,y]` start and bounds.
+The context provides objective and constraint methods for finite probes strictly between reciprocal poles.
+These probes may cross move bounds or the artificial-variable lower bounds.
+The solver returns all variables and `Some(true)`, `Some(false)`, or `None` success evidence.
+The Python callback receives `(objective,start,bounds,constraint)` and returns `(variables,success)`.
+The returned candidate is checked separately for dimension, finite values, and all solution bounds.
+Invalid returned candidates raise errors.
+Unavailable success never becomes a verified subproblem certificate.

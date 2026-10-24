@@ -12,6 +12,59 @@ use ndarray::{Array1, Array2, ArrayView2, array};
 
 type ScalarBenchmark = fn(ArrayView2<'_, f64>) -> Result<Array1<f64>>;
 
+/// Published coefficient defaults stay fixed while explicit coefficients change the benchmark landscape.
+#[test]
+fn ackley_and_branin_accept_finite_configurable_coefficients() {
+    let ackley_value = ackley_with_parameters(
+        array![[1.0, 1.0]].view(),
+        &AckleyParameters {
+            a: 10.0,
+            ..Default::default()
+        },
+    )
+    .unwrap()[0];
+    assert!((ackley_value - 1.8126924692201816).abs() < 1e-13);
+    let branin_value = branin_with_parameters(
+        array![[0.0, 0.0]].view(),
+        &BraninParameters {
+            a: 2.0,
+            ..Default::default()
+        },
+    )
+    .unwrap()[0];
+    assert!((branin_value - 91.60211264227026).abs() < 1e-12);
+    assert!(
+        ackley_with_parameters(
+            array![[1.0]].view(),
+            &AckleyParameters {
+                c: f64::INFINITY,
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        branin_with_parameters(
+            array![[0.0, 0.0]].view(),
+            &BraninParameters {
+                r: f64::NAN,
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        ackley_with_parameters(
+            array![[1.0]].view(),
+            &AckleyParameters {
+                a: -1.0,
+                ..Default::default()
+            }
+        )
+        .is_ok()
+    );
+}
+
 #[test]
 /// Registry metadata retains study limits and coordinate roles without clipping function inputs.
 fn registry_metadata_preserves_limits_roles_and_direct_evaluation() {

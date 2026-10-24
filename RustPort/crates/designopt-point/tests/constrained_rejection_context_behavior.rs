@@ -3,7 +3,8 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignBox, DesignOptError, Result};
+use designopt_core::{DesignOptError, Result};
+use designopt_point::PointBounds;
 use designopt_point::constrained::{
     ConstrainedCallbacks, ConstrainedHessianModel, ConstrainedOptions, ConstraintCallback,
     ConstraintJacobians, ConstraintResiduals, ConstraintTolerances, ContextConstraintJacobian,
@@ -16,7 +17,7 @@ use ndarray::{Array2, ArrayView1, array};
 /// A valid rejection probe must expose positive infinity through the original scalar context.
 #[test]
 fn original_gradient_context_preserves_positive_infinite_rejection() -> Result<()> {
-    let bounds = DesignBox::new(array![-1.0], array![1.0])?;
+    let bounds = PointBounds::new(array![-1.0], array![1.0])?;
     let mut physical_calls = 0;
     let mut objective = |x: ArrayView1<'_, f64>| {
         physical_calls += 1;
@@ -55,7 +56,13 @@ fn original_gradient_context_preserves_positive_infinite_rejection() -> Result<(
     );
     let result = outcome?;
     assert!(result.success && result.final_checked && result.converged);
-    assert_eq!(result.objective_value, Some(0.0));
+    // Numerical Hessians and the selected search need not produce an exactly representable zero.
+    assert!(result.point[0].abs() <= 1e-12);
+    assert!(
+        result
+            .objective_value
+            .is_some_and(|value| (0.0..=1e-24).contains(&value))
+    );
     assert_eq!(result.counts.objective, physical_calls);
     assert_eq!(result.rejected_evaluations, rejected_probes);
     assert!(rejected_probes > 0);
@@ -66,9 +73,17 @@ fn original_gradient_context_preserves_positive_infinite_rejection() -> Result<(
 /// Hessian probes have a hard objective cap, even when the provider catches the blocked-probe error.
 #[test]
 fn hessian_context_preserves_caught_objective_budget_failures() -> Result<()> {
-    let bounds = DesignBox::new(array![-1.0], array![1.0])?;
-    let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2));
-    let mut residuals = |_x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![-1.0], array![]);
+    let bounds = PointBounds::new(array![-1.0], array![1.0])?;
+    let mut objective_calls = 0;
+    let mut objective = |x: ArrayView1<'_, f64>| {
+        objective_calls += 1;
+        Ok((x[0] - 1.0).powi(2))
+    };
+    let mut constraint_calls = 0;
+    let mut residuals = |_x: ArrayView1<'_, f64>| {
+        constraint_calls += 1;
+        ConstraintResiduals::new(array![-1.0], array![])
+    };
     let mut constraints =
         NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
     let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![2.0 * (x[0] - 1.0)]);
@@ -78,10 +93,13 @@ fn hessian_context_preserves_caught_objective_budget_failures() -> Result<()> {
             equality: Array2::zeros((0, 1)),
         })
     };
+    let mut denied_probes = 0;
     let mut hessian =
         ObjectiveHessian::new(|scalar: &mut dyn Objective, x: ArrayView1<'_, f64>| {
             for _ in 0..20 {
-                let _ = scalar.evaluate(x);
+                if scalar.evaluate(x).is_err() {
+                    denied_probes += 1;
+                }
             }
             Ok(array![[2.0]])
         });
@@ -107,7 +125,17 @@ fn hessian_context_preserves_caught_objective_budget_failures() -> Result<()> {
         None,
     )?;
     assert_eq!(result.status, OptimizationStatus::MaxEvaluations);
-    assert_eq!(result.counts.objective, 3);
+    // The total cap admits the initial objective/residual and one objective-only Hessian probe.
+    assert_eq!(result.counts.objective, 2);
+    assert_eq!(result.counts.constraints, 1);
+    assert_eq!(result.counts.total(), 3);
+    assert_eq!(result.counts.objective, objective_calls);
+    assert_eq!(result.counts.constraints, constraint_calls);
+    assert!(denied_probes > 0 && result.budget_exhausted);
+    assert_eq!(result.point, array![0.0]);
+    assert_eq!(result.objective_value, Some(1.0));
+    assert_eq!(result.feasible, Some(true));
+    assert_eq!(result.n_iterations, 0);
     assert!(!result.success && result.final_checked);
     Ok(())
 }
@@ -115,7 +143,7 @@ fn hessian_context_preserves_caught_objective_budget_failures() -> Result<()> {
 /// Lagrangian Hessian contexts include nonzero physical multipliers after an accepted constrained step.
 #[test]
 fn hessian_context_uses_updated_nonzero_physical_multipliers() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0], array![2.0])?;
+    let bounds = PointBounds::new(array![-2.0], array![2.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| {
         Ok(if x[0] > 1.5 {
             f64::INFINITY
@@ -186,7 +214,7 @@ fn hessian_context_uses_updated_nonzero_physical_multipliers() -> Result<()> {
 /// Original-objective Hessian contexts retain the same raw rejection domain as gradient contexts.
 #[test]
 fn original_hessian_context_preserves_positive_infinite_rejection() -> Result<()> {
-    let bounds = DesignBox::new(array![-1.0], array![1.0])?;
+    let bounds = PointBounds::new(array![-1.0], array![1.0])?;
     let mut physical_calls = 0;
     let mut objective = |x: ArrayView1<'_, f64>| {
         physical_calls += 1;
@@ -235,11 +263,11 @@ fn original_hessian_context_preserves_positive_infinite_rejection() -> Result<()
     Ok(())
 }
 
-/// Final raw rejection invalidates an analytic first-order certificate and retains the actual rejected value.
+/// Final rejection invalidates first-order evidence while the solver's accepted residual witness stays intact.
 #[test]
-fn independent_final_check_retains_raw_rejection_with_analytic_providers() -> Result<()> {
+fn final_qualification_preserves_objective_witness_and_checks_unlimited_residuals() -> Result<()> {
     for reject_objective in [false, true] {
-        let bounds = DesignBox::new(array![0.0], array![0.0])?;
+        let bounds = PointBounds::new(array![0.0], array![0.0])?;
         let mut objective_calls = 0;
         let mut objective = |_x: ArrayView1<'_, f64>| {
             objective_calls += 1;
@@ -283,17 +311,20 @@ fn independent_final_check_retains_raw_rejection_with_analytic_providers() -> Re
             },
             None,
         )?;
-        assert!(result.final_checked && !result.success && !result.converged);
-        assert_eq!(result.status, OptimizationStatus::Stalled);
-        assert_eq!(result.stationarity, None);
+        assert!(result.final_checked);
+        assert_eq!(constraint_calls, 2);
         if reject_objective {
-            assert_eq!(result.objective_value, Some(f64::INFINITY));
+            // Final qualification reuses the selected objective instead of making a new observation.
+            assert_eq!(objective_calls, 1);
+            assert_eq!(result.objective_value, Some(0.0));
+            assert!(result.success && result.converged);
         } else {
-            assert!(!result.feasible);
-            assert_eq!(
-                result.final_constraints.unwrap().inequality[0],
-                f64::INFINITY
-            );
+            assert!(!result.success && !result.converged);
+            assert_eq!(result.status, OptimizationStatus::Infeasible);
+            assert_eq!(result.solver_status, OptimizationStatus::Infeasible);
+            assert_eq!(result.stationarity, None);
+            assert_eq!(result.feasible, Some(false));
+            assert_eq!(result.final_constraints.unwrap().inequality[0], -1.0);
         }
     }
     Ok(())
@@ -302,7 +333,7 @@ fn independent_final_check_retains_raw_rejection_with_analytic_providers() -> Re
 /// Raw derivative contexts reject NaN and negative infinity instead of treating them as valid rejections.
 #[test]
 fn original_derivative_contexts_reject_invalid_raw_scalar_values() -> Result<()> {
-    let bounds = DesignBox::new(array![-1.0], array![1.0])?;
+    let bounds = PointBounds::new(array![-1.0], array![1.0])?;
     for invalid in [f64::NAN, f64::NEG_INFINITY] {
         for probe_hessian in [false, true] {
             let mut objective =

@@ -25,6 +25,7 @@ The variable count must be positive.
 Negative infinity removes a lower bound. Positive infinity removes an upper bound.
 Equal finite endpoints fix a coordinate.
 `ProgramBounds::from_design_box` copies finite core bounds.
+`ProgramBounds::from_point_bounds` copies validated shared point bounds, including infinite endpoints.
 Each public solver validates the complete model again.
 Public coefficient fields can therefore be set after construction without bypassing validation.
 
@@ -76,7 +77,10 @@ Fixed coordinates remain at their literal endpoint.
 A single finite bound defaults to a center one unit inside it and a unit scale.
 Unbounded coordinates default to center zero and scale one.
 An explicit center with bounds uses the largest symmetric in-bound scale unless a scale is supplied.
-Every scale must be finite and nonnegative. Positive scales must produce distinct represented probes in both directions.
+Every scale must be finite and nonnegative. The nominal probe offset must survive rounding within a relative allowance of 1e-6.
+Affine recovery checks its positive probe. Quadratic recovery checks both signs before any callback.
+An explicit center on a movable bound needs an explicit usable scale.
+A four-spacing boundary allowance permits rounding correction; submitted probes are clipped into the bounds.
 Low-level zero scales restrict coordinates to their center. Their independent coefficients cannot be identified.
 They receive zero coefficient rows and columns; their effects enter the restricted model's constant and remaining terms.
 
@@ -85,7 +89,10 @@ Quadratic recovery adds negative coordinate probes and one positive probe for ea
 Odd coordinate differences determine the centered linear terms.
 Second differences determine diagonal quadratic terms. Paired differences determine symmetric cross terms.
 The implementation uses actual represented offsets, then transforms coefficients back to physical coordinates.
-Unresolved callback resolution or nonfinite coefficient arithmetic returns a numerical error.
+Nonfinite coefficient arithmetic returns a numerical error.
+A finite constant whose value spacing exceeds the largest probe scale remains a valid model.
+`unresolved_outputs` identifies zero-coefficient outputs that might hide dependence below that spacing, separately for every output group.
+The Python binding emits `RuntimeWarning`; Rust callers inspect the retained diagnostic.
 `batch_size` caps rows per callback call. It does not cap total temporary coefficient or sample storage.
 
 Coefficient products and quotients keep powers of two separate from their finite normalized factors.
@@ -103,7 +110,9 @@ The evidence always includes physical geometry, actual row/call counts, and elap
 `retain_probes` additionally retains points, grouped outputs, and per-batch application metadata.
 
 Call `validate_affine_coefficients` or `validate_quadratic_coefficients` for independent sampled checks.
-Three off-center deterministic patterns stay within the declared physical bounds and respect the batch cap.
+Four deterministic designs use the center and three off-center patterns within the physical bounds.
+Their normalized offsets are 0, base, -0.41*base+0.19, and 0.67*base-0.23.
+The batch cap applies to these validation calls.
 Validation checks output schemas, model levels, and changes from the first validation point.
 The change check excludes the model constant and allows floating-point rounding of callback differences.
 A large constant therefore cannot alone hide resolved nonlinear variation.
@@ -122,6 +131,8 @@ Both groups share one constraint recovery evaluation route. No duplicate callbac
 Residual constants become negative right-hand sides in the native coefficient program.
 
 `CallbackProgramOptions` enables independent validation by default, with tolerance `1e-8`.
+The tolerance must be finite and positive, including when validation is disabled.
+The standalone native validation functions also permit zero for an exact sampled comparison.
 Missing probe bounds inherit the program bounds. Explicit probe bounds must stay inside those bounds.
 Every physically movable program coordinate needs a positive probe scale.
 A zero-scale restriction is valid for low-level recovery but cannot define a program on a larger domain.
@@ -138,7 +149,14 @@ When validation fails, `solver_result` is absent. The failed validation record a
 When validation is disabled, the solver operates on an unchecked interpolating coefficient model.
 Solver statuses and certificates concern that recovered model. They do not establish the original callback's polynomial identity.
 Recovery counts and validation counts remain separate, with both actual design rows and callback batch calls.
-The coefficient solver performs no original callback calls.
+The coefficient solver itself performs no original callback calls.
+After a solve, the wrapper observes the real constraint callback once at the returned candidate.
+The residual allowance is `tolerance * (1 + abs(rhs) + abs(matrix) * abs(point))`.
+Changed output widths, row counts, or NaN residuals remain callback errors.
+A violated callback withdraws feasibility and success. An `Optimal` candidate becomes `Infeasible`.
+`final_qualification` retains those actual residuals and its one-row, one-batch work count.
+Top-level `objective_counts` and `constraint_counts` include all callback phases.
+The phase-local recovery and validation counts keep their original meanings.
 
 This example solves an objective restricted to `[10,20]`, with the affine constraint `x <= 18`.
 Run it inside a function returning `designopt_core::Result<()>`.
@@ -189,8 +207,11 @@ The algorithm follows these steps:
 A slack variable measures unused inequality allowance.
 An artificial variable provides a temporary initial basis for an equality or reversed inequality.
 A pivot exchanges one basic variable while preserving the constraint equations.
-Bland's smallest-index rule selects entering variables and tied leaving variables.
-This rule prevents cycling in exact arithmetic, including degenerate vertices with zero displacement.
+`pivot_rule` defaults to `PivotRule::Dantzig`, which enters the largest improving reduced cost.
+It keeps the first leaving row on an exact ratio tie.
+`PivotRule::Bland` enters the first improving column and prefers the smallest basic-variable index on a leaving tie.
+Bland prevents exact-arithmetic cycling at degenerate vertices. Dantzig can use fewer pivots on other models.
+A pivot cap can therefore return a different partial candidate under these two policies.
 Full-rank bases are rebuilt from the original equations after each pivot.
 This extra dense factorization limits accumulated pivot error.
 Split-variable columns retain their exact opposite signs.
@@ -232,7 +253,7 @@ The starting vector must be finite and have the model dimension.
 It can violate affine rows or variable bounds.
 The solver repairs an infeasible start with the native linear feasibility solver.
 `feasibility_max_iterations` limits this separate repair budget.
-The quadratic iteration budget counts working-set attempts, including constraint releases.
+The quadratic iteration budget counts completed working-set changes and accepted steps, including constraint releases.
 
 Only the symmetric part of the quadratic coefficient matrix affects the objective.
 The solver checks its diagonal and balances diagonal units before checking eigenvalues.
@@ -259,6 +280,18 @@ An unreliable rank calculation, inconsistent blocker, or failed certificate retu
 Small step magnitude only requests a KKT check. It does not discard a represented nonstationary displacement.
 If that check fails and adding the direction changes the point, the solver attempts the finite step.
 
+If a trial rounds back to the accepted point, the solver checks complete original-model KKT evidence before stopping.
+The check requires primal feasibility, a finite objective, stationarity, multiplier signs, complementarity, and the dual gap when available.
+A passing check returns `Optimal` only when the direction is not a proposed recession ray.
+The full tangent step `x + direction` must also round back to `x` in every coordinate.
+Rounding of only the shortened step `x + alpha * direction` does not establish stationarity.
+The existing coordinate-scale multiplier test must find no active inequality that requires release.
+A failed guard or complete evidence check still returns `NoRepresentableProgress`.
+This endpoint qualification adds no completed step or history record.
+The coordinate-scale stopping checks and all tolerance values stay unchanged.
+A full-rank working set can leave no tangent freedom while its computed multipliers retain rounding residuals.
+The complete evidence check can qualify that endpoint without weakening the coordinate-scale gate or discarding a representable step.
+
 The solver does not infer a recession direction from small relative curvature.
 Any strictly positive curvature eventually makes the quadratic increase along a sufficiently long ray.
 Cancellation can obscure the signs of tiny eigenvalues in a nearly singular positive-definite model.
@@ -279,6 +312,35 @@ A quadratic certificate requires the same exactly feasible origin as the linear 
 A nearly dependent equality can still prohibit all movement, even when numerical rank selection drops its row.
 Such a direction now fails certification instead of reporting unboundedness from its small residual.
 
+## Supplied-start quadratic preparation and checked steps
+
+The QP solver clips the supplied design into its bounds before preparation.
+If the affine constraints still fail, preparation solves for a scaled displacement from that design.
+An unconstrained free coordinate starts with zero displacement, so repair preserves its supplied value.
+`feasibility_max_iterations` defaults to 100 preparation pivots.
+`phase_one_iterations` counts this preparation independently from QP steps.
+`preparation_result` retains the displacement solver result and its numerical certificates.
+`preparation_program` retains the complete displacement model so those certificates can be checked independently.
+The retained preparation point uses displacement coordinates, rather than original design coordinates.
+A failed preparation keeps the clipped supplied design. `initial_point` stores the accepted prepared start on success.
+
+QP stationarity and multiplier-release checks use each coordinate's defining term magnitudes.
+A large derivative normal to an equality cannot hide a material negative multiplier in another coordinate.
+A projection-rounding allowance removes unresolved cancellation in the tangent gradient.
+It does not weaken the separate exact recession certificate.
+Before committing a trial, the solver checks finite coordinates and scaled original-model primal feasibility.
+A failed trial keeps the accepted design and working set, with no completed QP iteration added.
+
+## Configurable benchmark coefficients
+
+`ackley_with_parameters` takes `AckleyParameters { a, b, c }`.
+`branin_with_parameters` takes `BraninParameters { a, b, c, r, s, t }`.
+All coefficients must be finite. Negative finite values are permitted.
+Their `Default` implementations use the published coefficients.
+The `ackley` and `branin` registry functions retain those defaults and the existing reference limits.
+Changing coefficients changes the landscape; the registry's minimum metadata then does not apply.
+Python exposes these coefficients as keyword arguments on `ackley` and `branin`.
+
 ## Program results and multiplier units
 
 Both solvers return `ProgramResult`.
@@ -286,6 +348,8 @@ Both solvers return `ProgramResult`.
 `Infeasible`, `Unbounded`, `MaxIterations`, and numerical stops never report success.
 An objective can be absent after arithmetic overflow.
 A failed candidate can violate constraints. Read `feasible` and `evidence` independently from the status.
+`feasible` is `None` when simplex stops during Phase I. Phase-II results and QP candidates use `Some(bool)`.
+This keeps unavailable qualification separate from a verified violation.
 `feasible` describes numerical finite-point feasibility under the selected tolerance.
 It can remain true after an unboundedness check returns `NumericalError` for an uncertified exact origin.
 
@@ -326,7 +390,7 @@ An unavailable finite lower bound remains `None`; numerical KKT checks still app
 These floating-point checks provide numerical evidence, rather than exact arithmetic proofs.
 
 `retain_history` controls diagnostic storage independently from counts and certificates.
-Simplex records completed pivots. Quadratic history records attempted working-set changes and steps.
+Simplex records completed pivots. Quadratic history records completed working-set changes and accepted steps.
 Both results include elapsed wall-clock time.
 
 ## Residual-based least squares
@@ -444,3 +508,16 @@ Reviewed geometry and severe-scale arithmetic repairs use `artifacts/2026-10-22_
 - Return numerical failure when a nonzero complete product cannot remain finite and nonzero, instead of silently discarding it.
 
 The component changelog records continuation changes. The parent integration owns the workspace changelog.
+
+## Alignment change record - 24 October 2026
+
+- Add explicit Dantzig/Bland selection with Dantzig default.
+- Retain supplied-start QP displacement preparation and count only completed steps.
+- Check coordinate-local multiplier signs and accepted trial feasibility.
+- Retain per-output resolution diagnostics without rejecting finite constant models.
+- Reject materially rounded probes before callback work and use four validation designs.
+- Qualify callback-program candidates with actual residuals and report every callback phase count.
+- Expose finite Ackley and Branin coefficients while retaining registered defaults.
+- Preserve scaled coefficient products and independent mathematical certificates.
+
+Qualification is held for root integration. This source change record does not claim passing tests or numerical parity.

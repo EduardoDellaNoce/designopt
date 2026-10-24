@@ -16,9 +16,10 @@ use ndarray::{Array1, Array2, ArrayView1, Axis};
 
 use crate::OptimizationStatus;
 use crate::coefficients::{
-    AffineCoefficients, CoefficientFunction, CoefficientProbeOptions, CoefficientRecovery,
-    CoefficientRecoveryEvidence, CoefficientValidationEvidence, extract_affine_coefficients,
-    extract_quadratic_coefficients, validate_affine_coefficients, validate_quadratic_coefficients,
+    AffineCoefficients, CoefficientEvaluationCounts, CoefficientFunction, CoefficientProbeOptions,
+    CoefficientRecovery, CoefficientRecoveryEvidence, CoefficientValidationEvidence,
+    extract_affine_coefficients, extract_quadratic_coefficients, validate_affine_coefficients,
+    validate_quadratic_coefficients,
 };
 
 /// Store nonempty ordered variable bounds, including outward infinite endpoints.
@@ -40,6 +41,14 @@ impl ProgramBounds {
 
     /// Copy finite core-box endpoints into independent program bounds.
     pub fn from_design_box(bounds: &DesignBox) -> Self {
+        Self {
+            lower: bounds.lower().clone(),
+            upper: bounds.upper().clone(),
+        }
+    }
+
+    /// Copy validated point-domain endpoints, including outward infinities, into independent program bounds.
+    pub fn from_point_bounds(bounds: &crate::PointBounds) -> Self {
         Self {
             lower: bounds.lower().clone(),
             upper: bounds.upper().clone(),
@@ -211,11 +220,23 @@ impl QuadraticProgram {
     }
 }
 
+/// Select an entering column and break leaving-row ties in two-phase simplex.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PivotRule {
+    /// Enter the largest improving reduced cost. Keep the first leaving row on an exact tie.
+    #[default]
+    Dantzig,
+    /// Enter the lowest-index improving column. Prefer the lowest-index basic variable on a tie.
+    Bland,
+}
+
 /// Configure two-phase simplex and its independent endpoint checks.
 #[derive(Clone, Debug)]
 pub struct SimplexOptions {
     /// Shared pivot limit for feasibility, artificial-variable cleanup, and optimization.
     pub max_iterations: usize,
+    /// Pivot selection policy. Dantzig is the default; Bland limits exact-arithmetic cycling.
+    pub pivot_rule: PivotRule,
     /// Positive relative tolerance for original-coordinate constraint residuals.
     pub feasibility_tolerance: f64,
     /// Positive relative tolerance for dual feasibility, stationarity, and the objective gap.
@@ -229,6 +250,7 @@ impl Default for SimplexOptions {
     fn default() -> Self {
         Self {
             max_iterations: 1000,
+            pivot_rule: PivotRule::Dantzig,
             feasibility_tolerance: 1e-9,
             optimality_tolerance: 1e-9,
             retain_history: true,
@@ -264,11 +286,11 @@ pub struct ActiveSetOptions {
 }
 
 impl Default for ActiveSetOptions {
-    /// Return 200 active-set attempts, 1000 repair pivots, and retained history.
+    /// Return 200 active-set attempts, 100 repair pivots, and retained history.
     fn default() -> Self {
         Self {
             max_iterations: 200,
-            feasibility_max_iterations: 1000,
+            feasibility_max_iterations: 100,
             feasibility_tolerance: 1e-9,
             optimality_tolerance: 1e-9,
             rank_tolerance: 1e-12,
@@ -356,17 +378,24 @@ pub struct InfeasibilityCertificate {
 pub struct ProgramResult {
     /// Finite candidate in original design coordinates. It can be infeasible on failure.
     pub point: Array1<f64>,
+    /// Initial simplex origin, or the clipped and successfully repaired quadratic starting design.
+    pub initial_point: Array1<f64>,
+    /// Displacement-coordinate feasibility solve for a quadratic start, when repair was required.
+    /// Its point is a scaled displacement. Its certificates apply to that retained preparation model.
+    pub preparation_result: Option<Box<ProgramResult>>,
+    /// Complete scaled-displacement model for checking the retained preparation certificates.
+    pub preparation_program: Option<Box<LinearProgram>>,
     /// Original coefficient objective; absent only after arithmetic overflow.
     pub objective_value: Option<f64>,
     /// Explicit reason for termination, independent of history storage.
     pub status: OptimizationStatus,
     /// True only for a numerically qualified optimal candidate.
     pub success: bool,
-    /// True only when original-model primal residual meets the feasibility tolerance.
-    pub feasible: bool,
+    /// Original-model primal feasibility after qualification. None means simplex stopped during Phase I.
+    pub feasible: Option<bool>,
     /// Human-readable numerical evidence and limitations.
     pub message: String,
-    /// Completed simplex pivots, or attempted quadratic working-set iterations.
+    /// Completed simplex pivots or completed quadratic working-set changes and accepted steps.
     pub n_iterations: usize,
     /// Feasibility-phase simplex pivots, including quadratic feasibility repair.
     pub phase_one_iterations: usize,
@@ -450,7 +479,7 @@ enum PhaseEnd {
 /// Split each unrestricted variable into positive and negative nonnegative variables.
 /// Add finite bounds as inequalities, then add slack and artificial variables.
 /// Phase I minimizes artificial variables. Phase II minimizes the original objective.
-/// Bland's smallest-index pivot rule limits cycling in degenerate exact-arithmetic models.
+/// Dantzig selects the largest improving reduced cost. Optional Bland selection limits exact-arithmetic cycling.
 /// Independent original-coordinate residuals qualify every claimed optimum or recession ray.
 /// Finite-point optimality and Phase-I separating checks use the supplied numerical tolerances.
 /// Unboundedness requires an exactly feasible returned origin and exact original-row recession signs.
@@ -466,6 +495,7 @@ pub fn solve_linear_program(
     let model = constraint_model(&program.constraints, &program.bounds);
     let mut tableau = make_tableau(&model, n);
     let mut result = empty_result(n, &program.constraints);
+    result.initial_point = original_point(&tableau, n);
     let mut pivots = 0;
     let mut phase_one = DVector::zeros(tableau.a.ncols());
     for (j, artificial) in tableau.artificial.iter().enumerate() {
@@ -528,7 +558,8 @@ pub fn solve_linear_program(
         cost[j] = program.linear[j] / objective_scale;
         cost[n + j] = -cost[j];
     }
-    if matches!(endpoint, PhaseEnd::Stationary) {
+    let phase_two_started = matches!(endpoint, PhaseEnd::Stationary);
+    if phase_two_started {
         endpoint = simplex_phase(
             &mut tableau,
             &cost,
@@ -560,8 +591,9 @@ pub fn solve_linear_program(
         &program.bounds,
         &result,
     );
-    result.feasible = result.point.iter().all(|v| v.is_finite())
+    let primal_feasible = result.point.iter().all(|v| v.is_finite())
         && result.evidence.primal_residual <= options.feasibility_tolerance;
+    result.feasible = phase_two_started.then_some(primal_feasible);
     if result.infeasibility_certificate.is_none() {
         match endpoint {
             PhaseEnd::Stationary => {
@@ -579,7 +611,7 @@ pub fn solve_linear_program(
             }
             PhaseEnd::Ray(ray) => {
                 let ray = Array1::from_iter((0..n).map(|j| ray[j] - ray[n + j]));
-                if result.feasible
+                if primal_feasible
                     && verified_ray(
                         &result.point,
                         &ray,
@@ -607,7 +639,7 @@ pub fn solve_linear_program(
             }
         }
     }
-    result.success = result.status == OptimizationStatus::Optimal && result.feasible;
+    result.success = result.status == OptimizationStatus::Optimal && result.feasible == Some(true);
     mark_tight_rows(&mut result, &model, options.feasibility_tolerance);
     result.elapsed_seconds = started.elapsed().as_secs_f64();
     Ok(result)
@@ -630,6 +662,9 @@ pub fn solve_linear_program(
 /// Unboundedness also requires an exactly feasible returned origin, independently from finite-point tolerances.
 /// Move to the reduced minimum or the first inactive blocking inequality.
 /// A small tangent step triggers KKT checks. Failed checks still permit any representable finite step.
+/// A trial that cannot change the represented point receives the same complete KKT qualification before a no-progress stop.
+/// A proposed recession ray cannot use this fallback to claim optimality.
+/// The full tangent step must also leave the point unchanged, and no material multiplier may require release.
 /// Numerical convexity and residual checks depend on scaling and the supplied tolerances.
 pub fn solve_quadratic_program(
     program: &QuadraticProgram,
@@ -654,16 +689,57 @@ pub fn solve_quadratic_program(
     let model = constraint_model(&program.constraints, &program.bounds);
     let mut result = empty_result(n, &program.constraints);
     result.minimum_scaled_eigenvalue = minimum;
-    result.point = initial_point.to_owned();
-    if primal_residual(&result.point, &program.constraints, &program.bounds)
-        > options.feasibility_tolerance
-    {
+    result.point = Array1::from_iter(
+        (0..n).map(|j| initial_point[j].clamp(program.bounds.lower[j], program.bounds.upper[j])),
+    );
+    result.initial_point = result.point.clone();
+    result.evidence.primal_residual =
+        primal_residual(&result.point, &program.constraints, &program.bounds);
+    result.feasible = Some(result.evidence.primal_residual <= options.feasibility_tolerance);
+    if result.feasible != Some(true) {
+        // Solve for a displacement from the supplied start. A free, unconstrained coordinate
+        // then remains unchanged because its displacement starts at zero.
+        let start = result.point.clone();
+        let scale = Array1::from_iter((0..n).map(|j| {
+            let (lower, upper) = (program.bounds.lower[j], program.bounds.upper[j]);
+            let width = upper - lower;
+            if width.is_finite() && width > 0.0 {
+                width
+            } else if lower.is_finite() && upper.is_finite() && !width.is_finite() {
+                lower.abs().max(upper.abs())
+            } else {
+                1.0
+            }
+        }));
+        let start_vector = vector(&start);
         let repair = LinearProgram {
             linear: Array1::zeros(n),
             constant: 0.0,
-            bounds: program.bounds.clone(),
-            constraints: program.constraints.clone(),
+            bounds: ProgramBounds::unbounded(n)?,
+            constraints: LinearConstraints {
+                inequality_matrix: Array2::from_shape_fn((model.a.nrows(), n), |(i, j)| {
+                    model.a[(i, j)] * scale[j]
+                }),
+                inequality_rhs: Array1::from_iter(
+                    (0..model.a.nrows()).map(|i| model.b[i] - row_dot(&model.a, i, &start_vector)),
+                ),
+                equality_matrix: Array2::from_shape_fn((model.e.nrows(), n), |(i, j)| {
+                    model.e[(i, j)] * scale[j]
+                }),
+                equality_rhs: Array1::from_iter(
+                    (0..model.e.nrows()).map(|i| model.d[i] - row_dot(&model.e, i, &start_vector)),
+                ),
+            },
         };
+        if repair.validate().is_err() {
+            result.status = OptimizationStatus::NumericalError;
+            result.message =
+                "Supplied-start displacement scaling exceeded finite arithmetic.".into();
+            result.objective_value =
+                objective_value(&result.point, &program.linear, program.constant, Some(&q));
+            result.elapsed_seconds = started.elapsed().as_secs_f64();
+            return Ok(result);
+        }
         let feasible = solve_linear_program(
             &repair,
             &SimplexOptions {
@@ -671,23 +747,47 @@ pub fn solve_quadratic_program(
                 feasibility_tolerance: options.feasibility_tolerance,
                 optimality_tolerance: options.optimality_tolerance,
                 retain_history: false,
+                pivot_rule: PivotRule::Dantzig,
             },
         )?;
-        result.point = feasible.point;
+        result.preparation_program = Some(Box::new(repair));
         result.phase_one_iterations = feasible.n_iterations;
         result.phase_one_objective = feasible.phase_one_objective;
         if !feasible.success {
             result.status = feasible.status;
-            result.infeasibility_certificate = feasible.infeasibility_certificate;
-            result.message = format!("Native feasibility repair stopped: {}", feasible.message);
+            result.message = format!(
+                "Native feasibility repair stopped (feasibility_max_iterations={}): {}",
+                options.feasibility_max_iterations, feasible.message
+            );
             result.evidence.primal_residual =
                 primal_residual(&result.point, &program.constraints, &program.bounds);
-            result.feasible = result.evidence.primal_residual <= options.feasibility_tolerance;
+            result.feasible =
+                Some(result.evidence.primal_residual <= options.feasibility_tolerance);
+            result.objective_value =
+                objective_value(&result.point, &program.linear, program.constant, Some(&q));
+            result.preparation_result = Some(Box::new(feasible));
+            result.elapsed_seconds = started.elapsed().as_secs_f64();
+            return Ok(result);
+        }
+        let candidate = Array1::from_iter((0..n).map(|j| {
+            (scale[j] * (start[j] / scale[j] + feasible.point[j]))
+                .clamp(program.bounds.lower[j], program.bounds.upper[j])
+        }));
+        result.preparation_result = Some(Box::new(feasible));
+        if candidate.iter().any(|v| !v.is_finite())
+            || primal_residual(&candidate, &program.constraints, &program.bounds)
+                > options.feasibility_tolerance
+        {
+            result.status = OptimizationStatus::NumericalError;
+            result.message =
+                "The restored displacement candidate failed original-model feasibility.".into();
             result.objective_value =
                 objective_value(&result.point, &program.linear, program.constant, Some(&q));
             result.elapsed_seconds = started.elapsed().as_secs_f64();
             return Ok(result);
         }
+        result.point = candidate;
+        result.initial_point = result.point.clone();
     }
     let mut x = vector(&result.point);
     let mut active = Vec::new();
@@ -704,7 +804,6 @@ pub fn solve_quadratic_program(
     result.status = OptimizationStatus::MaxIterations;
     result.message = "The quadratic active-set iteration budget was exhausted.".into();
     for iteration in 1..=options.max_iterations {
-        result.n_iterations = iteration;
         let gradient = &h * &x + &c;
         if gradient.iter().any(|v| !v.is_finite()) {
             result.status = OptimizationStatus::NumericalError;
@@ -723,29 +822,36 @@ pub fn solve_quadratic_program(
             }
         };
         // Smallness requests a KKT check. It cannot discard a represented nonstationary step.
-        let direction_small = max_abs(direction.iter().copied())
-            <= 32.0 * f64::EPSILON * (1.0 + max_abs(x.iter().copied()));
+        let multipliers = solve_multipliers(&w, &gradient, options.rank_tolerance);
+        let direction_small = multipliers.as_ref().is_some_and(|multipliers| {
+            quadratic_stationary(
+                &h,
+                &c,
+                &x,
+                &direction,
+                &w,
+                multipliers,
+                ray,
+                options.optimality_tolerance,
+            )
+        });
         let mut take_step = !direction_small;
         let mut step_size = 0.0;
         if direction_small {
-            let multipliers = solve_multipliers(&w, &gradient, options.rank_tolerance);
             let Some(multipliers) = multipliers else {
                 result.status = OptimizationStatus::NumericalError;
                 result.message = "Working-set multipliers could not be resolved.".into();
                 break;
             };
-            let release = active
-                .iter()
-                .enumerate()
-                .filter(|(k, _)| {
-                    multipliers[equality_rows.len() + k]
-                        < -options.optimality_tolerance * (1.0 + max_abs(gradient.iter().copied()))
-                })
-                .min_by(|(k, _), (l, _)| {
-                    multipliers[equality_rows.len() + k]
-                        .total_cmp(&multipliers[equality_rows.len() + l])
-                })
-                .map(|(k, _)| k);
+            let release = multiplier_release(
+                &h,
+                &c,
+                &x,
+                &w,
+                &multipliers,
+                equality_rows.len(),
+                options.optimality_tolerance,
+            );
             if let Some(k) = release {
                 active.remove(k);
             } else {
@@ -770,11 +876,13 @@ pub fn solve_quadratic_program(
                     &program.bounds,
                     &result,
                 );
-                result.feasible = result.evidence.primal_residual <= options.feasibility_tolerance;
+                result.feasible =
+                    Some(result.evidence.primal_residual <= options.feasibility_tolerance);
                 if qualified_optimum(&result, options.optimality_tolerance)
                     && (!ray || result.evidence.dual_lower_bound.is_some())
                 {
                     result.status = OptimizationStatus::Optimal;
+                    result.n_iterations = iteration;
                     result.message = "Convex-model feasibility, stationarity, multiplier signs, and complementary slackness passed; available dual-gap evidence also passed.".into();
                     retain_program_iteration(
                         &mut result,
@@ -795,14 +903,6 @@ pub fn solve_quadratic_program(
                     result.message =
                         "The nonstationary tangent step cannot change the represented point."
                             .into();
-                    retain_program_iteration(
-                        &mut result,
-                        options.retain_history,
-                        3,
-                        &active,
-                        &[],
-                        0.0,
-                    );
                     break;
                 }
                 take_step = true;
@@ -853,12 +953,70 @@ pub fn solve_quadratic_program(
                 result.message = "The quadratic trial point overflowed.".into();
                 break;
             }
+            if primal_residual(&array(&next), &program.constraints, &program.bounds)
+                > 10.0 * options.feasibility_tolerance
+            {
+                result.status = OptimizationStatus::NumericalError;
+                result.message =
+                    "The quadratic trial violates original-model primal feasibility.".into();
+                break;
+            }
             if next == x && alpha > 0.0 {
+                // A strict coordinate-scale gate can fail on multiplier-solve roundoff even with no tangent freedom.
+                // Qualify this accepted endpoint with the same independent original-model tests used for small steps.
+                // Do not widen the coordinate gate or discard a representable nonstationary displacement.
+                if let Some(values) = solve_multipliers(&w, &gradient, options.rank_tolerance) {
+                    let mut lambda = DVector::zeros(model.a.nrows());
+                    let mut nu = DVector::zeros(model.e.nrows());
+                    for (k, &i) in equality_rows.iter().enumerate() {
+                        nu[i] = values[k] / model.equality_scale[i];
+                    }
+                    for (k, &i) in active.iter().enumerate() {
+                        lambda[i] = values[equality_rows.len() + k] / model.inequality_scale[i];
+                    }
+                    install_multipliers(&mut result, &model, &lambda, &nu);
+                    result.point = array(&x);
+                    result.objective_value =
+                        objective_value(&result.point, &program.linear, program.constant, Some(&q));
+                    result.evidence = kkt_evidence(
+                        &result.point,
+                        &program.linear,
+                        program.constant,
+                        Some(&q),
+                        &program.constraints,
+                        &program.bounds,
+                        &result,
+                    );
+                    result.feasible =
+                        Some(result.evidence.primal_residual <= options.feasibility_tolerance);
+                    // A shortened blocking step cannot establish stationarity when the full tangent step still moves.
+                    // Keep the coordinate-scale release decision ahead of the complete certificate, as on the small-step path.
+                    if !ray
+                        && x.iter()
+                            .zip(direction.iter())
+                            .all(|(&value, &change)| value + change == value)
+                        && multiplier_release(
+                            &h,
+                            &c,
+                            &x,
+                            &w,
+                            &values,
+                            equality_rows.len(),
+                            options.optimality_tolerance,
+                        )
+                        .is_none()
+                        && qualified_optimum(&result, options.optimality_tolerance)
+                    {
+                        result.status = OptimizationStatus::Optimal;
+                        result.message = "The represented endpoint cannot move further, and its original-model feasibility, stationarity, multiplier signs, and complementarity passed; available dual-gap evidence also passed.".into();
+                        // Endpoint qualification adds no completed step or synthetic history record.
+                        break;
+                    }
+                }
                 result.status = OptimizationStatus::NoRepresentableProgress;
                 result.message = "The tangent step cannot change the represented point.".into();
                 break;
             }
-            x = next;
             step_size = alpha;
             if let Some(i) = blocker {
                 let w = working_matrix(&model, &equality_rows, &active);
@@ -872,7 +1030,9 @@ pub fn solve_quadratic_program(
                     break;
                 }
             }
+            x = next;
         }
+        result.n_iterations = iteration;
         result.point = array(&x);
         result.objective_value =
             objective_value(&result.point, &program.linear, program.constant, Some(&q));
@@ -913,9 +1073,11 @@ pub fn solve_quadratic_program(
         &program.bounds,
         &result,
     );
-    result.feasible = result.point.iter().all(|v| v.is_finite())
-        && result.evidence.primal_residual <= options.feasibility_tolerance;
-    result.success = result.status == OptimizationStatus::Optimal && result.feasible;
+    result.feasible = Some(
+        result.point.iter().all(|v| v.is_finite())
+            && result.evidence.primal_residual <= options.feasibility_tolerance,
+    );
+    result.success = result.status == OptimizationStatus::Optimal && result.feasible == Some(true);
     mark_tight_rows(&mut result, &model, options.feasibility_tolerance);
     result.elapsed_seconds = started.elapsed().as_secs_f64();
     Ok(result)
@@ -1242,7 +1404,7 @@ fn pivot(tableau: &mut Tableau, row: usize, column: usize) -> bool {
         .all(|v| v.is_finite())
 }
 
-/// Perform Bland-rule simplex pivots until reduced costs, a ray, or the shared budget stops the phase.
+/// Apply the selected pivot rule until reduced costs, a ray, or the shared pivot budget stops the phase.
 fn simplex_phase(
     tableau: &mut Tableau,
     cost: &DVector<f64>,
@@ -1254,6 +1416,9 @@ fn simplex_phase(
 ) -> PhaseEnd {
     loop {
         let mut entering = None;
+        let mut best_reduced = 0.0;
+        let mut candidates = Vec::new();
+        let mut largest_cost = 0.0_f64;
         for j in 0..tableau.a.ncols() {
             if tableau.basis.contains(&j) || (phase == 2 && tableau.artificial[j]) {
                 continue;
@@ -1287,9 +1452,45 @@ fn simplex_phase(
             if !reduced.is_finite() {
                 return PhaseEnd::Numerical;
             }
+            largest_cost = largest_cost.max(reduced.abs());
             if reduced < -roundoff {
+                candidates.push((j, reduced));
+            }
+        }
+        let cost_unit = if phase == 2 {
+            let scale = max_abs(program.linear.iter().copied());
+            if scale > 0.0 { 1.0 / scale } else { 1.0 }
+        } else {
+            1.0
+        };
+        let gain_tolerance =
+            options.optimality_tolerance * cost_unit.max(basic_objective(tableau, cost).abs());
+        for (j, reduced) in candidates {
+            if -reduced <= options.optimality_tolerance * largest_cost {
+                // A small reduced cost can still change the objective materially over a wide range.
+                let mut maximum_step = f64::INFINITY;
+                for i in 0..tableau.a.nrows() {
+                    let coefficient = tableau.a[(i, j)];
+                    let cancellation_bound = 64.0
+                        * f64::EPSILON
+                        * (0..tableau.original_a.nrows())
+                            .map(|k| (tableau.transform[(i, k)] * tableau.original_a[(k, j)]).abs())
+                            .sum::<f64>();
+                    if coefficient > cancellation_bound {
+                        maximum_step = maximum_step.min(tableau.b[i].max(0.0) / coefficient);
+                    }
+                }
+                if maximum_step.is_finite() && -reduced * maximum_step <= gain_tolerance {
+                    continue;
+                }
+            }
+            if options.pivot_rule == PivotRule::Bland {
                 entering = Some(j);
                 break;
+            }
+            if entering.is_none() || reduced < best_reduced {
+                entering = Some(j);
+                best_reduced = reduced;
             }
         }
         let Some(column) = entering else {
@@ -1308,6 +1509,7 @@ fn simplex_phase(
                 let candidate = tableau.b[i].max(0.0) / coefficient;
                 if candidate < ratio
                     || (candidate == ratio
+                        && options.pivot_rule == PivotRule::Bland
                         && leaving.is_none_or(|old| tableau.basis[i] < tableau.basis[old]))
                 {
                     ratio = candidate;
@@ -1492,10 +1694,13 @@ fn separating_certificate(
 fn empty_result(n: usize, constraints: &LinearConstraints) -> ProgramResult {
     ProgramResult {
         point: Array1::zeros(n),
+        initial_point: Array1::zeros(n),
+        preparation_result: None,
+        preparation_program: None,
         objective_value: None,
         status: OptimizationStatus::NumericalError,
         success: false,
-        feasible: false,
+        feasible: None,
         message: String::new(),
         n_iterations: 0,
         phase_one_iterations: 0,
@@ -1805,7 +2010,7 @@ fn kkt_evidence(
 
 /// Require finite objective and all independent KKT tests, plus a finite lower-bound gap when available.
 fn qualified_optimum(result: &ProgramResult, tolerance: f64) -> bool {
-    result.feasible
+    result.feasible == Some(true)
         && result.objective_value.is_some()
         && result
             .evidence
@@ -2081,6 +2286,86 @@ fn null_space(matrix: &DMatrix<f64>, tolerance: f64) -> DMatrix<f64> {
     DMatrix::from_fn(n, columns.len(), |i, j| columns[j][i])
 }
 
+/// Test relative quadratic stationarity and step size in each finite coordinate.
+/// Return false for a recession direction or unresolved arithmetic. Multiplier signs are checked separately.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Explicit model, step, working-set, and tolerance inputs keep the stationarity test visible."
+)]
+fn quadratic_stationary(
+    hessian: &DMatrix<f64>,
+    linear: &DVector<f64>,
+    point: &DVector<f64>,
+    direction: &DVector<f64>,
+    working: &DMatrix<f64>,
+    multipliers: &DVector<f64>,
+    ray: bool,
+    tolerance: f64,
+) -> bool {
+    if ray {
+        return false;
+    }
+    let residual = hessian * point + linear + working.transpose() * multipliers;
+    (0..point.len()).all(|j| {
+        let scale = (0..point.len())
+            .map(|k| hessian[(j, k)].abs() * point[k].abs())
+            .sum::<f64>()
+            + linear[j].abs()
+            + (0..working.nrows())
+                .map(|i| working[(i, j)].abs() * multipliers[i].abs())
+                .sum::<f64>();
+        let coordinate = if hessian[(j, j)] > 0.0 {
+            point[j].abs().max(scale / hessian[(j, j)])
+        } else {
+            point[j].abs()
+        };
+        residual[j].is_finite()
+            && scale.is_finite()
+            && coordinate.is_finite()
+            && residual[j].abs() <= tolerance * scale
+            && direction[j].abs() <= tolerance * coordinate
+    })
+}
+
+/// Return the active-inequality offset with the largest material negative multiplier contribution.
+/// Coordinate-local gradient scales prevent an unrelated large derivative from hiding a required release.
+fn multiplier_release(
+    hessian: &DMatrix<f64>,
+    linear: &DVector<f64>,
+    point: &DVector<f64>,
+    working: &DMatrix<f64>,
+    multipliers: &DVector<f64>,
+    equality_count: usize,
+    tolerance: f64,
+) -> Option<usize> {
+    let scales: Vec<f64> = (0..point.len())
+        .map(|j| {
+            (0..point.len())
+                .map(|k| hessian[(j, k)].abs() * point[k].abs())
+                .sum::<f64>()
+                + linear[j].abs()
+                + (0..working.nrows())
+                    .map(|i| working[(i, j)].abs() * multipliers[i].abs())
+                    .sum::<f64>()
+        })
+        .collect();
+    let mut release = None;
+    let mut largest = tolerance;
+    for i in equality_count..multipliers.len() {
+        if multipliers[i] >= 0.0 {
+            continue;
+        }
+        let severity = (0..point.len())
+            .map(|j| (-multipliers[i] * working[(i, j)].abs()) / scales[j].max(f64::MIN_POSITIVE))
+            .fold(0.0_f64, f64::max);
+        if severity > largest {
+            largest = severity;
+            release = Some(i - equality_count);
+        }
+    }
+    release
+}
+
 /// Solve resolved positive tangent curvature and detect independently certified flat linear descent.
 fn tangent_direction(
     h: &DMatrix<f64>,
@@ -2090,7 +2375,21 @@ fn tangent_direction(
     if z.ncols() == 0 {
         return Some((DVector::zeros(gradient.len()), false));
     }
-    let tangent_gradient = z * (z.transpose() * gradient);
+    let mut projected_gradient = z.transpose() * gradient;
+    // Projection of a large equality-normal gradient can leave only cancellation noise.
+    // This envelope qualifies numerical stationarity. Exact recession checks remain separate.
+    for i in 0..z.ncols() {
+        let roundoff = 8.0
+            * gradient.len() as f64
+            * f64::EPSILON
+            * (0..gradient.len())
+                .map(|j| z[(j, i)].abs() * gradient[j].abs())
+                .sum::<f64>();
+        if projected_gradient[i].abs() <= roundoff {
+            projected_gradient[i] = 0.0;
+        }
+    }
+    let tangent_gradient = z * &projected_gradient;
     if tangent_gradient.iter().any(|value| !value.is_finite()) {
         return None;
     }
@@ -2111,7 +2410,7 @@ fn tangent_direction(
         reduced.clone()
     };
     let eigen = SymmetricEigen::new(scaled);
-    let projected = eigen.eigenvectors.transpose() * (z.transpose() * gradient);
+    let projected = eigen.eigenvectors.transpose() * projected_gradient;
     let mut step = DVector::zeros(z.ncols());
     let mut flat = DVector::zeros(z.ncols());
     for i in 0..step.len() {
@@ -2196,7 +2495,7 @@ pub struct CallbackProgramOptions {
     pub probes: CoefficientProbeOptions,
     /// Check independent callback samples before solving the recovered model when true.
     pub validate_model: bool,
-    /// Finite nonnegative relative and absolute sampled consistency tolerance.
+    /// Finite positive sampled consistency tolerance, checked even when validation is disabled.
     pub validation_tolerance: f64,
 }
 
@@ -2244,8 +2543,28 @@ pub struct CallbackProgramResult<P> {
     pub recovery: ProgramRecovery<P>,
     /// Native result, absent when optional validation rejected the model. Absence never means success.
     pub solver_result: Option<ProgramResult>,
+    /// Actual constraint observation at the returned coefficient candidate, if a solve and callback exist.
+    pub final_qualification: Option<CallbackProgramQualification>,
+    /// Actual objective callback rows and batches across recovery and validation.
+    pub objective_counts: CoefficientEvaluationCounts,
+    /// Actual constraint callback rows and batches, including final candidate qualification.
+    pub constraint_counts: CoefficientEvaluationCounts,
     /// Wall-clock seconds for the complete callback workflow.
     pub elapsed_seconds: f64,
+}
+
+/// Retain the real callback residuals used to qualify a coefficient-program candidate.
+/// Each residual vector belongs to the returned design. Signed infinity remains a rejection or inactive signal.
+#[derive(Clone, Debug)]
+pub struct CallbackProgramQualification {
+    /// Inequality residuals, in recovery output order. Negative infinity is satisfied.
+    pub inequality: Array1<f64>,
+    /// Equality residuals, in recovery output order. Either infinity fails qualification.
+    pub equality: Array1<f64>,
+    /// True when every residual meets the coefficient model's scaled numerical allowance.
+    pub feasible: bool,
+    /// Actual final callback work: one row and one batch.
+    pub counts: CoefficientEvaluationCounts,
 }
 
 /// Recover an affine scalar objective and affine inequality/equality residuals inside declared program bounds.
@@ -2395,14 +2714,16 @@ pub fn recover_quadratic_program(
     })
 }
 
-/// Recover a bounded callback linear program, optionally validate it, then call the unchanged native simplex solver.
+/// Recover a bounded callback linear program, optionally validate it, and qualify its simplex candidate.
 ///
 /// Supply one finite initial design within the bounds. It checks the design contract but does not seed simplex.
 /// Return all callback evidence and a native result, or no solver result when sampled validation rejects the model.
 /// The returned optimum and certificates concern the recovered coefficient model, not a proven callback identity.
+/// One final constraint callback checks the returned design. Its residuals and all actual callback counts are retained.
+/// A violated callback withdraws success and feasibility, and changes an optimal status to infeasible.
 pub fn solve_linear_program_callbacks(
     objective: &mut dyn CoefficientFunction,
-    constraints: Option<&mut dyn CoefficientFunction>,
+    mut constraints: Option<&mut dyn CoefficientFunction>,
     initial: ArrayView1<'_, f64>,
     bounds: &ProgramBounds,
     callback_options: &CallbackProgramOptions,
@@ -2411,8 +2732,15 @@ pub fn solve_linear_program_callbacks(
     let started = Instant::now();
     validate_callback_initial(initial, bounds)?;
     solver_options.validate()?;
-    let recovery = recover_linear_program(objective, constraints, bounds, callback_options)?;
-    let solver_result = if recovery
+    let recovery = recover_linear_program(
+        objective,
+        constraints
+            .as_mut()
+            .map(|f| &mut **f as &mut dyn CoefficientFunction),
+        bounds,
+        callback_options,
+    )?;
+    let mut solver_result = if recovery
         .validation
         .as_ref()
         .is_none_or(|check| check.passed)
@@ -2421,21 +2749,37 @@ pub fn solve_linear_program_callbacks(
     } else {
         None
     };
+    let final_qualification = match (constraints, solver_result.as_mut()) {
+        (Some(function), Some(result)) => Some(qualify_callback_candidate(
+            function,
+            result,
+            &recovery.program.constraints,
+            solver_options.feasibility_tolerance,
+        )?),
+        _ => None,
+    };
+    let (objective_counts, constraint_counts) =
+        callback_work(&recovery, final_qualification.as_ref());
     Ok(CallbackProgramResult {
         recovery,
         solver_result,
+        final_qualification,
+        objective_counts,
+        constraint_counts,
         elapsed_seconds: started.elapsed().as_secs_f64(),
     })
 }
 
-/// Recover and optionally validate a callback quadratic program, then call the unchanged native active-set solver.
+/// Recover and optionally validate a callback quadratic program, then qualify its native active-set candidate.
 ///
 /// Supply a finite initial design within the variable bounds. The native solver can repair its affine infeasibility.
 /// Return separate callback evidence and the native coefficient result. Failed validation leaves `solver_result` absent.
 /// The native convexity, exact feasible-origin, affine recession, and curvature checks remain unchanged.
+/// A final constraint observation checks the returned design without claiming global polynomial identity.
+/// Return that observation and separate objective/constraint row and batch totals across every callback phase.
 pub fn solve_quadratic_program_callbacks(
     objective: &mut dyn CoefficientFunction,
-    constraints: Option<&mut dyn CoefficientFunction>,
+    mut constraints: Option<&mut dyn CoefficientFunction>,
     initial: ArrayView1<'_, f64>,
     bounds: &ProgramBounds,
     callback_options: &CallbackProgramOptions,
@@ -2444,8 +2788,15 @@ pub fn solve_quadratic_program_callbacks(
     let started = Instant::now();
     validate_callback_initial(initial, bounds)?;
     solver_options.validate()?;
-    let recovery = recover_quadratic_program(objective, constraints, bounds, callback_options)?;
-    let solver_result = if recovery
+    let recovery = recover_quadratic_program(
+        objective,
+        constraints
+            .as_mut()
+            .map(|f| &mut **f as &mut dyn CoefficientFunction),
+        bounds,
+        callback_options,
+    )?;
+    let mut solver_result = if recovery
         .validation
         .as_ref()
         .is_none_or(|check| check.passed)
@@ -2458,11 +2809,139 @@ pub fn solve_quadratic_program_callbacks(
     } else {
         None
     };
+    let final_qualification = match (constraints, solver_result.as_mut()) {
+        (Some(function), Some(result)) => Some(qualify_callback_candidate(
+            function,
+            result,
+            &recovery.program.constraints,
+            solver_options.feasibility_tolerance,
+        )?),
+        _ => None,
+    };
+    let (objective_counts, constraint_counts) =
+        callback_work(&recovery, final_qualification.as_ref());
     Ok(CallbackProgramResult {
         recovery,
         solver_result,
+        final_qualification,
+        objective_counts,
+        constraint_counts,
         elapsed_seconds: started.elapsed().as_secs_f64(),
     })
+}
+
+/// Observe one returned candidate with the real constraint callback and retain its scaled verdict.
+/// Reject changed groups, widths, row counts, or NaN. Infinite residuals retain their physical meaning.
+fn qualify_callback_candidate(
+    function: &mut dyn CoefficientFunction,
+    result: &mut ProgramResult,
+    model: &LinearConstraints,
+    tolerance: f64,
+) -> Result<CallbackProgramQualification> {
+    let points = result.point.clone().insert_axis(Axis(0));
+    let observed = function.evaluate(points.view())?;
+    if observed.values.len() != 2
+        || observed.values[0].dim() != (1, model.inequality_rhs.len())
+        || observed.values[1].dim() != (1, model.equality_rhs.len())
+        || observed
+            .values
+            .iter()
+            .flat_map(|group| group.iter())
+            .any(|value| value.is_nan())
+    {
+        return Err(DesignOptError::Evaluation(
+            "final constraint callback must preserve inequality/equality widths, one row, and non-NaN residuals".into(),
+        ));
+    }
+    let inequality = observed.values[0].row(0).to_owned();
+    let equality = observed.values[1].row(0).to_owned();
+    let mut feasible = true;
+    for (values, matrix, rhs, is_equality) in [
+        (
+            &inequality,
+            &model.inequality_matrix,
+            &model.inequality_rhs,
+            false,
+        ),
+        (&equality, &model.equality_matrix, &model.equality_rhs, true),
+    ] {
+        for i in 0..values.len() {
+            let residual = if is_equality {
+                values[i].abs()
+            } else {
+                values[i]
+            };
+            if residual <= 0.0 {
+                continue;
+            }
+            if !residual.is_finite() {
+                feasible = false;
+                continue;
+            }
+            // Divide both sides of r <= tol*(1+|b|+|A|*|x|) before multiplying large terms.
+            let row_scale = matrix
+                .row(i)
+                .iter()
+                .map(|value| value.abs())
+                .fold(1.0_f64, f64::max);
+            let point_scale = result
+                .point
+                .iter()
+                .map(|value| value.abs())
+                .fold(1.0_f64, f64::max);
+            let allowance = (1.0 / row_scale) / point_scale
+                + (rhs[i].abs() / row_scale) / point_scale
+                + (0..result.point.len())
+                    .map(|j| {
+                        (matrix[(i, j)].abs() / row_scale) * (result.point[j].abs() / point_scale)
+                    })
+                    .sum::<f64>();
+            feasible &= (residual / row_scale) / point_scale <= tolerance * allowance;
+        }
+    }
+    if !feasible {
+        result.feasible = Some(false);
+        result.success = false;
+        if result.status == OptimizationStatus::Optimal {
+            result.status = OptimizationStatus::Infeasible;
+            result.message = "The numeric model candidate violates callback constraints.".into();
+        }
+    }
+    Ok(CallbackProgramQualification {
+        inequality,
+        equality,
+        feasible,
+        counts: CoefficientEvaluationCounts {
+            rows: 1,
+            batches: 1,
+        },
+    })
+}
+
+/// Sum actual callback rows and batches across recovery, optional validation, and final qualification.
+/// Return separate objective and constraint totals. Diagnostic retention does not change these counts.
+fn callback_work<P>(
+    recovery: &ProgramRecovery<P>,
+    final_qualification: Option<&CallbackProgramQualification>,
+) -> (CoefficientEvaluationCounts, CoefficientEvaluationCounts) {
+    let mut objective = recovery.objective_evidence.counts;
+    let mut constraints = recovery
+        .constraint_evidence
+        .as_ref()
+        .map_or(CoefficientEvaluationCounts::default(), |value| value.counts);
+    if let Some(validation) = &recovery.validation {
+        objective.rows += validation.objective.counts.rows;
+        objective.batches += validation.objective.counts.batches;
+        if let Some(value) = &validation.constraints {
+            constraints.rows += value.counts.rows;
+            constraints.batches += value.counts.batches;
+        }
+    }
+    if let Some(value) = final_qualification {
+        constraints.rows += value.counts.rows;
+        constraints.batches += value.counts.batches;
+    }
+    (objective, constraints)
 }
 
 /// Validate callback workflow controls and inherit solver bounds when no narrower physical probe domain is supplied.
@@ -2471,8 +2950,8 @@ fn callback_probe_options(
     options: &CallbackProgramOptions,
 ) -> Result<CoefficientProbeOptions> {
     bounds.validate()?;
-    if !options.validation_tolerance.is_finite() || options.validation_tolerance < 0.0 {
-        return invalid("callback model validation tolerance must be finite and nonnegative");
+    if !options.validation_tolerance.is_finite() || options.validation_tolerance <= 0.0 {
+        return invalid("callback model validation tolerance must be finite and positive");
     }
     let mut probes = options.probes.clone();
     if let Some(domain) = &probes.bounds {

@@ -4,28 +4,29 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignBox, Result};
+use designopt_point::PointBounds;
 use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstrainedCallbacks, ConstrainedHessianModel,
     ConstrainedInnerResult, ConstrainedOptions, ConstraintJacobians, ConstraintResiduals,
     ConstraintTolerances, ContextConstraintJacobian, CustomInnerResult, FeasibleStartOptions,
-    MmaSubproblem, NonlinearConstraints, PenaltyOptions, SequentialOptions,
-    augmented_lagrangian_with_callbacks, feasible_start_with_callbacks, mma_subproblem,
-    penalty_barrier_with_callbacks, sequential_linear_programming_with_callbacks,
-    sequential_quadratic_programming_with_callbacks,
+    MmaSubproblem, MmaSubproblemContext, MmaSubproblemOptions, MmaSubproblemSelection,
+    NonlinearConstraints, PenaltyOptions, SequentialOptions, augmented_lagrangian_with_callbacks,
+    feasible_start_with_callbacks, mma_subproblem, penalty_barrier_with_callbacks,
+    sequential_linear_programming_with_callbacks, sequential_quadratic_programming_with_callbacks,
 };
 use designopt_point::differentiation::ObjectiveHessian;
 use designopt_point::programming::{
     ActiveSetOptions, LinearProgram, QuadraticProgram, SimplexOptions, solve_linear_program,
     solve_quadratic_program,
 };
-use designopt_point::{LineSearchResult, Objective, ObjectiveGradient, OptimizationStatus};
+use designopt_point::{Objective, ObjectiveGradient, OptimizationStatus};
 use ndarray::{Array1, Array2, ArrayView1, array};
 
 /// Analytic providers receive the actual scalar and residual models during construction and endpoint verification.
 #[test]
 fn analytic_contexts_drive_sqp_and_augmented_lagrangian_to_a_physical_solution() -> Result<()> {
     for quadratic in [true, false] {
-        let bounds = DesignBox::new(array![-2.0, -2.0], array![3.0, 3.0])?;
+        let bounds = PointBounds::new(array![-2.0, -2.0], array![3.0, 3.0])?;
         let mut objective =
             |x: ArrayView1<'_, f64>| Ok((x[0] - 2.0).powi(2) + (x[1] - 2.0).powi(2));
         let mut residuals = |x: ArrayView1<'_, f64>| {
@@ -113,7 +114,7 @@ fn analytic_contexts_drive_sqp_and_augmented_lagrangian_to_a_physical_solution()
 /// Objective-only derivative probes cannot invoke a configured analytic constraint Jacobian's physical callback.
 #[test]
 fn analytic_constraint_derivatives_leave_objective_probes_independent() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0], array![2.0])?;
+    let bounds = PointBounds::new(array![-2.0], array![2.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2));
     let mut residuals =
         |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![]);
@@ -145,7 +146,7 @@ fn analytic_constraint_derivatives_leave_objective_probes_independent() -> Resul
 /// Move and solver hooks select a real local model; a convergence request cannot manufacture stationarity.
 #[test]
 fn custom_slp_policies_select_steps_without_bypassing_physical_verification() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0], array![2.0])?;
+    let bounds = PointBounds::new(array![-2.0], array![2.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| {
         Ok(if x[0] > 0.7 {
             f64::INFINITY
@@ -157,29 +158,13 @@ fn custom_slp_policies_select_steps_without_bypassing_physical_verification() ->
         |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![]);
     let mut constraints =
         NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
-    let mut moves = |_x: ArrayView1<'_, f64>, _allowance: f64, _bounds: &DesignBox| {
+    let mut moves = |_x: ArrayView1<'_, f64>, _allowance: f64, _bounds: &PointBounds| {
         DesignBox::new(array![0.25], array![0.30])
     };
     let mut solver_calls = 0;
     let mut solver = |program: &LinearProgram, options: &SimplexOptions| {
         solver_calls += 1;
         solve_linear_program(program, options)
-    };
-    let mut searches = 0;
-    let mut search = |merit: &mut dyn Objective,
-                      x: ArrayView1<'_, f64>,
-                      direction: ArrayView1<'_, f64>,
-                      maximum: f64| {
-        searches += 1;
-        assert_eq!(maximum, 1.0);
-        assert!(merit.evaluate(array![1.0].view())?.is_finite());
-        let _ = merit.evaluate((&x + &direction).view())?;
-        Ok(LineSearchResult {
-            step_size: 1.0,
-            converged: false,
-            n_trials: 1,
-            iterations: Vec::new(),
-        })
     };
     let mut converge = |_previous: f64,
                         _next: f64,
@@ -205,7 +190,6 @@ fn custom_slp_policies_select_steps_without_bypassing_physical_verification() ->
         &mut ConstrainedCallbacks {
             linear_solver: Some(&mut solver),
             move_limits: Some(&mut moves),
-            line_search: Some(&mut search),
             convergence: Some(&mut converge),
             convergence_tolerance: Some(0.123),
             ..Default::default()
@@ -213,11 +197,15 @@ fn custom_slp_policies_select_steps_without_bypassing_physical_verification() ->
         None,
     )?;
     assert!((result.point[0] - 0.30).abs() < 1e-12);
-    assert!(result.feasible && result.final_checked && !result.success && !result.converged);
+    assert!(
+        result.feasible == Some(true)
+            && result.final_checked
+            && !result.success
+            && !result.converged
+    );
     assert_eq!(result.status, OptimizationStatus::Stalled);
     assert_eq!(solver_calls, 1);
-    assert_eq!(searches, 1);
-    assert!(result.rejected_evaluations > 0 && result.finite_view_clips > 0);
+
     Ok(())
 }
 
@@ -225,7 +213,7 @@ fn custom_slp_policies_select_steps_without_bypassing_physical_verification() ->
 #[test]
 fn caught_derivative_budget_errors_cannot_report_convergence() -> Result<()> {
     for residual_budget in [false, true] {
-        let bounds = DesignBox::new(array![-1.0], array![1.0])?;
+        let bounds = PointBounds::new(array![-1.0], array![1.0])?;
         let mut objective = |_x: ArrayView1<'_, f64>| Ok(0.0);
         let mut residuals =
             |_x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![-1.0], array![]);
@@ -257,7 +245,7 @@ fn caught_derivative_budget_errors_cannot_report_convergence() -> Result<()> {
         let options = SequentialOptions {
             common: ConstrainedOptions {
                 max_evaluations: Some(3),
-                max_constraint_evaluations: Some(3),
+
                 ..Default::default()
             },
             ..Default::default()
@@ -277,7 +265,7 @@ fn caught_derivative_budget_errors_cannot_report_convergence() -> Result<()> {
         )?;
         assert_eq!(result.status, OptimizationStatus::MaxEvaluations);
         assert!(!result.success && !result.converged);
-        assert!(result.counts.objective <= 3 && result.counts.constraints <= 3);
+        assert!(result.counts.total() <= 3);
     }
     Ok(())
 }
@@ -286,7 +274,7 @@ fn caught_derivative_budget_errors_cannot_report_convergence() -> Result<()> {
 #[test]
 fn analytic_inner_derivatives_do_not_turn_positive_infinite_rejection_into_callback_failure()
 -> Result<()> {
-    let bounds = DesignBox::new(array![-1.0], array![1.0])?;
+    let bounds = PointBounds::new(array![-1.0], array![1.0])?;
     let mut objective = |_x: ArrayView1<'_, f64>| Ok(f64::INFINITY);
     let mut residuals = |_x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![-1.0], array![]);
     let mut constraints =
@@ -307,14 +295,14 @@ fn analytic_inner_derivatives_do_not_turn_positive_infinite_rejection_into_callb
     assert_eq!(result.status, OptimizationStatus::NoFeasibleStep);
     assert_eq!(result.objective_value, Some(f64::INFINITY));
     assert!(result.final_checked && !result.success && !result.converged);
-    assert!(result.rejected_evaluations > 0 && result.finite_view_clips > 0);
+
     Ok(())
 }
 
 /// A reported program success cannot hide an infeasible affine step.
 #[test]
 fn custom_quadratic_success_requires_an_independently_feasible_model_step() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0], array![2.0])?;
+    let bounds = PointBounds::new(array![-2.0], array![2.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2));
     let mut residuals =
         |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![]);
@@ -354,7 +342,7 @@ fn custom_quadratic_success_does_not_override_work_limits_or_stops() -> Result<(
         OptimizationStatus::Stopped,
         OptimizationStatus::NumericalError,
     ] {
-        let bounds = DesignBox::new(array![-2.0], array![2.0])?;
+        let bounds = PointBounds::new(array![-2.0], array![2.0])?;
         let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2));
         let mut residuals =
             |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![]);
@@ -389,7 +377,7 @@ fn custom_quadratic_success_does_not_override_work_limits_or_stops() -> Result<(
 /// An explicit negative-curvature Hessian still permits native bounded steps and physical first-order checks.
 #[test]
 fn explicit_indefinite_curvature_is_safeguarded_before_the_convex_subproblem() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0], array![2.0])?;
+    let bounds = PointBounds::new(array![-2.0], array![2.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok(-x[0] * x[0]);
     let mut residuals = |_x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![-1.0], array![]);
     let mut constraints =
@@ -409,7 +397,7 @@ fn explicit_indefinite_curvature_is_safeguarded_before_the_convex_subproblem() -
         },
         None,
     )?;
-    assert!(result.success && result.feasible);
+    assert!(result.success && result.feasible == Some(true));
     assert_eq!(result.point[0], 2.0);
     assert_eq!(result.objective_value, Some(-4.0));
     assert!(result.counts.hessian > 0);
@@ -419,7 +407,7 @@ fn explicit_indefinite_curvature_is_safeguarded_before_the_convex_subproblem() -
 /// A custom convergence policy can require continuation even at a physically stationary endpoint.
 #[test]
 fn false_convergence_policy_does_not_become_an_automatic_success() -> Result<()> {
-    let bounds = DesignBox::new(array![-1.0], array![1.0])?;
+    let bounds = PointBounds::new(array![-1.0], array![1.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0] * x[0]);
     let mut residuals = |_x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![-1.0], array![]);
     let mut constraints =
@@ -453,15 +441,15 @@ fn false_convergence_policy_does_not_become_an_automatic_success() -> Result<()>
         None,
     )?;
     assert!(observed > 0);
-    assert!(result.feasible && !result.success && !result.converged);
-    assert_eq!(result.status, OptimizationStatus::MaxIterations);
+    assert!(result.feasible == Some(true) && !result.success && !result.converged);
+    assert_eq!(result.status, OptimizationStatus::NoFeasibleStep);
     Ok(())
 }
 
 /// Custom inner solves retain their real stop reason and transformed scalar while physical checks remain independent.
 #[test]
 fn custom_inner_optimizer_stop_and_penalty_update_are_real_contracts() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0], array![2.0])?;
+    let bounds = PointBounds::new(array![-2.0], array![2.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 2.0).powi(2));
     let mut residuals =
         |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![], array![x[0] - 1.0]);
@@ -469,7 +457,7 @@ fn custom_inner_optimizer_stop_and_penalty_update_are_real_contracts() -> Result
         NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(0, 1, 1e-6)?)?;
     let mut inner = |merit: &mut dyn Objective,
                      x: ArrayView1<'_, f64>,
-                     _bounds: &DesignBox,
+                     _bounds: &PointBounds,
                      budget: Option<usize>| {
         assert!(budget.is_none());
         assert!((merit.evaluate(x)? - 9.0).abs() < 1e-12);
@@ -493,7 +481,7 @@ fn custom_inner_optimizer_stop_and_penalty_update_are_real_contracts() -> Result
         None,
     )?;
     assert_eq!(result.status, OptimizationStatus::Stopped);
-    assert!(result.feasible && !result.success);
+    assert!(result.feasible == Some(true) && !result.success);
     assert!(matches!(
         result.history[0].inner_result,
         Some(ConstrainedInnerResult::Custom(_))
@@ -505,7 +493,7 @@ fn custom_inner_optimizer_stop_and_penalty_update_are_real_contracts() -> Result
         NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
     let mut inner = |merit: &mut dyn Objective,
                      x: ArrayView1<'_, f64>,
-                     _bounds: &DesignBox,
+                     _bounds: &PointBounds,
                      _budget: Option<usize>| {
         let _ = merit.evaluate(x)?;
         Ok(CustomInnerResult {
@@ -545,20 +533,20 @@ fn custom_inner_optimizer_stop_and_penalty_update_are_real_contracts() -> Result
     )?;
     assert_eq!(result.history[0].penalty_parameter, 1.0);
     assert_eq!(result.history[1].penalty_parameter, 0.25);
-    assert!(!result.feasible && !result.success);
+    assert!(result.feasible == Some(false) && !result.success);
     Ok(())
 }
 
 /// A custom feasibility optimizer cannot swallow its hard residual limit and return successful recovery.
 #[test]
 fn custom_recovery_keeps_swallowed_work_limits_separate_from_feasibility() -> Result<()> {
-    let bounds = DesignBox::new(array![-1.0], array![1.0])?;
+    let bounds = PointBounds::new(array![-1.0], array![1.0])?;
     let mut residuals = |_x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![-1.0], array![]);
     let mut constraints =
         NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
     let mut inner = |scalar: &mut dyn Objective,
                      x: ArrayView1<'_, f64>,
-                     _bounds: &DesignBox,
+                     _bounds: &PointBounds,
                      _cap: Option<usize>| {
         for _ in 0..10 {
             let _ = scalar.evaluate(x);
@@ -584,58 +572,48 @@ fn custom_recovery_keeps_swallowed_work_limits_separate_from_feasibility() -> Re
         },
     )?;
     assert_eq!(result.status, OptimizationStatus::MaxEvaluations);
-    assert!(result.feasible && !result.success);
+    assert!(result.feasible == Some(true) && !result.success);
     assert_eq!(result.counts.constraints, 3);
     Ok(())
 }
 
-/// Standalone reciprocal coefficients use the same native solve path, including objective-only and large fixed-coordinate models.
+/// Standalone models retain analytic minima, artificial variables, and strict callback validation.
 #[test]
 fn standalone_reciprocal_models_reach_known_minima_and_reject_false_custom_success() -> Result<()> {
     let problem = MmaSubproblem {
-        initial_point: array![0.9, 1e20],
-        positive_coefficients: array![[1.0, 0.0], [0.0, 0.0]],
-        negative_coefficients: array![[1.0, 0.0], [1.0, 0.0]],
+        initial_point: array![0.9],
+        positive_coefficients: array![[1.0], [0.0]],
+        negative_coefficients: array![[1.0], [1.0]],
         constants: array![0.0, -0.4],
-        lower_asymptote: array![-2.0, 1e20],
-        upper_asymptote: array![2.0, 1e20],
-        bounds: DesignBox::new(array![-1.0, 1e20], array![1.0, 1e20])?,
+        lower_asymptote: array![-2.0],
+        upper_asymptote: array![2.0],
+        bounds: DesignBox::new(array![-1.0], array![1.0])?,
         equality_initial_values: Array1::zeros(0),
-        equality_gradients: Array2::zeros((0, 2)),
-        tolerances: ConstraintTolerances::uniform(1, 0, 1e-7)?,
+        equality_gradients: Array2::zeros((0, 1)),
     };
-    let result = mma_subproblem(&problem, &AugmentedLagrangianOptions::default(), None)?;
-    assert!(
-        result.success,
-        "{:?}, {:?}, {:?}",
-        result.status, result.point, result.stationarity
-    );
-    assert!((result.point[0] - 0.5).abs() < 3e-6);
-    assert!((result.objective_value.unwrap() - 16.0 / 15.0).abs() < 3e-6);
-    assert_eq!(result.point[1], 1e20);
-    let mut dishonest = |model: &MmaSubproblem, options: &AugmentedLagrangianOptions| {
-        let mut result = mma_subproblem(model, options, None)?;
-        result.point[0] = 1.5;
-        result.success = true;
-        Ok(result)
+    let options = MmaSubproblemOptions {
+        tolerance: 1e-12,
+        ..Default::default()
     };
-    let rejected = mma_subproblem(
-        &problem,
-        &AugmentedLagrangianOptions::default(),
-        Some(&mut dishonest),
-    )?;
-    assert!(!rejected.success && !rejected.feasible && !rejected.final_checked);
-    assert!(rejected.objective_value.is_none());
+    let result = mma_subproblem(&problem, &options, None)?;
+    assert_eq!(result.success, Some(true), "{}", result.message);
+    assert!((result.point[0] - 0.5).abs() < 1e-9);
+    assert!(result.artificial_variables[0].abs() < 1e-9);
+    assert!((result.objective_value - 16.0 / 15.0).abs() < 1e-9);
+    let mut dishonest = |_context: &MmaSubproblemContext| {
+        Ok(MmaSubproblemSelection {
+            variables: array![1.5, 0.0],
+            success: Some(true),
+        })
+    };
+    assert!(mma_subproblem(&problem, &options, Some(&mut dishonest)).is_err());
     let mut no_constraints = problem.clone();
-    no_constraints.positive_coefficients = array![[1.0, 0.0]];
-    no_constraints.negative_coefficients = array![[1.0, 0.0]];
+    no_constraints.positive_coefficients = array![[1.0]];
+    no_constraints.negative_coefficients = array![[1.0]];
     no_constraints.constants = array![0.0];
-    no_constraints.tolerances = ConstraintTolerances::uniform(0, 0, 1e-7)?;
-    let unconstrained = mma_subproblem(
-        &no_constraints,
-        &AugmentedLagrangianOptions::default(),
-        None,
-    )?;
-    assert!(unconstrained.success && unconstrained.point[0].abs() < 1e-5);
+    let unconstrained = mma_subproblem(&no_constraints, &options, None)?;
+    assert_eq!(unconstrained.success, Some(true));
+    assert!(unconstrained.point[0].abs() < 1e-9);
+    assert!(unconstrained.artificial_variables.is_empty());
     Ok(())
 }

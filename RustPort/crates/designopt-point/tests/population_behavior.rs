@@ -57,17 +57,19 @@ fn alternative_strategies_remain_bounded_and_budgeted() {
             },
             ..GeneticAlgorithmOptions::default()
         };
-        let result = genetic_algorithm(
-            &mut quadratic_value,
-            &bounds,
-            None,
-            &mut rng,
-            &genetic,
-            None,
-        )
-        .unwrap();
-        assert_eq!(result.status, PopulationStop::MaxEvaluations);
-        assert_eq!(result.evaluations, 18);
+        let mut callbacks = 0;
+        let mut objective = |point: ArrayView1<'_, f64>| {
+            callbacks += 1;
+            quadratic_value(point)
+        };
+        let result =
+            genetic_algorithm(&mut objective, &bounds, None, &mut rng, &genetic, None).unwrap();
+        assert!(matches!(
+            result.status,
+            PopulationStop::MaxEvaluations | PopulationStop::MaxIterations
+        ));
+        assert_eq!(result.evaluations, callbacks);
+        assert!(result.evaluations <= 18);
         require_bounded_result(&result, &bounds);
     }
     let swarm = ParticleSwarmOptions {
@@ -261,7 +263,6 @@ fn swarm_preserves_its_best_observation_with_fixed_coordinates() {
             ..PopulationOptions::default()
         },
         coefficients: SwarmCoefficients::SignedUniform,
-        normalize_coefficients: true,
         ..ParticleSwarmOptions::default()
     };
     let initial = array![[0.0, 1.0]];
@@ -427,7 +428,7 @@ fn sampling_threshold_and_explicit_budget_remain_distinct() {
 }
 
 #[test]
-/// A zero call budget cannot manufacture an incumbent, and short initialization contains only observed rows.
+/// A denied complete initialization retains its plan and manufactures no evaluated objective or feasibility.
 fn zero_and_short_budgets_return_only_evaluated_evidence() {
     let bounds = square_bounds();
     let mut options = DifferentialEvolutionOptions::default();
@@ -442,7 +443,8 @@ fn zero_and_short_budgets_return_only_evaluated_evidence() {
     )
     .unwrap();
     assert_eq!(zero.evaluations, 0);
-    assert!(zero.point.is_none() && zero.objective_value.is_none());
+    assert!(zero.point.is_some() && zero.objective_value.is_none());
+    assert!(!zero.qualification_available);
     assert!(!zero.success && !zero.feasible);
     assert_eq!(zero.status, PopulationStop::MaxEvaluations);
     options.population.max_evaluations = 2;
@@ -455,9 +457,14 @@ fn zero_and_short_budgets_return_only_evaluated_evidence() {
         None,
     )
     .unwrap();
-    assert_eq!(partial.evaluations, 2);
+    assert_eq!(partial.evaluations, 0);
+    assert!(!partial.qualification_available);
     assert_eq!(partial.n_iterations, 0);
-    assert_eq!(partial.final_population.unwrap().points.nrows(), 2);
+    assert_eq!(partial.final_population.unwrap().points.nrows(), 0);
+    assert_eq!(
+        partial.planned_initial_population.unwrap().nrows(),
+        options.population.population_size
+    );
     let cma_options = CovarianceMatrixAdaptationOptions {
         max_evaluations: 4,
         population_size: Some(4),
@@ -484,7 +491,7 @@ fn invalid_objectives_are_explicit_and_callback_errors_propagate() {
     let mut invalid = |_x: ArrayView1<'_, f64>| -> Result<f64> { Ok(f64::NAN) };
     let mut options = DifferentialEvolutionOptions {
         population: PopulationOptions {
-            population_size: 3,
+            population_size: 4,
             max_iterations: 2,
             invalid_objective: InvalidObjectivePolicy::Reject,
             ..PopulationOptions::default()

@@ -3,18 +3,24 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignBox, DesignOptError, Result};
+use crate::PointBounds;
+use crate::differentiation::{
+    CoordinateControl, DEFAULT_GRADIENT_STEP, calculate_gradient, maximum_step as bounded_maximum,
+    validate_domain,
+};
+use designopt_core::{DesignOptError, Result};
+use nalgebra::Matrix3;
 use ndarray::{Array1, ArrayView1};
 
 use crate::evaluation::{CountedObjective, CountedScalar};
-use crate::{EvaluationCounts, LineSearchIteration, Objective};
+use crate::{LineSearchIteration, Objective};
 
 /// Select a finite line multiplier with a mutable scalar callback and borrowed line data.
 ///
 /// Inputs are the scalar objective, finite start and direction vectors, and maximum step.
 /// Return a `LineSearchResult` with a finite multiplier inside `[0, maximum_step]`.
-/// The local solver verifies that endpoint independently. It uses the selected step even
-/// when `converged` is false. The flag describes the search, not endpoint acceptance.
+/// A true `converged` flag accepts the selected step. A false flag rejects it.
+/// The local solver reuses only the last actual observation at a matching accepted endpoint.
 /// Scalar probes share the solver's hard objective budget. The callback owns its probe domain.
 pub trait LineSearch {
     /// Return a selected multiplier and optional trace from the supplied bounded step interval.
@@ -55,8 +61,8 @@ pub struct GoldenSectionOptions {
     pub max_iterations: usize,
     /// Positive finite target width relative to the initial sectioning interval.
     pub sectioning_relative_tolerance: f64,
-    /// Evaluate the final interpolated proposal. False returns its scalar as unavailable.
-    pub evaluate_final_step: bool,
+    /// Positive absolute first trial; use the relative factor only when this trial exceeds the maximum.
+    pub initial_step: f64,
     /// Initial step as a fraction in `(0, 1]` of the admissible maximum.
     pub initial_step_relative_factor: f64,
     /// Finite expansion/contraction factor greater than one used for bracketing.
@@ -71,7 +77,7 @@ impl Default for GoldenSectionOptions {
         Self {
             max_iterations: 20,
             sectioning_relative_tolerance: 0.1,
-            evaluate_final_step: true,
+            initial_step: 1.0,
             initial_step_relative_factor: 0.01,
             bracketing_update_factor: 2.0,
             retain_history: true,
@@ -85,6 +91,9 @@ impl GoldenSectionOptions {
         if self.max_iterations == 0
             || !self.sectioning_relative_tolerance.is_finite()
             || self.sectioning_relative_tolerance <= 0.0
+            || self.sectioning_relative_tolerance > 1.0
+            || !self.initial_step.is_finite()
+            || self.initial_step <= 0.0
             || !self.initial_step_relative_factor.is_finite()
             || self.initial_step_relative_factor <= 0.0
             || self.initial_step_relative_factor > 1.0
@@ -106,6 +115,8 @@ pub struct BacktrackingOptions {
     pub step_contraction_factor: f64,
     /// Positive trial limit, excluding the starting scalar.
     pub max_iterations: usize,
+    /// Positive finite absolute first trial, limited by the admissible maximum.
+    pub initial_step: f64,
     /// Keep optional evaluated-trial records, including the starting scalar.
     pub retain_history: bool,
 }
@@ -116,6 +127,7 @@ impl Default for BacktrackingOptions {
         Self {
             sufficient_decrease_fraction: 0.3,
             step_contraction_factor: 0.707,
+            initial_step: 1.0,
             max_iterations: 30,
             retain_history: true,
         }
@@ -126,6 +138,8 @@ impl BacktrackingOptions {
     /// Validate positive trial count and finite fractions strictly between zero and one.
     pub fn validate(&self) -> Result<()> {
         if self.max_iterations == 0
+            || !self.initial_step.is_finite()
+            || self.initial_step <= 0.0
             || !self.sufficient_decrease_fraction.is_finite()
             || self.sufficient_decrease_fraction <= 0.0
             || self.sufficient_decrease_fraction >= 1.0
@@ -212,9 +226,9 @@ pub struct ScalarLineSearchResult {
     pub step_size: f64,
     /// Selected finite line point.
     pub point: Array1<f64>,
-    /// Selected scalar, unavailable only for an unevaluated final interpolation proposal.
+    /// Selected scalar. A custom endpoint can remain unavailable until solver verification.
     pub objective_value: Option<f64>,
-    /// Lowest verified line scalar. Custom searches compare the starting and selected endpoints only.
+    /// Lowest sampled line scalar. Custom searches retain the known starting scalar here.
     pub best_objective_value: f64,
     /// Multiplier of the lowest evaluated scalar.
     pub best_step_size: f64,
@@ -242,97 +256,111 @@ impl From<ScalarLineSearchResult> for crate::LineSearchResult {
     }
 }
 
-/// Minimize a finite scalar along one finite nonnegative line interval.
+/// Minimize a finite scalar along a nonnegative line with optional interval bounds.
 ///
-/// Supply matching nonempty finite start/direction vectors and a finite nonnegative maximum step.
-/// Their endpoint must be finite. An optional finite starting scalar must equal the objective there.
-/// Return the selected point, scalar, phase trace, counts, and interval-completion evidence.
-/// Assume a locally unimodal scalar during interval refinement. Multimodal or noisy values can
-/// discard a better region. Guarded quadratic interpolation fits a parabola through retained samples.
-/// Invalid input and nonfinite callback values return `Err`.
+/// Inputs are a finite nonempty starting point/direction, a maximum multiplier in [0,+inf],
+/// validated options, and an optional finite known starting scalar.
+/// Return the evaluated selected step, acceptance flag, actual callback count, and optional trace.
+/// Golden section assumes local unimodality. Acceptance requires a strict decrease at the returned step.
 pub fn golden_section_search(
     objective: &mut dyn Objective,
     starting_point: ArrayView1<'_, f64>,
     direction: ArrayView1<'_, f64>,
     maximum_step: f64,
+    bounds: Option<&PointBounds>,
     options: &GoldenSectionOptions,
     starting_value: Option<f64>,
 ) -> Result<ScalarLineSearchResult> {
     options.validate()?;
     validate_line(starting_point, direction, maximum_step, starting_value)?;
+    validate_domain(starting_point, bounds)?;
     let start = starting_point.to_owned();
     let direction = direction.to_owned();
-    let mut calls = CountedObjective {
-        objective,
-        limit: None,
-        counts: EvaluationCounts::default(),
-    };
-    let initial = match starting_value {
+    let maximum =
+        maximum_step.min(bounds.map_or(f64::INFINITY, |b| bounded_maximum(&start, &direction, b)));
+    let mut calls = CountedObjective::new(objective, None);
+    let value = match starting_value {
         Some(value) => value,
         None => calls.evaluate(&start)?.expect("unlimited objective"),
     };
-    let initial_calls = usize::from(starting_value.is_none());
     let domain = LineDomain {
         start: &start,
         direction: &direction,
-        maximum_step,
-        bounds: None,
+        maximum_step: maximum,
+        bounds,
     };
-    let mut result = golden_section_counted(&mut calls, &domain, options, initial, true)?;
-    result.n_evaluations += initial_calls;
+    let mut result = golden_section_counted(&mut calls, &domain, options, value, true)?;
+    result.n_evaluations += usize::from(starting_value.is_none());
     Ok(result)
 }
 
-/// Require strict finite Armijo decrease along a supplied gradient and nonnegative line interval.
+/// Perform Armijo backtracking with a finite scalar directional derivative.
 ///
-/// Inputs follow `golden_section_search`; `gradient` must have one finite derivative per coordinate.
-/// Supplying the gradient avoids unbounded numerical probes for callbacks with a restricted domain.
-/// Return zero when no trial passes strict improvement and sufficient decrease.
-/// The test uses the actual rounded displacement, not only the proposed scalar multiplier.
-/// Invalid inputs and nonfinite callback values return `Err`.
+/// Inputs follow golden_section_search. A supplied derivative is gradient dotted with direction.
+/// Omission uses bound-aware finite differences with the known center value.
+/// Start at min(initial_step,maximum_step). Accept threshold equality, including equal stored values.
+/// Return zero on rejection. An accepted rounded endpoint can equal the start; the solver owns that stop decision.
 #[allow(clippy::too_many_arguments)]
 pub fn backtracking_search(
     objective: &mut dyn Objective,
     starting_point: ArrayView1<'_, f64>,
     direction: ArrayView1<'_, f64>,
     maximum_step: f64,
-    gradient: ArrayView1<'_, f64>,
+    bounds: Option<&PointBounds>,
+    directional_derivative: Option<f64>,
     options: &BacktrackingOptions,
     starting_value: Option<f64>,
 ) -> Result<ScalarLineSearchResult> {
     options.validate()?;
     validate_line(starting_point, direction, maximum_step, starting_value)?;
-    if gradient.len() != starting_point.len() || gradient.iter().any(|g| !g.is_finite()) {
+    validate_domain(starting_point, bounds)?;
+    if directional_derivative.is_some_and(|d| !d.is_finite()) {
         return Err(DesignOptError::InvalidInput(
-            "line-search gradient must have the same finite dimension as the start".into(),
+            "directional_derivative must be finite".into(),
         ));
     }
     let start = starting_point.to_owned();
     let direction = direction.to_owned();
-    let mut calls = CountedObjective {
-        objective,
-        limit: None,
-        counts: EvaluationCounts::default(),
-    };
-    let initial = match starting_value {
+    let maximum =
+        maximum_step.min(bounds.map_or(f64::INFINITY, |b| bounded_maximum(&start, &direction, b)));
+    let mut calls = CountedObjective::new(objective, None);
+    let value = match starting_value {
         Some(value) => value,
         None => calls.evaluate(&start)?.expect("unlimited objective"),
     };
+    let derivative = if let Some(derivative) = directional_derivative {
+        derivative
+    } else {
+        let derivative_bounds = bounds.map_or_else(
+            || PointBounds::unbounded(start.len()),
+            |domain| Ok(domain.clone()),
+        )?;
+        calculate_gradient(
+            &mut calls,
+            &start,
+            value,
+            &derivative_bounds,
+            &CoordinateControl::Scalar(DEFAULT_GRADIENT_STEP),
+            &CoordinateControl::Scalar(1.0),
+            &mut None,
+        )?
+        .expect("unlimited derivative boundary")
+        .dot(&direction)
+    };
+    if !derivative.is_finite() {
+        return Err(DesignOptError::Numerical(
+            "directional derivative is not finite".into(),
+        ));
+    }
+    let preparation_calls = calls.counts.objective;
     let domain = LineDomain {
         start: &start,
         direction: &direction,
-        maximum_step,
-        bounds: None,
+        maximum_step: maximum,
+        bounds,
     };
-    let mut result = backtracking_counted(
-        &mut calls,
-        &domain,
-        &gradient.to_owned(),
-        options,
-        initial,
-        true,
-    )?;
-    result.n_evaluations += usize::from(starting_value.is_none());
+    let mut result = backtracking_counted(&mut calls, &domain, derivative, options, value, true)?;
+    result.n_evaluations += preparation_calls;
     Ok(result)
 }
 
@@ -341,7 +369,7 @@ pub(crate) struct LineDomain<'a> {
     pub(crate) start: &'a Array1<f64>,
     pub(crate) direction: &'a Array1<f64>,
     pub(crate) maximum_step: f64,
-    pub(crate) bounds: Option<&'a DesignBox>,
+    pub(crate) bounds: Option<&'a PointBounds>,
 }
 
 impl LineDomain<'_> {
@@ -355,7 +383,7 @@ impl LineDomain<'_> {
     }
 }
 
-/// Validate a custom selection while retaining only solver-verified starting endpoint evidence.
+/// Validate a custom selection and retain only trusted actual endpoint observations.
 pub(crate) fn custom_search_counted(
     calls: &mut CountedObjective<'_>,
     domain: &LineDomain<'_>,
@@ -364,17 +392,24 @@ pub(crate) fn custom_search_counted(
     retain: bool,
 ) -> Result<ScalarLineSearchResult> {
     let initial_count = calls.counts.objective;
+    let mut last: Option<(Array1<f64>, f64)> = None;
     let (selection, exhausted) = {
         let mut scalar = CountedScalar::new(calls, domain.start.len());
-        let selection = callback.search(
-            &mut scalar,
-            domain.start.view(),
-            domain.direction.view(),
-            domain.maximum_step,
-        );
+        let selection = {
+            let mut record = |point: ArrayView1<'_, f64>| {
+                let value = scalar.evaluate(point)?;
+                last = Some((point.to_owned(), value));
+                Ok(value)
+            };
+            callback.search(
+                &mut record,
+                domain.start.view(),
+                domain.direction.view(),
+                domain.maximum_step,
+            )
+        };
         (selection, scalar.exhausted())
     };
-    let count = calls.counts.objective - initial_count;
     let mut result = ScalarLineSearchResult {
         step_size: 0.0,
         point: domain.start.clone(),
@@ -384,25 +419,27 @@ pub(crate) fn custom_search_counted(
         best_point: domain.start.clone(),
         converged: false,
         budget_exhausted: exhausted,
-        n_evaluations: count,
+        n_evaluations: calls.counts.objective - initial_count,
         history: Vec::new(),
     };
-    // An interrupted callback did not complete a verified selection. Keep the accepted design.
     if exhausted {
         return Ok(result);
     }
     let selection = selection?;
-    let allowance = 32.0 * f64::EPSILON * domain.maximum_step.max(1.0);
+    let scale = if domain.maximum_step.is_finite() {
+        domain.maximum_step
+    } else {
+        selection.step_size.abs()
+    };
+    let allowance = 32.0 * f64::EPSILON * scale.max(1.0);
     if !selection.step_size.is_finite()
         || selection.step_size < -allowance
-        || (selection.step_size > domain.maximum_step
-            && selection.step_size - domain.maximum_step > allowance)
+        || selection.step_size > domain.maximum_step + allowance
     {
         return Err(DesignOptError::InvalidInput(
-            "custom line-search step_size must lie in [0, maximum_step]".into(),
+            "custom line-search step_size must lie in [0,maximum_step]".into(),
         ));
     }
-    // Supplied diagnostics never establish the returned endpoint scalar or objective-call count.
     for record in &selection.iterations {
         if !record.step_size.is_finite()
             || record.point.len() != domain.start.len()
@@ -410,20 +447,26 @@ pub(crate) fn custom_search_counted(
             || record
                 .objective_value
                 .is_some_and(|value| !value.is_finite())
-            || !record.working_interval.0.is_finite()
-            || !record.working_interval.1.is_finite()
+            || record.working_interval.0.is_nan()
+            || record.working_interval.1.is_nan()
             || record.working_interval.0 > record.working_interval.1
         {
             return Err(DesignOptError::InvalidInput(
-                "custom line-search trace requires finite steps, optional finite scalars, matching points, and ordered finite intervals"
+                "custom search trace requires matching finite points and ordered real intervals"
                     .into(),
             ));
         }
     }
     result.step_size = selection.step_size.clamp(0.0, domain.maximum_step);
     result.point = domain.point(result.step_size);
-    result.objective_value = None;
     result.converged = selection.converged;
+    if result.converged && result.point != *domain.start {
+        result.objective_value = last
+            .filter(|(point, _)| point == result.point)
+            .map(|(_, value)| value);
+    } else if result.point != *domain.start {
+        result.objective_value = None;
+    }
     if retain {
         result.history = selection.iterations;
     }
@@ -527,7 +570,7 @@ impl SearchTrace {
     }
 }
 
-/// Validate finite line coordinates, scalar limits, and a supplied center before model work.
+/// Validate finite vectors, a nonnegative possibly infinite limit, and an optional finite center.
 fn validate_line(
     start: ArrayView1<'_, f64>,
     direction: ArrayView1<'_, f64>,
@@ -536,15 +579,15 @@ fn validate_line(
 ) -> Result<()> {
     if start.is_empty()
         || start.len() != direction.len()
-        || !maximum.is_finite()
+        || maximum.is_nan()
         || maximum < 0.0
         || center.is_some_and(|value| !value.is_finite())
-        || start
-            .iter()
-            .zip(direction)
-            .any(|(&x, &d)| !x.is_finite() || !d.is_finite() || !(x + maximum * d).is_finite())
+        || start.iter().chain(direction.iter()).any(|x| !x.is_finite())
     {
-        return Err(DesignOptError::InvalidInput("line search requires nonempty matching finite vectors, finite endpoints, and a nonnegative finite maximum step".into()));
+        return Err(DesignOptError::InvalidInput(
+            "line search requires matching finite vectors and a nonnegative real maximum step"
+                .into(),
+        ));
     }
     Ok(())
 }
@@ -562,9 +605,14 @@ pub(crate) fn search_counted(
         LineSearchOptions::GoldenSection(options) => {
             golden_section_counted(calls, domain, options, value, retain)
         }
-        LineSearchOptions::Armijo(options) => {
-            backtracking_counted(calls, domain, gradient, options, value, retain)
-        }
+        LineSearchOptions::Armijo(options) => backtracking_counted(
+            calls,
+            domain,
+            gradient.dot(domain.direction),
+            options,
+            value,
+            retain,
+        ),
     }
 }
 
@@ -589,13 +637,15 @@ fn golden_section_counted(
         retain && options.retain_history,
     );
     if zero_length {
-        return Ok(trace.finish(domain, Some((0.0, Some(value))), true, false));
+        return Ok(trace.finish(domain, Some((0.0, Some(value))), false, false));
     }
     let ratio = (3.0 - 5.0_f64.sqrt()) / 2.0;
     let mut left = 0.0;
-    let mut right = (options.initial_step_relative_factor * maximum)
-        .max(f64::from_bits(1))
-        .min(maximum);
+    let mut right = if options.initial_step <= maximum {
+        options.initial_step
+    } else {
+        options.initial_step_relative_factor * maximum
+    };
     let mut f_left = value;
     let Some(mut f_right) = trace.sample(
         calls,
@@ -611,7 +661,6 @@ fn golden_section_counted(
     let contract = f_left <= f_right;
     let mut middle = if contract { right } else { left };
     let mut f_middle = if contract { f_right } else { f_left };
-    let mut bracketed = false;
     for iteration in 1..=options.max_iterations {
         let step;
         if contract {
@@ -632,6 +681,9 @@ fn golden_section_counted(
             middle = step;
             f_middle = f;
         } else {
+            if right >= maximum {
+                break;
+            }
             left = middle;
             f_left = f_middle;
             middle = right;
@@ -652,7 +704,6 @@ fn golden_section_counted(
             f_right = f;
         }
         if (f_left >= f_middle && f_middle <= f_right) || (!contract && right >= maximum) {
-            bracketed = true;
             break;
         }
     }
@@ -736,32 +787,24 @@ fn golden_section_counted(
     }
     let step =
         quadratic_vertex([left, middle, right], [f_left, f_middle, f_right]).clamp(left, right);
-    let completed = bracketed && right - left <= tolerance;
-    if options.evaluate_final_step {
-        let Some(_) = trace.sample(
-            calls,
-            domain,
-            step,
-            LineSearchPhase::QuadraticInterpolation,
-            0,
-            (left, right),
-        )?
-        else {
-            return Ok(trace.finish(domain, None, false, true));
-        };
-        // Keep the best evaluated scalar if interpolation fails to improve a retained sample.
-        Ok(trace.finish(domain, None, completed, false))
+    let Some(final_value) = trace.sample(
+        calls,
+        domain,
+        step,
+        LineSearchPhase::QuadraticInterpolation,
+        0,
+        (left, right),
+    )?
+    else {
+        return Ok(trace.finish(domain, Some((0.0, Some(value))), false, true));
+    };
+    let accepted = final_value < value;
+    let selected = if accepted {
+        (step, Some(final_value))
     } else {
-        trace.record(
-            domain,
-            step,
-            None,
-            LineSearchPhase::QuadraticInterpolation,
-            0,
-            (left, right),
-        );
-        Ok(trace.finish(domain, Some((step, None)), completed, false))
-    }
+        (0.0, Some(value))
+    };
+    Ok(trace.finish(domain, Some(selected), accepted, false))
 }
 
 /// Fit a scaled three-point parabola, falling back to the best sampled scalar for unresolved curvature.
@@ -776,7 +819,19 @@ fn quadratic_vertex(steps: [f64; 3], values: [f64; 3]) -> f64 {
     }
     let a = (steps[0] - origin) / width;
     let c = (steps[2] - origin) / width;
-    if a == 0.0 || c == 0.0 || a == c || a.abs().min(c.abs()) < 1e-12 {
+    if a == 0.0 || c == 0.0 || a == c {
+        return steps[best];
+    }
+    let matrix = Matrix3::new(1.0, a, a * a, 1.0, 0.0, 0.0, 1.0, c, c * c);
+    let Some(inverse) = matrix.try_inverse() else {
+        return steps[best];
+    };
+    let norm = |m: &Matrix3<f64>| {
+        (0..3)
+            .map(|j| (0..3).map(|i| m[(i, j)].abs()).sum::<f64>())
+            .fold(0.0_f64, f64::max)
+    };
+    if norm(&matrix) * norm(&inverse) >= 1e12 {
         return steps[best];
     }
     let left_slope = (values[0] - values[1]) / a;
@@ -784,7 +839,9 @@ fn quadratic_vertex(steps: [f64; 3], values: [f64; 3]) -> f64 {
     let curvature = (right_slope - left_slope) / (c - a);
     let linear = left_slope - curvature * a;
     let coefficient_scale = values[1].abs().max(linear.abs()).max(curvature.abs());
-    if !curvature.is_finite() || curvature <= 10.0 * f64::EPSILON * coefficient_scale {
+    if !curvature.is_finite()
+        || curvature <= 10.0 * (coefficient_scale.next_up() - coefficient_scale)
+    {
         return steps[best];
     }
     let vertex = origin + width * (-linear / (2.0 * curvature));
@@ -795,43 +852,43 @@ fn quadratic_vertex(steps: [f64; 3], values: [f64; 3]) -> f64 {
     }
 }
 
-/// Shorten a feasible direction until strict improvement and actual-displacement Armijo decrease pass.
+/// Shorten a bounded line until the scalar Armijo sufficient-decrease inequality passes.
 fn backtracking_counted(
     calls: &mut CountedObjective<'_>,
     domain: &LineDomain<'_>,
-    gradient: &Array1<f64>,
+    directional_derivative: f64,
     options: &BacktrackingOptions,
     value: f64,
     retain: bool,
 ) -> Result<ScalarLineSearchResult> {
+    if !directional_derivative.is_finite() {
+        return Err(DesignOptError::InvalidInput(
+            "directional_derivative must be finite".into(),
+        ));
+    }
     let mut trace = SearchTrace::new(
         domain,
         value,
         LineSearchPhase::Backtracking,
         retain && options.retain_history,
     );
-    let mut step = domain.maximum_step;
+    if domain.maximum_step == 0.0 || directional_derivative >= 0.0 {
+        return Ok(trace.finish(domain, Some((0.0, Some(value))), false, false));
+    }
+    let mut step = options.initial_step.min(domain.maximum_step);
     for iteration in 1..=options.max_iterations {
-        let point = domain.point(step);
-        if point == *domain.start {
-            break;
-        }
-        let predicted = gradient.dot(&(&point - domain.start));
-        if !predicted.is_finite() || predicted >= 0.0 {
-            break;
-        }
         let Some(trial) = trace.sample(
             calls,
             domain,
             step,
             LineSearchPhase::Backtracking,
             iteration,
-            (0.0, step),
+            (0.0, domain.maximum_step),
         )?
         else {
-            return Ok(trace.finish(domain, None, false, true));
+            return Ok(trace.finish(domain, Some((0.0, Some(value))), false, true));
         };
-        if trial < value && trial <= value + options.sufficient_decrease_fraction * predicted {
+        if trial <= value + options.sufficient_decrease_fraction * step * directional_derivative {
             return Ok(trace.finish(domain, Some((step, Some(trial))), true, false));
         }
         step *= options.step_contraction_factor;

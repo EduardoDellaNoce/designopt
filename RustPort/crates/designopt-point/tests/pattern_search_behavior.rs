@@ -24,7 +24,7 @@ fn coordinate_polling_minimizes_a_bounded_absolute_value() -> Result<()> {
         &PatternSearchOptions::default(),
         None,
     )?;
-    assert!(result.success && result.feasible);
+    assert!(result.success && result.feasible == Some(true));
     assert!((result.point[0] - 0.35).abs() < 3e-6);
     assert_eq!(result.point[1], 2.0);
     assert!(result.final_mesh_size <= 1e-6);

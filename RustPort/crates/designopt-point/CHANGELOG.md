@@ -1,5 +1,52 @@
 # Changelog
 
+## Unreleased
+
+### Shared domains, counts, and qualification
+
+- Add PointBounds with outward infinite endpoints for applicable methods.
+  Keep finite-box requirements explicit for sampling and simplex geometry.
+- Admit each real endpoint's objective before its combined constraints; reserve complete stencil batches separately per channel.
+  Retain invoked objective work after late residual denial, actual callback batches, and optional analytic attempts.
+- Preserve observation identity through final qualification.
+  Completed physical infeasibility changes nominal Converged/Optimal to Infeasible in both status and solver_status.
+  Budget denial preserves nominal solver_status, reports unavailable required evidence, and prevents success.
+
+### Local and constrained methods
+
+- Default first-derivative steps to cube-root epsilon, second-derivative steps to 1e-4, and typical scales to one.
+  Add scalar/vector controls, known-center reuse, and combined gradient/Hessian probes.
+- Use blocked-component relative stationarity, Powell-damped Hessian updates, absolute initial line steps,
+  strict observed golden selection, and explicit custom-search rejection.
+- Add optional residual-solver bounds while retaining direct singular-value-decomposition solves.
+- Replace fixed constrained descriptions with feasible-direction stationarity, elastic SLP ratio acceptance,
+  shifted-curvature SQP, and the artificial-variable MMA subproblem.
+  Retain rejected searches, curvature changes, and failed subproblem evidence. Remove obsolete schemas without aliases.
+- Honor true custom MMA stops at infeasible completed endpoints. Keep default stopping feasibility requirements.
+- Separate pole-interior MMA callback probes from bounded returned selections, including artificial-variable bounds.
+- Return NoRepresentableProgress for rounded move/pole collisions before constructing a subproblem.
+- Keep recovery's required final residual reservation while allowing restarts after inner merit limits.
+  Stop further restarts after a recovery-satisfying observed probe, including after a custom inner own-limit error.
+- Return NumericalError for unavailable internal physical derivatives without hiding callback exceptions.
+- Use unlimited final residual rechecks only for feasibility qualification; retain accepted objective and final_constraints witnesses.
+  Require accepted-witness and fresh feasibility together. Either infeasible verdict prevents success.
+  This conservative stateful-callback rule explicitly extends the target's fresh-only feasibility field.
+
+### Programs and populations
+
+- Default simplex to Dantzig pivots and QP feasibility preparation to 100 iterations.
+  Retain scaled preparation programs, unavailable Phase-I feasibility, and callback endpoint qualification.
+- Check complete original-model KKT evidence before a rounded QP trial reports `NoRepresentableProgress`.
+  Return `Optimal` only when no recession ray is proposed and the configured certificate checks pass.
+  Require the full tangent step to round back to the accepted point and no material multiplier to require release.
+  A shortened blocking step alone cannot qualify the endpoint as optimal.
+  Keep tolerance values, coordinate-scale stopping checks, and completed-step counts unchanged.
+- Return unresolved coefficient outputs as finite constants with explicit evidence and Python warnings.
+  Validate nominal probes before callbacks and use four independent validation designs by default.
+- Adopt target differential-evolution donor/crossover reuse, particle-swarm width-scaled velocity defaults,
+  singleton genetic decisions, finite-only fitness, and total-row generation accounting.
+- Retain forced crossover coordinates, reused observation flags, planned initial rows, and denied Pareto verification evidence.
+
 ## Native parity continuation — 2026-10-22
 
 - Repair default coefficient geometry for rounded ordinary intervals and movable subnormal intervals. Derive probe radii from represented centers and round inward when needed.

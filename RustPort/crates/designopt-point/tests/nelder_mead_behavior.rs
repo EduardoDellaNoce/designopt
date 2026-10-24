@@ -3,15 +3,122 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignBox, Result};
+use designopt_core::Result;
 use designopt_point::OptimizationStatus;
+use designopt_point::PointBounds;
 use designopt_point::nelder_mead::{NelderMeadOperation, NelderMeadOptions, nelder_mead};
 use ndarray::{ArrayView1, array};
+
+/// Initialization evaluates the objective channel before constraints and keeps each accepted vertex's own residuals.
+#[test]
+fn accepted_simplex_vertex_retains_its_original_nonfinite_constraint_witness() -> Result<()> {
+    use designopt_point::constrained::{
+        ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
+    };
+    use std::cell::{Cell, RefCell};
+    let bounds = PointBounds::new(array![0.0], array![1.0])?;
+    let order = RefCell::new(Vec::new());
+    let residual_calls = Cell::new(0);
+    let mut objective = |_x: ArrayView1<'_, f64>| {
+        order.borrow_mut().push("objective");
+        Ok(0.0)
+    };
+    let mut residuals = |_x: ArrayView1<'_, f64>| {
+        order.borrow_mut().push("constraints");
+        let index = residual_calls.get();
+        residual_calls.set(index + 1);
+        ConstraintResiduals::new(
+            array![if index == 0 {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            }],
+            array![],
+        )
+    };
+    let mut constraints =
+        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 0.0)?)?;
+    let result = nelder_mead(
+        &mut objective,
+        array![0.5].view(),
+        &bounds,
+        Some(&mut constraints),
+        &NelderMeadOptions {
+            max_iterations: 0,
+            max_evaluations: Some(4),
+            ..Default::default()
+        },
+        None,
+    )?;
+    assert_eq!(
+        *order.borrow(),
+        ["objective", "objective", "constraints", "constraints"]
+    );
+    assert_eq!(result.counts.objective, 2);
+    assert_eq!(result.counts.constraints, 2);
+    assert_eq!(result.point, array![0.5]);
+    assert_eq!(result.feasible, Some(true));
+    assert_eq!(
+        result.final_constraints.unwrap().inequality,
+        array![f64::NEG_INFINITY]
+    );
+    Ok(())
+}
+
+/// A missing complete initial observation has unknown feasibility. A rejecting accepted witness defeats geometric success.
+#[test]
+fn complete_design_capacity_and_retained_constraint_evidence_control_qualification() -> Result<()> {
+    use designopt_point::constrained::{
+        ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
+    };
+    for cap in [1, 2] {
+        let bounds = PointBounds::new(array![1.0], array![1.0])?;
+        let mut calls = 0;
+        let mut objective = |_x: ArrayView1<'_, f64>| {
+            calls += 1;
+            Ok(0.0)
+        };
+        let mut residuals =
+            |_x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![f64::INFINITY], array![]);
+        let mut constraints =
+            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 0.0)?)?;
+        let result = nelder_mead(
+            &mut objective,
+            array![1.0].view(),
+            &bounds,
+            Some(&mut constraints),
+            &NelderMeadOptions {
+                max_evaluations: Some(cap),
+                ..Default::default()
+            },
+            None,
+        )?;
+        assert!(!result.success);
+        if cap == 1 {
+            assert_eq!(calls, 0);
+            assert_eq!(result.feasible, None);
+            assert_eq!(result.final_constraints, None);
+            assert_eq!(result.objective_value, None);
+            assert_eq!(result.status, OptimizationStatus::MaxEvaluations);
+        } else {
+            assert_eq!(calls, 1);
+            assert_eq!(result.counts.total(), 2);
+            assert_eq!(result.feasible, Some(false));
+            assert_eq!(result.solver_status, OptimizationStatus::Infeasible);
+            assert_eq!(result.status, OptimizationStatus::Infeasible);
+            assert_eq!(
+                result.final_constraints.unwrap().inequality,
+                array![f64::INFINITY]
+            );
+        }
+    }
+    Ok(())
+}
 
 /// Mirrored normalized vertices locate an interior quadratic minimum without moving a fixed coordinate.
 #[test]
 fn mirrored_simplex_converges_inside_a_box_with_a_fixed_coordinate() -> Result<()> {
-    let bounds = DesignBox::new(array![-1.0, -1.0, 2.0], array![1.0, 1.0, 2.0])?;
+    let bounds = PointBounds::new(array![-1.0, -1.0, 2.0], array![1.0, 1.0, 2.0])?;
     let mut calls = 0;
     let mut objective = |x: ArrayView1<'_, f64>| {
         calls += 1;
@@ -22,11 +129,12 @@ fn mirrored_simplex_converges_inside_a_box_with_a_fixed_coordinate() -> Result<(
         &mut objective,
         array![1.0, 0.8, 2.0].view(),
         &bounds,
+        None,
         &Default::default(),
         None,
     )?;
     assert!(
-        result.success && result.feasible,
+        result.success && (result.feasible == Some(true)),
         "{:?}: {}",
         result.status,
         result.message
@@ -52,7 +160,7 @@ fn mirrored_simplex_converges_inside_a_box_with_a_fixed_coordinate() -> Result<(
 /// Incomplete and zero-budget initialization preserve truthful best values and sample-major shapes.
 #[test]
 fn initialization_budget_returns_its_best_evaluated_vertex() -> Result<()> {
-    let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0])?;
+    let bounds = PointBounds::new(array![0.0, 0.0], array![1.0, 1.0])?;
     let mut calls = 0;
     let mut objective = |x: ArrayView1<'_, f64>| {
         calls += 1;
@@ -66,6 +174,7 @@ fn initialization_budget_returns_its_best_evaluated_vertex() -> Result<()> {
         &mut objective,
         array![0.0, 0.0].view(),
         &bounds,
+        None,
         &options,
         None,
     )?;
@@ -87,6 +196,7 @@ fn initialization_budget_returns_its_best_evaluated_vertex() -> Result<()> {
         &mut objective,
         array![0.0, 0.0].view(),
         &bounds,
+        None,
         &options,
         None,
     )?;
@@ -108,7 +218,7 @@ fn initialization_budget_returns_its_best_evaluated_vertex() -> Result<()> {
 /// A budget-limited shrink retains evaluated updates and never turns flat scalar spread into success.
 #[test]
 fn partial_shrink_budget_retains_complete_evaluation_evidence() -> Result<()> {
-    let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0])?;
+    let bounds = PointBounds::new(array![0.0, 0.0], array![1.0, 1.0])?;
     let mut calls = 0;
     let mut objective = |_x: ArrayView1<'_, f64>| {
         calls += 1;
@@ -122,6 +232,7 @@ fn partial_shrink_budget_retains_complete_evaluation_evidence() -> Result<()> {
         &mut objective,
         array![0.5, 0.5].view(),
         &bounds,
+        None,
         &options,
         None,
     )?;
@@ -147,7 +258,7 @@ fn partial_shrink_budget_retains_complete_evaluation_evidence() -> Result<()> {
 /// Rank-loss repair restores coordinate exploration on a flat optimum face before geometric convergence.
 #[test]
 fn degenerate_simplex_rebuilds_inward_coordinate_vertices() -> Result<()> {
-    let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0])?;
+    let bounds = PointBounds::new(array![0.0, 0.0], array![1.0, 1.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok(-x[0]);
     let options = NelderMeadOptions {
         max_iterations: 120,
@@ -158,10 +269,11 @@ fn degenerate_simplex_rebuilds_inward_coordinate_vertices() -> Result<()> {
         &mut objective,
         array![1.0, 0.5].view(),
         &bounds,
+        None,
         &options,
         None,
     )?;
-    assert!(result.feasible);
+    assert!((result.feasible == Some(true)));
     assert_eq!(result.point[0], 1.0);
     assert!(
         result

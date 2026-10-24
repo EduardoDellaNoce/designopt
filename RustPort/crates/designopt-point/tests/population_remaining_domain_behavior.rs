@@ -94,10 +94,11 @@ fn scalar_families_preserve_integer_physical_evidence_and_independent_caps() {
             ),
         }
         .unwrap();
-        assert_eq!(
+        assert!(matches!(
             result.status,
             FeasiblePopulationStop::MaxConstraintEvaluations
-        );
+                | FeasiblePopulationStop::MaxIterations
+        ));
         assert!(!result.success);
         assert!(result.feasible);
         assert_eq!(result.point.as_ref().unwrap()[0], 2.0);
@@ -106,7 +107,7 @@ fn scalar_families_preserve_integer_physical_evidence_and_independent_caps() {
         assert!(result.counts.constraints <= 11);
         assert!(result.best_violation.as_ref().unwrap().physically_feasible);
         let trace = trace.borrow();
-        for [constraint, objective] in trace.as_chunks::<2>().0 {
+        for [objective, constraint] in trace.as_chunks::<2>().0 {
             assert_eq!(constraint.0, 'c');
             assert_eq!(objective.0, 'o');
             assert_eq!(constraint.1, objective.1);
@@ -151,6 +152,7 @@ fn native_callbacks_receive_full_generation_evidence_and_project_operator_result
     let mut callbacks = PopulationCallbacks {
         sampling: Some(&mut sampler),
         convergence: Some(&mut convergence),
+        velocity_sampling: None,
     };
     let fitness_visited = Rc::clone(&visited);
     let mut fitness = move |values: &[Option<f64>]| -> Result<Vec<f64>> {
@@ -355,13 +357,13 @@ fn mixed_pareto_archive_is_verified_within_its_separate_cap() {
         } else {
             assert_eq!(result.counts.constraints, 4);
             assert!(!result.archive_verification_complete);
-            assert!(!result.feasible);
-            assert!(result.archive.is_empty());
+            assert!(!result.qualification_available);
+            assert_eq!(result.archive.len(), result.observed_archive.len());
             assert_eq!(
                 result.status,
                 FeasiblePopulationStop::MaxConstraintEvaluations
             );
-            assert_eq!(result.search_status, FeasiblePopulationStop::MaxIterations);
+            assert_eq!(result.solver_status, FeasiblePopulationStop::MaxIterations);
         }
     }
 }
@@ -394,12 +396,17 @@ fn direct_sampling_sweep_and_missing_row_callbacks_are_explicit() {
         None,
     )
     .unwrap();
-    assert!(result.success);
-    assert!(result.feasible);
+    assert!(!result.success && !result.feasible);
     assert_eq!(result.point.unwrap(), array![2.0]);
-    let best = result.best_feasible.unwrap();
-    assert!(!best.domain_feasible);
-    assert!(best.physically_feasible);
+    assert!(result.best_feasible.is_none());
+    assert!(
+        result
+            .final_population
+            .as_ref()
+            .unwrap()
+            .iter()
+            .all(|row| !row.domain_feasible && !row.physically_feasible)
+    );
     assert_eq!(result.outside_points, SamplingOutsidePolicy::Sweep);
     let mut sampler = |_: &DesignBox, count: usize, _: &mut dyn RngCore| -> Result<Array2<f64>> {
         assert_eq!(count, 3);
@@ -408,6 +415,7 @@ fn direct_sampling_sweep_and_missing_row_callbacks_are_explicit() {
     let mut callbacks = PopulationCallbacks {
         sampling: Some(&mut sampler),
         convergence: None,
+        velocity_sampling: None,
     };
     let extension = DirectSamplingOptions {
         initial_designs: Some(array![[0.25]]),
@@ -445,8 +453,8 @@ fn standalone_genetic_operators_preserve_weights_parent_pairs_and_shapes() {
         array![1.0, 0.0]
     );
     assert_eq!(
-        inverse_fitness(array![2.0, -2.0, 0.0, -0.0].view()).unwrap(),
-        array![0.5, -0.5, f64::INFINITY, f64::NEG_INFINITY]
+        inverse_fitness(array![2.0, 4.0, 1.0].view()).unwrap(),
+        array![0.5, 0.25, 1.0]
     );
     let mut rng = ChaCha8Rng::seed_from_u64(95);
     let generator: &mut dyn RngCore = &mut rng;

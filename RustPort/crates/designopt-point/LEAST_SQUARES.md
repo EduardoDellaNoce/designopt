@@ -1,0 +1,74 @@
+# Native bounded residual solvers
+
+Gauss-Newton and Levenberg-Marquardt minimize `0.5 * ||r(x)||^2`.
+The residual callback returns a fixed nonempty finite vector at each finite design.
+An optional analytic Jacobian has one residual per row and one variable per column.
+
+```rust,ignore
+gauss_newton(residual, initial_view, bounds, &options, jacobian, progress)
+levenberg_marquardt(residual, initial_view, bounds, &options, jacobian, progress)
+```
+
+`bounds` is `Option<&PointBounds>`. Omission selects an unbounded finite-design domain.
+Finite and outward-infinite endpoints are allowed.
+`jacobian` and `progress` are optional mutable callbacks.
+Both solvers return `Result<LeastSquaresResult>`.
+
+## Linear models and bounded steps
+
+Compute `g = J^T r`. Zero outward components at exact active faces for stationarity.
+Solve the residual model only on free coordinates.
+The native implementation uses singular-value decomposition (SVD).
+It avoids explicitly forming `J^T J`, whose condition number is squared.
+A relative rank threshold permits dependent columns and minimum-norm solutions.
+
+Gauss-Newton solves `J_free*p = -r`.
+Project outward motion, then fall back to projected `-g` if the plain dot product gives no descent.
+Armijo backtracking uses the scalar proposed slope and includes threshold equality.
+Clip and snap accepted endpoints toward reached finite faces.
+Reuse an observed residual only when its coordinates match the stored endpoint.
+
+Levenberg-Marquardt solves `[J_free; sqrt(mu)*I]p = [-r; 0]`.
+The positive damping mu penalizes step length.
+Shorten the direction to fit bounds and use the actual bounded displacement in model prediction.
+Accept strict objective reduction with sufficient model agreement.
+Poor agreement increases damping. Strong agreement reduces it.
+A rejected trial reuses the unchanged residual and Jacobian.
+Damping at its maximum with no accepted progress returns `NoFeasibleStep`.
+
+Numerical Jacobians use bounded nominal three-point probes.
+They reuse the known center residual and use `cbrt(EPSILON)` by default.
+Every probe remains inside the optional bounds.
+The finite-difference helper preflights finite, distinct, sufficiently accurate nominal offsets.
+The physical residual boundary admits every explicit Jacobian probe before the first callback.
+A denied complete stencil adds no partial residual work.
+
+## Termination, budgets, and diagnostics
+
+Successful stationarity requires the projected gradient infinity norm to meet
+`gradient_tolerance * max(1, initial_projected_norm)`.
+A completed step does not itself certify its endpoint.
+A normal final allowed step returns `MaxIterations` until another permitted pass checks the new Jacobian.
+A small step requests one final verification pass, even at the ordinary step limit.
+That pass returns `Converged` or nonstationary `Stalled`.
+
+The progress callback runs after a completed step and before its later verification pass.
+A true request returns `Stopped`.
+A denied search or trial retains the previous accepted endpoint and adds no completed iteration.
+A denied endpoint Jacobian retains the accepted step and leaves its stationarity unavailable.
+
+Residual callbacks count as objective rows and batches.
+Jacobian attempts count as gradient calculations, including an interrupted numerical attempt.
+Each SVD residual-model solve counts as a subproblem.
+A zero row budget leaves residuals, objective, and feasibility unavailable.
+`solver_status` preserves the solver reason before later shared qualification.
+
+Defaults are 100 completed steps, unlimited rows, gradient tolerance `1e-8`,
+relative step tolerance `1e-12`, Jacobian step `cbrt(EPSILON)`, and rank threshold `1e-12`.
+History stores starting residual/Jacobian data, bounded directions, acceptance, damping, and actual counts.
+History retention does not change callback timing or work.
+
+Stationarity can occur at nonzero residuals or at a nonminimum stationary point.
+Neither method certifies a global optimum.
+
+Copyright 2026 Eduardo Rodrigues Della Noce. SPDX-License-Identifier: MIT OR Apache-2.0.

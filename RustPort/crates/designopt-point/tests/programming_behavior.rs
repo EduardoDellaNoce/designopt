@@ -5,10 +5,107 @@
 
 use designopt_point::OptimizationStatus;
 use designopt_point::programming::{
-    ActiveSetOptions, LinearConstraints, LinearProgram, ProgramBounds, QuadraticProgram,
+    ActiveSetOptions, LinearConstraints, LinearProgram, PivotRule, ProgramBounds, QuadraticProgram,
     SimplexOptions, solve_linear_program, solve_quadratic_program,
 };
 use ndarray::{Array1, array};
+
+/// Freeze the regularized affine displacement model from the unmanned aerial vehicle (UAV) seed repair failure.
+/// The objective is 0.4 + ds + 0.5e-8 * (dx0^2 + dx1^2 + ds^2).
+/// Physical design coordinates stay in [0,1]^2. The slack displacement ds is unbounded.
+fn affine_epigraph_displacement_program() -> QuadraticProgram {
+    let mut program = QuadraticProgram::new(
+        array![[5e-9, 0.0, 0.0], [0.0, 5e-9, 0.0], [0.0, 0.0, 5e-9]],
+        array![0.0, 0.0, 1.0],
+        ProgramBounds::new(
+            array![-0.8, -0.9, f64::NEG_INFINITY],
+            array![0.19999999999999996, 0.09999999999999998, f64::INFINITY],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    program.constant = 0.4;
+    program.constraints = LinearConstraints::new(
+        array![
+            [1.0, 0.0, -1.0],
+            [0.0, 0.0, -1.0],
+            [0.0, 1.0, -1.0],
+            [0.0, 0.0, -1.0]
+        ],
+        array![0.09999999999999998, 1.4, 0.0, 1.4],
+        ndarray::Array2::zeros((0, 3)),
+        Array1::zeros(0),
+    )
+    .unwrap();
+    program
+}
+
+/// A represented vertex with a zero tangent must still receive the complete original-model KKT qualification.
+#[test]
+fn affine_epigraph_vertex_keeps_its_original_model_optimality_evidence() {
+    let program = affine_epigraph_displacement_program();
+    let options = ActiveSetOptions::default();
+    let result = solve_quadratic_program(&program, array![0.0, 0.0, 0.0].view(), &options).unwrap();
+    assert_eq!(result.status, OptimizationStatus::Optimal, "{result:#?}");
+    assert!(result.success, "{result:#?}");
+    assert_eq!(result.feasible, Some(true));
+    assert!(
+        result
+            .point
+            .iter()
+            .zip([-0.8, -0.9, -0.9])
+            .all(|(actual, expected)| (*actual - expected).abs() <= 8.0 * f64::EPSILON)
+    );
+    assert!((result.objective_value.unwrap() - (-0.4999999887)).abs() <= 8.0 * f64::EPSILON);
+    assert!(result.evidence.primal_residual <= options.feasibility_tolerance);
+    assert!(result.evidence.stationarity_residual.unwrap() <= options.optimality_tolerance);
+    assert!(result.evidence.dual_residual.unwrap() <= options.optimality_tolerance);
+    assert!(result.evidence.complementarity_residual.unwrap() <= options.optimality_tolerance);
+    assert!(result.unbounded_ray.is_none());
+}
+
+/// A material negative working-set multiplier must prevent an optimality claim at the old epigraph vertex.
+/// The shifted first-coordinate minimum is below its new lower bound, so the analytic optimum uses dx0=-0.85.
+#[test]
+fn stalled_epigraph_vertex_cannot_hide_a_material_multiplier_release() {
+    let mut program = affine_epigraph_displacement_program();
+    program.linear[0] = 8.7e-9;
+    program.bounds = ProgramBounds::new(
+        array![-0.85, -0.9, f64::NEG_INFINITY],
+        array![0.19999999999999996, 0.09999999999999998, f64::INFINITY],
+    )
+    .unwrap();
+    let result = solve_quadratic_program(
+        &program,
+        array![0.0, 0.0, 0.0].view(),
+        &ActiveSetOptions::default(),
+    )
+    .unwrap();
+    let at_analytic_minimum = result
+        .point
+        .iter()
+        .zip([-0.85, -0.9, -0.9])
+        .all(|(actual, expected)| (*actual - expected).abs() <= 8.0 * f64::EPSILON);
+    assert!(
+        (!result.success && result.status != OptimizationStatus::Optimal) || at_analytic_minimum,
+        "a material coordinate-scale release cannot be hidden by a small absolute dual residual: {result:#?}"
+    );
+}
+
+/// Stalled-point qualification must reject the same rounded vertex when its complete KKT residual exceeds a stricter tolerance.
+#[test]
+fn affine_epigraph_vertex_cannot_bypass_a_failed_original_model_certificate() {
+    let program = affine_epigraph_displacement_program();
+    let options = ActiveSetOptions {
+        optimality_tolerance: 1e-18,
+        ..Default::default()
+    };
+    let result = solve_quadratic_program(&program, array![0.0, 0.0, 0.0].view(), &options).unwrap();
+    assert!(!result.success, "{result:#?}");
+    assert_ne!(result.status, OptimizationStatus::Optimal, "{result:#?}");
+    assert!(result.evidence.stationarity_residual.unwrap() > options.optimality_tolerance);
+    assert!(result.unbounded_ray.is_none());
+}
 
 /// Verify a bounded linear vertex, its original inequality multipliers, and its independent gap.
 #[test]
@@ -86,6 +183,7 @@ fn linear_infeasible_and_unbounded_outcomes_are_distinct() {
         impossible.message
     );
     assert!(!impossible.success);
+    assert_eq!(impossible.feasible, None);
     assert!(impossible.infeasibility_certificate.unwrap().contradiction > 0.0);
     program.constraints = LinearConstraints::empty(1);
     let unbounded = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
@@ -96,7 +194,7 @@ fn linear_infeasible_and_unbounded_outcomes_are_distinct() {
         unbounded.message
     );
     assert!(!unbounded.success);
-    assert!(unbounded.feasible);
+    assert_eq!(unbounded.feasible, Some(true));
     assert!(unbounded.unbounded_ray.unwrap()[0] > 0.0);
 }
 
@@ -283,13 +381,188 @@ fn degenerate_linear_vertices_keep_bland_pivots_bounded() {
         Array1::zeros(0),
     )
     .unwrap();
-    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let result = solve_linear_program(
+        &program,
+        &SimplexOptions {
+            pivot_rule: PivotRule::Bland,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert!(
         result.success,
         "{}: {:?}, x={:?}, history={:?}",
         result.message, result.evidence, result.point, result.history
     );
     assert!((result.objective_value.unwrap() + 1.0).abs() < 1e-9);
+}
+
+/// A one-pivot budget exposes the documented Dantzig or Bland entering-column decision.
+#[test]
+fn pivot_policy_controls_the_partial_linear_candidate() {
+    let program = LinearProgram::new(
+        array![-1.0, -2.0],
+        ProgramBounds::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(SimplexOptions::default().pivot_rule, PivotRule::Dantzig);
+    for (pivot_rule, expected, value) in [
+        (PivotRule::Dantzig, array![0.0, 1.0], -2.0),
+        (PivotRule::Bland, array![1.0, 0.0], -1.0),
+    ] {
+        let result = solve_linear_program(
+            &program,
+            &SimplexOptions {
+                pivot_rule,
+                max_iterations: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(result.status, OptimizationStatus::MaxIterations);
+        assert_eq!(result.point, expected);
+        assert_eq!(result.objective_value, Some(value));
+    }
+}
+
+/// A displacement repair preserves an unconstrained start coordinate and retains its separate numerical evidence.
+#[test]
+fn quadratic_repair_preserves_the_supplied_free_coordinate() {
+    let mut program = QuadraticProgram::new(
+        array![[1.0, 0.0], [0.0, 1.0]],
+        array![0.0, -10.0],
+        ProgramBounds::unbounded(2).unwrap(),
+    )
+    .unwrap();
+    program.constant = 25.0;
+    program.constraints = LinearConstraints::new(
+        array![[-1.0, 0.0]],
+        array![-1.0],
+        ndarray::Array2::zeros((0, 2)),
+        Array1::zeros(0),
+    )
+    .unwrap();
+    let result = solve_quadratic_program(
+        &program,
+        array![0.0, 5.0].view(),
+        &ActiveSetOptions::default(),
+    )
+    .unwrap();
+    assert!(result.success, "{result:?}");
+    assert!((result.initial_point[0] - 1.0).abs() < 1e-10);
+    assert_eq!(result.initial_point[1], 5.0);
+    let preparation = result.preparation_result.as_ref().unwrap();
+    assert!(result.preparation_program.is_some());
+    assert!(preparation.success);
+    assert_eq!(result.phase_one_iterations, preparation.n_iterations);
+}
+
+/// A denied repair keeps the supplied clipped start instead of replacing it by the simplex origin.
+#[test]
+fn exhausted_quadratic_preparation_keeps_the_supplied_start() {
+    let mut program = QuadraticProgram::new(
+        array![[1.0]],
+        array![0.0],
+        ProgramBounds::new(array![-3.0], array![3.0]).unwrap(),
+    )
+    .unwrap();
+    program.constraints = LinearConstraints::new(
+        array![[-1.0]],
+        array![-1.0],
+        ndarray::Array2::zeros((0, 1)),
+        Array1::zeros(0),
+    )
+    .unwrap();
+    let result = solve_quadratic_program(
+        &program,
+        array![-2.5].view(),
+        &ActiveSetOptions {
+            feasibility_max_iterations: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(result.point, array![-2.5]);
+    assert_eq!(result.status, OptimizationStatus::MaxIterations);
+    assert_eq!(result.feasible, Some(false));
+    assert!(!result.success);
+    assert_eq!(result.n_iterations, 0);
+    assert_eq!(
+        result.preparation_result.unwrap().status,
+        OptimizationStatus::MaxIterations
+    );
+}
+
+/// A nonfinite tangent calculation returns the accepted finite start without counting a completed step.
+#[test]
+fn overflowing_quadratic_tangent_keeps_zero_completed_iterations() {
+    let program = QuadraticProgram::new(
+        array![[f64::MIN_POSITIVE]],
+        array![-f64::MAX],
+        ProgramBounds::unbounded(1).unwrap(),
+    )
+    .unwrap();
+    let result =
+        solve_quadratic_program(&program, array![0.0].view(), &ActiveSetOptions::default())
+            .unwrap();
+    assert_eq!(result.status, OptimizationStatus::NumericalError);
+    assert_eq!(result.n_iterations, 0);
+    assert_eq!(result.point, array![0.0]);
+    assert_eq!(result.feasible, Some(true));
+    assert!(!result.success);
+}
+
+/// An equality-normal large gradient must not hide a material lower-bound multiplier in another coordinate.
+#[test]
+fn quadratic_release_uses_coordinate_contributions() {
+    let mut program = QuadraticProgram::new(
+        ndarray::Array2::zeros((2, 2)),
+        array![1e20, -1e-4],
+        ProgramBounds::new(array![f64::NEG_INFINITY, 0.0], array![f64::INFINITY, 1.0]).unwrap(),
+    )
+    .unwrap();
+    program.constraints = LinearConstraints::new(
+        ndarray::Array2::zeros((0, 2)),
+        Array1::zeros(0),
+        array![[1.0, 0.0]],
+        array![0.0],
+    )
+    .unwrap();
+    let result = solve_quadratic_program(
+        &program,
+        array![0.0, 0.0].view(),
+        &ActiveSetOptions::default(),
+    )
+    .unwrap();
+    assert!(result.success, "{result:?}");
+    assert_eq!(result.point, array![0.0, 1.0]);
+}
+
+/// Projection roundoff from an equality-normal gradient does not become a flat recession direction.
+#[test]
+fn rotated_equality_normal_gradient_has_a_stationary_quadratic_result() {
+    let row = array![0.3, 0.7, 1.1];
+    let mut program = QuadraticProgram::new(
+        ndarray::Array2::zeros((3, 3)),
+        &row * 1e6,
+        ProgramBounds::unbounded(3).unwrap(),
+    )
+    .unwrap();
+    program.constraints = LinearConstraints::new(
+        ndarray::Array2::zeros((0, 3)),
+        Array1::zeros(0),
+        row.insert_axis(ndarray::Axis(0)),
+        array![0.0],
+    )
+    .unwrap();
+    let result = solve_quadratic_program(
+        &program,
+        Array1::zeros(3).view(),
+        &ActiveSetOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(result.status, OptimizationStatus::Optimal, "{result:?}");
+    assert!(result.unbounded_ray.is_none());
 }
 
 /// Keep tiny positive curvature finite and identify tight zero-multiplier bounds correctly.
@@ -351,10 +624,10 @@ fn large_fixed_bounds_never_certify_the_unrepaired_infeasible_start() {
                 result
             );
             if result.success {
-                assert!(result.feasible);
+                assert_eq!(result.feasible, Some(true));
                 assert_eq!(result.point[0], fixed);
             } else if repair_budget == 0 {
-                assert!(!result.feasible);
+                assert_eq!(result.feasible, Some(false));
                 assert!(result.evidence.primal_residual > 1e-9);
             }
         }
@@ -622,7 +895,11 @@ fn approximately_feasible_origins_cannot_certify_infeasible_models_unbounded() {
                 assert!(!result.success);
                 assert!(result.unbounded_ray.is_none());
                 if epsilon <= 1e-9 {
-                    assert!(result.feasible, "Finite-point tolerance remains separate.");
+                    assert_eq!(
+                        result.feasible,
+                        Some(true),
+                        "Finite-point tolerance remains separate."
+                    );
                 }
             }
         }
@@ -659,7 +936,7 @@ fn rounded_affine_origins_leave_real_unboundedness_unclassified() {
             OptimizationStatus::NumericalError,
             "{result:?}"
         );
-        assert!(result.feasible);
+        assert_eq!(result.feasible, Some(true));
         assert!(!result.success);
         assert!(result.unbounded_ray.is_none());
     }

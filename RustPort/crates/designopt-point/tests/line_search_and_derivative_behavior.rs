@@ -3,7 +3,9 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignBox, Result};
+use designopt_core::Result;
+use designopt_point::PointBounds;
+use designopt_point::differentiation::CoordinateControl;
 use designopt_point::differentiation::finite_difference_jacobian;
 use designopt_point::differentiation::{finite_difference_gradient, finite_difference_hessian};
 use designopt_point::line_search::{
@@ -25,10 +27,11 @@ fn zero_length_search_retains_a_zero_interval_and_known_scalar() -> Result<()> {
             array![2.0].view(),
             array![direction].view(),
             maximum,
+            None,
             &GoldenSectionOptions::default(),
             Some(7.0),
         )?;
-        assert!(result.converged);
+        assert!(!result.converged);
         assert_eq!(result.step_size, 0.0);
         assert_eq!(result.history.len(), 1);
         let record = &result.history[0];
@@ -44,7 +47,7 @@ fn zero_length_search_retains_a_zero_interval_and_known_scalar() -> Result<()> {
 /// Vector stencils preserve response-row order, bounded endpoint probes, and fixed-coordinate zeros.
 #[test]
 fn vector_jacobian_respects_output_dimensions_bounds_and_known_center() -> Result<()> {
-    let bounds = DesignBox::new(array![0.0, -1.0, 2.0], array![2.0, 1.0, 2.0])?;
+    let bounds = PointBounds::new(array![0.0, -1.0, 2.0], array![2.0, 1.0, 2.0])?;
     let point = array![0.0, 1.0, 2.0];
     let center = array![3.0, 0.0];
     let mut calls = 0;
@@ -56,8 +59,9 @@ fn vector_jacobian_respects_output_dimensions_bounds_and_known_center() -> Resul
     let jacobian = finite_difference_jacobian(
         &mut vector,
         point.view(),
-        &bounds,
-        f64::EPSILON.sqrt(),
+        Some(&bounds),
+        &CoordinateControl::Scalar(f64::EPSILON.sqrt()),
+        &CoordinateControl::Scalar(1.0),
         Some(center.view()),
     )?;
     let expected = array![[0.0, 3.0, 0.0], [1.0, 0.0, 0.0]];
@@ -79,8 +83,9 @@ fn vector_jacobian_respects_output_dimensions_bounds_and_known_center() -> Resul
     let invalid = finite_difference_jacobian(
         &mut changing,
         point.view(),
-        &bounds,
-        f64::EPSILON.sqrt(),
+        Some(&bounds),
+        &CoordinateControl::Scalar(f64::EPSILON.sqrt()),
+        &CoordinateControl::Scalar(1.0),
         None,
     );
     assert!(matches!(
@@ -88,8 +93,14 @@ fn vector_jacobian_respects_output_dimensions_bounds_and_known_center() -> Resul
         Err(designopt_core::DesignOptError::Evaluation(_))
     ));
     let mut empty = |_x: ArrayView1<'_, f64>| Ok(ndarray::Array1::<f64>::zeros(0));
-    let empty_matrix =
-        finite_difference_jacobian(&mut empty, point.view(), &bounds, f64::EPSILON.sqrt(), None)?;
+    let empty_matrix = finite_difference_jacobian(
+        &mut empty,
+        point.view(),
+        Some(&bounds),
+        &CoordinateControl::Scalar(f64::EPSILON.sqrt()),
+        &CoordinateControl::Scalar(1.0),
+        None,
+    )?;
     assert_eq!(empty_matrix.dim(), (0, 3));
     Ok(())
 }
@@ -97,7 +108,7 @@ fn vector_jacobian_respects_output_dimensions_bounds_and_known_center() -> Resul
 /// Bounded one-sided and mixed Hessian stencils recover quadratic derivatives without leaving the box.
 #[test]
 fn bounded_stencils_recover_gradient_hessian_and_fixed_coordinate_zeros() -> Result<()> {
-    let bounds = DesignBox::new(array![0.0, -1.0, 2.0], array![2.0, 1.0, 2.0])?;
+    let bounds = PointBounds::new(array![0.0, -1.0, 2.0], array![2.0, 1.0, 2.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| {
         assert!(x[0] >= 0.0 && x[0] <= 2.0 && x[1] >= -1.0 && x[1] <= 1.0 && x[2] == 2.0);
         Ok(x[0] * x[0] + 3.0 * x[0] * x[1] + 2.0 * x[1] * x[1])
@@ -106,15 +117,17 @@ fn bounded_stencils_recover_gradient_hessian_and_fixed_coordinate_zeros() -> Res
     let gradient = finite_difference_gradient(
         &mut objective,
         point.view(),
-        &bounds,
-        f64::EPSILON.sqrt(),
+        Some(&bounds),
+        &CoordinateControl::Scalar(f64::EPSILON.sqrt()),
+        &CoordinateControl::Scalar(1.0),
         Some(2.0),
     )?;
     let hessian = finite_difference_hessian(
         &mut objective,
         point.view(),
-        &bounds,
-        f64::EPSILON.cbrt(),
+        Some(&bounds),
+        &CoordinateControl::Scalar(f64::EPSILON.cbrt()),
+        &CoordinateControl::Scalar(1.0),
         Some(2.0),
     )?;
     for i in 0..3 {
@@ -145,6 +158,7 @@ fn golden_section_selects_interior_and_endpoint_minima() -> Result<()> {
         array![0.0].view(),
         array![1.0].view(),
         5.0,
+        None,
         &GoldenSectionOptions::default(),
         Some(4.0),
     )?;
@@ -157,6 +171,7 @@ fn golden_section_selects_interior_and_endpoint_minima() -> Result<()> {
         array![0.0].view(),
         array![1.0].view(),
         3.0,
+        None,
         &GoldenSectionOptions::default(),
         None,
     )?;
@@ -183,7 +198,8 @@ fn backtracking_failure_keeps_rejected_evidence_without_acceptance() -> Result<(
         array![1.0].view(),
         array![-100.0].view(),
         1.0,
-        array![100.0].view(),
+        None,
+        Some(-10000.0),
         &options,
         None,
     )?;

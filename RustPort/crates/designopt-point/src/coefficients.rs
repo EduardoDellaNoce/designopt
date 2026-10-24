@@ -13,10 +13,11 @@ use ndarray::{Array1, Array2, Array3, ArrayView2, Axis, Slice};
 
 use crate::programming::ProgramBounds;
 
-/// Own one callback batch, with one finite output matrix per group and optional textual metadata.
+/// Own one callback batch, with one output matrix per group and optional textual metadata.
 #[derive(Clone, Debug)]
 pub struct FunctionEvaluation {
-    /// Output groups, each shaped `(submitted_rows, group_width)`. Zero-width groups are valid.
+    /// Output groups, each shaped `(submitted_rows, group_width)`. Recovery and validation require finite values.
+    /// Final program qualification also permits signed infinite residuals. Zero-width groups are valid.
     pub values: Vec<Array2<f64>>,
     /// Application-supplied evidence. Numerical code does not interpret these entries.
     pub metadata: BTreeMap<String, String>,
@@ -32,11 +33,12 @@ impl FunctionEvaluation {
     }
 }
 
-/// Evaluate finite callback outputs for a nonempty batch of finite design rows.
+/// Evaluate grouped callback outputs for a nonempty batch of finite design rows.
 ///
 /// Group count and widths must remain fixed across recovery and validation. Mutable captures are allowed.
 pub trait CoefficientFunction {
-    /// Return finite output groups with exactly `points.nrows()` rows, or a callback error.
+    /// Return output groups with exactly `points.nrows()` rows, or a callback error.
+    /// Recovery and validation require finite values; final program qualification accepts non-NaN residuals.
     fn evaluate(&mut self, points: ArrayView2<'_, f64>) -> Result<FunctionEvaluation>;
 }
 
@@ -107,6 +109,9 @@ pub struct CoefficientRecoveryEvidence {
     pub scale: Array1<f64>,
     /// Coordinates whose positive half-step is nonzero and representable.
     pub free_coordinates: Vec<usize>,
+    /// Output indices whose zero coefficients are unresolved at the center value's spacing, per group.
+    /// The finite model remains available. An empty group entry means no resolution warning.
+    pub unresolved_outputs: Vec<Vec<usize>>,
     /// Actual callback work during coefficient recovery only.
     pub counts: CoefficientEvaluationCounts,
     /// Optional callback samples, independent from validation evidence.
@@ -196,7 +201,7 @@ pub fn extract_affine_coefficients(
     options: &CoefficientProbeOptions,
 ) -> Result<CoefficientRecovery<AffineCoefficients>> {
     let started = Instant::now();
-    let geometry = probe_geometry(dimension, options)?;
+    let geometry = probe_geometry(dimension, options, &[1.0])?;
     let descriptors = affine_descriptors(&geometry.free);
     let Some(function) = function else {
         return Ok(CoefficientRecovery {
@@ -204,12 +209,13 @@ pub fn extract_affine_coefficients(
                 linear: Array2::zeros((0, dimension)),
                 constant: Array1::zeros(0),
             }],
-            evidence: recovery_evidence(geometry, None, started),
+            evidence: recovery_evidence(geometry, None, vec![Vec::new()], started),
         });
     };
     let points = physical_points(&geometry, &descriptors)?;
     let evaluated = evaluate_batches(function, points.view(), options)?;
     let mut models = Vec::with_capacity(evaluated.values.len());
+    let mut unresolved = Vec::with_capacity(evaluated.values.len());
     for values in &evaluated.values {
         let mut linear = Array2::zeros((values.ncols(), dimension));
         for (k, &j) in geometry.free.iter().enumerate() {
@@ -226,12 +232,12 @@ pub fn extract_affine_coefficients(
             }
         }
         finite_coefficients(linear.iter().chain(constant.iter()).copied())?;
-        check_resolution(values, linear.iter().copied(), &geometry)?;
+        unresolved.push(unresolved_outputs(values, &linear, None, &geometry));
         models.push(AffineCoefficients { linear, constant });
     }
     Ok(CoefficientRecovery {
         models,
-        evidence: recovery_evidence(geometry, Some(evaluated), started),
+        evidence: recovery_evidence(geometry, Some(evaluated), unresolved, started),
     })
 }
 
@@ -246,7 +252,7 @@ pub fn extract_quadratic_coefficients(
     options: &CoefficientProbeOptions,
 ) -> Result<CoefficientRecovery<QuadraticCoefficients>> {
     let started = Instant::now();
-    let geometry = probe_geometry(dimension, options)?;
+    let geometry = probe_geometry(dimension, options, &[1.0, -1.0])?;
     let Some(function) = function else {
         return Ok(CoefficientRecovery {
             models: vec![QuadraticCoefficients {
@@ -254,7 +260,7 @@ pub fn extract_quadratic_coefficients(
                 linear: Array2::zeros((0, dimension)),
                 constant: Array1::zeros(0),
             }],
-            evidence: recovery_evidence(geometry, None, started),
+            evidence: recovery_evidence(geometry, None, vec![Vec::new()], started),
         });
     };
     let mut descriptors = vec![Vec::new()];
@@ -270,6 +276,7 @@ pub fn extract_quadratic_coefficients(
     let points = physical_points(&geometry, &descriptors)?;
     let evaluated = evaluate_batches(function, points.view(), options)?;
     let mut models = Vec::with_capacity(evaluated.values.len());
+    let mut unresolved = Vec::with_capacity(evaluated.values.len());
     for values in &evaluated.values {
         let mut quadratic = Array3::zeros((values.ncols(), dimension, dimension));
         let mut centered_linear = Array2::zeros((values.ncols(), dimension));
@@ -336,11 +343,12 @@ pub fn extract_quadratic_coefficients(
                 .chain(constant.iter())
                 .copied(),
         )?;
-        check_resolution(
+        unresolved.push(unresolved_outputs(
             values,
-            quadratic.iter().chain(linear.iter()).copied(),
+            &linear,
+            Some(&quadratic),
             &geometry,
-        )?;
+        ));
         models.push(QuadraticCoefficients {
             quadratic,
             linear,
@@ -349,7 +357,7 @@ pub fn extract_quadratic_coefficients(
     }
     Ok(CoefficientRecovery {
         models,
-        evidence: recovery_evidence(geometry, Some(evaluated), started),
+        evidence: recovery_evidence(geometry, Some(evaluated), unresolved, started),
     })
 }
 
@@ -392,10 +400,15 @@ struct ProbeGeometry {
     center: Array1<f64>,
     scale: Array1<f64>,
     free: Vec<usize>,
+    bounds: Option<ProgramBounds>,
 }
 
 /// Resolve positive-dimensional finite geometry and reject out-of-domain or unrepresentable coordinate probes.
-fn probe_geometry(dimension: usize, options: &CoefficientProbeOptions) -> Result<ProbeGeometry> {
+fn probe_geometry(
+    dimension: usize,
+    options: &CoefficientProbeOptions,
+    factors: &[f64],
+) -> Result<ProbeGeometry> {
     if dimension == 0 || options.batch_size == 0 {
         return invalid("coefficient dimension and callback batch size must be positive");
     }
@@ -454,9 +467,9 @@ fn probe_geometry(dimension: usize, options: &CoefficientProbeOptions) -> Result
             while scale[j] > 0.0 && (center[j] - scale[j] < lower || center[j] + scale[j] > upper) {
                 scale[j] = scale[j].next_down();
             }
-            if options.center.is_none() && lower != upper && scale[j] == 0.0 {
+            if lower != upper && scale[j] == 0.0 {
                 return invalid(
-                    "coefficient bounds cannot supply distinct symmetric represented probes",
+                    "center lies on a bound of a movable coordinate; supply a positive scale",
                 );
             }
         }
@@ -477,18 +490,28 @@ fn probe_geometry(dimension: usize, options: &CoefficientProbeOptions) -> Result
                 "coefficient probe center and nonnegative scale must produce finite coordinates",
             );
         }
-        if let Some(bounds) = &options.bounds
-            && (negative < bounds.lower[j] || positive > bounds.upper[j])
-        {
-            return invalid(
-                "coefficient center and scale probes must remain inside the declared bounds",
-            );
+        if let Some(bounds) = &options.bounds {
+            let magnitude = center[j].abs() + scale[j].abs();
+            let allowance = 4.0 * (magnitude.next_up() - magnitude);
+            if negative < bounds.lower[j] - allowance || positive > bounds.upper[j] + allowance {
+                return invalid(
+                    "coefficient center and scale probes must remain inside the declared bounds",
+                );
+            }
         }
         if scale[j] > 0.0 {
-            if positive == center[j] || negative == center[j] {
-                return invalid(
-                    "coefficient scale cannot produce distinct represented coordinate probes",
-                );
+            for &factor in factors {
+                let mut probe = center[j] + factor * scale[j];
+                if let Some(bounds) = &options.bounds {
+                    probe = probe.clamp(bounds.lower[j], bounds.upper[j]);
+                }
+                let realized = (probe - center[j]) / scale[j];
+                let allowance = (1e-6 * factor.abs()).max(32.0 * f64::EPSILON);
+                if !realized.is_finite() || (realized - factor).abs() > allowance {
+                    return invalid(
+                        "rounding materially changed probe spacing; increase scale or rescale coordinates",
+                    );
+                }
             }
             free.push(j);
         }
@@ -497,6 +520,7 @@ fn probe_geometry(dimension: usize, options: &CoefficientProbeOptions) -> Result
         center,
         scale,
         free,
+        bounds: options.bounds.clone(),
     })
 }
 
@@ -517,6 +541,11 @@ fn physical_points(
         points.row_mut(i).assign(&geometry.center);
         for &(j, factor) in changes {
             points[(i, j)] += factor * geometry.scale[j];
+        }
+        if let Some(bounds) = &geometry.bounds {
+            for j in 0..geometry.center.len() {
+                points[(i, j)] = points[(i, j)].clamp(bounds.lower[j], bounds.upper[j]);
+            }
         }
     }
     finite_coefficients(points.iter().copied())?;
@@ -602,6 +631,7 @@ fn evaluate_batches(
 fn recovery_evidence(
     geometry: ProbeGeometry,
     evaluated: Option<BatchEvaluation>,
+    unresolved_outputs: Vec<Vec<usize>>,
     started: Instant,
 ) -> CoefficientRecoveryEvidence {
     let (counts, evaluation) = evaluated
@@ -612,28 +642,33 @@ fn recovery_evidence(
         center: geometry.center,
         scale: geometry.scale,
         free_coordinates: geometry.free,
+        unresolved_outputs,
         counts,
         evaluation,
         elapsed_seconds: started.elapsed().as_secs_f64(),
     }
 }
 
-/// Reject unresolved constant samples when their floating-point spacing exceeds every movable coordinate probe.
-fn check_resolution(
+/// Return unresolved zero-coefficient output indices for finite callback samples and recovered models.
+/// A large constant can be exact or can hide dependence below its value spacing. Keep the model in both cases.
+fn unresolved_outputs(
     values: &Array2<f64>,
-    coefficients: impl Iterator<Item = f64>,
+    linear: &Array2<f64>,
+    quadratic: Option<&Array3<f64>>,
     geometry: &ProbeGeometry,
-) -> Result<()> {
+) -> Vec<usize> {
     let scale = geometry.scale.iter().copied().fold(0.0_f64, f64::max);
-    if !geometry.free.is_empty()
-        && coefficients.into_iter().all(|v| v == 0.0)
-        && values.row(0).iter().any(|v| v.abs() * f64::EPSILON > scale)
-    {
-        return Err(DesignOptError::Numerical(
-            "coefficient recovery is unresolved at the callback's floating-point resolution".into(),
-        ));
+    if geometry.free.is_empty() {
+        return Vec::new();
     }
-    Ok(())
+    (0..values.ncols())
+        .filter(|&output| {
+            let center = values[(0, output)].abs();
+            center.next_up() - center > scale
+                && linear.row(output).iter().all(|&value| value == 0.0)
+                && quadratic.is_none_or(|q| q.index_axis(Axis(0), output).iter().all(|&v| v == 0.0))
+        })
+        .collect()
 }
 
 /// Validate finite coefficient shapes, then evaluate affine or quadratic outputs on matching finite design rows.
@@ -695,16 +730,16 @@ fn validate_models(
     if !tolerance.is_finite() || tolerance < 0.0 || models.is_empty() {
         return invalid("validation needs output models and a finite nonnegative tolerance");
     }
-    let geometry = probe_geometry(models[0].0.ncols(), options)?;
+    let geometry = probe_geometry(models[0].0.ncols(), options, &[1.0])?;
     let n = geometry.center.len();
-    let mut points = Array2::zeros((3, n));
+    let mut points = Array2::zeros((4, n));
     for j in 0..n {
         let base = if n == 1 {
             -0.73
         } else {
             -0.73 + 1.64 * j as f64 / (n - 1) as f64
         };
-        for (i, factor) in [base, -0.41 * base + 0.19, 0.57 * base - 0.23]
+        for (i, factor) in [0.0, base, -0.41 * base + 0.19, 0.67 * base - 0.23]
             .into_iter()
             .enumerate()
         {
@@ -739,13 +774,22 @@ fn validate_models(
     for ((actual, predicted), &(linear, _, quadratic)) in
         evaluated.values.iter().zip(&predictions).zip(models)
     {
-        for i in 0..points.nrows() {
-            for o in 0..actual.ncols() {
+        for o in 0..actual.ncols() {
+            let maximum_change = actual
+                .column(o)
+                .iter()
+                .map(|&value| (value - actual[(0, o)]).abs())
+                .fold(1.0_f64, f64::max);
+            if !maximum_change.is_finite() {
+                return Err(DesignOptError::Numerical(
+                    "coefficient validation changes overflowed".into(),
+                ));
+            }
+            for i in 0..points.nrows() {
                 let scale = 1.0_f64
                     .max(actual[(i, o)].abs())
                     .max(predicted[(i, o)].abs());
-                let error = (actual[(i, o)] / scale - predicted[(i, o)] / scale).abs()
-                    / (1.0 / scale + 1.0);
+                let error = (actual[(i, o)] / scale - predicted[(i, o)] / scale).abs();
                 level_error = level_error.max(error);
                 let observed_change = actual[(i, o)] - actual[(0, o)];
                 let mut model_change = 0.0;
@@ -778,9 +822,8 @@ fn validate_models(
                         "coefficient validation changes overflowed".into(),
                     ));
                 }
-                let scale = 1.0_f64.max(observed_change.abs()).max(model_change.abs());
-                variation_error = variation_error
-                    .max((difference - rounding).max(0.0) / scale / (1.0 / scale + 1.0));
+                variation_error =
+                    variation_error.max((difference - rounding).max(0.0) / maximum_change);
             }
         }
     }

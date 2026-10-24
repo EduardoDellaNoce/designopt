@@ -10,8 +10,11 @@ use ndarray::{Array1, ArrayView1};
 use rand::{SeedableRng, seq::SliceRandom};
 use rand_chacha::ChaCha8Rng;
 
-use crate::evaluation::{CountedObjective, box_feasible, validate_point};
-use crate::{EvaluationCounts, Objective, OptimizationStatus};
+use crate::evaluation::{CountedObjective, validate_point};
+use crate::{
+    EvaluationCounts, Objective, ObservationWitness, OptimizationStatus, PointBounds,
+    QualificationEvidence, qualify_result,
+};
 
 mod constraints;
 pub use constraints::{
@@ -28,7 +31,7 @@ pub use constraints::{
 pub struct PatternSearchOptions {
     /// Maximum attempted coordinate polls, including a budget-interrupted poll.
     pub max_iterations: usize,
-    /// Optional hard objective-call cap. Zero prevents initial model work.
+    /// Optional total objective and nonlinear-constraint row cap. Zero prevents initial model work.
     pub max_evaluations: Option<usize>,
     /// Positive finite initial mesh relative to each coordinate's box width.
     pub initial_mesh_size: f64,
@@ -177,10 +180,12 @@ pub struct PatternSearchResult {
     pub initial_objective_value: Option<f64>,
     /// Ordinary termination reason, independent of retained records.
     pub status: OptimizationStatus,
+    /// Algorithm termination before shared-budget and accepted-observation qualification.
+    pub solver_status: OptimizationStatus,
     /// True only after geometric convergence and verified box feasibility.
     pub success: bool,
-    /// Inclusive box feasibility of the retained finite design.
-    pub feasible: bool,
+    /// Accepted observation's box verdict. None means initialization supplied no observation.
+    pub feasible: Option<bool>,
     /// Human-readable termination evidence and convergence limitations.
     pub message: String,
     /// Attempted polls, including a budget-interrupted poll.
@@ -222,11 +227,35 @@ pub fn pattern_search(
     initial_point: ArrayView1<'_, f64>,
     bounds: &DesignBox,
     options: &PatternSearchOptions,
+    progress: Option<&mut PatternSearchProgressCallback<'_>>,
+) -> Result<PatternSearchResult> {
+    let mut calls = CountedObjective::new(objective, options.max_evaluations);
+    pattern_search_counted(
+        &mut calls,
+        initial_point,
+        &PointBounds::from(bounds),
+        options,
+        progress,
+    )
+}
+
+/// Poll finite-width bounds through an existing physical or transformed scalar boundary.
+///
+/// The adapter owns work limits and count scope. Ignore options.max_evaluations here.
+/// A transformed adapter counts merit rows locally; its callback owns physical admission.
+/// Retain the accepted observation for qualification. Do not invoke a fresh final callback.
+pub(crate) fn pattern_search_counted(
+    calls: &mut CountedObjective<'_>,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    options: &PatternSearchOptions,
     mut progress: Option<&mut PatternSearchProgressCallback<'_>>,
 ) -> Result<PatternSearchResult> {
     let start = Instant::now();
     options.validate()?;
     validate_point(initial_point, bounds)?;
+    let finite_bounds = bounds.finite_box()?;
+    let bounds = &finite_bounds;
     let widths = bounds.lengths();
     if widths.iter().any(|width| !width.is_finite()) {
         return Err(DesignOptError::InvalidInput(
@@ -234,14 +263,12 @@ pub fn pattern_search(
         ));
     }
     let all_fixed = widths.iter().all(|&width| width == 0.0);
-    let mut calls = CountedObjective {
-        objective,
-        limit: options.max_evaluations,
-        counts: EvaluationCounts::default(),
-    };
     let mut current = initial_point.to_owned();
     let initial_value = calls.evaluate(&current)?;
     let mut value = initial_value;
+    let mut witness = initial_value
+        .map(|scalar| ObservationWitness::new(current.clone(), Some(scalar), true, None))
+        .transpose()?;
     let mut mesh = options.initial_mesh_size;
     let mut history = Vec::new();
     let mut n_iterations = 0;
@@ -256,10 +283,7 @@ pub fn pattern_search(
 
     for iteration in 1..=options.max_iterations {
         let Some(current_value) = value else { break };
-        if calls
-            .limit
-            .is_some_and(|limit| calls.counts.objective >= limit)
-        {
+        if calls.remaining() == Some(0) || calls.ledger().exhausted() {
             status = OptimizationStatus::MaxEvaluations;
             break;
         }
@@ -330,11 +354,14 @@ pub fn pattern_search(
             n_poll_evaluations: evaluated,
             poll_evaluations: evaluations,
             accepted,
-            counts: calls.counts,
+            counts: calls.refresh_counts(),
             elapsed_seconds: start.elapsed().as_secs_f64(),
         };
         current = selected_point;
         value = Some(selected_value);
+        if accepted {
+            witness = Some(ObservationWitness::new(current.clone(), value, true, None)?);
+        }
         let requested_stop = progress.as_mut().is_some_and(|callback| callback(&record));
         if options.retain_history {
             retain_record(&mut history, record, options);
@@ -359,30 +386,38 @@ pub fn pattern_search(
             message = "A complete unsuccessful coordinate poll reduced the mesh to tolerance. This is geometric convergence, without a gradient-stationarity or global-optimum certificate.";
             break;
         }
-        if calls
-            .limit
-            .is_some_and(|limit| calls.counts.objective >= limit)
-        {
+        if calls.remaining() == Some(0) || calls.ledger().exhausted() {
             status = OptimizationStatus::MaxEvaluations;
             break;
         }
     }
 
-    if status == OptimizationStatus::MaxEvaluations {
-        message = "Objective budget exhausted. An incomplete poll does not certify geometric convergence.";
+    let evidence = witness
+        .as_ref()
+        .map_or(QualificationEvidence::BudgetDenied, |accepted| {
+            QualificationEvidence::Known(accepted.feasible)
+        });
+    let qualified = qualify_result(
+        status,
+        status == OptimizationStatus::Converged,
+        evidence,
+        calls.ledger().exhausted(),
+    );
+    if qualified.status == OptimizationStatus::MaxEvaluations {
+        message = "Shared callback-row or inner merit budget exhausted. An incomplete poll does not certify geometric convergence.";
     }
-    let feasible = box_feasible(current.view(), bounds);
     Ok(PatternSearchResult {
         point: current,
         objective_value: value,
         initial_point: initial_point.to_owned(),
         initial_objective_value: initial_value,
-        status,
-        success: status == OptimizationStatus::Converged && feasible,
-        feasible,
+        status: qualified.status,
+        solver_status: qualified.solver_status,
+        success: qualified.success,
+        feasible: qualified.feasible,
         message: message.into(),
         n_iterations,
-        counts: calls.counts,
+        counts: calls.refresh_counts(),
         final_mesh_size: mesh,
         elapsed_seconds: start.elapsed().as_secs_f64(),
         history,
@@ -440,3 +475,7 @@ fn retain_record(
         history.drain(..history.len() - limit);
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/pattern_counted_budget_behavior.rs"]
+mod counted_budget_tests;

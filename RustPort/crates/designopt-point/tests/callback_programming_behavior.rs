@@ -111,14 +111,125 @@ fn bounded_callback_programs_reach_the_analytic_constraint_and_count_all_model_w
             assert_eq!(
                 observed_constraints,
                 (
-                    constraint_counts.rows + constraint_validation.0,
-                    constraint_counts.batches + constraint_validation.1
+                    constraint_counts.rows + constraint_validation.0 + 1,
+                    constraint_counts.batches + constraint_validation.1 + 1
                 )
             );
             assert_eq!(validation.is_some(), validate);
             assert!(validation.is_none_or(|v| v.passed));
         }
     }
+}
+
+/// An unchecked interpolant must not certify a candidate whose real nonlinear residual is positive.
+#[test]
+fn callback_candidate_qualification_rejects_a_false_model_optimum_and_counts_its_row() {
+    for quadratic in [false, true] {
+        let mut objective = |points: ArrayView2<'_, f64>| -> Result<FunctionEvaluation> {
+            Ok(FunctionEvaluation::single(
+                points.mapv(|x| if quadratic { (x - 2.0).powi(2) } else { -x }),
+            ))
+        };
+        let mut observed_rows = 0;
+        let mut constraints = |points: ArrayView2<'_, f64>| -> Result<FunctionEvaluation> {
+            observed_rows += points.nrows();
+            Ok(FunctionEvaluation {
+                values: vec![
+                    points.mapv(|x| 0.1 - (x - 1.0).powi(2)),
+                    Array2::zeros((points.nrows(), 0)),
+                ],
+                metadata: BTreeMap::new(),
+            })
+        };
+        let bounds = ProgramBounds::new(array![0.0], array![1.0]).unwrap();
+        let options = CallbackProgramOptions {
+            validate_model: false,
+            ..Default::default()
+        };
+        let (solver, qualification, counts) = if quadratic {
+            let result = solve_quadratic_program_callbacks(
+                &mut objective,
+                Some(&mut constraints),
+                array![0.5].view(),
+                &bounds,
+                &options,
+                &ActiveSetOptions::default(),
+            )
+            .unwrap();
+            (
+                result.solver_result.unwrap(),
+                result.final_qualification.unwrap(),
+                result.constraint_counts,
+            )
+        } else {
+            let result = solve_linear_program_callbacks(
+                &mut objective,
+                Some(&mut constraints),
+                array![0.5].view(),
+                &bounds,
+                &options,
+                &SimplexOptions::default(),
+            )
+            .unwrap();
+            (
+                result.solver_result.unwrap(),
+                result.final_qualification.unwrap(),
+                result.constraint_counts,
+            )
+        };
+        assert!((solver.point[0] - 0.8).abs() < 1e-9);
+        assert_eq!(
+            solver.status,
+            designopt_point::OptimizationStatus::Infeasible
+        );
+        assert!(!solver.success && !qualification.feasible);
+        assert_eq!(solver.feasible, Some(false));
+        assert!((qualification.inequality[0] - 0.06).abs() < 1e-9);
+        assert_eq!(counts.rows, 3);
+        assert_eq!(counts.batches, 2);
+        assert_eq!(observed_rows, counts.rows);
+    }
+}
+
+/// A callback-program tolerance of zero is invalid even when sampled validation is disabled.
+#[test]
+fn callback_validation_controls_fail_before_model_work() {
+    let mut rows = 0;
+    let mut objective = |points: ArrayView2<'_, f64>| -> Result<FunctionEvaluation> {
+        rows += points.nrows();
+        Ok(FunctionEvaluation::single(-points.to_owned()))
+    };
+    let bounds = ProgramBounds::new(array![0.0], array![1.0]).unwrap();
+    for validate_model in [false, true] {
+        let options = CallbackProgramOptions {
+            validation_tolerance: 0.0,
+            validate_model,
+            ..Default::default()
+        };
+        assert!(
+            solve_linear_program_callbacks(
+                &mut objective,
+                None,
+                array![0.5].view(),
+                &bounds,
+                &options,
+                &SimplexOptions::default()
+            )
+            .is_err()
+        );
+        assert!(
+            solve_quadratic_program_callbacks(
+                &mut objective,
+                None,
+                array![0.5].view(),
+                &bounds,
+                &options,
+                &ActiveSetOptions::default()
+            )
+            .is_err()
+        );
+    }
+    assert_eq!(rows, 0);
 }
 
 /// Failed independent polynomial checks retain their evidence and prevent any native program solve.
@@ -267,29 +378,34 @@ fn nonlinear_constraint_validation_blocks_the_coefficient_solve() {
 /// A constraint callback cannot exchange inequality/equality columns between recovery and validation.
 #[test]
 fn constraint_group_widths_remain_fixed_between_recovery_and_validation() {
-    let mut objective = |points: ArrayView2<'_, f64>| -> Result<FunctionEvaluation> {
-        Ok(FunctionEvaluation::single(points.to_owned()))
-    };
-    let mut calls = 0;
-    let mut constraints = |points: ArrayView2<'_, f64>| -> Result<FunctionEvaluation> {
-        calls += 1;
-        Ok(FunctionEvaluation {
-            values: vec![
-                Array2::zeros((points.nrows(), usize::from(calls == 1))),
-                Array2::zeros((points.nrows(), usize::from(calls > 1))),
-            ],
-            metadata: BTreeMap::new(),
-        })
-    };
-    assert!(
-        solve_linear_program_callbacks(
-            &mut objective,
-            Some(&mut constraints),
-            array![0.5].view(),
-            &ProgramBounds::new(array![0.0], array![1.0]).unwrap(),
-            &CallbackProgramOptions::default(),
-            &SimplexOptions::default(),
-        )
-        .is_err()
-    );
+    for validate_model in [true, false] {
+        let mut objective = |points: ArrayView2<'_, f64>| -> Result<FunctionEvaluation> {
+            Ok(FunctionEvaluation::single(points.to_owned()))
+        };
+        let mut calls = 0;
+        let mut constraints = |points: ArrayView2<'_, f64>| -> Result<FunctionEvaluation> {
+            calls += 1;
+            Ok(FunctionEvaluation {
+                values: vec![
+                    Array2::zeros((points.nrows(), usize::from(calls == 1))),
+                    Array2::zeros((points.nrows(), usize::from(calls > 1))),
+                ],
+                metadata: BTreeMap::new(),
+            })
+        };
+        assert!(
+            solve_linear_program_callbacks(
+                &mut objective,
+                Some(&mut constraints),
+                array![0.5].view(),
+                &ProgramBounds::new(array![0.0], array![1.0]).unwrap(),
+                &CallbackProgramOptions {
+                    validate_model,
+                    ..Default::default()
+                },
+                &SimplexOptions::default(),
+            )
+            .is_err()
+        );
+    }
 }

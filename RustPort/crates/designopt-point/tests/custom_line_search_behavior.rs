@@ -3,20 +3,21 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignBox, Result};
+use designopt_core::Result;
+use designopt_point::PointBounds;
 use designopt_point::gradient_methods::{
-    GradientCallbacks, GradientMethod, LocalOptions, ModifiedNewtonOptions,
-    conjugate_gradient_with_line_search, modified_newton_with_line_search,
-    quasi_newton_with_line_search, steepest_descent_with_line_search,
+    GradientCallbacks, GradientMethod, LocalOptions, conjugate_gradient_with_line_search,
+    modified_newton_with_line_search, quasi_newton_with_line_search,
+    steepest_descent_with_line_search,
 };
 use designopt_point::line_search::{GoldenSectionOptions, LineSearchPhase, golden_section_search};
 use designopt_point::{LineSearchResult, Objective, OptimizationStatus};
 use ndarray::{ArrayView1, array};
 
-/// All four methods retain a valid custom choice independently of completion and improvement.
+/// All four methods reject an incomplete custom selection without committing its endpoint.
 #[test]
-fn custom_selected_multiplier_is_used_even_without_search_completion() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0], array![2.0])?;
+fn incomplete_custom_selection_keeps_the_accepted_design() -> Result<()> {
+    let bounds = PointBounds::new(array![-2.0], array![2.0])?;
     let options = LocalOptions {
         max_iterations: 1,
         ..Default::default()
@@ -84,26 +85,23 @@ fn custom_selected_multiplier_is_used_even_without_search_completion() -> Result
                 &mut objective,
                 initial.view(),
                 &bounds,
-                &ModifiedNewtonOptions {
-                    local: options.clone(),
-                    ..Default::default()
-                },
+                &options,
                 callbacks,
                 Some(&mut hessian),
                 &mut search,
             )?,
         };
-        assert_eq!(result.point, array![-2.0]);
-        assert_eq!(result.objective_value, Some(4.0));
-        assert_eq!(result.status, OptimizationStatus::MaxIterations);
-        assert!(!result.success && result.history[0].step_accepted);
-        assert_eq!(result.counts.objective, 2);
-        assert_eq!(calls, 2);
+        assert_eq!(result.point, array![0.25]);
+        assert_eq!(result.objective_value, Some(0.0625));
+        assert_eq!(result.status, OptimizationStatus::NoFeasibleStep);
+        assert!(!result.success && !result.history[0].step_accepted);
+        assert_eq!(result.counts.objective, 1);
+        assert_eq!(calls, 1);
         assert_eq!(searches, 1);
         let evidence = result.history[0].line_search.as_ref().unwrap();
         assert!(!evidence.converged);
         assert_eq!(evidence.n_evaluations, 0);
-        assert_eq!(evidence.objective_value, Some(4.0));
+        assert_eq!(evidence.objective_value, None);
         assert_eq!(evidence.best_objective_value, 0.0625);
     }
     Ok(())
@@ -112,7 +110,7 @@ fn custom_selected_multiplier_is_used_even_without_search_completion() -> Result
 /// A swallowed callback budget error and a blocked endpoint check both retain the accepted design.
 #[test]
 fn custom_scalar_and_endpoint_checks_share_the_hard_objective_budget() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0], array![2.0])?;
+    let bounds = PointBounds::new(array![-2.0], array![2.0])?;
     for probe in [false, true] {
         let mut calls = 0;
         let mut objective = |x: ArrayView1<'_, f64>| {
@@ -163,7 +161,7 @@ fn custom_scalar_and_endpoint_checks_share_the_hard_objective_budget() -> Result
 /// Invalid multipliers fail before endpoint evaluation; zero choices keep distinct failure signals.
 #[test]
 fn custom_invalid_and_unchanged_choices_do_not_certify_convergence() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0], array![2.0])?;
+    let bounds = PointBounds::new(array![-2.0], array![2.0])?;
     for step in [f64::NAN, -1.0, 10.0, 0.0] {
         for converged in [false, true] {
             let mut calls = 0;
@@ -205,14 +203,14 @@ fn custom_invalid_and_unchanged_choices_do_not_certify_convergence() -> Result<(
                         OptimizationStatus::NoFeasibleStep
                     }
                 );
-                assert_eq!(calls, 2);
+                assert_eq!(calls, 1);
             } else {
                 assert!(result.is_err());
                 assert_eq!(calls, 1);
             }
         }
     }
-    let large_bounds = DesignBox::new(array![0.0], array![2e16])?;
+    let large_bounds = PointBounds::new(array![0.0], array![2e16])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0]);
     let mut gradient = |_x: ArrayView1<'_, f64>| Ok(array![1.0]);
     let mut search = |_scalar: &mut dyn Objective,
@@ -237,9 +235,9 @@ fn custom_invalid_and_unchanged_choices_do_not_certify_convergence() -> Result<(
         },
         &mut search,
     )?;
-    assert_eq!(result.status, OptimizationStatus::NoRepresentableProgress);
+    assert_eq!(result.status, OptimizationStatus::NoFeasibleStep);
     assert_eq!(result.projected_gradient_norm, Some(1.0));
-    assert_eq!(result.history[0].step_size, 1.0);
+    assert_eq!(result.history[0].step_size, 0.0);
     assert!(!result.success);
     Ok(())
 }
@@ -247,7 +245,7 @@ fn custom_invalid_and_unchanged_choices_do_not_certify_convergence() -> Result<(
 /// A native scalar search can serve as a custom callback through the documented result conversion.
 #[test]
 fn native_golden_section_can_be_reused_as_a_custom_search() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0], array![2.0])?;
+    let bounds = PointBounds::new(array![-2.0], array![2.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0].powi(2));
     let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![2.0 * x[0]]);
     let mut search = |scalar: &mut dyn Objective,
@@ -259,8 +257,8 @@ fn native_golden_section_can_be_reused_as_a_custom_search() -> Result<()> {
             point,
             direction,
             maximum,
+            None,
             &GoldenSectionOptions {
-                evaluate_final_step: false,
                 ..Default::default()
             },
             None,
@@ -283,7 +281,7 @@ fn native_golden_section_can_be_reused_as_a_custom_search() -> Result<()> {
     let history = &result.history[0].line_search.as_ref().unwrap().history;
     let proposal = history.last().unwrap();
     assert_eq!(proposal.phase, LineSearchPhase::QuadraticInterpolation);
-    assert_eq!(proposal.objective_value, None);
+    assert!(proposal.objective_value.is_some());
     assert!(
         proposal.working_interval.0 <= proposal.step_size
             && proposal.step_size <= proposal.working_interval.1
@@ -294,7 +292,7 @@ fn native_golden_section_can_be_reused_as_a_custom_search() -> Result<()> {
 /// Custom labels, real working intervals, and unavailable scalars survive endpoint verification.
 #[test]
 fn custom_trace_preserves_missing_scalar_and_reported_search_metadata() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0], array![2.0])?;
+    let bounds = PointBounds::new(array![-2.0], array![2.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0].powi(2));
     let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![2.0 * x[0]]);
     let mut search = |_scalar: &mut dyn Objective,
@@ -303,7 +301,7 @@ fn custom_trace_preserves_missing_scalar_and_reported_search_metadata() -> Resul
                       _maximum: f64| {
         Ok(LineSearchResult {
             step_size: 0.25,
-            converged: false,
+            converged: true,
             n_trials: 999,
             iterations: vec![designopt_point::LineSearchIteration {
                 iteration: 7,

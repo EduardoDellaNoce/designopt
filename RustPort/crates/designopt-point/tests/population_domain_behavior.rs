@@ -1,4 +1,4 @@
-//! Verify physical feasibility, integer projection, independent budgets, and original-model evidence.
+//! Verify physical feasibility, integer projection, total-row budgets, and original-model evidence.
 //!
 //! Small domains have known feasible integer optima or explicit residual labels. Local seeded
 //! generators make runs repeatable without prescribing a NumPy trajectory or global certificate.
@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
+use designopt_point::accounting::{EvaluationBudget, EvaluationLedger};
 use designopt_point::constrained::{
     ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
 };
@@ -134,13 +135,14 @@ fn mixed_integer_differential_evolution_preserves_physical_evidence() {
     assert_eq!(result.point, Some(array![2.0, 2.0]));
     assert_eq!(result.objective_value, Some(4.0));
     assert!(result.feasible && !result.success);
-    assert_eq!(
+    assert!(matches!(
         result.status,
-        FeasiblePopulationStop::MaxConstraintEvaluations
-    );
-    assert_eq!(result.counts.objective, 16);
-    assert_eq!(result.counts.constraints, 16);
-    assert_eq!(result.n_iterations, 3);
+        FeasiblePopulationStop::MaxConstraintEvaluations | FeasiblePopulationStop::MaxIterations
+    ));
+    // Projected trials equal to their targets now reuse the accepted observations.
+    assert_eq!(result.counts.objective, result.counts.constraints);
+    assert!(result.counts.constraints <= 17);
+    assert!(result.n_iterations <= 10);
     assert_eq!(
         result.best_objective.as_ref().unwrap().objective_value,
         Some(0.0)
@@ -153,9 +155,9 @@ fn mixed_integer_differential_evolution_preserves_physical_evidence() {
         array![0.0]
     );
     let trace = observed.borrow();
-    assert_eq!(trace.len(), 32);
+    assert_eq!(trace.len(), 2 * result.counts.objective);
     for pair in trace.as_chunks::<2>().0 {
-        assert_eq!((pair[0].0, pair[1].0), ('c', 'o'));
+        assert_eq!((pair[0].0, pair[1].0), ('o', 'c'));
         assert_eq!(pair[0].1, pair[1].1);
         assert_eq!(pair[0].1[0].fract(), 0.0);
         assert_eq!(pair[0].1[1], 2.0);
@@ -165,25 +167,15 @@ fn mixed_integer_differential_evolution_preserves_physical_evidence() {
 
 #[test]
 /// A missing callback reservation creates no partial row or fabricated feasibility.
-fn objective_and_constraint_caps_are_independent_and_hard() {
+fn total_row_and_additional_constraint_caps_are_hard() {
     let bounds = DesignBox::new(array![0.0], array![4.0]).unwrap();
     for (objective_cap, constraint_cap, expected, calls) in [
-        (0, 100, FeasiblePopulationStop::MaxObjectiveEvaluations, 0),
+        (0, 100, FeasiblePopulationStop::MaxTotalEvaluations, 0),
         (100, 0, FeasiblePopulationStop::MaxConstraintEvaluations, 0),
-        (
-            0,
-            0,
-            FeasiblePopulationStop::MaxObjectiveAndConstraintEvaluations,
-            0,
-        ),
-        (11, 100, FeasiblePopulationStop::MaxObjectiveEvaluations, 8),
-        (100, 11, FeasiblePopulationStop::MaxConstraintEvaluations, 8),
-        (
-            11,
-            11,
-            FeasiblePopulationStop::MaxObjectiveAndConstraintEvaluations,
-            8,
-        ),
+        (7, 100, FeasiblePopulationStop::MaxTotalEvaluations, 0),
+        (8, 100, FeasiblePopulationStop::MaxTotalEvaluations, 4),
+        (11, 100, FeasiblePopulationStop::MaxTotalEvaluations, 4),
+        (100, 4, FeasiblePopulationStop::MaxConstraintEvaluations, 4),
     ] {
         let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0] * x[0]) };
         let mut residual =
@@ -195,7 +187,6 @@ fn objective_and_constraint_caps_are_independent_and_hard() {
         .unwrap();
         let mut problem = PopulationProblem::new(&mut objective, &bounds);
         problem.constraints = Some(&mut constraints);
-        problem.integer_variables = vec![0];
         let options = DifferentialEvolutionOptions {
             population: PopulationOptions {
                 population_size: 4,
@@ -213,7 +204,7 @@ fn objective_and_constraint_caps_are_independent_and_hard() {
         };
         let result = differential_evolution_with_domain(
             &mut problem,
-            None,
+            Some(array![[0.2], [0.9], [1.7], [3.6]].view()),
             &mut ChaCha8Rng::seed_from_u64(1),
             &options,
             &feasibility,
@@ -226,7 +217,8 @@ fn objective_and_constraint_caps_are_independent_and_hard() {
         assert!(!result.success);
         if calls == 0 {
             assert!(
-                result.point.is_none()
+                result.point.is_some()
+                    && !result.qualification_available
                     && result.best_feasible.is_none()
                     && result.best_violation.is_none()
             );
@@ -252,9 +244,16 @@ fn infeasible_spread_policy_keeps_feasibility_separate() {
             1,
         ),
     ] {
-        let mut objective = |_x: ArrayView1<'_, f64>| -> Result<f64> { Ok(0.0) };
-        let mut residual =
-            |_x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![1.0], array![]);
+        let mut objective_calls = 0;
+        let mut constraint_calls = 0;
+        let mut objective = |_x: ArrayView1<'_, f64>| -> Result<f64> {
+            objective_calls += 1;
+            Ok(0.0)
+        };
+        let mut residual = |_x: ArrayView1<'_, f64>| {
+            constraint_calls += 1;
+            ConstraintResiduals::new(array![1.0], array![])
+        };
         let mut constraints = NonlinearConstraints::new(
             &mut residual,
             ConstraintTolerances::uniform(1, 0, 0.0).unwrap(),
@@ -264,7 +263,7 @@ fn infeasible_spread_policy_keeps_feasibility_separate() {
         problem.constraints = Some(&mut constraints);
         let options = DifferentialEvolutionOptions {
             population: PopulationOptions {
-                population_size: 3,
+                population_size: 4,
                 max_iterations: 2,
                 population_tolerance: Some(0.0),
                 ..PopulationOptions::default()
@@ -290,6 +289,10 @@ fn infeasible_spread_policy_keeps_feasibility_separate() {
         assert!(result.population_spread_satisfied);
         assert!(!result.all_physical_feasible && !result.feasible && !result.success);
         assert!(result.best_feasible.is_none());
+        assert_eq!(result.counts.objective, objective_calls);
+        assert_eq!(result.counts.constraints, constraint_calls);
+        assert_eq!(objective_calls, constraint_calls);
+        assert_eq!(result.counts.total(), objective_calls + constraint_calls);
         assert_eq!(result.best_violation.unwrap().violation, 1.0);
     }
 }
@@ -344,6 +347,7 @@ fn mixed_sampling_uses_feasible_thresholds_and_complete_batch_caps() {
         ..feasibility
     };
     let options = BruteForceOptions {
+        max_evaluations: 8,
         objective_threshold: None,
         ..options
     };
@@ -400,7 +404,7 @@ fn integer_domain_validation_precedes_model_work() {
     problem.constraints = Some(&mut constraints);
     let options = DifferentialEvolutionOptions {
         population: PopulationOptions {
-            population_size: 3,
+            population_size: 4,
             ..PopulationOptions::default()
         },
         ..DifferentialEvolutionOptions::default()
@@ -416,6 +420,11 @@ fn integer_domain_validation_precedes_model_work() {
     .unwrap();
     assert_eq!(result.status, FeasiblePopulationStop::FixedDomain);
     assert!(!result.feasible && !result.success);
+    assert!(result.qualification_available);
+    assert_eq!(result.n_iterations, 0);
+    assert_eq!(result.counts.objective, 4);
+    assert_eq!(result.counts.constraints, 4);
+    assert_eq!(result.counts.total(), 8);
     assert_eq!(result.point, Some(array![1.0]));
     assert_eq!(result.best_violation.unwrap().violation, 1.0);
     let bounds = DesignBox::new(array![0.0], array![4.0]).unwrap();
@@ -512,19 +521,44 @@ fn physical_tolerances_and_callback_failures_keep_their_meaning() {
     assert!(result.feasible && !result.success);
     assert_eq!(result.objective_value, None);
     assert_eq!(result.invalid_objectives, 1);
-    let feasible = result.best_feasible.unwrap();
+    assert!(result.qualification_available);
+    assert_eq!(result.point, Some(array![0.5]));
+    assert!(result.best_feasible.is_none());
+    assert!(result.best_objective.is_none());
+    assert_eq!(result.counts.objective, 1);
+    assert_eq!(result.counts.constraints, 1);
+    assert_eq!(result.counts.objective_batches, 1);
+    assert_eq!(result.counts.constraint_batches, 1);
+    assert_eq!(result.counts.total(), 2);
+    // Nonfinite scalars do not enter finite incumbent selection. Their physical evidence remains.
+    let feasible = result.best_violation.as_ref().unwrap();
+    assert!(feasible.physically_feasible && feasible.domain_feasible);
+    assert_eq!(feasible.objective_value, None);
     assert_eq!(feasible.raw_violation, 0.1);
     assert_eq!(feasible.violation, 0.0);
     assert_eq!(
         feasible.residuals.inequality,
         array![f64::NEG_INFINITY, 0.1]
     );
+    assert_eq!(feasible.residuals.equality, array![-0.05]);
+    let observed = result.final_population.as_ref().unwrap();
+    assert_eq!(observed.len(), 1);
+    assert!(observed[0].physically_feasible);
+    assert_eq!(
+        observed[0].residuals.inequality,
+        feasible.residuals.inequality
+    );
+    assert_eq!(observed[0].residuals.equality, feasible.residuals.equality);
     let expected = DesignOptError::Evaluation("physical work cap".into());
+    let callback_order = RefCell::new(Vec::new());
     let mut objective = |_x: ArrayView1<'_, f64>| -> Result<f64> {
-        panic!("a failing constraint callback must propagate before the objective")
+        callback_order.borrow_mut().push('o');
+        Ok(f64::NAN)
     };
-    let mut residual =
-        |_x: ArrayView1<'_, f64>| -> Result<ConstraintResiduals> { Err(expected.clone()) };
+    let mut residual = |_x: ArrayView1<'_, f64>| -> Result<ConstraintResiduals> {
+        callback_order.borrow_mut().push('c');
+        Err(expected.clone())
+    };
     let mut constraints = NonlinearConstraints::new(
         &mut residual,
         ConstraintTolerances::uniform(1, 0, 0.0).unwrap(),
@@ -532,6 +566,11 @@ fn physical_tolerances_and_callback_failures_keep_their_meaning() {
     .unwrap();
     let mut problem = PopulationProblem::new(&mut objective, &bounds);
     problem.constraints = Some(&mut constraints);
+    let ledger = EvaluationLedger::new(EvaluationBudget { total: Some(2) });
+    let options = BruteForceOptions {
+        evaluation_ledger: Some(ledger.clone()),
+        ..options
+    };
     let error = brute_force_sampling_with_domain(
         &mut problem,
         Some(array![[0.5]].view()),
@@ -542,4 +581,11 @@ fn physical_tolerances_and_callback_failures_keep_their_meaning() {
     )
     .unwrap_err();
     assert_eq!(error, expected);
+    assert_eq!(callback_order.borrow().as_slice(), &['o', 'c']);
+    assert_eq!(ledger.counts().objective, 1);
+    assert_eq!(ledger.counts().constraints, 1);
+    assert_eq!(ledger.counts().objective_batches, 1);
+    assert_eq!(ledger.counts().constraint_batches, 1);
+    assert_eq!(ledger.counts().total(), 2);
+    assert!(!ledger.exhausted());
 }

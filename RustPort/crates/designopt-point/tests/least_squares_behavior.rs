@@ -25,7 +25,15 @@ fn damping_acceptance_threshold_preserves_the_rejected_trial_update_regime() {
             ..Default::default()
         };
         assert!(
-            levenberg_marquardt(&mut residual, array![0.0].view(), &options, None, None).is_err()
+            levenberg_marquardt(
+                &mut residual,
+                array![0.0].view(),
+                None,
+                &options,
+                None,
+                None
+            )
+            .is_err()
         );
     }
     assert_eq!(calls, 0);
@@ -47,16 +55,16 @@ fn damping_acceptance_threshold_preserves_the_rejected_trial_update_regime() {
     );
 }
 
-/// Verify exact linear least-squares stationarity after the final allowed Gauss-Newton step.
+/// Verify linear stationarity on a permitted pass after the accepted Gauss-Newton step.
 #[test]
-fn linear_residuals_converge_on_the_last_allowed_step() {
+fn linear_residuals_converge_on_a_permitted_verification_pass() {
     let mut residual = |x: ArrayView1<'_, f64>| -> Result<Array1<f64>> {
         Ok(array![x[0] - 1.0, 2.0 * (x[0] - 1.0), x[1] + 2.0])
     };
     let mut jacobian = |_: ArrayView1<'_, f64>| Ok(array![[1.0, 0.0], [2.0, 0.0], [0.0, 1.0]]);
     let options = GaussNewtonOptions {
         common: LeastSquaresOptions {
-            max_iterations: 1,
+            max_iterations: 2,
             ..LeastSquaresOptions::default()
         },
         ..GaussNewtonOptions::default()
@@ -64,6 +72,7 @@ fn linear_residuals_converge_on_the_last_allowed_step() {
     let result = gauss_newton(
         &mut residual,
         array![3.0, 4.0].view(),
+        None,
         &options,
         Some(&mut jacobian),
         None,
@@ -93,13 +102,14 @@ fn rank_deficient_residuals_retain_minimum_norm_and_stationarity_evidence() {
     let result = gauss_newton(
         &mut residual,
         array![0.0, 0.0].view(),
+        None,
         &GaussNewtonOptions::default(),
         Some(&mut jacobian),
         None,
     )
     .unwrap();
     assert!(result.success, "{}", result.message);
-    assert_eq!(result.jacobian_rank, Some(1));
+    assert_eq!(result.history[0].jacobian_rank, 1);
     assert!(
         (&result.point - array![0.5, 0.5])
             .iter()
@@ -122,8 +132,15 @@ fn nonlinear_residuals_converge_with_native_damping_and_numerical_jacobians() {
         },
         ..LevenbergMarquardtOptions::default()
     };
-    let result =
-        levenberg_marquardt(&mut residual, array![0.1].view(), &options, None, None).unwrap();
+    let result = levenberg_marquardt(
+        &mut residual,
+        array![0.1].view(),
+        None,
+        &options,
+        None,
+        None,
+    )
+    .unwrap();
     assert!(
         result.success,
         "{}: x={:?}, g={:?}",
@@ -135,7 +152,7 @@ fn nonlinear_residuals_converge_with_native_damping_and_numerical_jacobians() {
     assert!(result.history.iter().all(|record| record.damping.is_some()));
 }
 
-/// Keep hard residual budgets exact, including a partially calculated central Jacobian.
+/// Deny an explicit Jacobian batch before any probe when the remaining budget cannot fit it.
 #[test]
 fn residual_budgets_do_not_invent_stationarity() {
     let mut calls = 0;
@@ -150,10 +167,18 @@ fn residual_budgets_do_not_invent_stationarity() {
         },
         ..GaussNewtonOptions::default()
     };
-    let result = gauss_newton(&mut residual, array![0.0].view(), &options, None, None).unwrap();
+    let result = gauss_newton(
+        &mut residual,
+        array![0.0].view(),
+        None,
+        &options,
+        None,
+        None,
+    )
+    .unwrap();
     assert_eq!(result.status, OptimizationStatus::MaxEvaluations);
     assert!(!result.success);
-    assert_eq!(result.counts.objective, 2);
+    assert_eq!(result.counts.objective, 1);
     assert_eq!(result.gradient_norm, None);
     let no_calls = GaussNewtonOptions {
         common: LeastSquaresOptions {
@@ -162,11 +187,19 @@ fn residual_budgets_do_not_invent_stationarity() {
         },
         ..GaussNewtonOptions::default()
     };
-    let result = gauss_newton(&mut residual, array![0.0].view(), &no_calls, None, None).unwrap();
+    let result = gauss_newton(
+        &mut residual,
+        array![0.0].view(),
+        None,
+        &no_calls,
+        None,
+        None,
+    )
+    .unwrap();
     assert_eq!(result.counts.objective, 0);
     assert!(result.objective_value.is_none());
     assert!(result.final_residuals.is_none());
-    assert_eq!(calls, 2);
+    assert_eq!(calls, 1);
 }
 
 /// A large displacement threshold must report nonstationary stagnation, even after actual improvement.
@@ -186,6 +219,7 @@ fn small_step_rule_cannot_report_false_success() {
     let result = gauss_newton(
         &mut residual,
         array![2.0].view(),
+        None,
         &options,
         Some(&mut jacobian),
         None,
@@ -218,6 +252,7 @@ fn observation_and_callback_validation_keep_their_contracts() {
     let result = gauss_newton(
         &mut residual,
         array![2.0].view(),
+        None,
         &options,
         Some(&mut jacobian),
         Some(&mut progress),
@@ -235,6 +270,7 @@ fn observation_and_callback_validation_keep_their_contracts() {
         gauss_newton(
             &mut changing,
             array![0.0].view(),
+            None,
             &GaussNewtonOptions::default(),
             None,
             None

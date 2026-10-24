@@ -3,14 +3,15 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignBox, DesignOptError, Result};
+use designopt_core::{DesignOptError, Result};
+use designopt_point::PointBounds;
 use designopt_point::{LimitedMemoryBfgsOptions, OptimizationStatus, limited_memory_bfgs};
 use ndarray::{ArrayView1, array};
 
 /// A small derivative at a large finite coordinate must not become a stationarity certificate.
 #[test]
 fn large_coordinate_rounding_does_not_erase_a_nonzero_gradient() -> Result<()> {
-    let bounds = DesignBox::new(array![0.0], array![2e16])?;
+    let bounds = PointBounds::new(array![0.0], array![2e16])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0]);
     let mut gradient = |_x: ArrayView1<'_, f64>| Ok(array![1.0]);
     let result = limited_memory_bfgs(
@@ -24,14 +25,14 @@ fn large_coordinate_rounding_does_not_erase_a_nonzero_gradient() -> Result<()> {
     assert!(!result.success);
     assert_eq!(result.status, OptimizationStatus::NoRepresentableProgress);
     assert_eq!(result.projected_gradient_norm, Some(1.0));
-    assert_eq!(result.counts.objective, 1);
+    assert_eq!(result.counts.objective, 2);
     Ok(())
 }
 
 /// Reject negative secant curvature while preserving valid bounded descent and its diagnostics.
 #[test]
 fn negative_curvature_is_skipped_at_a_bounded_concave_minimum() -> Result<()> {
-    let bounds = DesignBox::new(array![-3.0], array![3.0])?;
+    let bounds = PointBounds::new(array![-3.0], array![3.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok(-x[0].powi(2));
     let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![-2.0 * x[0]]);
     let result = limited_memory_bfgs(
@@ -42,7 +43,7 @@ fn negative_curvature_is_skipped_at_a_bounded_concave_minimum() -> Result<()> {
         Some(&mut gradient),
         None,
     )?;
-    assert!(result.success && result.feasible);
+    assert!(result.success && (result.feasible == Some(true)));
     assert_eq!(result.point, array![3.0]);
     assert!(
         result.history[0]
@@ -57,7 +58,7 @@ fn negative_curvature_is_skipped_at_a_bounded_concave_minimum() -> Result<()> {
 /// Recover from an oversized memory step on a smooth scalar with changing curvature.
 #[test]
 fn projected_gradient_restart_recovers_from_an_oversized_memory_step() -> Result<()> {
-    let bounds = DesignBox::new(array![-10.0], array![10.0])?;
+    let bounds = PointBounds::new(array![-10.0], array![10.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok((1.0 + x[0].powi(2)).sqrt() - 1.0);
     let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![x[0] / (1.0 + x[0].powi(2)).sqrt()]);
     let options = LimitedMemoryBfgsOptions {
@@ -91,7 +92,7 @@ fn projected_gradient_restart_recovers_from_an_oversized_memory_step() -> Result
 /// Solve an analytic quadratic with a boundary optimum and one fixed coordinate.
 #[test]
 fn analytic_bounded_quadratic_certifies_projected_stationarity() -> Result<()> {
-    let bounds = DesignBox::new(array![-2.0, -1.0, 2.0], array![1.0, 2.0, 2.0])?;
+    let bounds = PointBounds::new(array![-2.0, -1.0, 2.0], array![1.0, 2.0, 2.0])?;
     let mut actual_calls = 0;
     let mut objective = |x: ArrayView1<'_, f64>| {
         actual_calls += 1;
@@ -107,7 +108,7 @@ fn analytic_bounded_quadratic_certifies_projected_stationarity() -> Result<()> {
         Some(&mut gradient),
         None,
     )?;
-    assert!(result.success && result.feasible);
+    assert!(result.success && (result.feasible == Some(true)));
     assert_eq!(result.status, OptimizationStatus::Converged);
     assert!((result.point[0] - 1.0).abs() < 1e-8);
     assert!((result.point[1] + 0.5).abs() < 1e-6);
@@ -125,7 +126,7 @@ fn analytic_bounded_quadratic_certifies_projected_stationarity() -> Result<()> {
 /// Keep numerical probes inside endpoints and skip objective work for fixed variables.
 #[test]
 fn numerical_gradient_respects_bounds_and_fixed_coordinates() -> Result<()> {
-    let bounds = DesignBox::new(array![0.0, 1.0], array![2.0, 1.0])?;
+    let bounds = PointBounds::new(array![0.0, 1.0], array![2.0, 1.0])?;
     let mut sampled = Vec::new();
     let mut objective = |x: ArrayView1<'_, f64>| {
         sampled.push(x.to_owned());
@@ -150,7 +151,7 @@ fn numerical_gradient_respects_bounds_and_fixed_coordinates() -> Result<()> {
 /// Never cross an objective budget, including zero and an interrupted accepted-step gradient.
 #[test]
 fn budget_exhaustion_preserves_available_candidate_and_exact_counts() -> Result<()> {
-    let bounds = DesignBox::new(array![-10.0], array![10.0])?;
+    let bounds = PointBounds::new(array![-10.0], array![10.0])?;
     let mut calls = 0;
     let mut objective = |x: ArrayView1<'_, f64>| {
         calls += 1;
@@ -186,7 +187,7 @@ fn budget_exhaustion_preserves_available_candidate_and_exact_counts() -> Result<
         None,
     )?;
     assert_eq!(result.status, OptimizationStatus::MaxEvaluations);
-    assert!(!result.success && result.feasible);
+    assert!(!result.success && (result.feasible == Some(true)));
     assert_eq!(result.counts.objective, 5);
     assert_eq!(calls, 5);
     assert!(result.objective_value.is_some_and(|value| value < 6.0));
@@ -200,7 +201,7 @@ fn budget_exhaustion_preserves_available_candidate_and_exact_counts() -> Result<
 /// An oversized rejected search preserves its start and never reports convergence.
 #[test]
 fn failed_armijo_search_has_a_non_success_status() -> Result<()> {
-    let bounds = DesignBox::new(array![-1000.0], array![1000.0])?;
+    let bounds = PointBounds::new(array![-1000.0], array![1000.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok(50.0 * x[0].powi(2));
     let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![100.0 * x[0]]);
     let options = LimitedMemoryBfgsOptions {
@@ -227,7 +228,7 @@ fn failed_armijo_search_has_a_non_success_status() -> Result<()> {
 /// Reject invalid settings and starting vectors before invoking a stateful objective.
 #[test]
 fn invalid_input_is_rejected_before_model_work() -> Result<()> {
-    let bounds = DesignBox::new(array![0.0], array![2.0])?;
+    let bounds = PointBounds::new(array![0.0], array![2.0])?;
     let mut calls = 0;
     let mut objective = |x: ArrayView1<'_, f64>| {
         calls += 1;
@@ -292,7 +293,7 @@ fn invalid_input_is_rejected_before_model_work() -> Result<()> {
 /// Keep callback work counts and requested stops independent of retained history.
 #[test]
 fn progress_callback_can_stop_without_retained_history() -> Result<()> {
-    let bounds = DesignBox::new(array![-10.0], array![10.0])?;
+    let bounds = PointBounds::new(array![-10.0], array![10.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok(1.5 * x[0].powi(2));
     let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![3.0 * x[0]]);
     let options = LimitedMemoryBfgsOptions {

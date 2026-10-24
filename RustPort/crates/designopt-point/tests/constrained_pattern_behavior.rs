@@ -1,4 +1,4 @@
-//! Protect feasibility-first actual residual ordering, raw infinity rejection, and separate caps.
+//! Protect feasibility-first actual residual ordering, raw infinity rejection, and shared total rows.
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
@@ -40,12 +40,11 @@ fn physical_feasibility_precedes_objective_improvement() -> Result<()> {
                 mesh_tolerance: 1e-7,
                 ..Default::default()
             },
-            ..Default::default()
         },
         None,
     )?;
     assert!(
-        result.success && result.feasible,
+        result.success && result.feasible == Some(true),
         "{:?}: {}",
         result.status,
         result.message
@@ -89,7 +88,6 @@ fn complete_poll_ranks_the_sum_of_actual_tolerance_adjusted_residuals() -> Resul
                 complete_poll: true,
                 ..Default::default()
             },
-            ..Default::default()
         },
         None,
     )?;
@@ -101,13 +99,13 @@ fn complete_poll_ranks_the_sum_of_actual_tolerance_adjusted_residuals() -> Resul
     );
     assert_eq!(result.history[0].poll_evaluations[0].violation, 7.5);
     assert_eq!(result.history[0].poll_evaluations[1].violation, 8.5);
-    assert!(!result.success && !result.feasible);
+    assert!(!result.success && result.feasible == Some(false));
     Ok(())
 }
 
-/// Positive infinity in either physical model remains rejection despite geometric mesh convergence.
+/// Objective rejection has its own status; only residual rejection makes the physical witness infeasible.
 #[test]
-fn rejected_objective_or_residual_never_becomes_physical_feasibility() -> Result<()> {
+fn objective_rejection_stays_separate_from_physical_infeasibility() -> Result<()> {
     let bounds = DesignBox::new(array![-1.0], array![1.0])?;
     for rejection in 0..4 {
         let mut objective =
@@ -142,12 +140,27 @@ fn rejected_objective_or_residual_never_becomes_physical_feasibility() -> Result
                     mesh_tolerance: 0.1,
                     ..Default::default()
                 },
-                ..Default::default()
             },
             None,
         )?;
-        assert_eq!(result.status, OptimizationStatus::Converged);
-        assert!(!result.success && !result.feasible);
+        assert_eq!(
+            result.solver_status,
+            if rejection == 0 {
+                OptimizationStatus::Converged
+            } else {
+                OptimizationStatus::Infeasible
+            }
+        );
+        assert_eq!(
+            result.status,
+            if rejection == 0 {
+                OptimizationStatus::RejectedDesign
+            } else {
+                OptimizationStatus::Infeasible
+            }
+        );
+        assert!(!result.success);
+        assert_eq!(result.feasible, Some(rejection == 0));
         assert_eq!(result.violation, Some(f64::INFINITY));
         assert_eq!(result.rejected_evaluations, 3);
         assert!(result.final_constraints.is_some());
@@ -155,15 +168,17 @@ fn rejected_objective_or_residual_never_becomes_physical_feasibility() -> Result
     Ok(())
 }
 
-/// Either cap can block a paired evaluation; an incomplete poll cannot contract or converge.
+/// Total rows preserve objective work on later residual denial and cannot contract an incomplete poll.
 #[test]
-fn separate_caps_preserve_unavailable_initial_data_and_incomplete_poll_evidence() -> Result<()> {
+fn total_rows_preserve_unavailable_initial_data_and_incomplete_poll_evidence() -> Result<()> {
     let bounds = DesignBox::new(array![-1.0], array![1.0])?;
-    for (objective_cap, constraint_cap, expected) in [
-        (Some(0), None, 0),
-        (Some(100), Some(0), 0),
-        (Some(2), Some(100), 2),
-        (Some(100), Some(2), 2),
+    for (cap, expected_objectives, expected_constraints, polls, evaluated) in [
+        (0, 0, 0, 0, 0),
+        (1, 1, 0, 0, 0),
+        (2, 1, 1, 0, 0),
+        (3, 2, 1, 1, 0),
+        (4, 2, 2, 1, 1),
+        (5, 3, 2, 1, 1),
     ] {
         let mut objectives = 0;
         let mut constraints_count = 0;
@@ -181,7 +196,7 @@ fn separate_caps_preserve_unavailable_initial_data_and_incomplete_poll_evidence(
         let mut progress = |record: &designopt_point::ConstrainedPatternSearchIteration| {
             observed += 1;
             assert!(!record.poll_complete);
-            assert_eq!(record.n_poll_evaluations, 1);
+            assert_eq!(record.n_poll_evaluations, evaluated);
             false
         };
         let result = pattern_search_with_constraints(
@@ -191,28 +206,90 @@ fn separate_caps_preserve_unavailable_initial_data_and_incomplete_poll_evidence(
             &mut constraints,
             &ConstrainedPatternSearchOptions {
                 search: PatternSearchOptions {
-                    max_evaluations: objective_cap,
+                    max_evaluations: Some(cap),
                     complete_poll: true,
                     retain_history: false,
                     mesh_tolerance: 0.1,
                     ..Default::default()
                 },
-                max_constraint_evaluations: constraint_cap,
             },
             Some(&mut progress),
         )?;
         assert_eq!(result.status, OptimizationStatus::MaxEvaluations);
-        assert!(!result.success && !result.feasible);
-        assert_eq!(objectives, expected);
-        assert_eq!(constraints_count, expected);
-        assert_eq!(result.counts.objective, expected);
-        assert_eq!(result.counts.constraints, expected);
+        assert!(!result.success);
+        assert_eq!(result.feasible, (expected_constraints > 0).then_some(false));
+        assert_eq!(objectives, expected_objectives);
+        assert_eq!(constraints_count, expected_constraints);
+        assert_eq!(result.counts.objective, expected_objectives);
+        assert_eq!(result.counts.constraints, expected_constraints);
+        assert_eq!(result.counts.objective_batches, expected_objectives);
+        assert_eq!(result.counts.constraint_batches, expected_constraints);
         assert_eq!(result.final_mesh_size, 0.1);
         assert!(result.history.is_empty());
-        assert_eq!(observed, usize::from(expected > 0));
-        assert_eq!(result.final_constraints.is_some(), expected > 0);
-        assert_eq!(result.objective_value.is_some(), expected > 0);
+        assert_eq!(observed, polls);
+        assert_eq!(result.final_constraints.is_some(), expected_constraints > 0);
+        assert_eq!(result.objective_value.is_some(), expected_constraints > 0);
     }
+    Ok(())
+}
+
+/// A denied later trial cannot borrow the last rejected trial's verdict for the retained observation.
+#[test]
+fn denied_trial_keeps_the_accepted_constraint_witness() -> Result<()> {
+    let bounds = DesignBox::new(array![-1.0], array![1.0])?;
+    let mut residual_calls = 0;
+    let mut residuals = |_: ArrayView1<'_, f64>| {
+        residual_calls += 1;
+        ConstraintResiduals::new(
+            array![if residual_calls == 1 { -1.0 } else { 1.0 }],
+            array![],
+        )
+    };
+    let mut constraints =
+        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 0.0)?)?;
+    let result = pattern_search_with_constraints(
+        &mut |point: ArrayView1<'_, f64>| Ok(point[0].powi(2)),
+        array![0.0].view(),
+        &bounds,
+        &mut constraints,
+        &ConstrainedPatternSearchOptions {
+            search: PatternSearchOptions {
+                max_evaluations: Some(5),
+                complete_poll: true,
+                ..Default::default()
+            },
+        },
+        None,
+    )?;
+    assert_eq!(result.status, OptimizationStatus::MaxEvaluations);
+    assert_eq!(result.feasible, Some(true));
+    assert_eq!(result.point, array![0.0]);
+    assert_eq!(result.objective_value, Some(0.0));
+    assert_eq!(result.final_constraints.unwrap().inequality, array![-1.0]);
+    assert_eq!(result.counts.objective, 3);
+    assert_eq!(result.counts.constraints, 2);
+    assert!(!result.success);
+    Ok(())
+}
+
+/// An unevaluated bounded starting point supplies no feasibility verdict.
+#[test]
+fn denied_unconstrained_initial_observation_has_unavailable_feasibility() -> Result<()> {
+    let bounds = DesignBox::new(array![-1.0], array![1.0])?;
+    let result = designopt_point::pattern_search(
+        &mut |_: ArrayView1<'_, f64>| -> Result<f64> { panic!("denied initial objective ran") },
+        array![0.0].view(),
+        &bounds,
+        &PatternSearchOptions {
+            max_evaluations: Some(0),
+            ..Default::default()
+        },
+        None,
+    )?;
+    assert_eq!(result.feasible, None);
+    assert_eq!(result.status, OptimizationStatus::MaxEvaluations);
+    assert_eq!(result.solver_status, OptimizationStatus::MaxEvaluations);
+    assert_eq!(result.counts.total(), 0);
     Ok(())
 }
 

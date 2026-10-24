@@ -1,16 +1,26 @@
 //! Native point optimization with explicit numerical result evidence.
 //!
-//! Minimize a finite scalar over finite box bounds with projected limited-memory
-//! Broyden-Fletcher-Goldfarb-Shanno (BFGS) steps. Objectives can hold mutable state.
-//! The implementation needs neither Python nor a dense inverse Hessian.
-//! Adaptive coordinate pattern search also supports finite nonsmooth objectives.
+//! Smooth methods accept finite intervals and outward infinite bounds through `PointBounds`.
+//! Evaluated designs remain finite. Objectives can hold mutable state.
+//! Projected limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS) avoids a dense inverse Hessian.
+//! Adaptive coordinate pattern search uses finite boxes for nonsmooth objectives.
 //! See the component README for the callback contract and numerical limits.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+pub mod accounting;
 pub mod constrained;
+pub use accounting::{
+    EvaluationBudget, EvaluationBudgetExceeded, EvaluationLedger, EvaluationReservation,
+};
+mod bounds;
+pub use bounds::PointBounds;
 pub mod differentiation;
+pub use differentiation::{
+    BfgsUpdateRecord, CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP,
+    damped_bfgs_hessian_update, finite_difference_gradient_and_hessian,
+};
 mod evaluation;
 pub mod gradient_methods;
 mod limited_memory_bfgs;
@@ -40,7 +50,8 @@ pub use pattern_search::{
 };
 pub use results::{
     CurvaturePair, EvaluationCounts, LimitedMemoryBfgsIteration, LineSearchIteration,
-    LineSearchResult, OptimizationResult, OptimizationStatus, ProgressCallback,
+    LineSearchResult, ObservationWitness, OptimizationResult, OptimizationStatus, ProgressCallback,
+    QualificationEvidence, ResultQualification, observed_feasibility, qualify_result,
 };
 pub use scalarization::{
     Aggregation, ObjectiveBaseTerms, ScalarizationOptions, ScalarizationResult,

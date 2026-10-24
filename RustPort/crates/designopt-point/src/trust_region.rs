@@ -5,28 +5,33 @@
 
 use std::time::Instant;
 
-use designopt_core::{DesignBox, DesignOptError, Result};
+use crate::PointBounds;
+use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, Array2, ArrayView1};
 
 use crate::differentiation::{
-    Hessian, calculate_gradient, calculate_hessian, maximum_step, project_direction, stable_norm,
+    CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP, Hessian, bounded_step_point,
+    calculate_gradient, calculate_hessian, maximum_step, projected_gradient_norm, stable_norm,
+    validate_domain,
 };
-use crate::evaluation::{CountedObjective, box_feasible, projected_gradient_norm, validate_point};
+use crate::evaluation::CountedObjective;
 use crate::{EvaluationCounts, Gradient, Objective, OptimizationStatus};
 
-/// Configure finite box-local trust-region models, derivative work, and optional diagnostics.
+/// Configure interval-bounded trust-region models, derivative work, and optional diagnostics.
 #[derive(Clone, Debug)]
 pub struct TrustRegionOptions {
-    /// Maximum attempted model trials. Zero evaluates only the starting scalar.
+    /// Maximum completed model trials. Zero evaluates only the starting scalar.
     pub max_iterations: usize,
     /// Optional hard objective-call cap, including all derivative probes.
     pub max_evaluations: Option<usize>,
-    /// Finite nonnegative stable projected-gradient tolerance.
+    /// Finite nonnegative projected-gradient tolerance, scaled by max(1, initial norm).
     pub gradient_tolerance: f64,
     /// Positive finite relative numerical gradient step.
-    pub gradient_step: f64,
+    pub gradient_step: CoordinateControl,
     /// Positive finite relative numerical Hessian step.
-    pub hessian_step: f64,
+    pub hessian_step: CoordinateControl,
+    /// Positive scalar/vector coordinate magnitude near zero.
+    pub typical_x: CoordinateControl,
     /// Positive initial Euclidean step radius.
     pub initial_radius: f64,
     /// Positive maximum radius, at least the initial radius.
@@ -54,8 +59,9 @@ impl Default for TrustRegionOptions {
             max_iterations: 100,
             max_evaluations: None,
             gradient_tolerance: 1e-6,
-            gradient_step: f64::EPSILON.sqrt(),
-            hessian_step: f64::EPSILON.cbrt(),
+            gradient_step: DEFAULT_GRADIENT_STEP.into(),
+            hessian_step: DEFAULT_HESSIAN_STEP.into(),
+            typical_x: 1.0.into(),
             initial_radius: 1.0,
             maximum_radius: 100.0,
             minimum_radius: 1e-12,
@@ -72,9 +78,10 @@ impl Default for TrustRegionOptions {
 impl TrustRegionOptions {
     /// Validate ordered finite radii, derivative steps, residual controls, and history settings.
     pub fn validate(&self) -> Result<()> {
+        self.gradient_step.validate("gradient_step")?;
+        self.hessian_step.validate("hessian_step")?;
+        self.typical_x.validate("typical_x")?;
         for (name, value) in [
-            ("gradient_step", self.gradient_step),
-            ("hessian_step", self.hessian_step),
             ("initial_radius", self.initial_radius),
             ("maximum_radius", self.maximum_radius),
             ("minimum_radius", self.minimum_radius),
@@ -192,15 +199,17 @@ pub struct TrustRegionResult {
     pub initial_objective_value: Option<f64>,
     /// Ordinary numerical termination, independent of history retention.
     pub status: OptimizationStatus,
+    /// Solver termination before later final qualification.
+    pub solver_status: OptimizationStatus,
     /// True only after stable projected stationarity and box feasibility were verified.
     pub success: bool,
     /// Inclusive box feasibility of the retained design. General constraints are not checked.
-    pub feasible: bool,
+    pub feasible: Option<bool>,
     /// Human-readable termination evidence.
     pub message: String,
-    /// Attempted model trials, including an unevaluated budget-interrupted proposal.
+    /// Completed evaluated model trials. Budget-denied trial proposals are excluded.
     pub n_iterations: usize,
-    /// Invoked objective calls, attempted derivatives, and truncated model solves.
+    /// Invoked objective rows/batches, completed derivatives, and truncated model solves.
     pub counts: EvaluationCounts,
     /// Stationarity norm at the final retained design, when its gradient is available.
     pub projected_gradient_norm: Option<f64>,
@@ -231,7 +240,7 @@ pub struct TrustRegionResult {
 pub fn trust_region(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
-    bounds: &DesignBox,
+    bounds: &PointBounds,
     options: &TrustRegionOptions,
     mut gradient_callback: Option<&mut dyn Gradient>,
     mut hessian_callback: Option<&mut dyn Hessian>,
@@ -239,19 +248,16 @@ pub fn trust_region(
 ) -> Result<TrustRegionResult> {
     let start = Instant::now();
     options.validate()?;
-    validate_point(initial_point, bounds)?;
+    validate_domain(initial_point, Some(bounds))?;
     let mut current = initial_point.to_owned();
-    let mut calls = CountedObjective {
-        objective,
-        limit: options.max_evaluations,
-        counts: EvaluationCounts::default(),
-    };
+    let mut calls = CountedObjective::new(objective, options.max_evaluations);
     let initial_value = calls.evaluate(&current)?;
     let mut value = initial_value;
     let mut gradient: Option<Array1<f64>> = None;
     let mut hessian: Option<Array2<f64>> = None;
     let mut radius = options.initial_radius;
     let mut norm = None;
+    let mut stationarity_scale: Option<f64> = None;
     let mut history = Vec::new();
     let mut n_iterations = 0;
     let mut status = if value.is_some() {
@@ -270,7 +276,8 @@ pub fn trust_region(
                 &current,
                 current_value,
                 bounds,
-                options.gradient_step,
+                &options.gradient_step,
+                &options.typical_x,
                 &mut gradient_callback,
             )?;
         }
@@ -278,8 +285,10 @@ pub fn trust_region(
             status = OptimizationStatus::MaxEvaluations;
             break;
         };
-        norm = Some(projected_gradient_norm(&current, g, bounds));
-        if norm.is_some_and(|measure| measure <= options.gradient_tolerance) {
+        norm = Some(projected_gradient_norm(current.view(), g.view(), bounds)?);
+        let threshold = options.gradient_tolerance
+            * *stationarity_scale.get_or_insert(norm.expect("gradient norm").max(1.0));
+        if norm.is_some_and(|measure| measure <= threshold) {
             status = OptimizationStatus::Converged;
             message = "Stable projected gradient is within gradient_tolerance.";
             break;
@@ -290,7 +299,8 @@ pub fn trust_region(
                 &current,
                 current_value,
                 bounds,
-                options.hessian_step,
+                &options.hessian_step,
+                &options.typical_x,
                 &mut hessian_callback,
             )?;
         }
@@ -298,14 +308,18 @@ pub fn trust_region(
             status = OptimizationStatus::MaxEvaluations;
             break;
         };
+        let free = free_coordinates(&current, g, bounds);
         let mut projected_negative = -g;
-        project_direction(&mut projected_negative, &current, bounds);
+        for i in 0..current.len() {
+            if !free[i] {
+                projected_negative[i] = 0.0;
+            }
+        }
         if projected_negative.iter().all(|&d| d == 0.0) {
             status = OptimizationStatus::NoFeasibleStep;
-            message = "Only rounding-scale bound motion remains before stable stationarity.";
+            message = "Only rounding-scale bound motion remains before stationarity.";
             break;
         }
-        let free = free_coordinates(&current, g, bounds);
         calls.counts.subproblems += 1;
         let Some(cg) = truncated_cg(g, h, &free, radius, options.cg_tolerance) else {
             status = OptimizationStatus::NumericalError;
@@ -334,19 +348,22 @@ pub fn trust_region(
         if used_cauchy {
             displacement = cauchy;
         }
-        let trial =
-            Array1::from_iter((0..current.len()).map(|i| {
-                (current[i] + displacement[i]).clamp(bounds.lower()[i], bounds.upper()[i])
-            }));
+        let mut trial = bounded_step_point(&current, 1.0, &displacement, bounds);
+        for i in 0..current.len() {
+            if !free[i] && g[i] > 0.0 && bounds.lower()[i].is_finite() {
+                trial[i] = bounds.lower()[i];
+            }
+            if !free[i] && g[i] < 0.0 && bounds.upper()[i].is_finite() {
+                trial[i] = bounds.upper()[i];
+            }
+        }
         displacement = &trial - &current;
         let predicted = model_reduction(g, h, &displacement);
-        let no_motion = trial == current;
-        let trial_value = if no_motion {
-            Some(current_value)
-        } else {
-            calls.evaluate(&trial)?
+        let Some(scalar) = calls.evaluate(&trial)? else {
+            status = OptimizationStatus::MaxEvaluations;
+            break;
         };
-        let mut budget = trial_value.is_none();
+        let trial_value = Some(scalar);
         let actual = trial_value.map(|scalar| current_value - scalar);
         let raw_ratio = actual.and_then(|reduction| {
             if predicted > 0.0 && predicted.is_finite() && reduction.is_finite() {
@@ -361,7 +378,7 @@ pub fn trust_region(
             agreement.is_finite() && agreement > options.acceptance_threshold
         }) && trial_value.is_some_and(|scalar| scalar < current_value);
         let mut next_radius = radius;
-        if !budget && !ratio_overflow {
+        if !ratio_overflow {
             if ratio.is_none_or(|agreement| agreement < 0.25) {
                 next_radius = radius * 0.25;
             } else if ratio.is_some_and(|agreement| agreement > 0.75)
@@ -375,27 +392,9 @@ pub fn trust_region(
         } else {
             current.clone()
         };
-        let next_value = if accepted {
-            trial_value.expect("accepted trial is evaluated")
-        } else {
-            current_value
-        };
-        let mut next_gradient = None;
+        let next_value = if accepted { scalar } else { current_value };
         if accepted {
-            next_gradient = calculate_gradient(
-                &mut calls,
-                &next_point,
-                next_value,
-                bounds,
-                options.gradient_step,
-                &mut gradient_callback,
-            )?;
-            norm = next_gradient
-                .as_ref()
-                .map(|new_gradient| projected_gradient_norm(&next_point, new_gradient, bounds));
-            if next_gradient.is_none() {
-                budget = true;
-            }
+            norm = None;
         }
         n_iterations = iteration;
         let record = TrustRegionIteration {
@@ -429,12 +428,8 @@ pub fn trust_region(
         value = Some(next_value);
         radius = next_radius;
         if accepted {
-            gradient = next_gradient;
+            gradient = None;
             hessian = None;
-        }
-        if budget {
-            status = OptimizationStatus::MaxEvaluations;
-            break;
         }
         if requested_stop {
             status = OptimizationStatus::Stopped;
@@ -449,16 +444,33 @@ pub fn trust_region(
             message = "Actual reduction, predicted reduction, or their agreement ratio left the finite supported range.";
             break;
         }
-        if accepted && norm.is_some_and(|measure| measure <= options.gradient_tolerance) {
-            status = OptimizationStatus::Converged;
-            message = "Stable projected gradient is within gradient_tolerance.";
-            break;
-        }
-        if no_motion {
-            status = OptimizationStatus::NoRepresentableProgress;
-            message =
-                "The nonstationary quadratic proposal cannot change stored bounded coordinates.";
-            break;
+
+        if accepted {
+            gradient = calculate_gradient(
+                &mut calls,
+                &current,
+                next_value,
+                bounds,
+                &options.gradient_step,
+                &options.typical_x,
+                &mut gradient_callback,
+            )?;
+            let Some(new_gradient) = gradient.as_ref() else {
+                status = OptimizationStatus::MaxEvaluations;
+                break;
+            };
+            norm = Some(projected_gradient_norm(
+                current.view(),
+                new_gradient.view(),
+                bounds,
+            )?);
+            let threshold =
+                options.gradient_tolerance * stationarity_scale.expect("initial gradient scale");
+            if norm.is_some_and(|measure| measure <= threshold) {
+                status = OptimizationStatus::Converged;
+                message = "Projected gradient meets the initial-gradient-scaled threshold.";
+                break;
+            }
         }
         if radius < options.minimum_radius {
             status = OptimizationStatus::NoFeasibleStep;
@@ -469,14 +481,15 @@ pub fn trust_region(
     if status == OptimizationStatus::MaxEvaluations {
         message = "Objective-call budget exhausted without exceeding its hard cap.";
     }
-    let feasible = box_feasible(current.view(), bounds);
+    let feasible = initial_value.map(|_| true);
     Ok(TrustRegionResult {
         point: current,
         objective_value: value,
         initial_point: initial_point.to_owned(),
         initial_objective_value: initial_value,
         status,
-        success: status == OptimizationStatus::Converged && feasible,
+        solver_status: status,
+        success: status == OptimizationStatus::Converged && feasible == Some(true),
         feasible,
         message: message.into(),
         n_iterations,
@@ -489,15 +502,21 @@ pub fn trust_region(
 }
 
 /// Identify coordinates permitted by active-bound first-order conditions, including fixed coordinates.
-fn free_coordinates(point: &Array1<f64>, gradient: &Array1<f64>, bounds: &DesignBox) -> Vec<bool> {
+fn free_coordinates(
+    point: &Array1<f64>,
+    gradient: &Array1<f64>,
+    bounds: &PointBounds,
+) -> Vec<bool> {
     (0..point.len())
         .map(|i| {
-            let at_lower = point[i]
-                <= bounds.lower()[i]
-                    + 8.0 * f64::EPSILON * point[i].abs().max(bounds.lower()[i].abs());
-            let at_upper = point[i]
-                >= bounds.upper()[i]
-                    - 8.0 * f64::EPSILON * point[i].abs().max(bounds.upper()[i].abs());
+            let at_lower = bounds.lower()[i].is_finite()
+                && point[i]
+                    <= bounds.lower()[i]
+                        + 8.0 * f64::EPSILON * point[i].abs().max(bounds.lower()[i].abs());
+            let at_upper = bounds.upper()[i].is_finite()
+                && point[i]
+                    >= bounds.upper()[i]
+                        - 8.0 * f64::EPSILON * point[i].abs().max(bounds.upper()[i].abs());
             !(bounds.lower()[i] == bounds.upper()[i]
                 || at_lower && gradient[i] > 0.0
                 || at_upper && gradient[i] < 0.0)

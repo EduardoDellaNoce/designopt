@@ -9,16 +9,18 @@ use designopt_core::{DesignBox, DesignOptError, Result};
 use nalgebra::DMatrix;
 use ndarray::{Array1, Array2, ArrayView1};
 
+use crate::constrained::{ConstraintResiduals, NonlinearConstraints};
 use crate::differentiation::stable_norm;
 use crate::evaluation::{CountedObjective, box_feasible, validate_point};
-use crate::{EvaluationCounts, Objective, OptimizationStatus};
+use crate::results::{QualificationEvidence, qualify_result};
+use crate::{EvaluationCounts, Objective, OptimizationStatus, PointBounds};
 
 /// Configure mirrored bounded Nelder-Mead geometry, initialization budgets, and optional diagnostics.
 #[derive(Clone, Debug)]
 pub struct NelderMeadOptions {
     /// Maximum recorded simplex updates. Zero still initializes the simplex.
     pub max_iterations: usize,
-    /// Optional hard scalar-call cap, including simplex initialization. Zero prevents all calls.
+    /// Optional shared objective and constraint row cap. Zero prevents all callbacks.
     pub max_evaluations: Option<usize>,
     /// Initial inward coordinate step relative to bound width, in `(0,1]`.
     pub initial_step: f64,
@@ -163,7 +165,7 @@ pub struct NelderMeadIteration {
     pub simplex_diameter: f64,
     /// Largest minus smallest scalar over the retained simplex.
     pub objective_spread: f64,
-    /// Actual cumulative scalar calls. No gradients, Hessians, or constraints are evaluated.
+    /// Actual cumulative objective and optional constraint rows/batches. No derivatives are evaluated.
     pub counts: EvaluationCounts,
     /// Wall-clock seconds since this solver call began.
     pub elapsed_seconds: f64,
@@ -178,20 +180,24 @@ pub type NelderMeadProgressCallback<'a> = dyn FnMut(&NelderMeadIteration) -> boo
 /// This geometric criterion does not certify gradient stationarity or a global minimum.
 #[derive(Clone, Debug)]
 pub struct NelderMeadResult {
-    /// Best evaluated physical vertex, or the unevaluated start for a zero budget.
+    /// Best completely observed vertex, or the start when no complete observation fits.
     pub point: Array1<f64>,
-    /// Best retained scalar, unavailable only after a zero-budget initial stop.
+    /// Best retained scalar, unavailable without a complete initial observation.
     pub objective_value: Option<f64>,
     /// Original validated starting design.
     pub initial_point: Array1<f64>,
     /// Scalar evaluated at the original start, unavailable when no call was possible.
     pub initial_objective_value: Option<f64>,
+    /// Residuals observed with the retained vertex scalar. No final callback is required.
+    pub final_constraints: Option<ConstraintResiduals>,
     /// Geometric, budget, numerical, or requested termination reason.
     pub status: OptimizationStatus,
+    /// Algorithm termination before later final qualification.
+    pub solver_status: OptimizationStatus,
     /// True only after geometric convergence and verified inclusive box feasibility.
     pub success: bool,
-    /// Inclusive feasibility of the retained design in the supplied box only.
-    pub feasible: bool,
+    /// Observed bound and optional nonlinear feasibility, unavailable without a complete observation.
+    pub feasible: Option<bool>,
     /// Human-readable convergence evidence and limitations.
     pub message: String,
     /// Recorded simplex updates, including a budget-limited partial shrink.
@@ -220,6 +226,8 @@ struct Vertex {
     normalized: Array1<f64>,
     point: Array1<f64>,
     value: f64,
+    /// Residuals from the same accepted observation as value.
+    residuals: Option<ConstraintResiduals>,
 }
 
 /// Map finite free-coordinate geometry to a finite box while preserving fixed coordinates.
@@ -258,9 +266,11 @@ impl NormalizedBox<'_> {
 /// Minimize a finite scalar with mirrored, normalized, box-bounded Nelder-Mead updates.
 ///
 /// Supply a mutable objective, one finite bounded starting vector, validated options, and an
-/// optional mutable progress callback. Bounds must have finite representable widths.
+/// optional combined nonlinear constraints and a progress callback. Bounds need finite representable widths.
+/// Compare raw objective values; constraints qualify accepted vertices without changing the search merit.
 /// Return the best evaluated vertex, counts, geometric convergence evidence, and optional diagnostics.
-/// An incomplete initialization returns its best available vertex with `MaxEvaluations` and zero updates.
+/// Initialization admits as many complete designs as the row cap permits, in one objective batch then one constraint batch.
+/// An incomplete initialization returns its best complete vertex with `MaxEvaluations` and zero updates.
 /// A zero budget leaves the starting scalar unavailable. Invalid inputs and callback failures return `Err`.
 ///
 /// A geometric simplex has one more vertex than free coordinates. Fixed coordinates are excluded.
@@ -274,13 +284,15 @@ impl NormalizedBox<'_> {
 pub fn nelder_mead(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
-    bounds: &DesignBox,
+    bounds: &PointBounds,
+    mut constraints: Option<&mut NonlinearConstraints<'_>>,
     options: &NelderMeadOptions,
     mut progress: Option<&mut NelderMeadProgressCallback<'_>>,
 ) -> Result<NelderMeadResult> {
     let start = Instant::now();
     options.validate()?;
     validate_point(initial_point, bounds)?;
+    let finite_bounds = bounds.finite_box()?;
     let initial = initial_point.to_owned();
     let widths = bounds.lengths();
     if widths.iter().any(|width| !width.is_finite()) {
@@ -296,28 +308,19 @@ pub fn nelder_mead(
     let dimension = free.len();
     let domain = NormalizedBox {
         initial: &initial,
-        bounds,
+        bounds: &finite_bounds,
         widths,
         free,
     };
     let normalized = domain.initial_normalized();
-    let mut calls = CountedObjective {
-        objective,
-        limit: options.max_evaluations,
-        counts: EvaluationCounts::default(),
-    };
-    let initial_value = calls.evaluate(&initial)?;
-    let mut vertices = Vec::with_capacity(dimension + 1);
-    if let Some(value) = initial_value {
-        vertices.push(Vertex {
-            normalized: normalized.clone(),
-            point: initial.clone(),
-            value,
-        });
-    }
-    let mut initialization_trials = Vec::new();
-    if initial_value.is_some() {
-        for coordinate in 0..dimension {
+    let mut calls = CountedObjective::new(objective, options.max_evaluations);
+    let rows_per_design = 1 + usize::from(constraints.is_some());
+    let initialized = remaining_designs(&calls, rows_per_design)
+        .map_or(dimension + 1, |remaining| remaining.min(dimension + 1));
+    let mut candidates = Vec::with_capacity(initialized);
+    if initialized > 0 {
+        candidates.push((normalized.clone(), initial.clone()));
+        for coordinate in 0..initialized - 1 {
             let mut candidate = normalized.clone();
             let direction = if candidate[coordinate] <= 0.5 {
                 1.0
@@ -328,19 +331,16 @@ pub fn nelder_mead(
                 .initial_step
                 .min(candidate[coordinate].max(1.0 - candidate[coordinate]));
             candidate[coordinate] += direction * step;
-            let Some(vertex) = evaluate_trial(
-                &mut calls,
-                &domain,
-                candidate,
-                &mut initialization_trials,
-                false,
-            )?
-            else {
-                break;
-            };
-            vertices.push(vertex);
+            let point = domain.decode(&candidate);
+            candidates.push((candidate, point));
         }
     }
+    let mut vertices = if candidates.is_empty() {
+        Vec::new()
+    } else {
+        evaluate_vertices(&mut calls, &mut constraints, candidates)?.unwrap_or_default()
+    };
+    let initial_value = vertices.first().map(|vertex| vertex.value);
     let mut status = OptimizationStatus::MaxIterations;
     let mut message = "Maximum geometric simplex updates reached.";
     let mut history = Vec::new();
@@ -348,12 +348,12 @@ pub fn nelder_mead(
     let diagnostics = options.retain_history || progress.is_some();
     if vertices.len() < dimension + 1 {
         status = OptimizationStatus::MaxEvaluations;
-        message = "Objective budget interrupted simplex initialization; the best evaluated vertex is retained.";
+        message = "The row budget prevented complete simplex initialization; complete observed vertices are retained.";
     } else if dimension == 0 {
         status = OptimizationStatus::Converged;
         message = "All coordinates are fixed. No bounded design motion is available.";
     } else {
-        for iteration in 1..=options.max_iterations {
+        'updates: for iteration in 1..=options.max_iterations {
             vertices.sort_by(|a, b| {
                 a.value
                     .partial_cmp(&b.value)
@@ -370,7 +370,7 @@ pub fn nelder_mead(
                 message = "Normalized simplex diameter and scalar spread meet tolerance. This is geometric convergence without a stationarity or global-optimum certificate.";
                 break;
             }
-            if budget_empty(&calls) {
+            if budget_empty(&calls, rows_per_design) {
                 status = OptimizationStatus::MaxEvaluations;
                 message = "Objective-call budget reached before the next simplex update.";
                 break;
@@ -383,12 +383,11 @@ pub fn nelder_mead(
             let mut budget = false;
 
             if simplex_rank(&vertices) < dimension {
-                if calls
-                    .limit
-                    .is_some_and(|limit| limit - calls.counts.objective < dimension)
+                if remaining_designs(&calls, rows_per_design)
+                    .is_some_and(|remaining| remaining < dimension)
                 {
                     status = OptimizationStatus::MaxEvaluations;
-                    message = "The remaining objective budget cannot admit a complete coordinate-simplex rebuild.";
+                    message = "The remaining row budget cannot admit a complete coordinate-simplex rebuild.";
                     break;
                 }
                 let scale = diameter.max(options.point_tolerance).min(0.5);
@@ -397,6 +396,7 @@ pub fn nelder_mead(
                     message = "A rank-deficient simplex has no positive coordinate repair scale.";
                     break;
                 }
+                let mut candidates = Vec::with_capacity(dimension);
                 for coordinate in 0..dimension {
                     let mut candidate = vertices[0].normalized.clone();
                     candidate[coordinate] += if candidate[coordinate] <= 0.5 {
@@ -404,9 +404,22 @@ pub fn nelder_mead(
                     } else {
                         -scale
                     };
-                    let vertex =
-                        evaluate_trial(&mut calls, &domain, candidate, &mut trials, keep_trials)?
-                            .expect("complete rebuild budget was reserved");
+                    let point = domain.decode(&candidate);
+                    candidates.push((candidate, point));
+                }
+                let Some(rebuilt) = evaluate_vertices(&mut calls, &mut constraints, candidates)?
+                else {
+                    status = OptimizationStatus::MaxEvaluations;
+                    message = "A callback channel denied coordinate rebuilding; the accepted simplex remains.";
+                    break 'updates;
+                };
+                for (coordinate, vertex) in rebuilt.into_iter().enumerate() {
+                    if keep_trials {
+                        trials.push(NelderMeadTrial {
+                            point: vertex.point.clone(),
+                            objective_value: vertex.value,
+                        });
+                    }
                     vertices[coordinate + 1] = vertex;
                 }
                 operation = NelderMeadOperation::Rebuild;
@@ -418,26 +431,44 @@ pub fn nelder_mead(
                 centroid /= dimension as f64;
                 let reflection = &centroid
                     + &((&centroid - &vertices[dimension].normalized) * options.reflection);
-                let Some(reflected) =
-                    evaluate_trial(&mut calls, &domain, reflection, &mut trials, keep_trials)?
+                let Some(reflected) = evaluate_trial(
+                    &mut calls,
+                    &mut constraints,
+                    &domain,
+                    reflection,
+                    &mut trials,
+                    keep_trials,
+                )?
                 else {
                     status = OptimizationStatus::MaxEvaluations;
                     message = "Objective budget prevented the next reflection.";
                     break;
                 };
-                if reflected.value < vertices[0].value && !budget_empty(&calls) {
+                if reflected.value < vertices[0].value && !budget_empty(&calls, rows_per_design) {
                     let expansion =
                         &centroid + &((&reflected.normalized - &centroid) * options.expansion);
-                    let expanded =
-                        evaluate_trial(&mut calls, &domain, expansion, &mut trials, keep_trials)?
-                            .expect("one expansion call is available");
-                    if expanded.value < reflected.value {
+                    vertices[dimension] = reflected;
+                    let Some(expanded) = evaluate_trial(
+                        &mut calls,
+                        &mut constraints,
+                        &domain,
+                        expansion,
+                        &mut trials,
+                        keep_trials,
+                    )?
+                    else {
+                        status = OptimizationStatus::MaxEvaluations;
+                        message =
+                            "The shared budget denied expansion; the accepted reflection remains.";
+                        break;
+                    };
+                    if expanded.value < vertices[dimension].value {
                         vertices[dimension] = expanded;
                         operation = NelderMeadOperation::Expansion;
-                    } else {
-                        vertices[dimension] = reflected;
                     }
-                } else if reflected.value < vertices[dimension - 1].value || budget_empty(&calls) {
+                } else if reflected.value < vertices[dimension - 1].value
+                    || budget_empty(&calls, rows_per_design)
+                {
                     if reflected.value < vertices[dimension].value {
                         vertices[dimension] = reflected;
                     }
@@ -449,9 +480,19 @@ pub fn nelder_mead(
                         &vertices[dimension].normalized
                     };
                     let contraction = &centroid + &((anchor - &centroid) * options.contraction);
-                    let contracted =
-                        evaluate_trial(&mut calls, &domain, contraction, &mut trials, keep_trials)?
-                            .expect("a contraction call is available");
+                    let Some(contracted) = evaluate_trial(
+                        &mut calls,
+                        &mut constraints,
+                        &domain,
+                        contraction,
+                        &mut trials,
+                        keep_trials,
+                    )?
+                    else {
+                        status = OptimizationStatus::MaxEvaluations;
+                        message = "The shared budget denied contraction before a completed update.";
+                        break;
+                    };
                     let threshold = if outside {
                         reflected.value
                     } else {
@@ -473,10 +514,16 @@ pub fn nelder_mead(
                         operation = NelderMeadOperation::Shrink;
                         let best = vertices[0].normalized.clone();
                         for vertex in vertices.iter_mut().skip(1) {
+                            if budget_empty(&calls, rows_per_design) {
+                                operation = NelderMeadOperation::PartialShrink;
+                                budget = true;
+                                break;
+                            }
                             let candidate =
                                 &best + &((&vertex.normalized - &best) * options.shrink);
                             match evaluate_trial(
                                 &mut calls,
+                                &mut constraints,
                                 &domain,
                                 candidate,
                                 &mut trials,
@@ -484,16 +531,16 @@ pub fn nelder_mead(
                             )? {
                                 Some(updated) => *vertex = updated,
                                 None => {
-                                    operation = NelderMeadOperation::PartialShrink;
-                                    budget = true;
-                                    break;
+                                    status = OptimizationStatus::MaxEvaluations;
+                                    message = "A callback channel denied shrink work before a completed update.";
+                                    break 'updates;
                                 }
                             }
                         }
                     }
                 }
             }
-            budget |= budget_empty(&calls);
+            budget |= budget_empty(&calls, rows_per_design);
             let best = best_index(&vertices);
             let (diameter, spread) = simplex_measures(&vertices);
             n_iterations = iteration;
@@ -517,11 +564,6 @@ pub fn nelder_mead(
             if options.retain_history {
                 retain_record(&mut history, record, options);
             }
-            if budget {
-                status = OptimizationStatus::MaxEvaluations;
-                message = "Objective budget reached during a simplex update; the best evaluated vertex is retained.";
-                break;
-            }
             if requested_stop {
                 status = OptimizationStatus::Stopped;
                 message =
@@ -538,21 +580,52 @@ pub fn nelder_mead(
                 message = "Normalized simplex diameter and scalar spread meet tolerance. This is geometric convergence without a stationarity or global-optimum certificate.";
                 break;
             }
+            if budget {
+                status = OptimizationStatus::MaxEvaluations;
+                message = "Objective budget reached during a simplex update; the best evaluated vertex is retained.";
+                break;
+            }
         }
     }
     let best = (!vertices.is_empty()).then(|| best_index(&vertices));
     let point = best.map_or_else(|| initial.clone(), |i| vertices[i].point.clone());
     let objective_value = best.map(|i| vertices[i].value);
     let measures = best.map(|_| simplex_measures(&vertices));
-    let feasible = box_feasible(point.view(), bounds);
+    let final_constraints = best.and_then(|i| vertices[i].residuals.clone());
+    let evidence = if best.is_some() {
+        let nonlinear_feasible = match (&constraints, &final_constraints) {
+            (Some(callback), Some(residuals)) => residuals.feasible(&callback.tolerances)?,
+            (None, None) => true,
+            _ => {
+                return Err(DesignOptError::Numerical(
+                    "accepted simplex vertex lost its constraint witness".into(),
+                ));
+            }
+        };
+        QualificationEvidence::Known(box_feasible(point.view(), bounds) && nonlinear_feasible)
+    } else {
+        QualificationEvidence::BudgetDenied
+    };
+    let qualification = qualify_result(
+        status,
+        status == OptimizationStatus::Converged,
+        evidence,
+        calls.ledger().exhausted(),
+    );
+    if qualification.status == OptimizationStatus::Infeasible {
+        message = "The simplex converged geometrically, but the retained observation violates nonlinear tolerances.";
+    }
+    calls.refresh_counts();
     Ok(NelderMeadResult {
         point,
         objective_value,
         initial_point: initial.clone(),
         initial_objective_value: initial_value,
-        status,
-        success: status == OptimizationStatus::Converged && feasible,
-        feasible,
+        final_constraints,
+        status: qualification.status,
+        solver_status: qualification.solver_status,
+        success: qualification.success,
+        feasible: qualification.feasible,
         message: message.into(),
         n_iterations,
         counts: calls.counts,
@@ -570,9 +643,55 @@ pub fn nelder_mead(
     })
 }
 
-/// Mirror one finite normalized proposal into the box and count one actual objective evaluation.
+/// Admit objective rows first, then constraint rows, and retain only complete vertex observations.
+/// Late constraint denial preserves charged objective work but supplies no invented residuals.
+fn evaluate_vertices(
+    calls: &mut CountedObjective<'_>,
+    constraints: &mut Option<&mut NonlinearConstraints<'_>>,
+    candidates: Vec<(Array1<f64>, Array1<f64>)>,
+) -> Result<Option<Vec<Vertex>>> {
+    if candidates.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let dimension = candidates[0].1.len();
+    let points = Array2::from_shape_fn((candidates.len(), dimension), |(i, j)| candidates[i].1[j]);
+    let Some(values) = calls.evaluate_batch(points.view())? else {
+        return Ok(None);
+    };
+    let mut residuals = Vec::with_capacity(candidates.len());
+    if let Some(callback) = constraints.as_deref_mut() {
+        let Ok(mut reservation) = calls.ledger().reserve(0, candidates.len()) else {
+            calls.refresh_counts();
+            return Ok(None);
+        };
+        for point in points.rows() {
+            reservation.begin_constraints(1)?;
+            calls.refresh_counts();
+            residuals.push(Some(callback.evaluate(point)?));
+        }
+        calls.refresh_counts();
+    } else {
+        residuals.resize_with(candidates.len(), || None);
+    }
+    Ok(Some(
+        candidates
+            .into_iter()
+            .zip(values)
+            .zip(residuals)
+            .map(|(((normalized, point), value), residuals)| Vertex {
+                normalized,
+                point,
+                value,
+                residuals,
+            })
+            .collect(),
+    ))
+}
+
+/// Mirror one finite normalized proposal and observe its objective followed by optional constraints.
 fn evaluate_trial(
     calls: &mut CountedObjective<'_>,
+    constraints: &mut Option<&mut NonlinearConstraints<'_>>,
     domain: &NormalizedBox<'_>,
     mut candidate: Array1<f64>,
     trials: &mut Vec<NelderMeadTrial>,
@@ -588,27 +707,31 @@ fn evaluate_trial(
         *coordinate = if folded <= 1.0 { folded } else { 2.0 - folded };
     }
     let point = domain.decode(&candidate);
-    let Some(value) = calls.evaluate(&point)? else {
+    let Some(mut observed) = evaluate_vertices(calls, constraints, vec![(candidate, point)])?
+    else {
         return Ok(None);
     };
+    let vertex = observed.pop().expect("one complete vertex observation");
     if retain {
         trials.push(NelderMeadTrial {
-            point: point.clone(),
-            objective_value: value,
+            point: vertex.point.clone(),
+            objective_value: vertex.value,
         });
     }
-    Ok(Some(Vertex {
-        normalized: candidate,
-        point,
-        value,
-    }))
+    Ok(Some(vertex))
 }
 
-/// Report whether the next scalar call would exceed the enclosing hard objective cap.
-fn budget_empty(calls: &CountedObjective<'_>) -> bool {
+/// Return complete physical designs that fit the remaining objective and optional constraint rows.
+fn remaining_designs(calls: &CountedObjective<'_>, rows_per_design: usize) -> Option<usize> {
     calls
-        .limit
-        .is_some_and(|limit| calls.counts.objective >= limit)
+        .remaining()
+        .map(|remaining| remaining / rows_per_design)
+}
+
+/// Stop planning when no complete physical design fits, or any shared channel request was denied.
+fn budget_empty(calls: &CountedObjective<'_>, rows_per_design: usize) -> bool {
+    calls.ledger().exhausted()
+        || remaining_designs(calls, rows_per_design).is_some_and(|remaining| remaining == 0)
 }
 
 /// Choose the first best finite scalar vertex, preserving exact objective ties.
