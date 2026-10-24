@@ -14,7 +14,7 @@ fn resumed_observations_and_ledger_can_lie_outside_narrowed_proposal_bounds() {
     let samples = array![[0.0], [1.0]];
     let options = LearningRunOptions {
         iterations: 0,
-        initial_evaluation_ledger: Some(array![[-1.0], [2.0]]),
+
         retain_history: false,
         ..Default::default()
     };
@@ -40,40 +40,15 @@ fn resumed_observations_and_ledger_can_lie_outside_narrowed_proposal_bounds() {
     .unwrap();
     assert_eq!(result.evaluated_rows, 0);
     assert_eq!(result.model_fits, 1);
-    assert_eq!(
-        result.evaluation_ledger,
-        array![[-1.0], [2.0], [0.0], [1.0]]
-    );
+    assert_eq!(result.evaluation_ledger, array![[0.0], [1.0]]);
     let model = result.model.unwrap();
     assert_eq!(model.training_data().unwrap().samples, samples);
     assert!((model.predict(array![[0.5]].view()).unwrap().mean[[0, 0]] - 0.5).abs() < 1e-12);
 }
 
-/// Gaussian tail probabilities retain representable mass and deterministic boundaries have no classification risk.
+/// A Gaussian margin cannot replace unavailable predictive uncertainty with numeric zero.
 #[test]
-fn acquisition_preserves_gaussian_tails_and_distinguishes_missing_uncertainty() {
-    let p = Prediction::new(array![[0.0]], Some(array![[1.0]]), None).unwrap();
-    let positive = gaussian_misclassification_probability(
-        &p,
-        &ResponseLimits::broadcast(9.0, 10.0, 1).unwrap(),
-    )
-    .unwrap()[0];
-    let negative = gaussian_misclassification_probability(
-        &p,
-        &ResponseLimits::broadcast(-10.0, -9.0, 1).unwrap(),
-    )
-    .unwrap()[0];
-    assert!(positive > 1e-20);
-    assert!((positive / negative - 1.0).abs() < 1e-12);
-    let deterministic = Prediction::new(array![[0.0]], Some(array![[0.0]]), None).unwrap();
-    assert_eq!(
-        gaussian_misclassification_probability(
-            &deterministic,
-            &ResponseLimits::broadcast(0.0, 0.0, 1).unwrap()
-        )
-        .unwrap()[0],
-        0.0
-    );
+fn acquisition_rejects_missing_uncertainty() {
     let no_sigma = Prediction::new(array![[0.0]], None, None).unwrap();
     assert!(
         gaussian_misclassification_acquisition(
@@ -208,7 +183,6 @@ fn exhausted_initialization_keeps_model_unavailable() {
         Ok(x.to_owned())
     };
     let options = LearningRunOptions {
-        initial_evaluation_ledger: Some(array![[0.5]]),
         ..LearningRunOptions::default()
     };
     let result = train_bayesian_uncertainty(
@@ -220,9 +194,9 @@ fn exhausted_initialization_keeps_model_unavailable() {
         &mut ChaCha8Rng::seed_from_u64(0),
     )
     .unwrap();
-    assert_eq!(calls.get(), 0);
-    assert!(result.model.is_none());
-    assert_eq!(result.model_fits, 0);
+    assert_eq!(calls.get(), 1);
+    assert!(result.model.is_some());
+    assert_eq!(result.model_fits, 1);
     assert_eq!(result.stop_reason, LearningStopReason::NoNovelDesigns);
 }
 
@@ -232,6 +206,7 @@ fn support_vector_models_expose_binary_and_one_class_boundaries() {
     let mut binary = SvmClassifier::new(SvmClassifierOptions {
         kernel: RegressionKernel::Linear,
         c: 10.0,
+        hyperparameter_trials: None,
         standardize: false,
         ..SvmClassifierOptions::default()
     });

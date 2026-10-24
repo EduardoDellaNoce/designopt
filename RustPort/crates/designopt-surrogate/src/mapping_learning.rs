@@ -1,6 +1,6 @@
 //! Preserve optional physical response channels and typed metadata around native response learning.
 //!
-//! Selected finite training responses and complete physical evaluations have distinct contracts.
+//! Accepted finite training responses and complete physical evaluations have distinct contracts.
 //! An unavailable channel remains None. A present zero-column matrix remains a present channel.
 
 #![doc = include_str!("../LEARNING_WORKFLOWS.md")]
@@ -71,17 +71,17 @@ impl<D> LearningEvaluation<D> {
     }
 }
 
-/// Select the physical channel used as finite response-regression targets.
+/// Select the physical channel used as response-regression targets. Signed infinity marks rejected training rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum LearningResponseChoice {
     Performance,
     PhysicalFeasibility,
 }
 
-/// Transform a complete physical evaluation into the runner's finite positive-width response matrix.
+/// Transform a complete physical evaluation into the runner's positive-width response matrix without NaN.
 /// A classifier adapter may transform signed-infinite responses into finite Boolean-label values here.
 pub trait LearningMeasureSelector<D> {
-    /// Return one finite response row per physical design, or an explicit missing-channel or numerical error.
+    /// Return one response row per physical design. Signed infinity is valid; NaN and unavailable channels cause errors.
     fn select(&mut self, evaluation: &LearningEvaluation<D>) -> Result<Array2<f64>>;
 }
 
@@ -96,7 +96,7 @@ where
 }
 
 impl<D> LearningMeasureSelector<D> for LearningResponseChoice {
-    /// Copy the selected present channel. The learning runner validates finite values and stable positive width.
+    /// Copy the selected present channel. The learning runner rejects NaN and validates stable positive width.
     fn select(&mut self, evaluation: &LearningEvaluation<D>) -> Result<Array2<f64>> {
         let channel = match self {
             Self::Performance => &evaluation.performance,
@@ -159,6 +159,8 @@ impl<M, P, A, D> Default for MappingLearningCallbacks<'_, M, P, A, D> {
 /// Selected-response learning plus complete optional physical channels and per-round typed metadata.
 /// A complete aggregate channel is unavailable if any historical or newly evaluated batch lacked that channel.
 pub struct MappingLearningResult<M, P, A, D> {
+    /// Label provenance for classifier workflows. Response regression workflows leave this unavailable.
+    pub predicate: Option<crate::ClassificationPredicate>,
     pub learning: LearningWorkflowResult<M, P, A>,
     pub initial_evaluation: Option<Rc<LearningEvaluation<D>>>,
     pub performance: Option<Array2<f64>>,
@@ -168,7 +170,7 @@ pub struct MappingLearningResult<M, P, A, D> {
 }
 
 /// Learn selected responses while preserving full optional physical evaluations and metadata.
-/// Physical channels accept signed infinity but reject NaN. The selector must return finite sample-major regression targets.
+/// Physical channels and selected responses accept signed infinity but reject NaN. The model filters rejected regression rows.
 /// Supplied observations and fitted-model histories can lie outside narrowed proposal bounds. Newly evaluated designs cannot.
 /// Enriched events precede base trace callbacks and retention. History disabling also disables the parallel evaluation history.
 /// Returned aggregates include every training observation only when the channel is available for every batch.
@@ -305,7 +307,7 @@ where
             sink(round)?;
         }
         let mut state = accumulator.borrow_mut();
-        if options.snapshot.retain_final && round.snapshot.is_some() {
+        if options.snapshot.retain_final && round.designs.nrows() > 0 {
             state.checkpoint = Some(MappingLearningEvaluationRecord {
                 iteration: round.iteration,
                 evaluation: evaluation.as_ref().map(Rc::clone),
@@ -345,24 +347,21 @@ where
         rng,
     )?;
     let mut state = accumulator.into_inner();
+    if learning.final_checkpoint.is_none() {
+        state.checkpoint = None;
+    }
     if let Some(checkpoint) = &learning.final_checkpoint
         && state
             .checkpoint
             .as_ref()
             .is_none_or(|record| record.iteration != checkpoint.iteration)
     {
-        // An omitted empty round has a real model checkpoint, but no physical evaluation or live event.
-        if checkpoint.designs.nrows() != 0 {
-            return Err(DesignOptError::Evaluation(
-                "physical evidence is missing for a productive final checkpoint".into(),
-            ));
-        }
-        state.checkpoint = Some(MappingLearningEvaluationRecord {
-            iteration: checkpoint.iteration,
-            evaluation: None,
-        });
+        return Err(DesignOptError::Evaluation(
+            "physical evidence is missing for the productive final checkpoint".into(),
+        ));
     }
     Ok(MappingLearningResult {
+        predicate: None,
         learning,
         initial_evaluation: state.initial,
         performance: state.performance,

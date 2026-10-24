@@ -1,4 +1,4 @@
-//! Behavior checks for resumed models, initialization retries, snapshots, and per-output request schedules.
+//! Behavior checks for resumed models, single-draw initialization, snapshots, and per-output request schedules.
 
 use designopt_core::{DesignBox, Result};
 use designopt_surrogate::*;
@@ -74,7 +74,7 @@ impl CandidateStrategy for NextCoordinate {
     }
 }
 
-/// Reusing a fitted model needs neither Clone nor another fit, even when both new-work budgets are zero.
+/// Reusing a fitted model needs neither Clone nor another fit when the new-evaluation budget is zero.
 #[test]
 fn fitted_model_resume_keeps_exterior_history_without_initial_work() {
     let mut fitted: Box<dyn SurrogateModel> = Box::new(ResponseModel::default());
@@ -83,9 +83,13 @@ fn fitted_model_resume_keeps_exterior_history_without_initial_work() {
         .unwrap();
     let bounds = DesignBox::new(array![0.25], array![0.75]).unwrap();
     let options = LearningWorkflowOptions {
+        snapshot: LearningSnapshotPolicy {
+            mode: LearningSnapshotMode::MetricsOnly,
+            ..Default::default()
+        },
         run: LearningRunOptions {
             max_evaluations: Some(0),
-            maximum_model_fits: Some(0),
+
             ..Default::default()
         },
         ..Default::default()
@@ -116,9 +120,9 @@ fn fitted_model_resume_keeps_exterior_history_without_initial_work() {
     assert_eq!(result.stop_reason, LearningStopReason::EvaluationBudget);
 }
 
-/// Initial sampling retries remain thorough. Final parameter snapshots occur before update and stream without retained history.
+/// Initial sampling draws once and retains its first distinct row. Final parameter snapshots occur before update and stream without retained history.
 #[test]
-fn custom_initialization_retries_and_final_snapshot_preserve_actual_work() {
+fn distinct_initialization_and_final_snapshot_preserve_actual_work() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
     let sampler_calls = Cell::new(0);
     let mut sampler = |_: &DesignBox, count: usize, _: &mut dyn RngCore| -> Result<Array2<f64>> {
@@ -165,7 +169,7 @@ fn custom_initialization_retries_and_final_snapshot_preserve_actual_work() {
             iterations: 4,
             initial_evaluations: 2,
             max_evaluations: Some(3),
-            initial_evaluation_ledger: Some(array![[0.0]]),
+
             retain_history: false,
             retain_training_snapshots: true,
             ..Default::default()
@@ -202,7 +206,7 @@ fn custom_initialization_retries_and_final_snapshot_preserve_actual_work() {
     .unwrap();
     assert_eq!(
         (result.initial_sampling_calls, result.initial_proposed_rows),
-        (3, 6)
+        (1, 2)
     );
     assert_eq!(
         (
@@ -218,7 +222,7 @@ fn custom_initialization_retries_and_final_snapshot_preserve_actual_work() {
         result.prediction_work,
         LearningPredictionWork { calls: 2, rows: 2 }
     );
-    assert_eq!(*streamed.borrow(), vec![(1, 2, false), (2, 3, true)]);
+    assert_eq!(*streamed.borrow(), vec![(1, 2, true), (2, 3, true)]);
     assert_eq!(
         *stages.borrow(),
         vec![
@@ -227,7 +231,7 @@ fn custom_initialization_retries_and_final_snapshot_preserve_actual_work() {
             (LearningFitOperation::Append, Some(2), 1)
         ]
     );
-    assert_eq!(snapshots.get(), 1);
+    assert_eq!(snapshots.get(), 2);
     assert!(result.history.is_none());
     assert_eq!(
         result
@@ -235,7 +239,7 @@ fn custom_initialization_retries_and_final_snapshot_preserve_actual_work() {
             .as_ref()
             .unwrap()
             .training_samples_before_update,
-        Some(array![[0.25], [0.5]])
+        Some(array![[0.0], [0.5]])
     );
     match result
         .final_checkpoint
@@ -245,7 +249,7 @@ fn custom_initialization_retries_and_final_snapshot_preserve_actual_work() {
         .as_ref()
         .unwrap()
     {
-        LearningWorkflowSnapshot::Parameters(x) => assert_eq!(x, &array![[0.25], [0.5]]),
+        LearningWorkflowSnapshot::Parameters(x) => assert_eq!(x, &array![[0.0], [0.5]]),
         _ => panic!("parameter snapshot expected"),
     }
     assert_eq!(
@@ -262,10 +266,10 @@ fn custom_initialization_retries_and_final_snapshot_preserve_actual_work() {
 
 /// Split requests preserve source ordering; all requests share one ledger and the runner removes cross-request duplicates.
 #[test]
-fn scheduled_limits_and_exteriors_share_state_and_count_only_productive_rounds() {
+fn scheduled_limits_and_exteriors_share_ledger_and_continue_empty_rounds() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
     let calls = RefCell::new(Vec::new());
-    let selector = |request: &ScheduledRegionalRequest<'_, '_, usize>,
+    let selector = |request: &ScheduledRegionalRequest<'_, '_>,
                     _: &mut dyn RngCore|
      -> Result<LearningWorkflowSelection> {
         calls.borrow_mut().push((
@@ -273,7 +277,6 @@ fn scheduled_limits_and_exteriors_share_state_and_count_only_productive_rounds()
             request.mode,
             request.target.lower,
             request.target.upper,
-            *request.acquisition_state,
             request.base.evaluation_ledger.nrows(),
         ));
         let x = match (request.mode, request.target.lower, request.target.upper) {
@@ -287,19 +290,16 @@ fn scheduled_limits_and_exteriors_share_state_and_count_only_productive_rounds()
     };
     // Use a shared callback object through RefCell for the two independent selector slots.
     let shared = RefCell::new(selector);
-    let mut limit = |request: &ScheduledRegionalRequest<'_, '_, usize>, rng: &mut dyn RngCore| {
+    let mut limit = |request: &ScheduledRegionalRequest<'_, '_>, rng: &mut dyn RngCore| {
         (*shared.borrow_mut())(request, rng)
     };
-    let mut exploration = |request: &ScheduledRegionalRequest<'_, '_, usize>,
-                           rng: &mut dyn RngCore| {
+    let mut exploration = |request: &ScheduledRegionalRequest<'_, '_>, rng: &mut dyn RngCore| {
         (*shared.borrow_mut())(request, rng)
     };
-    let mut updater = |state: &usize, iteration: usize| Ok(state + iteration * 10);
     let mut strategy =
-        ScheduledTopDownStrategy::new(ResponseLimits::broadcast(0.2, 0.8, 1).unwrap(), 2);
+        ScheduledTopDownStrategy::new(ResponseLimits::broadcast(0.2, 0.8, 1).unwrap());
     strategy.individual_limit_cadence = IndividualLimitCadence::Every(1);
     strategy.exploration_cadence = Some(1);
-    strategy.acquisition_updater = Some(&mut updater);
     strategy.limit_selector = Some(&mut limit);
     strategy.exploration_selector = Some(&mut exploration);
     let mut fitted = ResponseModel::default();
@@ -307,6 +307,10 @@ fn scheduled_limits_and_exteriors_share_state_and_count_only_productive_rounds()
         .fit(array![[0.0]].view(), array![[0.0]].view())
         .unwrap();
     let options = LearningWorkflowOptions {
+        snapshot: LearningSnapshotPolicy {
+            mode: LearningSnapshotMode::MetricsOnly,
+            ..Default::default()
+        },
         run: LearningRunOptions {
             iterations: 4,
             ..Default::default()
@@ -320,7 +324,7 @@ fn scheduled_limits_and_exteriors_share_state_and_count_only_productive_rounds()
         LearningWorkflowInitialization::Model(fitted),
         &mut strategy,
         &options,
-        &mut LearningWorkflowCallbacks::<ResponseModel, (), usize>::default(),
+        &mut LearningWorkflowCallbacks::<ResponseModel>::default(),
         &mut ChaCha8Rng::seed_from_u64(9),
     )
     .unwrap();
@@ -331,44 +335,33 @@ fn scheduled_limits_and_exteriors_share_state_and_count_only_productive_rounds()
             result.completed_rounds,
             result.proposal_rounds
         ),
-        (5, 1, 1, 2)
+        (5, 1, 1, 4)
     );
-    assert_eq!(result.stop_reason, LearningStopReason::NoNovelDesigns);
+    assert_eq!(result.stop_reason, LearningStopReason::IterationsCompleted);
     let history = result.history.unwrap();
-    assert_eq!(history.len(), 2);
+    assert_eq!(history.len(), 4);
     assert_eq!(
         history[0].designs,
         array![[0.8], [0.2], [0.5], [0.9], [0.1]]
     );
     assert_eq!(history[1].skipped_repeated_rows, 5);
-    assert_eq!(
-        (history[0].acquisition_state, history[1].acquisition_state),
-        (2, 22)
-    );
-    assert!(calls.borrow()[..5].iter().all(|row| row.5 == 1));
-    assert!(calls.borrow()[5..].iter().all(|row| row.5 == 6));
+    assert!(calls.borrow()[..5].iter().all(|row| row.4 == 1));
+    assert!(calls.borrow()[5..].iter().all(|row| row.4 == 6));
 }
 
-/// Skipped rounds update acquisition state but cannot consume no-progress allowance; off-cadence final snapshots use the last requesting round.
+/// Skipped rounds do no acquisition work. The final checkpoint belongs to the last productive scheduled round.
 #[test]
 fn skipped_schedule_keeps_last_requesting_checkpoint_independent_of_updates() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
-    let updates = RefCell::new(Vec::new());
-    let mut updater = |state: &usize, iteration: usize| {
-        updates.borrow_mut().push(iteration);
-        Ok(state + 1)
-    };
-    let mut selector = |request: &ScheduledRegionalRequest<'_, '_, usize>, _: &mut dyn RngCore| {
+    let mut selector = |request: &ScheduledRegionalRequest<'_, '_>, _: &mut dyn RngCore| {
         Ok(proposal(if request.iteration == 3 { 0.3 } else { 0.6 }).into())
     };
     let mut copy_model = |model: &ResponseModel| Ok(model.clone());
     let mut strategy = ScheduledTopDownStrategy::new(
         ResponseLimits::broadcast(f64::NEG_INFINITY, f64::INFINITY, 1).unwrap(),
-        0,
     );
     strategy.individual_limit_cadence = IndividualLimitCadence::Disabled;
     strategy.exploration_cadence = Some(3);
-    strategy.acquisition_updater = Some(&mut updater);
     strategy.exploration_selector = Some(&mut selector);
     let mut fitted = ResponseModel::default();
     fitted
@@ -388,7 +381,7 @@ fn skipped_schedule_keeps_last_requesting_checkpoint_independent_of_updates() {
     };
     let mut callbacks = LearningWorkflowCallbacks {
         model_snapshotter: Some(&mut copy_model),
-        ..LearningWorkflowCallbacks::<ResponseModel, (), usize>::default()
+        ..LearningWorkflowCallbacks::<ResponseModel>::default()
     };
     let result = train_learning_workflow(
         || Ok(ResponseModel::default()),
@@ -401,7 +394,6 @@ fn skipped_schedule_keeps_last_requesting_checkpoint_independent_of_updates() {
         &mut ChaCha8Rng::seed_from_u64(0),
     )
     .unwrap();
-    assert_eq!(*updates.borrow(), vec![2, 3, 4, 5, 6, 7]);
     assert_eq!((result.proposal_rounds, result.completed_rounds), (2, 2));
     assert_eq!(result.final_checkpoint.as_ref().unwrap().iteration, 6);
     match result
@@ -429,7 +421,7 @@ fn skipped_schedule_keeps_last_requesting_checkpoint_independent_of_updates() {
     );
 }
 
-/// Mean-only exploration keeps the source 1000-row default and selects interval and strict exterior members.
+/// Mean-only exploration honors an explicit 1000-row pool and selects interval and strict exterior members.
 #[test]
 fn default_scheduled_exploration_uses_point_model_distance_with_truthful_membership() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -438,10 +430,15 @@ fn default_scheduled_exploration_uses_point_model_distance_with_truthful_members
         .fit(array![[0.0], [1.0]].view(), array![[0.0], [1.0]].view())
         .unwrap();
     let mut strategy =
-        ScheduledTopDownStrategy::new(ResponseLimits::broadcast(0.4, 0.6, 1).unwrap(), ());
+        ScheduledTopDownStrategy::new(ResponseLimits::broadcast(0.4, 0.6, 1).unwrap());
     strategy.individual_limit_cadence = IndividualLimitCadence::Disabled;
     strategy.exploration_cadence = Some(1);
+    strategy.candidate_count = Some(1000);
     let options = LearningWorkflowOptions {
+        snapshot: LearningSnapshotPolicy {
+            mode: LearningSnapshotMode::MetricsOnly,
+            ..Default::default()
+        },
         run: LearningRunOptions {
             iterations: 1,
             ..Default::default()
@@ -500,6 +497,10 @@ fn repeated_evaluation_counts_exclude_truncated_duplicate_proposals() {
         .fit(array![[0.0]].view(), array![[0.0]].view())
         .unwrap();
     let options = LearningWorkflowOptions {
+        snapshot: LearningSnapshotPolicy {
+            mode: LearningSnapshotMode::MetricsOnly,
+            ..Default::default()
+        },
         run: LearningRunOptions {
             iterations: 2,
             max_evaluations: Some(2),
@@ -582,7 +583,7 @@ impl CandidateStrategy for RepeatedCoordinate {
     }
 }
 
-/// Final state survives an omitted empty round, both with no productive round and after an earlier checkpoint.
+/// Empty rounds retain the last productive checkpoint and create none when there was no update.
 #[test]
 fn final_checkpoint_retention_is_independent_of_empty_round_history() {
     for mode in [
@@ -601,7 +602,7 @@ fn final_checkpoint_retention_is_independent_of_empty_round_history() {
                     run: LearningRunOptions {
                         iterations: if productive_first { 2 } else { 1 },
                         retain_history,
-                        maximum_no_progress_rounds: if productive_first { 1 } else { 3 },
+
                         ..Default::default()
                     },
                     snapshot: LearningSnapshotPolicy {
@@ -677,28 +678,22 @@ fn final_checkpoint_retention_is_independent_of_empty_round_history() {
                 if let Some(history) = &result.history {
                     assert_eq!(history.len(), productive);
                 }
-                let checkpoint = result
-                    .final_checkpoint
-                    .as_ref()
-                    .expect("requested final state must survive omitted empty history");
-                assert_eq!(checkpoint.iteration, productive + 1);
-                assert_eq!(checkpoint.designs.nrows(), 0);
-                assert_eq!(provider_calls.get(), productive + 1);
-                let saved_rows = match checkpoint.snapshot.as_ref().unwrap() {
-                    LearningWorkflowSnapshot::Parameters(rows) => *rows,
-                    LearningWorkflowSnapshot::Model(model) => {
-                        model.training_data().unwrap().samples.nrows()
-                    }
-                };
-                assert_eq!(saved_rows, productive + 1);
-                assert_eq!(
-                    result.stop_reason,
-                    if productive_first {
-                        LearningStopReason::NoNovelDesigns
-                    } else {
-                        LearningStopReason::IterationsCompleted
-                    }
-                );
+                assert_eq!(provider_calls.get(), productive);
+                if productive_first {
+                    let checkpoint = result.final_checkpoint.as_ref().unwrap();
+                    assert_eq!(checkpoint.iteration, 1);
+                    assert_eq!(checkpoint.designs.nrows(), 1);
+                    let saved_rows = match checkpoint.snapshot.as_ref().unwrap() {
+                        LearningWorkflowSnapshot::Parameters(rows) => *rows,
+                        LearningWorkflowSnapshot::Model(model) => {
+                            model.training_data().unwrap().samples.nrows()
+                        }
+                    };
+                    assert_eq!(saved_rows, 1);
+                } else {
+                    assert!(result.final_checkpoint.is_none());
+                }
+                assert_eq!(result.stop_reason, LearningStopReason::NoNovelDesigns);
             }
         }
     }

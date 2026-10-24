@@ -1,244 +1,163 @@
+//! Protect hierarchical partial F-test decisions, rank handling, relative observation counts, and fitted-state ownership.
+
 use designopt_surrogate::*;
 use ndarray::{Array2, array};
 
-fn observations() -> (Array2<f64>, Array2<f64>) {
-    let x = Array2::from_shape_fn((24, 3), |(i, j)| match j {
-        0 => i as f64 / 4.0,
-        1 => ((i * 7) % 13) as f64,
-        _ => ((i * 11 + 3) % 17) as f64,
-    });
-    let y = Array2::from_shape_fn((24, 2), |(i, j)| {
+/// Return a 4-by-4 grid with independent linear terms and an optional interaction response.
+fn grid(interaction: bool) -> (Array2<f64>, Array2<f64>) {
+    let x = Array2::from_shape_fn((16, 2), |(i, j)| {
         if j == 0 {
-            2.0 + 3.0 * x[[i, 0]]
+            (i / 4) as f64
         } else {
-            -4.0 + 2.0 * x[[i, 1]]
+            (i % 4) as f64
+        }
+    });
+    let y = Array2::from_shape_fn((16, 2), |(i, j)| {
+        if j == 0 {
+            1.0 + 2.0 * x[[i, 0]] - 3.0 * x[[i, 1]]
+                + if interaction {
+                    4.0 * x[[i, 0]] * x[[i, 1]]
+                } else {
+                    0.0
+                }
+        } else {
+            5.0 - x[[i, 1]]
         }
     });
     (x, y)
 }
 
+/// Each output keeps its own significant main effects and predicts an affine response accurately.
 #[test]
-fn raw_features_are_selected_separately_for_each_output_in_both_directions() {
-    let (x, y) = observations();
-    for direction in [StepwiseDirection::Forward, StepwiseDirection::Backward] {
-        let mut model = StepwiseLinearSurrogate::new(StepwiseLinearOptions {
-            number_features: StepwiseFeatureCount::Count(1),
-            direction,
-            folds: 3,
-            retain_history: true,
-            ..Default::default()
-        });
-        model.fit(x.view(), y.view()).unwrap();
-        assert_eq!(model.selected_features(0).unwrap(), &[0]);
-        assert_eq!(model.selected_features(1).unwrap(), &[1]);
-        let prediction = model.predict(x.view()).unwrap();
-        assert!(
-            prediction
-                .mean
-                .iter()
-                .zip(y.iter())
-                .all(|(a, b)| (a - b).abs() < 1e-10)
-        );
-        assert!(prediction.standard_deviation.is_none());
-        let evidence = model.diagnostics.as_ref().unwrap();
-        let candidates: usize = evidence
-            .outputs
-            .iter()
-            .map(|output| output.candidate_evaluations)
-            .sum();
-        assert_eq!(evidence.fold_fits, candidates * 3);
-        assert_eq!(evidence.final_fits, 2);
-        assert_eq!(evidence.validation_prediction_rows, candidates * x.nrows());
-        assert!(
-            evidence
-                .outputs
-                .iter()
-                .all(|output| output.termination == StepwiseTermination::TargetReached)
-        );
-    }
-}
-
-#[test]
-fn automatic_tolerance_and_budget_stops_keep_a_usable_model() {
-    let (x, y) = observations();
+fn partial_f_tests_select_independent_affine_terms() {
+    let (x, y) = grid(false);
     let mut model = StepwiseLinearSurrogate::new(StepwiseLinearOptions {
-        tolerance: Some(0.01),
-        folds: 3,
+        upper: StepwiseUpper::Linear,
         retain_history: true,
         ..Default::default()
     });
     model.fit(x.view(), y.view()).unwrap();
-    assert_eq!(model.selected_features(0).unwrap(), &[0]);
-    assert_eq!(model.selected_features(1).unwrap(), &[1]);
+    assert!(model.selected_terms(0).unwrap().contains(&vec![0]));
+    assert!(model.selected_terms(0).unwrap().contains(&vec![1]));
+    assert!(model.selected_terms(1).unwrap().contains(&vec![1]));
+    let prediction = model.predict(x.view()).unwrap();
     assert!(
-        model
-            .diagnostics
-            .as_ref()
-            .unwrap()
+        prediction
+            .mean
+            .iter()
+            .zip(y.iter())
+            .all(|(a, b)| (a - b).abs() < 1e-10)
+    );
+    assert!(prediction.standard_deviation.is_none());
+    let diagnostic = model.diagnostics.as_ref().unwrap();
+    assert_eq!(
+        diagnostic.least_squares_fits,
+        diagnostic
             .outputs
             .iter()
-            .all(|record| record.termination == StepwiseTermination::ScoreTolerance)
+            .map(|o| o.least_squares_fits)
+            .sum::<usize>()
     );
-    let mut limited = StepwiseLinearSurrogate::new(StepwiseLinearOptions {
-        folds: 3,
-        maximum_model_fits: 5,
+    assert!(
+        diagnostic
+            .outputs
+            .iter()
+            .all(|o| o.history.as_ref().is_some_and(|steps| !steps.is_empty()))
+    );
+}
+
+/// An interaction enters after both parents. Restricting the upper model prevents its entry.
+#[test]
+fn interactions_follow_main_effect_hierarchy() {
+    let (x, y) = grid(true);
+    let mut model = StepwiseLinearSurrogate::new(StepwiseLinearOptions {
+        retain_history: true,
         ..Default::default()
     });
-    limited.fit(x.view(), y.view()).unwrap();
-    assert_eq!(limited.selected_features(0).unwrap(), &[]);
+    model.fit(x.view(), y.view()).unwrap();
+    let history = model.diagnostics.as_ref().unwrap().outputs[0]
+        .history
+        .as_ref()
+        .unwrap();
+    let position = history
+        .iter()
+        .position(|step| step.action == StepwiseAction::Add && step.term == vec![0, 1])
+        .unwrap();
+    assert!(history[..position].iter().any(|step| step.term == vec![0]));
+    assert!(history[..position].iter().any(|step| step.term == vec![1]));
     assert!(
-        limited
+        model
             .predict(x.view())
             .unwrap()
             .mean
             .iter()
-            .all(|v| v.is_finite())
+            .zip(y.iter())
+            .all(|(a, b)| (a - b).abs() < 1e-9)
     );
-    let evidence = limited.diagnostics.as_ref().unwrap();
-    assert_eq!(evidence.fold_fits + evidence.final_fits, 5);
-    assert!(
-        evidence
-            .outputs
-            .iter()
-            .all(|record| record.termination == StepwiseTermination::FitBudget)
-    );
-}
-
-#[test]
-fn all_feature_and_single_input_paths_skip_selection_and_weighted_failure_preserves_fit() {
-    let x = array![[0.0], [1.0], [2.0]];
-    let y = array![[1.0], [3.0], [5.0]];
-    let mut model = StepwiseLinearSurrogate::default();
-    model
-        .fit_weighted(x.view(), y.view(), Some(array![1.0, 2.0, 3.0].view()))
-        .unwrap();
-    assert_eq!(model.diagnostics.as_ref().unwrap().fold_fits, 0);
-    assert_eq!(
-        model.diagnostics.as_ref().unwrap().outputs[0].termination,
-        StepwiseTermination::AllFeaturesRequested
-    );
-    let previous = model.predict(x.view()).unwrap();
+    model.options.upper = StepwiseUpper::Linear;
+    model.fit(x.view(), y.view()).unwrap();
     assert!(
         model
-            .fit_weighted(x.view(), y.view(), Some(array![0.0, 0.0, 0.0].view()))
-            .is_err()
+            .selected_terms(0)
+            .unwrap()
+            .iter()
+            .all(|term| term.len() == 1)
     );
-    assert_eq!(model.predict(x.view()).unwrap(), previous);
-    let (x, y) = observations();
-    let mut all = StepwiseLinearSurrogate::new(StepwiseLinearOptions {
-        number_features: StepwiseFeatureCount::Fraction(1.0),
-        ..Default::default()
-    });
-    all.fit(x.view(), y.view()).unwrap();
-    assert_eq!(all.selected_features(0).unwrap(), &[0, 1, 2]);
-    assert_eq!(all.diagnostics.unwrap().fold_fits, 0);
-    // A constant raw predictor must receive zero slope when an unpenalized intercept is fitted.
-    let constant_x = array![[7.0, 0.0], [7.0, 1.0], [7.0, 2.0]];
-    let mut centered = StepwiseLinearSurrogate::new(StepwiseLinearOptions {
-        number_features: StepwiseFeatureCount::Count(2),
-        standardize: false,
-        ..Default::default()
-    });
-    centered
-        .fit(constant_x.view(), array![[1.0], [3.0], [5.0]].view())
-        .unwrap();
-    let original = centered.predict(array![[7.0, 1.0]].view()).unwrap();
-    let changed_constant = centered.predict(array![[9.0, 1.0]].view()).unwrap();
-    assert_eq!(original, changed_constant);
 }
 
-/// Constant positive-weight targets use exact finite scores, including when zero-weight rows have different responses.
+/// Duplicate columns add no rank. Zero-weight rows cannot supply residual degrees of freedom.
 #[test]
-fn constant_validation_targets_keep_exact_force_finite_scores() {
-    for (rows, response) in [(17, 1.0), (15, 0.1)] {
-        let x = Array2::from_shape_fn((rows, 2), |(i, j)| {
-            if j == 0 {
-                i as f64
-            } else {
-                ((3 * i) % 5) as f64
-            }
-        });
-        let y = Array2::from_elem((rows, 1), response);
-        let mut model = StepwiseLinearSurrogate::new(StepwiseLinearOptions {
-            number_features: StepwiseFeatureCount::Count(1),
-            folds: 3,
-            retain_history: true,
-            ..Default::default()
-        });
-        model.fit(x.view(), y.view()).unwrap();
-        for trial in model.diagnostics.as_ref().unwrap().outputs[0]
-            .history
-            .as_ref()
+fn rank_and_positive_observation_counts_control_estimability() {
+    let x = array![[0.0, 0.0], [1.0, 1.0], [2.0, 2.0], [3.0, 3.0]];
+    let y = array![[1.0], [3.0], [5.0], [7.0]];
+    let mut model = StepwiseLinearSurrogate::new(StepwiseLinearOptions {
+        upper: StepwiseUpper::Linear,
+        ..Default::default()
+    });
+    model.fit(x.view(), y.view()).unwrap();
+    assert_eq!(model.selected_terms(0).unwrap().len(), 1);
+    assert!(
+        model
+            .predict(x.view())
             .unwrap()
-        {
-            assert_eq!(
-                trial.mean_validation_r_squared,
-                Some(1.0),
-                "{rows} rows, response {response}, feature {}",
-                trial.changed_feature
-            );
-        }
+            .mean
+            .iter()
+            .zip(y.iter())
+            .all(|(a, b)| (a - b).abs() < 1e-11)
+    );
+    model
+        .fit_weighted(x.view(), y.view(), Some(array![1.0, 1.0, 0.0, 0.0].view()))
+        .unwrap();
+    assert!(model.selected_terms(0).unwrap().is_empty());
+    let previous = model.predict(x.view()).unwrap();
+    model.options.p_enter = 0.2;
+    model.options.p_remove = 0.1;
+    assert!(model.fit(x.view(), y.view()).is_err());
+    assert_eq!(model.predict(x.view()).unwrap(), previous);
+}
+
+/// Constant and tiny real responses remain valid raw-coordinate least-squares fits. Empty updates preserve prior state.
+#[test]
+fn constant_and_tiny_responses_keep_finite_predictions_and_transactional_updates() {
+    let x = Array2::from_shape_fn((17, 1), |(i, _)| i as f64);
+    for y in [Array2::from_elem((17, 1), 0.1), x.mapv(|v| 1.0 + v * 1e-12)] {
+        let mut model = StepwiseLinearSurrogate::default();
+        model.fit(x.view(), y.view()).unwrap();
         assert!(
             model
                 .predict(x.view())
                 .unwrap()
                 .mean
                 .iter()
-                .all(|&value| value == response)
+                .zip(y.iter())
+                .all(|(a, b)| (a - b).abs() < 1e-13)
         );
+        let previous = model.predict(x.view()).unwrap();
+        assert!(
+            model
+                .update(array![[f64::INFINITY]].view(), array![[1.0]].view())
+                .is_err()
+        );
+        assert_eq!(model.predict(x.view()).unwrap(), previous);
     }
-
-    // Each fold has constant positive-weight responses. The middle fold is predicted exactly; the outer folds are imperfect.
-    let x = Array2::zeros((9, 2));
-    let y = array![
-        [1.0],
-        [1.0],
-        [99.0],
-        [2.0],
-        [2.0],
-        [88.0],
-        [3.0],
-        [3.0],
-        [77.0]
-    ];
-    let weights = array![1.0, 3.0, 0.0, 1.0, 3.0, 0.0, 1.0, 3.0, 0.0];
-    let mut weighted = StepwiseLinearSurrogate::new(StepwiseLinearOptions {
-        number_features: StepwiseFeatureCount::Count(1),
-        folds: 3,
-        retain_history: true,
-        ..Default::default()
-    });
-    weighted
-        .fit_weighted(x.view(), y.view(), Some(weights.view()))
-        .unwrap();
-    for trial in weighted.diagnostics.as_ref().unwrap().outputs[0]
-        .history
-        .as_ref()
-        .unwrap()
-    {
-        assert!((trial.mean_validation_r_squared.unwrap() - 1.0 / 3.0).abs() < 1e-15);
-    }
-
-    // A real small response variation must not be classified as constant by an epsilon threshold.
-    let x = Array2::from_shape_fn((17, 2), |(i, j)| {
-        if j == 0 {
-            i as f64
-        } else {
-            ((3 * i) % 5) as f64
-        }
-    });
-    let y = Array2::from_shape_fn((17, 1), |(i, _)| 1.0 + i as f64 * 1e-12);
-    let mut varying = StepwiseLinearSurrogate::new(StepwiseLinearOptions {
-        number_features: StepwiseFeatureCount::Count(1),
-        folds: 3,
-        ..Default::default()
-    });
-    varying.fit(x.view(), y.view()).unwrap();
-    assert_eq!(varying.selected_features(0).unwrap(), &[0]);
-    assert!(
-        varying.diagnostics.unwrap().outputs[0]
-            .selected_validation_r_squared
-            .unwrap()
-            > 0.999
-    );
 }

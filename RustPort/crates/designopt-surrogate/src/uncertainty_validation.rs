@@ -98,6 +98,8 @@ pub struct UncertaintyValidationIteration {
 /// Bounded physical observations spread across predicted-score ranks.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct UncertaintyScoreSearchResult {
+    /// Explicit finite sampling region used for this calibration, including extrapolation regions.
+    pub sampling_box: DesignBox,
     pub threshold: Option<f64>,
     pub status: UncertaintyValidationStatus,
     pub candidate_designs: Array2<f64>,
@@ -118,6 +120,7 @@ pub struct UncertaintyScoreSearchResult {
 /// Sample a candidate pool and evaluate rows spread across ordered absolute predicted-score ranks.
 /// `evaluate` returns one non-NaN response row per requested design. Work never exceeds the physical-row budget.
 /// Freeze normalization from the model's finite retained observations, so evaluation batches share one score scale.
+/// Check rounded endpoint ranks, with half-away-from-zero ties. One physical check selects the first rank.
 /// The resulting error envelope describes checked candidates only; it does not assume monotonic error with score.
 pub fn find_uncertainty_score<M, E, R>(
     model: &M,
@@ -142,6 +145,11 @@ where
     let training = model
         .training_data()
         .ok_or_else(crate::protocol::unfitted)?;
+    if bounds.dimension() != training.samples.ncols() {
+        return Err(DesignOptError::InvalidInput(
+            "validation region dimension must match the training designs".into(),
+        ));
+    }
     let frozen = freeze_conversion(training.measures.view(), conversion)?;
     let candidates = sample_box(bounds, options.candidate_count, rng)?;
     let prediction = model.predict(candidates.view())?;
@@ -161,7 +169,15 @@ where
     let count = options.evaluation_budget.min(candidates.nrows());
     let checked: Vec<usize> = (0..count)
         .map(|k| {
-            (((k as u128 * 2 + 1) * candidates.nrows() as u128) / (2 * count as u128)) as usize
+            if count == 1 {
+                0
+            } else {
+                // Round positive one-based linspace ranks half away from zero, then subtract one.
+                // Integer arithmetic avoids floating-point tie changes for large candidate pools.
+                let numerator = k as u128 * (candidates.nrows() - 1) as u128;
+                let denominator = (count - 1) as u128;
+                ((2 * numerator + denominator) / (2 * denominator)) as usize
+            }
         })
         .collect();
     let mut evaluated_score = Array1::from_elem(candidates.nrows(), f64::NAN);
@@ -209,6 +225,7 @@ where
         .map(|&i| predicted_score[i].abs())
         .fold(0.0_f64, f64::max);
     Ok(UncertaintyScoreSearchResult {
+        sampling_box: bounds.clone(),
         threshold,
         status: if error_count > 0 {
             UncertaintyValidationStatus::ObservedErrors

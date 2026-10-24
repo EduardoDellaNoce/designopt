@@ -1,13 +1,13 @@
-//! Boundary-focused classifier learning with physical evaluation ledgers and independent work budgets.
+//! Boundary-focused classifier learning with physical evaluation ledgers and an evaluation budget.
 //!
 //! Decision margins rank proximity to a learned boundary. They are not misclassification probabilities.
 //! Native support-vector fitting can start from one observed label and later fit both labels.
 
-use crate::learning::{append_rows, initial_ledger, validate_designs, validate_learning_options};
+use crate::learning::{append_ledger, append_rows, validate_designs, validate_learning_options};
 use crate::{
-    ClassificationPrediction, ClassifierModel, LearningRunOptions, LearningStopReason,
-    LogisticClassifier, ResponseLimits, SvmClassifier, SvmClassifierOptions, classify_designs,
-    novel_rows,
+    ClassificationPredicate, ClassificationPrediction, ClassifierModel, LearningResponseChoice,
+    LearningRunOptions, LearningStopReason, LogisticClassifier, ResponseLimits, SvmClassifier,
+    SvmClassifierOptions, classify_designs, novel_rows,
 };
 use designopt_core::{DesignBox, DesignOptError, Result, sample_box};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, concatenate};
@@ -16,7 +16,7 @@ use std::time::Instant;
 
 /// A classifier that can replace its fitted boundary using Boolean labels and observation weights.
 pub trait TrainableClassifier: ClassifierModel {
-    /// Fit paired finite-width designs and Boolean labels. Filter nonfinite design rows with the same label/weight mask.
+    /// Fit finite sample-major designs and Boolean labels, with optional nonnegative observation weights.
     /// Return a typed failure for invalid configuration or unsuccessful required numerical fitting.
     fn fit_labels(
         &mut self,
@@ -72,7 +72,7 @@ impl<T: TrainableClassifier + ?Sized> TrainableClassifier for Box<T> {
 /// Initial physical-design source or already evaluated observations for classifier learning.
 #[derive(Clone, Copy)]
 pub enum ClassifierInitialization<'a> {
-    /// Draw at most three uniform batches to obtain one nonempty novel batch.
+    /// Draw one uniform batch and keep its distinct rows unless repeats are enabled.
     Uniform,
     /// Evaluate novel supplied designs. Their rows consume the new-evaluation budget.
     Designs(ArrayView2<'a, f64>),
@@ -83,13 +83,11 @@ pub enum ClassifierInitialization<'a> {
     },
 }
 
-/// Scientific budgets and boundary-pool controls for classifier active learning.
+/// Physical evaluation and boundary-pool controls for classifier active learning.
 #[derive(Debug, Clone)]
 pub struct ClassifierActiveLearningOptions {
     pub run: LearningRunOptions,
     pub candidate_count: usize,
-    /// Draw one enlarged retry pool when a round's first pool contains no novel design.
-    pub duplicate_retry_multiplier: usize,
     pub retain_candidates: bool,
 }
 
@@ -98,7 +96,6 @@ impl Default for ClassifierActiveLearningOptions {
         Self {
             run: LearningRunOptions::default(),
             candidate_count: 1000,
-            duplicate_retry_multiplier: 3,
             retain_candidates: false,
         }
     }
@@ -127,6 +124,7 @@ pub struct ClassifierLearningIteration {
 
 /// A classifier, accumulated physical labels, and exact work/termination evidence.
 pub struct ClassifierActiveLearningResult<M> {
+    pub predicate: ClassificationPredicate,
     pub model: Option<M>,
     pub design_samples: Array2<f64>,
     /// Raw physical responses can contain signed infinity. Boolean labels remain valid fitting targets.
@@ -148,7 +146,7 @@ pub struct ClassifierActiveLearningResult<M> {
 /// `factory` creates a fresh classifier for every fit. `evaluate` returns non-NaN responses with one row per design.
 /// Inclusive response limits produce Boolean labels, so infinite rejection responses never become numerical fitting targets.
 /// Initialization and selected batches respect the physical-row budget. Resumed observations do not consume that budget.
-/// Exact coordinate equality excludes known designs before prediction and ranking unless repeated evaluations are enabled.
+/// Every candidate pool is validated by prediction before exact-coordinate novelty filtering and stable margin ranking.
 /// Histories and training snapshots are optional. Work counts and the stop reason remain available independently.
 pub fn train_classifier_active<M, F, E, R>(
     mut factory: F,
@@ -168,28 +166,23 @@ where
     let start = Instant::now();
     validate_learning_options(&options.run)?;
     limits.validate(limits.lower.len())?;
-    let retry_count = options
-        .candidate_count
-        .checked_mul(options.duplicate_retry_multiplier)
-        .ok_or_else(|| {
-            DesignOptError::InvalidInput("classifier retry pool count overflows".into())
-        })?;
-    if options.candidate_count == 0 || options.duplicate_retry_multiplier == 0 {
-        return Err(DesignOptError::InvalidInput(
-            "classifier candidate count and duplicate retry multiplier must be positive".into(),
-        ));
-    }
-    let mut ledger = initial_ledger(bounds, &options.run)?;
+    let retry_count = crate::classifier_retry_count(options.candidate_count, bounds.dimension())?;
+    let mut ledger = Array2::zeros((0, bounds.dimension()));
     // Validate supplied data even when a zero budget prevents work.
     match initialization {
         ClassifierInitialization::Designs(x) => validate_designs(x, bounds)?,
         ClassifierInitialization::Observations { samples, measures } => {
-            validate_designs(samples, bounds)?;
+            crate::protocol::validate_query(samples, bounds.dimension())?;
             validate_classifier_responses(measures, samples.nrows(), limits)?;
         }
         ClassifierInitialization::Uniform => {}
     }
     let mut result = ClassifierActiveLearningResult {
+        predicate: ClassificationPredicate::new(
+            LearningResponseChoice::Performance,
+            limits.lower.clone(),
+            limits.upper.clone(),
+        )?,
         model: None,
         design_samples: Array2::zeros((0, bounds.dimension())),
         measures: Array2::zeros((0, limits.lower.len())),
@@ -205,59 +198,48 @@ where
         effective_options: options.clone(),
         elapsed_seconds: 0.0,
     };
-    if options.run.maximum_model_fits == Some(0) {
-        if let ClassifierInitialization::Observations { samples, measures } = initialization {
-            result.design_samples = samples.to_owned();
-            result.measures = measures.to_owned();
-            result.labels = classify_designs(measures, limits)?;
-            result.evaluation_ledger = append_rows(ledger.view(), samples)?;
-        }
-        result.stop_reason = LearningStopReason::FitBudget;
-        result.elapsed_seconds = start.elapsed().as_secs_f64();
-        return Ok(result);
-    }
     let (mut samples, mut measures, evaluated_rows) = match initialization {
         ClassifierInitialization::Observations { samples, measures } => {
             (samples.to_owned(), measures.to_owned(), 0)
         }
         initialization => {
             if options.run.max_evaluations == Some(0) {
-                result.stop_reason = LearningStopReason::EvaluationBudget;
-                result.elapsed_seconds = start.elapsed().as_secs_f64();
-                return Ok(result);
+                return Err(DesignOptError::InvalidInput(
+                    "initialization requires an evaluation".into(),
+                ));
             }
-            let mut selected = Array2::zeros((0, bounds.dimension()));
-            match initialization {
+            let mut selected = match initialization {
                 ClassifierInitialization::Designs(x) => {
                     let novel =
                         novel_rows(x, ledger.view(), options.run.allow_repeated_evaluations)?;
-                    selected = x.select(Axis(0), &novel);
+                    x.select(Axis(0), &novel)
                 }
                 ClassifierInitialization::Uniform => {
-                    for _ in 0..3 {
-                        let pool = sample_box(bounds, options.run.initial_evaluations, rng)?;
-                        let novel = novel_rows(
-                            pool.view(),
-                            ledger.view(),
-                            options.run.allow_repeated_evaluations,
-                        )?;
-                        selected = pool.select(Axis(0), &novel);
-                        if selected.nrows() > 0 {
-                            break;
-                        }
-                    }
+                    let count = options
+                        .run
+                        .max_evaluations
+                        .map_or(options.run.initial_evaluations, |maximum| {
+                            maximum.min(options.run.initial_evaluations)
+                        });
+                    let pool = sample_box(bounds, count, rng)?;
+                    let novel = novel_rows(
+                        pool.view(),
+                        ledger.view(),
+                        options.run.allow_repeated_evaluations,
+                    )?;
+                    pool.select(Axis(0), &novel)
                 }
                 ClassifierInitialization::Observations { .. } => unreachable!(),
-            }
+            };
             if let Some(budget) = options.run.max_evaluations
                 && selected.nrows() > budget
             {
                 selected = selected.select(Axis(0), &(0..budget).collect::<Vec<_>>());
             }
             if selected.nrows() == 0 {
-                result.stop_reason = LearningStopReason::NoNovelDesigns;
-                result.elapsed_seconds = start.elapsed().as_secs_f64();
-                return Ok(result);
+                return Err(DesignOptError::InvalidInput(
+                    "classifier initialization needs at least one distinct design".into(),
+                ));
             }
             let observed = evaluate(selected.view())?;
             validate_classifier_responses(observed.view(), selected.nrows(), limits)?;
@@ -266,32 +248,23 @@ where
         }
     };
     if samples.nrows() == 0 {
-        result.stop_reason = LearningStopReason::NoNovelDesigns;
-        result.elapsed_seconds = start.elapsed().as_secs_f64();
-        return Ok(result);
+        return Err(DesignOptError::InvalidInput(
+            "classifier initialization needs nonempty labeled observations".into(),
+        ));
     }
-    ledger = append_rows(ledger.view(), samples.view())?;
+    ledger = append_ledger(ledger.view(), samples.view())?;
     let mut labels = classify_designs(measures.view(), limits)?;
     let mut model = factory();
     model.fit_labels(samples.view(), labels.view(), None)?;
     result.model_fits = 1;
     result.evaluated_rows = evaluated_rows;
-    let mut no_progress = 0;
-    for iteration in 0..options.run.iterations {
+    for iteration in 1..=options.run.iterations {
         if options
             .run
             .max_evaluations
             .is_some_and(|budget| result.evaluated_rows >= budget)
         {
             result.stop_reason = LearningStopReason::EvaluationBudget;
-            break;
-        }
-        if options
-            .run
-            .maximum_model_fits
-            .is_some_and(|budget| result.model_fits >= budget)
-        {
-            result.stop_reason = LearningStopReason::FitBudget;
             break;
         }
         let allowance = options
@@ -301,11 +274,16 @@ where
                 options.run.batch_size.min(budget - result.evaluated_rows)
             });
         let mut candidates = Array2::zeros((0, bounds.dimension()));
+        let mut decisions = Array1::zeros(0);
+        let mut predicted_rows = 0;
         let mut pools = 0;
         let mut skipped = 0;
         for count in [options.candidate_count, retry_count] {
             let pool = sample_box(bounds, count, rng)?;
             pools += 1;
+            let predicted = model.classify(pool.view())?;
+            validate_classifier_prediction(&predicted, pool.nrows())?;
+            predicted_rows += pool.nrows();
             let novel = novel_rows(
                 pool.view(),
                 ledger.view(),
@@ -313,30 +291,20 @@ where
             )?;
             skipped += pool.nrows() - novel.len();
             candidates = pool.select(Axis(0), &novel);
+            decisions = predicted.decision.select(Axis(0), &novel);
             if candidates.nrows() > 0 {
                 break;
             }
         }
-        let decisions = if candidates.nrows() == 0 {
-            Array1::zeros(0)
-        } else {
-            let predicted = model.classify(candidates.view())?;
-            validate_classifier_prediction(&predicted, candidates.nrows())?;
-            predicted.decision
-        };
         let mut order: Vec<usize> = (0..candidates.nrows()).collect();
         order.sort_by(|&a, &b| decisions[a].abs().total_cmp(&decisions[b].abs()));
         order.truncate(allowance);
         let selected = candidates.select(Axis(0), &order);
         validate_designs(selected.view(), bounds)?;
-        let snapshot_x = options
-            .run
-            .retain_training_snapshots
+        let snapshot_x = (selected.nrows() > 0 && options.run.retain_training_snapshots)
             .then(|| samples.clone());
-        let snapshot_labels = options
-            .run
-            .retain_training_snapshots
-            .then(|| labels.clone());
+        let snapshot_labels =
+            (selected.nrows() > 0 && options.run.retain_training_snapshots).then(|| labels.clone());
         let observed = if selected.nrows() == 0 {
             Array2::zeros((0, limits.lower.len()))
         } else {
@@ -347,10 +315,9 @@ where
         let observed_labels = classify_designs(observed.view(), limits)?;
         result.evaluated_rows += selected.nrows();
         result.candidate_pools += pools;
-        result.predictor_rows += candidates.nrows();
-        result.completed_rounds += 1;
+        result.predictor_rows += predicted_rows;
         if selected.nrows() > 0 {
-            ledger = append_rows(ledger.view(), selected.view())?;
+            ledger = append_ledger(ledger.view(), selected.view())?;
             samples = append_rows(samples.view(), selected.view())?;
             measures = append_rows(measures.view(), observed.view())?;
             labels = concatenate(Axis(0), &[labels.view(), observed_labels.view()])
@@ -359,9 +326,7 @@ where
             fitted.fit_labels(samples.view(), labels.view(), None)?;
             model = fitted;
             result.model_fits += 1;
-            no_progress = 0;
-        } else {
-            no_progress += 1;
+            result.completed_rounds += 1;
         }
         if let Some(history) = &mut result.history {
             history.push(ClassifierLearningIteration {
@@ -373,7 +338,7 @@ where
                 candidates: options.retain_candidates.then_some(candidates.clone()),
                 candidate_decisions: options.retain_candidates.then_some(decisions),
                 candidate_pools: pools,
-                predictor_rows: candidates.nrows(),
+                predictor_rows: predicted_rows,
                 skipped_known_candidates: skipped,
                 evaluated_rows: result.evaluated_rows,
                 model_fits: result.model_fits,
@@ -382,7 +347,7 @@ where
                 elapsed_seconds: start.elapsed().as_secs_f64(),
             });
         }
-        if no_progress >= options.run.maximum_no_progress_rounds {
+        if order.is_empty() {
             result.stop_reason = LearningStopReason::NoNovelDesigns;
             break;
         }
@@ -434,7 +399,11 @@ fn validate_classifier_responses(
     rows: usize,
     limits: &ResponseLimits,
 ) -> Result<()> {
-    if measures.dim() != (rows, limits.lower.len()) || measures.iter().any(|v| v.is_nan()) {
+    if measures.nrows() != rows
+        || measures.ncols() == 0
+        || (limits.lower.len() != 1 && limits.lower.len() != measures.ncols())
+        || measures.iter().any(|v| v.is_nan())
+    {
         return Err(DesignOptError::Evaluation(
             "classifier evaluator must return aligned non-NaN response rows with the limit width"
                 .into(),

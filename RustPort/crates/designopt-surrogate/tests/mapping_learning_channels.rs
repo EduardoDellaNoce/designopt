@@ -92,7 +92,8 @@ fn mapping_metadata_and_missing_channels_remain_truthful_without_retained_histor
     )
     .unwrap();
     assert_eq!(calls.get(), 3);
-    assert_eq!(*streamed.borrow(), vec![(1, 2, false), (2, 3, true)]);
+    // Update one keeps the initial model. Final retention also keeps the known final update.
+    assert_eq!(*streamed.borrow(), vec![(1, 2, true), (2, 3, true)]);
     assert!(result.learning.history.is_none() && result.evaluation_history.is_none());
     assert_eq!(result.performance.unwrap().nrows(), 4);
     assert!(result.physical_feasibility.is_none());
@@ -122,6 +123,10 @@ fn resumed_mapping_channels_stay_unavailable_for_complete_history() {
         .fit(array![[0.0], [1.0]].view(), array![[0.0], [2.0]].view())
         .unwrap();
     let options = LearningWorkflowOptions {
+        snapshot: LearningSnapshotPolicy {
+            mode: LearningSnapshotMode::MetricsOnly,
+            ..Default::default()
+        },
         run: LearningRunOptions {
             iterations: 1,
             ..Default::default()

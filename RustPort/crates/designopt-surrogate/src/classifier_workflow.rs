@@ -9,12 +9,13 @@
 use crate::protocol::validate_query;
 use crate::validation::validate_prediction_width;
 use crate::{
-    BoxSamplingFunction, CandidateRequest, CandidateSelection, ClassificationPrediction,
-    ClassifierModel, LearningEvaluation, LearningMeasureSelector, LearningResponseChoice,
-    LearningWorkflowOptions, LearningWorkflowSelection, LearningWorkflowStrategy,
-    MappingLearningCallbacks, MappingLearningInitialization, MappingLearningResult, Prediction,
-    PredictionModel, ResponseLimits, SurrogateModel, TrainableClassifier, TrainableModel,
-    TrainingData, classify_designs, novel_rows, train_mapping_workflow, uniform_design_box_sampler,
+    BoxSamplingFunction, CandidateRequest, CandidateSelection, ClassificationPredicate,
+    ClassificationPrediction, ClassifierModel, LearningEvaluation, LearningMeasureSelector,
+    LearningResponseChoice, LearningWorkflowOptions, LearningWorkflowSelection,
+    LearningWorkflowStrategy, MappingLearningCallbacks, MappingLearningInitialization,
+    MappingLearningResult, Prediction, PredictionModel, ResponseLimits, SurrogateModel,
+    TrainableClassifier, TrainableModel, TrainingData, classify_designs, novel_rows,
+    train_mapping_workflow, uniform_design_box_sampler,
 };
 use designopt_core::{DesignBox, DesignOptError, Result};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
@@ -24,12 +25,17 @@ use rand::RngCore;
 pub struct ClassifierWorkflowModel<M> {
     model: M,
     data: Option<TrainingData>,
+    predicate: Option<ClassificationPredicate>,
 }
 
 impl<M> ClassifierWorkflowModel<M> {
     /// Wrap an unfitted classifier. A later workflow fit records accepted labels and their optional sample weights.
     pub fn new(model: M) -> Self {
-        Self { model, data: None }
+        Self {
+            model,
+            data: None,
+            predicate: None,
+        }
     }
     /// Borrow the actual native classifier, including its one-class/two-class and numerical fit diagnostics.
     pub fn classifier(&self) -> &M {
@@ -45,12 +51,17 @@ impl<M> ClassifierWorkflowModel<M> {
             .as_ref()
             .map(|data| data.measures.column(0).mapv(|value| value == 1.0))
     }
+    /// Borrow the labeling rule, or None when no workflow or resumed-label provenance was supplied.
+    pub fn predicate(&self) -> Option<&ClassificationPredicate> {
+        self.predicate.as_ref()
+    }
     /// Copy a complete model checkpoint through an explicit independent classifier provider. No generic Clone bound is required.
     /// Known finite label arrays and weights are copied separately from the provider's classifier state.
     pub fn snapshot_with(&self, provider: &mut impl FnMut(&M) -> Result<M>) -> Result<Self> {
         Ok(Self {
             model: provider(&self.model)?,
             data: self.data.clone(),
+            predicate: self.predicate.clone(),
         })
     }
     /// Reuse a fitted classifier with supplied finite historical designs and exact Boolean labels, without fitting it again.
@@ -59,6 +70,7 @@ impl<M> ClassifierWorkflowModel<M> {
         model: M,
         samples: ArrayView2<'_, f64>,
         labels: ArrayView1<'_, bool>,
+        predicate: ClassificationPredicate,
     ) -> Result<Self> {
         validate_query(samples, samples.ncols())?;
         if samples.nrows() != labels.len() {
@@ -74,6 +86,7 @@ impl<M> ClassifierWorkflowModel<M> {
         Ok(Self {
             model,
             data: Some(TrainingData::from_arrays(samples, measures.view(), None)?),
+            predicate: Some(predicate),
         })
     }
 }
@@ -144,11 +157,10 @@ impl<M: TrainableClassifier> SurrogateModel for ClassifierWorkflowModel<M> {
     }
 }
 
-/// Classifier boundary-pool controls. The source default retry multiplier is ten and full candidate evidence is retained.
+/// Classifier boundary-pool controls. The bounded retry rule is fixed and full candidate evidence is retained.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ClassifierBoundaryOptions {
     pub candidate_count: usize,
-    pub duplicate_retry_multiplier: usize,
     pub retain_candidates: bool,
 }
 
@@ -157,7 +169,6 @@ impl Default for ClassifierBoundaryOptions {
     fn default() -> Self {
         Self {
             candidate_count: 1000,
-            duplicate_retry_multiplier: 10,
             retain_candidates: true,
         }
     }
@@ -176,6 +187,8 @@ pub struct ClassifierBoundaryDiagnostics {
     pub proposals: Option<Array2<f64>>,
     pub candidates: Option<Array2<f64>>,
     pub signed_decisions: Option<Array1<f64>>,
+    /// Signed decisions for every row of the retained proposal pool, before novelty filtering.
+    pub proposal_decisions: Option<Array1<f64>>,
 }
 
 /// Boundary learning with a mutable bounded sampler. One-class classifiers can bootstrap before both labels are observed.
@@ -200,15 +213,7 @@ impl LearningWorkflowStrategy for ClassifierBoundaryStrategy<'_> {
     type RoundState = ClassifierBoundaryDiagnostics;
     /// Validate counts and reserve the enlarged retry count without integer overflow before candidate work.
     fn validate(&self, outputs: usize) -> Result<()> {
-        if outputs != 1
-            || self.options.candidate_count == 0
-            || self.options.duplicate_retry_multiplier == 0
-            || self
-                .options
-                .candidate_count
-                .checked_mul(self.options.duplicate_retry_multiplier)
-                .is_none()
-        {
+        if outputs != 1 || self.options.candidate_count == 0 {
             return Err(DesignOptError::InvalidInput("classifier boundary learning requires one label output and positive representable pool/retry counts".into()));
         }
         Ok(())
@@ -217,8 +222,8 @@ impl LearningWorkflowStrategy for ClassifierBoundaryStrategy<'_> {
     fn snapshot_state(&self) -> Self::RoundState {
         self.last_diagnostics.clone()
     }
-    /// Filter known designs before classification and rank novel candidates by smallest absolute signed margin.
-    /// An empty first pool triggers one explicitly enlarged pool. An exhausted retry returns an empty selection without prediction.
+    /// Predict and validate each full pool, then rank novel candidates by smallest absolute signed margin.
+    /// An all-known first pool triggers one bounded retry. Both pools contribute their actual prediction work.
     fn propose(
         &mut self,
         request: &CandidateRequest<'_>,
@@ -228,9 +233,10 @@ impl LearningWorkflowStrategy for ClassifierBoundaryStrategy<'_> {
         self.validate(1)?;
         let mut evidence = ClassifierBoundaryDiagnostics::default();
         let mut candidates = Array2::zeros((0, request.bounds.dimension()));
+        let mut decisions = Array1::zeros(0);
         for count in [
             self.options.candidate_count,
-            self.options.candidate_count * self.options.duplicate_retry_multiplier,
+            classifier_retry_count(self.options.candidate_count, request.bounds.dimension())?,
         ] {
             let pool = if let Some(sampler) = &mut self.sampler {
                 sampler.sample(request.bounds, count, rng)?
@@ -240,6 +246,10 @@ impl LearningWorkflowStrategy for ClassifierBoundaryStrategy<'_> {
             crate::regional_pool::validate_sampled_pool(pool.view(), request.bounds, count)?;
             evidence.candidate_pools += 1;
             evidence.proposed_rows += pool.nrows();
+            let prediction = request.model.predict(pool.view())?;
+            validate_prediction_width(&prediction, pool.nrows(), 1)?;
+            evidence.predictor_calls += 1;
+            evidence.predictor_rows += pool.nrows();
             let rows = novel_rows(
                 pool.view(),
                 request.evaluation_ledger,
@@ -247,20 +257,16 @@ impl LearningWorkflowStrategy for ClassifierBoundaryStrategy<'_> {
             )?;
             evidence.skipped_known_rows += pool.nrows() - rows.len();
             candidates = pool.select(Axis(0), &rows);
+            decisions = prediction.mean.column(0).select(Axis(0), &rows);
+            evidence.proposal_decisions = self
+                .options
+                .retain_candidates
+                .then(|| prediction.mean.column(0).to_owned());
             evidence.proposals = self.options.retain_candidates.then_some(pool);
             if candidates.nrows() > 0 {
                 break;
             }
         }
-        let decisions = if candidates.nrows() == 0 {
-            Array1::zeros(0)
-        } else {
-            let prediction = request.model.predict(candidates.view())?;
-            validate_prediction_width(&prediction, candidates.nrows(), 1)?;
-            evidence.predictor_calls = 1;
-            evidence.predictor_rows = candidates.nrows();
-            prediction.mean.column(0).to_owned()
-        };
         let mut order: Vec<usize> = (0..candidates.nrows()).collect();
         order.sort_by(|&left, &right| decisions[left].abs().total_cmp(&decisions[right].abs()));
         order.truncate(request.requested_count);
@@ -285,7 +291,7 @@ impl LearningWorkflowStrategy for ClassifierBoundaryStrategy<'_> {
 /// Physical responses may contain signed infinity, but not NaN. Inclusive limits convert the selected channel into Boolean labels.
 /// The factory creates actual classifiers; callbacks operate on `ClassifierWorkflowModel` to keep labels and classifier state aligned.
 /// Reuse a fitted classifier through `ClassifierWorkflowModel::from_fitted` and the mapping Model initialization route.
-/// Existing learning defaults remain unchanged. Use fresh fits for the source classifier policy; append refits are an explicit option.
+/// Classifier rounds retain empty requests and stop after the first exhausted retry. Fresh fits are the default.
 #[allow(clippy::too_many_arguments)] // Physical labeling remains distinct from scientific work controls and model collaborators.
 pub fn train_classifier_workflow<'a, M, F, E, P, D>(
     mut factory: F,
@@ -312,7 +318,21 @@ where
 {
     limits.validate(limits.lower.len())?;
     strategy.validate(1)?;
+    let predicate =
+        ClassificationPredicate::new(choice, limits.lower.clone(), limits.upper.clone())?;
+    if let MappingLearningInitialization::Model(model) = &initialization
+        && !model
+            .predicate()
+            .is_some_and(|previous| previous.matches(&predicate))
+    {
+        return Err(DesignOptError::InvalidInput(
+            "resumed classifier requires a matching labeling predicate".into(),
+        ));
+    }
     let mut selected_channel = choice;
+    let mut classifier_options = options.clone();
+    classifier_options.retain_empty_rounds = true;
+    classifier_options.stop_without_progress = true;
     let mut labels = |evaluation: &LearningEvaluation<D>| -> Result<Array2<f64>> {
         let physical = selected_channel.select(evaluation)?;
         let labels = classify_designs(physical.view(), limits)?;
@@ -320,15 +340,43 @@ where
             .mapv(|label| if label { 1.0 } else { 0.0 })
             .insert_axis(Axis(1)))
     };
-    train_mapping_workflow(
-        || factory().map(ClassifierWorkflowModel::new),
+    let mut result = train_mapping_workflow(
+        || {
+            factory().map(|model| {
+                let mut wrapped = ClassifierWorkflowModel::new(model);
+                wrapped.predicate = Some(predicate.clone());
+                wrapped
+            })
+        },
         evaluate,
         bounds,
         initialization,
         strategy,
-        options,
+        &classifier_options,
         callbacks,
         &mut labels,
         rng,
-    )
+    )?;
+    result.predicate = Some(predicate);
+    Ok(result)
+}
+
+/// Return the one retry-pool size for positive candidate count and design width.
+/// Tenfold growth is capped at two million rows and an estimated 512 MiB, but never below the first pool.
+pub fn classifier_retry_count(candidate_count: usize, dimension: usize) -> Result<usize> {
+    if candidate_count == 0 || dimension == 0 {
+        return Err(DesignOptError::InvalidInput(
+            "classifier retry needs positive count and design width".into(),
+        ));
+    }
+    let denominator = dimension
+        .checked_mul(3)
+        .and_then(|value| value.checked_add(8));
+    let memory_count = denominator.map_or(0, |value| 67_108_864 / value);
+    Ok(candidate_count.max(
+        candidate_count
+            .saturating_mul(10)
+            .min(2_000_000)
+            .min(memory_count),
+    ))
 }

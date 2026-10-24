@@ -10,7 +10,9 @@
 //! Each call uses one distance mode and one padded block shape. No Gram expansion or retry runs.
 //!
 //! These calculations change floating-point reduction order. Guards reject sensitive cases.
-//! Returning `None` requests the unchanged scalar predictor, including its original errors.
+//! Returning `None` requests checked scalar conditioning, including its original variance errors.
+//! The caller admits only unit signal variance. Other amplitudes require a separate sensitivity derivation.
+//! Profiling changes beta and alpha, not posterior algebra. Actual alpha norms and trend additions remain checked.
 
 use super::{GaussianFit, GaussianKernel, kernel_value, scaled_difference};
 use crate::{Prediction, UncertaintyKind};
@@ -87,9 +89,9 @@ pub(super) fn try_predict(
         }
     }
     let sensitivity = factor_sensitivity(fit)?;
-    // The public acceptance budget is 2048 epsilon n times squared response scale.
-    // The fitted population deviation cannot exceed the largest absolute training response, apart from roundoff.
-    // Therefore this normalized budget also protects the output-scale budget, including zero responses.
+    // Unit signal uses original response units, with no response transformation.
+    // This absolute variance budget is also bounded by any budget scaled by max(1, max(abs(y))) squared.
+    // It therefore protects zero and tiny responses without relying on a fitted response deviation.
     let variance_budget = (2048.0 * f64::EPSILON) * training_rows as f64;
     let norm_inflation =
         (1.0 + relative_roundoff(2.0 * training_rows as f64 + 4.0)?) * (1.0 + 8.0 * f64::EPSILON);
@@ -142,8 +144,7 @@ fn try_predict_blocks(
     let outputs = fit.y_scale.len();
     let mean_budget = (1024.0 * f64::EPSILON) * training_rows as f64;
     let product_roundoff = relative_roundoff(2.0 * training_rows as f64 + 4.0)?;
-    // Population response scale and mean are bounded by the largest absolute training response.
-    // Allow rounding in the unchanged population mean, repeated hypot, and final division.
+    // Retain a conservative publication margin. The response transform is now exactly mean zero and scale one.
     let response_roundoff = relative_roundoff(8.0 * training_rows as f64 + 16.0)?;
     let lower = fit.factor.l_dirty();
     let mut means = trend_means.clone();

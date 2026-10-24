@@ -157,12 +157,13 @@ fn coordinate_only_optimizer_keeps_unknown_convergence_and_uses_latent_selected_
     )
     .unwrap();
     assert_eq!(result.selection.designs, array![[0.5]]);
-    assert_eq!(result.is_in_requested_region.unwrap().to_vec(), vec![true]);
+    assert_eq!(result.is_in_requested_region.unwrap().to_vec(), vec![false]);
+    assert_eq!(result.selection.used_region_fallback, Some(true));
     assert_eq!(result.diagnostics.combined_converged, None);
     assert_eq!(result.diagnostics.reported_optimizer_iterations, None);
     assert_eq!(result.diagnostics.reported_optimizer_rows, None);
     assert_eq!(result.diagnostics.predictor_rows, 2);
-    assert_eq!(result.diagnostics.constraint_calls, 1);
+    assert_eq!(result.diagnostics.constraint_calls, 0);
     assert_eq!(result.diagnostics.acquisition_calls, 1);
     assert!(result.selection.optimizer_result.is_none());
     let empty_region = sample_exploration_optimal_acquisition(
@@ -176,12 +177,63 @@ fn coordinate_only_optimizer_keeps_unknown_convergence_and_uses_latent_selected_
         Some(&mut callbacks),
         &mut ChaCha8Rng::seed_from_u64(3),
     )
-    .unwrap();
-    assert_eq!(
-        empty_region.is_in_requested_region.unwrap().to_vec(),
-        vec![false]
-    );
-    assert_eq!(empty_region.selection.used_region_fallback, Some(true));
+    .is_err();
+    assert!(empty_region);
+}
+
+/// A one-sided boundary cannot outrank a strict exterior member, even with a better reported objective.
+#[test]
+fn optimized_exploration_ranks_strict_members_before_boundary_candidates() {
+    let model = UncertainModel::new();
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    let ledger = Array2::zeros((0, 1));
+    let request = CandidateRequest {
+        model: &model,
+        bounds: &bounds,
+        evaluation_ledger: ledger.view(),
+        allow_repeated_evaluations: false,
+        requested_count: 1,
+    };
+    for (lower, upper, boundary, member) in
+        [(Some(0.25), None, 0.25, 0.1), (None, Some(0.75), 0.75, 0.9)]
+    {
+        let mut sampler =
+            |_: &DesignBox, _: usize, _: &mut dyn RngCore| Ok(array![[boundary], [member]]);
+        let mut optimizer = |problem: &mut SamplingAcquisitionProblem<'_>, _: &mut dyn RngCore| {
+            Ok(SamplingOptimizationTrial::coordinates(
+                problem.start.to_owned(),
+                if problem.start[0] == boundary {
+                    -1.0
+                } else {
+                    -0.5
+                },
+            ))
+        };
+        let mut callbacks = OptimalSamplingCallbacks {
+            sampler: Some(&mut sampler),
+            optimizer: Some(&mut optimizer),
+            acquisition: None,
+        };
+        let options = OptimalSamplingOptions {
+            trial_count: 2,
+            ..Default::default()
+        };
+        let result = sample_exploration_optimal_acquisition(
+            &request,
+            &SamplingTarget {
+                output: 0,
+                lower,
+                upper,
+            },
+            &options,
+            Some(&mut callbacks),
+            &mut ChaCha8Rng::seed_from_u64(0),
+        )
+        .unwrap();
+        assert_eq!(result.selection.designs, array![[member]]);
+        assert_eq!(result.is_in_requested_region.unwrap().to_vec(), vec![true]);
+        assert_eq!(result.selection.used_region_fallback, Some(false));
+    }
 }
 
 #[test]

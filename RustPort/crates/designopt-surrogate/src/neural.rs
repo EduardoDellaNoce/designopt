@@ -78,6 +78,18 @@ impl Default for NeuralNetworkOptions {
     }
 }
 
+impl NeuralNetworkOptions {
+    /// Return cascade-forward defaults with unpenalized mean squared error on every accepted training row.
+    /// An explicit positive L2 coefficient remains available through the returned options.
+    pub fn cascade_forward() -> Self {
+        Self {
+            connections: NeuralConnections::CascadeForward,
+            l2_regularization: 0.0,
+            ..Self::default()
+        }
+    }
+}
+
 /// The numerical stopping condition of neural training.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum NeuralTrainingTermination {
@@ -159,7 +171,8 @@ impl NeuralNetworkSurrogate {
     }
 
     /// Construct an unfitted cascade-forward network while preserving the supplied numerical training controls.
-    pub fn cascade_forward(mut options: NeuralNetworkOptions) -> Self {
+    pub fn cascade_forward(options: Option<NeuralNetworkOptions>) -> Self {
+        let mut options = options.unwrap_or_else(NeuralNetworkOptions::cascade_forward);
         options.connections = NeuralConnections::CascadeForward;
         Self::new(options)
     }

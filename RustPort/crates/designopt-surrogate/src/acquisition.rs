@@ -106,57 +106,6 @@ pub fn gaussian_misclassification_acquisition(
     finite_scores(scores)
 }
 
-/// Return the probability that independent Gaussian outputs disagree with classification of their means.
-/// Inside means use the probability that any output leaves its interval. Outside means use joint inside probability.
-/// Zero-deviation outputs are deterministic and have no misclassification risk, including on inclusive boundaries.
-/// Direct complementary Gaussian tails preserve small representable probabilities far from boundaries.
-pub fn gaussian_misclassification_probability(
-    prediction: &Prediction,
-    limits: &ResponseLimits,
-) -> Result<Array1<f64>> {
-    let sigma = acquisition_uncertainty(prediction)?;
-    limits.validate(prediction.mean.ncols())?;
-    let mut result = Array1::zeros(prediction.mean.nrows());
-    for i in 0..prediction.mean.nrows() {
-        let mean_inside = (0..prediction.mean.ncols()).all(|j| {
-            prediction.mean[[i, j]] >= limits.lower[j] && prediction.mean[[i, j]] <= limits.upper[j]
-        });
-        let mut log_inside = 0.0;
-        for j in 0..prediction.mean.ncols() {
-            let mean = prediction.mean[[i, j]];
-            let deviation = sigma[[i, j]];
-            if deviation == 0.0 {
-                if mean < limits.lower[j] || mean > limits.upper[j] {
-                    log_inside = f64::NEG_INFINITY;
-                    break;
-                }
-                continue;
-            }
-            let lo = (limits.lower[j] - mean) / deviation;
-            let hi = (limits.upper[j] - mean) / deviation;
-            let outside = normal_cdf(lo) + normal_survival(hi);
-            let inside = if lo > 0.0 {
-                normal_survival(lo) - normal_survival(hi)
-            } else if hi < 0.0 {
-                normal_cdf(hi) - normal_cdf(lo)
-            } else {
-                1.0 - outside
-            };
-            log_inside += if mean_inside {
-                (-outside.clamp(0.0, 1.0)).ln_1p()
-            } else {
-                inside.clamp(0.0, 1.0).ln()
-            };
-        }
-        result[i] = if mean_inside {
-            -log_inside.exp_m1()
-        } else {
-            log_inside.exp()
-        };
-    }
-    finite_scores(result)
-}
-
 /// Direction of a scalar response optimization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptimizationDirection {

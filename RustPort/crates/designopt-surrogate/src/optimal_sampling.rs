@@ -37,7 +37,7 @@ impl Default for OptimalSamplingOptions {
     fn default() -> Self {
         Self {
             trial_count: 10,
-            exploration_factor: 0.0,
+            exploration_factor: 0.5,
             optimizer: AcquisitionOptimizerOptions::default(),
             nonconvergence: SamplingNonconvergence::UseCandidate,
             retain_candidates: false,
@@ -184,9 +184,9 @@ pub fn sample_limit_optimal_acquisition(
     )
 }
 
-/// Optimize pure latent uncertainty with a closed predicted-region constraint, including one-sided boundaries.
-/// Prefer eligible feasible results. If every result violates the region, keep the largest gain with an explicit regional fallback.
-/// Two absent sides deliberately define an empty region here, matching the source constrained route's fallback contract.
+/// Optimize pure latent uncertainty with a closed constraint, then apply the requested region membership rule.
+/// Intervals include boundaries. One-sided exteriors exclude their boundary. Missing regions fail before work.
+/// If no eligible result belongs, keep the largest gain and explicitly report regional fallback.
 pub fn sample_exploration_optimal_acquisition(
     request: &CandidateRequest<'_>,
     target: &SamplingTarget,
@@ -215,7 +215,12 @@ fn sample_optimal(
 ) -> Result<OptimalSamplingResult> {
     let started = Instant::now();
     let exploration = mode == RegionalSamplingMode::Exploration;
-    validate_regional_request(request, target, exploration, true)?;
+    if exploration && target.lower.is_none() && target.upper.is_none() {
+        return Err(DesignOptError::InvalidInput(
+            "exploration needs at least one region limit".into(),
+        ));
+    }
+    validate_regional_request(request, target, exploration, false)?;
     if options.trial_count == 0
         || (!exploration
             && (options.exploration_factor.is_nan() || options.exploration_factor < 0.0))
@@ -437,7 +442,19 @@ fn sample_optimal(
     let mut selected_membership = None;
     if !novel.is_empty() {
         let membership = if exploration {
-            Some(constraint(candidates.view())?.mapv(|residual| residual <= 0.0))
+            predictor_calls.set(predictor_calls.get() + 1);
+            predictor_rows.set(predictor_rows.get() + candidates.nrows());
+            let prediction = checked_selected_prediction(
+                request.model.predict(candidates.view())?,
+                candidates.nrows(),
+                target.output,
+            )?;
+            Some(
+                prediction
+                    .mean
+                    .column(0)
+                    .mapv(|value| crate::sampling::membership(value, target, true)),
+            )
         } else {
             None
         };

@@ -1,6 +1,6 @@
 # Native learning collaborators and physical evidence
 
-The additive workflow APIs expose source learning choices without changing the earlier native trainers.
+The workflow APIs expose the target Python learning choices through native algorithms.
 Each algorithm keeps scientific work, physical response evidence, and model snapshots separate.
 
 ## Bayesian starts and optimizers
@@ -26,7 +26,7 @@ If every refinement is already known, that output returns no proposal.
 It does not silently replace a refinement with its sampled start.
 All outputs share the pre-round ledger. Joint novelty filtering occurs in the runner.
 
-Per-output evidence is the workflow's typed round state, `Vec<BayesianOutputSelection>`.
+Per-output evidence is `strategy_diagnostics`, an immutable `Rc<Vec<BayesianOutputSelection>>`.
 It contains effective options, starts, optimizer output, final uncertainty values, and actual collaborator call counts.
 Disable large diagnostic arrays explicitly with `retain_diagnostics=false`.
 `BayesianWorkflowOptions::learning_options()` returns append-update and all-proposals policies.
@@ -44,7 +44,12 @@ Physical groups accept signed infinity and reject NaN.
 An absent group is `None`. A present zero-column group remains present.
 `LearningEvaluation::from_core` preserves both core mapping groups, including empty groups.
 
-`train_mapping_workflow` passes selected finite responses to the shared learning runner.
+`train_mapping_workflow` passes selected non-NaN responses to the shared learning runner.
+Signed infinity marks a rejected design. The model filters that row from regression training.
+The unused channel can also hold signed infinity.
+Raw observations stay in physical records and the distinct-coordinate evaluation ledger.
+Bayesian and top-down results return accepted rows from the final model.
+A batch without any finite new selected row cannot perform an append update and returns an error.
 `LearningResponseChoice` selects performance or physical feasibility.
 A mutable `LearningMeasureSelector` can apply another explicit transformation.
 For example, classifier learning converts infinite rejection responses into finite Boolean labels.
@@ -67,6 +72,7 @@ let mut strategy = ExplorationCandidateStrategy {
 };
 let options = LearningWorkflowOptions {
     run: LearningRunOptions { iterations: 1, ..Default::default() },
+    snapshot: LearningSnapshotPolicy { mode: LearningSnapshotMode::MetricsOnly, ..Default::default() },
     ..Default::default()
 };
 let result = train_mapping_workflow(
@@ -93,8 +99,8 @@ An enriched trace event carries the original round record and its complete physi
 It supports streamed metadata when history retention is disabled.
 Missing acquisition values remain optional.
 Empty requested rounds have no invented physical evaluation.
-An omitted empty final round can still have a real model checkpoint.
-Its `final_checkpoint_evaluation` identifies that round and reports no physical evaluation.
+An empty round holds no snapshot and never becomes the final checkpoint.
+`final_checkpoint_evaluation` identifies the physical batch of the final productive update.
 
 Complete channel aggregates require that channel in every historical and newly evaluated batch.
 If any batch lacks it, the complete aggregate stays unavailable.
@@ -117,11 +123,13 @@ The native support-vector classifier can start from one label and later fit both
 Capture classifier settings in the fallible classifier factory.
 Weighted fitting can use an explicit shared-runner fitter and the adapter's `fit_weighted` method.
 
-`ClassifierBoundaryStrategy` filters known designs before prediction.
+`ClassifierBoundaryStrategy` predicts and validates the complete candidate pool before novelty filtering.
 It selects the smallest absolute signed decision margin.
 This margin is not a probability of classification error.
-The source defaults use a 1000-row pool, one tenfold retry, and retained candidate evidence.
-The earlier `train_classifier_active` defaults remain unchanged.
+The defaults use a 1000-row pool and retained candidate evidence.
+A pool without novel designs triggers exactly one bounded retry.
+For count `C` and dimension `d`, its size is `max(C, min(10*C, 2_000_000, 67_108_864/(3*d+8)))`.
+The integer division rounds down. The retry never shrinks the first pool.
 Records contain actual proposed rows, novel rows, pool calls, predictor calls, and predictor rows.
 
 The following example resumes a fitted one-class classifier without another fit or evaluation.
@@ -139,9 +147,11 @@ let mut classifier = SvmClassifier::default();
 classifier.fit(samples.view(), labels.view(), None)?;
 let model = ClassifierWorkflowModel::from_fitted(
     classifier, samples.view(), labels.view(),
+    ClassificationPredicate::new(LearningResponseChoice::Performance, array![f64::NEG_INFINITY], array![0.0])?,
 )?;
 let options = LearningWorkflowOptions {
     run: LearningRunOptions { iterations: 0, ..Default::default() },
+    snapshot: LearningSnapshotPolicy { mode: LearningSnapshotMode::MetricsOnly, ..Default::default() },
     ..Default::default()
 };
 let result = train_classifier_workflow(
@@ -170,3 +180,68 @@ The adapter copies its known label arrays and weights separately.
 No universal `Clone`, `Send`, or `Sync` requirement is introduced.
 Providers must independently copy any shared mutable callback state that later fits could change.
 External callback effects, serialized reconstruction, and completed physical work cannot be rolled back automatically.
+
+## Label provenance and SVM search
+
+A resumed classifier requires the `ClassificationPredicate` that produced its labels.
+The predicate stores the response channel and inclusive limits.
+NaN disables its respective bound. Scalar vectors broadcast when predicates are compared.
+A mismatched channel or limit fails before sampling or physical evaluation.
+The mapping result and the retained classifier expose this predicate for the next resume.
+
+SVM means support-vector machine. Two-class defaults use a Gaussian kernel and equal class prior weights.
+Each class receives half of the total observation weight.
+The center and sample variance use these weights, including the denominator `1-sum(w^2)`.
+An exactly constant design column gets its actual value as center and unit scale.
+Without search, the kernel coefficient is `1/d`, including constant coordinates in `d`.
+
+The default searches 50 independent log-uniform pairs of box constraint and kernel scale in `[1e-3,1e3]`.
+Shuffle each class, concatenate the classes, then deal rows continuously into `min(5,n)` folds.
+Fit each fold's preprocessing on its training rows only.
+Pool all weighted validation predictions and average the two class recalls.
+The first pair with the best score wins and is refitted on all rows.
+One minority row skips search because every training fold cannot keep both classes.
+Set `hyperparameter_trials=None` for a fixed fit. This cheaper choice can classify worse.
+The default costs `min(5,n)*50+1` estimator fits when search applies.
+Learning `model_fits` counts the trainer once; SVM diagnostics report internal estimator fits separately.
+
+Each fit restarts its own seeded native ChaCha8 search stream.
+It does not consume the workflow sampling stream.
+NumPy uses another random stream, so seeded random bits and selected pairs can differ across backends.
+The search space, folds, objective, budget and tie rule remain the same.
+
+## Snapshot and stopping decisions
+
+The default retains every independent pre-update model.
+Parameter and checkpoint modes keep update one, every cadence-th update, and the final update when requested.
+Cadence counts productive model updates. Empty rounds do not advance it.
+With final retention, off-cadence pre-update state is held as one pending copy.
+If an empty round follows the last update, only `final_checkpoint` receives that pending state.
+The previously stored or streamed cadence record stays unchanged.
+`retain_final=false` avoids off-cadence copies. Metrics-only mode copies no model.
+Generic Rust models supply an independent snapshot provider when an update needs one.
+Python bindings install native clones or independent callback deep copies by default.
+
+Only the expensive-evaluation budget limits work. New initialization needs a positive allowance.
+Initialization samples once and removes duplicates unless repeats are enabled.
+The in-run ledger starts from retained training rows and keeps every newly evaluated coordinate.
+No external initial ledger, model-fit budget, or no-progress allowance is accepted.
+Basic, Bayesian and classifier routes stop at their first empty requested round.
+Top-down continues because a later round can use another sampler.
+`completed_rounds` counts updates. `proposal_rounds` counts requested rounds independently.
+
+## Sampling defaults
+
+An omitted random candidate count or line-search ray count uses
+`min(1_000_000, floor(53_687_091/(3*d+8)))` for design width `d`.
+Explicit positive counts remain available and can exceed that default.
+The larger default improves search resolution and increases work and memory.
+Each scheduled sampler owns its own count, exploration factor, and callbacks.
+The trainer carries no evolving acquisition state or acquisition updater.
+
+Optimized limit sampling defaults to exploration factor `0.5`.
+The general Gaussian margin function still defaults to zero.
+Optimized exploration keeps closed optimizer constraints, then checks the final region separately.
+Intervals include their boundaries. One-sided exteriors exclude their boundary.
+A boundary-only result is reported as a regional fallback.
+Exploration without either limit fails before sampling or prediction.

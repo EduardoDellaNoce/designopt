@@ -1,136 +1,170 @@
-# Native Gaussian-process covariance optimizers
+# Gaussian-process fitting and optimizer boundary
 
-`with_covariance_optimizer` replaces continuous covariance fitting through a typed native provider.
-It keeps the existing covariance, mean-basis, standardization, uncertainty, and failure policies.
-No optimizer provider is selected by default.
-The default remains the established deterministic multistart coordinate pattern search.
+Each response output owns its covariance, profiled trend, selected family, and fitting evidence.
+Only design coordinates are standardized. Responses keep their original units and location.
+Signal and noise standard deviations use original response units.
 
-## Inputs, output, and numerical domain
+## Inputs and defaults
 
-`GaussianCovarianceOptimizer::optimize` receives one `GaussianCovarianceProblem` per configured start.
-The problem exposes a scalar objective, initial vector, inclusive bounds, coordinate meanings, and native search controls.
-It also reports the zero-based start index and configured start count.
-Mutable closures implement the trait.
-Capture implementation-specific settings in the closure instead of untyped keyword maps.
-No Python runtime, `Send`, or `Sync` bound is required.
+`GaussianProcessOptions::default()` resolves data-based starts during fitting.
+Empty lengths use `max(1e-3, sample_std(fitting_X))` per coordinate.
+Unset signal and noise deviations use `max(1e-3, sample_std(y) / sqrt(2))`.
+The unset noise lower bound uses `max(1e-3, 0.01 * sample_std(y))`.
+A fixed noise deviation rises to its lower bound.
+One row has zero sample spread and disables continuous optimization.
 
-All optimization coordinates use natural logarithms of positive covariance settings.
-The coordinate list contains one `LengthScale { coordinate }` per input dimension.
-It then contains `NoiseVariance` when noise optimization is enabled.
-Fixed noise does not occupy a coordinate.
-Disabling hyperparameter optimization skips every optimizer callback and keeps the configured settings.
-The native starting-point and bound policies remain unchanged.
+Design standardization uses sample deviation with divisor `n - 1`.
+Columns below `sqrt(epsilon)` deviation remain unchanged, including their location.
+Exactly constant columns also remain unchanged.
+Other models retain the shared population-standardization helper.
 
-The controlled objective accepts finite in-bounds vectors with exactly the enabled width.
-Malformed queries return typed input errors.
-Unrepresentable positive parameters or numerical covariance failures return positive infinity to the provider.
-Other covariance callback errors propagate through the objective.
+Default selection searches exponential, Matern 3/2, Matern 5/2, rational quadratic, and squared exponential, in that order.
+Bases are zero, constant, linear, and pure quadratic, in that order.
+Pure quadratic means `[1, x, x^2]`, without cross products.
+Each output uses five modulo folds by default.
+Its 256-fit budget reserves one final all-data fit.
+This default intentionally costs more because it compares predictive quality across families.
+Set both candidate lists to `None` to skip family scoring.
+For an algorithm comparison, supply explicit lengths, signal deviation, noise deviation, and noise lower bound.
+Set `optimize_hyperparameters=false` to fix those values.
+Custom covariance and trend callbacks fix their respective family axes.
+Custom covariance owns its amplitude and has no fitted signal-deviation value.
 
-The objective is negative log marginal likelihood.
-It first factors the covariance matrix with observation noise.
-For residual matrix `R`, shared covariance `K`, noise variance `v`, and `m` outputs, let
-`K + v I = L Lᵀ`.
-The objective is
+## Profiled likelihood
 
-`0.5 trace(Rᵀ (K + v I)⁻¹ R) + m sum(log(diag(L))) + 0.5 n m log(2π)`.
+Factor observation covariance as `C = K + sigma^2 I = L L^T`.
+Whiten the basis and response: `A = L^(-1) H`, `b = L^(-1) y`.
+Solve `min_beta ||A beta - b||^2` by minimum-norm singular value decomposition.
+This preserves the shared numerical-rank threshold and handles duplicate basis columns.
+No normal equations are formed.
 
-The first term measures residual mismatch relative to the modeled covariance.
-The second term penalizes covariance volume through its determinant.
-The last term normalizes the Gaussian density.
-The mean-basis coefficients stay fixed during this optimization, as in the native default.
-Estimated mean coefficients and covariance parameters contribute no extra predictive uncertainty.
+For `r = b - A beta`, solve `L^T alpha = r`.
+The negative profiled log marginal likelihood is
+`0.5 ||r||^2 + sum(log(diag(L))) + 0.5 n log(2 pi)`.
+Every covariance candidate gets its own trend coefficients.
+The chosen factor, coefficients, and residual weights are retained together.
+Prediction uses `H_query beta + K_query,train alpha`.
+Trend-coefficient estimation uncertainty is excluded, as in the target exact fit.
 
-## Accepted parameters and evidence
+## Continuous optimization
 
-`GaussianCovarianceSolution` reports `Converged` or `Nonconverged` explicitly.
-Every supplied parameter vector must be finite, bounded, and correctly sized.
-A converged result must supply such a vector.
-Reported objective values, call counts, iterations, and messages remain optional.
-Missing work is not replaced with zero.
+`GaussianCovarianceOptimizer::optimize` receives a `GaussianCovarianceProblem` per meaningful start.
+Mutable closures implement this trait and can capture typed solver settings.
+Clones share callback state through `Rc`. External callback side effects cannot be rolled back.
+No `Send` or `Sync` requirement applies.
 
-The fitter invokes every configured start.
-It independently recomputes the likelihood at each converged candidate.
-It selects the smallest valid recomputed objective.
-A provider's inaccurate reported objective cannot change that ranking.
-Convergence describes the provider's stopping rule, not a certified global optimum or prediction accuracy.
+Unconstrained coordinates use natural logarithms in this order:
+enabled lengths, rational-quadratic shape, built-in signal deviation, and noise offset.
+Noise decodes as `sigma = lower_bound + exp(gamma)`.
+Its first offset is at least `1e-3`.
+There are no artificial length or noise bounds.
+Malformed vectors return input errors.
+Unrepresentable decoded settings and numerical covariance failures return an infinite objective.
 
-`GaussianCovarianceOptimizerDiagnostics` retains all provider reports and numerical rejection messages.
-It separates actual optimizer calls, actual controlled-objective calls, independently validated candidates, and reported work.
-`likelihood_evaluations` also includes the independent candidate validations and any explicit reduced fallback.
-Optional objective history stores finite native objective values.
-Its sampling pattern depends on the chosen backend.
+`GaussianLogLikelihood::gradient` supplies analytic built-in derivatives and returns `None` for custom covariance.
+The likelihood caches the last value and derivative to reuse its factorization.
+The derivative is `0.5 sum((C^(-1) - alpha alpha^T) * dC)`.
+Cholesky linear solves supply its trace weights.
+The envelope theorem removes derivatives of already-profiled trend coefficients.
+A custom covariance can use numerical differences.
 
-Configured and fitted provenance identify the optimizer provider.
-Names describe intent; they do not prove callback identity.
-Callback code and captured state are not serializable here.
-Cloning a model shares its mutable optimizer handle.
-External callback side effects cannot be rolled back.
-Failed replacement fitting preserves the last successful data, predictions, parameters, and diagnostics.
+Native fitting uses Broyden-Fletcher-Goldfarb-Shanno (BFGS) updates and Armijo backtracking.
+This native solver differs from SciPy L-BFGS-B.
+Convergence describes its stopping rule, not a global optimum or predictive accuracy.
+A custom provider can supply another solver through the same boundary.
 
-## Failure policy
+`maximum_search_iterations` is a positive per-start native BFGS iteration limit. Its default is 1000.
+Custom providers receive the same requested limit.
+`search_step_tolerance` is positive and finite. Its default is `1e-6`.
+It bounds the absolute maximum-coordinate likelihood gradient in logarithmic parameters.
+It also tests an accepted full step with `||step||_2 <= tolerance * (1 + ||log_parameters||_2)`.
+A backtracked displacement alone does not establish convergence.
 
-A returned optimizer error propagates unchanged, including `DesignOptError::Numerical`.
-Such an error does not become ordinary nonconvergence and does not trigger fallback.
-Invalid callback result shapes, nonfinite reported objectives, and invalid parameter coordinates are explicit input errors.
+A stalled strict-decrease search can request up to 60 backtracking likelihood trials.
+Each uncached representable trial profiles the likelihood using Cholesky factorization and a minimum-norm trend solve.
+The runtime cost of these trials is unmeasured.
 
-Reported nonconvergence is different.
-If every start reports nonconvergence, `fit_failure_action` decides whether fitting fails or runs its reduced fallback.
-If converged candidates fail numerical likelihood validation, diagnostics record numerical rejection.
-The same configured failure policy applies to that numerical case.
-An accepted candidate from another start prevents unnecessary fallback.
+The default start count is one.
+Extra starts draw log lengths uniformly from `log(1e-3)` to `log(1e3)`.
+Noise draws range from `1e-4` to `max(1e-3, 10 sample_std(y))` before offset encoding.
+Shape and signal retain their first-start values.
+Only shape or signal optimization therefore uses one start.
+The seed uses native ChaCha8 and does not reproduce NumPy's random sequence.
 
-Fallback preserves observations, standardization, and the selected mean basis.
-It uses squared-exponential covariance, fixed initial scales, and noise of at least `1e-8`.
-It does not invoke the failed optimizer again.
-Fallback retains primary provider evidence and does not certify accuracy.
+## Decisions and recovery
 
-## A complete grid-search provider
+`Converged` candidates need finite recomputed likelihoods and gradients, with representable decoded settings.
+`LineSearchStopped` additionally needs strict improvement over its own start.
+`Nonconverged` candidates never win, even with a lower objective.
+The first minimum recomputed objective wins. Reported objectives cannot reverse this ranking.
+Input errors and optimizer callback errors propagate unchanged.
+Numerical rejection and reported nonconvergence permit configured recovery.
 
-This example evaluates five logarithmic length scales.
-Its stopping rule is completion of that finite grid.
-It finds the best grid value, not a continuous or global optimum.
-A denser grid costs more likelihood evaluations and can select a better fit.
-This explicit example policy does not change the native default.
+Recovery retries only the failed output through the same profiled pipeline.
+Its default is squared exponential with constant trend, data-based settings, optimization enabled, and one start.
+Typed recovery settings disable family search and recursive recovery.
+They are validated before primary fitting.
+A failed replacement fit preserves previous predictions, training data, and diagnostics.
 
-```rust
-use designopt_surrogate::*;
-use ndarray::{array, Array1};
-# fn main() -> Result<()> {
-let provider = |problem: &mut GaussianCovarianceProblem<'_>| {
-    let mut best: Option<(Array1<f64>, f64)> = None;
-    let (lower, upper) = problem.log_bounds[0];
-    for weight in [0.0, 0.25, 0.5, 0.75, 1.0] {
-        let parameters = array![(1.0 - weight) * lower + weight * upper];
-        let value = problem.objective.evaluate(parameters.view())?;
-        if value.is_finite() && best.as_ref().is_none_or(|(_, old)| value < *old) {
-            best = Some((parameters, value));
-        }
-    }
-    let Some((parameters, value)) = best else {
-        return Ok(GaussianCovarianceSolution::nonconverged("no finite grid candidate"));
-    };
-    let mut result = GaussianCovarianceSolution::converged(parameters);
-    result.reported_objective = Some(value);
-    result.reported_objective_calls = Some(5);
-    result.message = Some(String::from("five logarithmic grid points evaluated"));
-    Ok(result)
-};
-let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
-    standardize: false,
-    optimize_noise: false,
-    noise: 0.05,
-    length_scale_bounds: (0.02, 2.0),
-    optimizer_starts: 1,
-    fit_failure_action: FitFailureAction::Error,
-    ..Default::default()
-}).with_covariance_optimizer("five-point logarithmic grid", provider)?;
-model.fit(array![[0.0], [0.5], [1.0]].view(), array![[0.0], [1.0], [0.0]].view())?;
-let diagnostics = model.diagnostics.as_ref().unwrap();
-assert!(!diagnostics.used_fallback);
-assert_eq!(diagnostics.covariance_optimizer.as_ref().unwrap().actual_objective_calls, 5);
-assert!(model.predict(array![[0.25]].view())?.mean[[0, 0]].is_finite());
-# Ok(()) }
-```
+Scoring fits disable recovery so another family's fit cannot be scored under the candidate name.
+Numerical scoring-fit failures score infinity and skip the pair's remaining folds.
+Attempted failed fits remain counted.
+Ties and all-infinite scores keep the first pair for final fitting.
+Prediction errors and nonfinite losses propagate instead of becoming candidate-fit failures.
+Custom losses receive complete single-output arrays in accepted input order.
+Optional scoring weights use safe normalization and never weight covariance fitting.
 
-Use `use_builtin_covariance_optimizer()` to restore the default provider selection for the next fit.
-Changing a builder does not alter predictions from the last successful fit before another fit occurs.
+## Diagnostics and Python callbacks
+
+`GaussianProcessFitDiagnostics.outputs` contains one record per output.
+Selected families and actual fitted recovery provenance remain separate.
+Records retain trend coefficients, rank, response spread, failure kinds, fit counts, and optional history.
+`likelihood_evaluations` covers only the successful primary or recovery continuous fit.
+On recovery, add `primary_likelihood_evaluations` for total final-fitting work.
+`model_selection_fit_count` separately counts scoring attempts.
+Scoring likelihood work is outside final continuous-fit counts.
+Actual scalar calls, gradient calls, likelihood evaluations, and provider reports remain separate.
+A returned provider vector that cannot decode performs no likelihood reevaluation and adds zero to its evaluation count.
+
+Python optimizer generators yield parameter arrays for scalar values.
+They can yield `{'parameters': array, 'gradient': True}` for a value/optional-gradient dictionary.
+No borrowed objective escapes into Python. Controls and arrays are copied.
+Reports accept `converged`, `line_search_stopped`, and `nonconverged`.
+`with_gaussian_selection_loss` attaches a synchronous loss and preserves original Python exceptions.
+
+## Preserved numerical paths and limits
+
+Training retains symmetric eight-lane stable-distance evaluation and half-plus-half averaging.
+Signal variance multiplies correlation before the symmetry average.
+Noise variance is added directly to the diagonal before factorization.
+The final backward solve reuses the whitened residual.
+Custom symmetry uses absolute tolerance `1e-12 * max(abs(K))` and relative tolerance `1e-10`, before noise.
+Both directional relative tests must pass. Accepted triangles retain native symmetry averaging.
+
+Unit-signal squared-exponential prediction retains the reviewed blocked helper and checked scalar fallback.
+Profiling changes coefficients but not posterior conditioning identities.
+Actual coefficient norms and trend additions remain inside its error checks.
+Response transformation is the identity. Absolute budgets therefore cover zero and tiny responses directly.
+Other signal amplitudes use checked scalar conditioning until amplitude-aware sensitivity bounds receive review.
+The separate amplitude integration proposal remains disabled.
+Its local bounds do not certify cross-call, cross-output, or acquisition decisions.
+Negative posterior variance beyond roundoff still raises a numerical error.
+
+Review the profiled derivatives, solver acceptance, and restricted acceleration assumptions before qualification.
+Keep compilation, behavior tests, package checks, and performance measurements separate.
+
+## Review repairs
+
+Every accepted BFGS line-search step must strictly lower the finite objective.
+Rounded equality is a line-search stop, never progress.
+Only a full accepted step can satisfy the small-step convergence rule.
+The derivative at every accepted iterate, including the final permitted iterate, is checked for convergence.
+An observed start value is retained for the driver's line-search acceptance comparison.
+That comparison does not append a duplicate start to objective history.
+A provider vector that decodes outside the positive finite range is a convergence failure.
+
+The scalar variance roundoff allowance is `256 epsilon max(abs(prior), abs(projection))`.
+Both terms use squared response units. There is no absolute unit floor.
+This allowance preserves the existing relative subtraction policy; it does not certify ill-conditioned covariance solves.
+Family scoring calculates conditional means only, so unused variance errors do not abort selection.
+Public uncertainty prediction keeps its checked variance errors.

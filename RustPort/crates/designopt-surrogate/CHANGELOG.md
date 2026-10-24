@@ -1,5 +1,51 @@
 # Changelog
 
+## Unreleased
+
+### Gaussian processes
+
+- Fit independent outputs with default five-kernel/four-trend, five-fold family selection and a 256-fit cap per output.
+  Profile trend coefficients for each covariance candidate.
+- Replace variance and log-bound controls with original-unit signal/noise standard deviations and unconstrained log coordinates.
+  Use native BFGS and complete reduced-family recovery. Remove retired interfaces without aliases.
+- Retain per-output provenance, rank, primary failures, recovery, actual likelihood work, and independent optimizer validation.
+  Keep nonunit signal amplitudes on the checked scalar prediction route.
+- Require strict likelihood decrease in native BFGS line searches.
+  Only a full accepted step can satisfy step convergence; backtracking alone cannot establish convergence.
+- Check the likelihood gradient at every accepted iterate, including the last permitted iterate.
+- Use a posterior-variance roundoff allowance in squared response units without an absolute unit floor.
+- Score Gaussian-process families from conditional means without unused posterior-variance work or variance errors.
+- Reuse observed start likelihoods for line-search acceptance without duplicate start history entries.
+- Classify returned optimizer settings outside the positive finite range as convergence failure.
+  Preserve numerical factorization failures as a separate failure kind.
+- Restore readable ASCII likelihood formulas and document native iteration limits and the dual gradient/full-step tolerance.
+- Count zero likelihood reevaluations for an undecodable provider result.
+  Recovery work and attempted candidate validation retain separate counts.
+- A stalled strict-decrease search can request up to 60 backtracking likelihood trials.
+  Uncached representable trials factor covariance and solve the profiled trend. This runtime cost is unmeasured.
+- Keep the amplitude-aware prediction extension disabled. Nonunit signals retain checked scalar prediction.
+
+### Other regression models
+
+- Replace feature-count cross-validation selection with hierarchical weighted partial F-tests and selected-term evidence.
+- Add Gaussian random-feature epsilon-insensitive regression and automatic per-output regression factories.
+  Keep squared-loss kernel ridge as a separate model.
+- Add polynomial feature-byte admission and immediate initial-parameter validation for custom nonlinear responses.
+- Admit generalized-weight roundoff asymmetry through the symmetric part.
+  Preserve representable scaled metrics and documented infinite error signals.
+- Round uncertainty-search rank endpoints half away from zero and retain the actual sampling box.
+  Default omitted cascade-forward L2 regularization to zero.
+
+### Classification and sequential learning
+
+- Default SVM classification to 50 stratified search trials with fold-local weighted preprocessing and actual internal-fit counts.
+  Require matching classification predicates when resuming fitted models.
+- Remove obsolete fit/no-progress caps and mutable acquisition-state controls.
+  Separate productive updates from proposal rounds; preserve route-specific empty-round behavior and accepted-row ownership.
+- Default snapshots to independent pre-update full models.
+  Use dimension-derived omitted regional counts while preserving explicit 1,000-row classifier defaults and bounded retry work.
+- Remove Gaussian misclassification probability. Keep the signed margin and post-check strict one-sided optimized exploration.
+
 ## Performance continuation
 
 - Reuse symmetric Gaussian training work and the existing solve. Admit bounded radial fits through an ideal-Gaussian perturbation bound, retaining original rank, residual, and fallback checks.

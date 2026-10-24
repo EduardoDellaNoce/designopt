@@ -72,6 +72,7 @@ fn per_output_custom_batches_select_distinct_uncertainty_maxima_and_keep_unknown
         .fit(array![[0.5]].view(), array![[0.5, 0.5]].view())
         .unwrap();
     let mut options = strategy.options.learning_options();
+    options.snapshot.mode = LearningSnapshotMode::MetricsOnly;
     options.run.iterations = 1;
     let result = train_learning_workflow(
         || Ok(TwoOutputModel::default()),
@@ -97,7 +98,7 @@ fn per_output_custom_batches_select_distinct_uncertainty_maxima_and_keep_unknown
     let history = result.history.unwrap();
     assert_eq!(history[0].designs, array![[1.0], [0.0]]);
     assert_eq!((result.evaluated_rows, result.model_fits), (2, 1));
-    for selection in &history[0].acquisition_state {
+    for selection in history[0].strategy_diagnostics.iter() {
         let report = selection.optimization.as_ref().unwrap();
         assert_eq!(
             (

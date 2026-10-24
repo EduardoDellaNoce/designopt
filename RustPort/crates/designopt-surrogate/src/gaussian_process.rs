@@ -1,16 +1,17 @@
 //! Gaussian-process conditioning with explicit observation-noise and recovery evidence.
 //!
-//! Fit a trend by ordinary least squares, then condition a covariance kernel on its residuals.
-//! Hyperparameters use bounded search in logarithmic coordinates. This native search differs from SciPy L-BFGS-B.
+//! Each output selects its family and profiles its trend against every covariance candidate.
+//! Signal and noise deviations use original response units. Only design columns are standardized.
 
 use crate::linalg::{array, dense, least_squares};
 use crate::protocol::{unfitted, validate_query};
-use crate::regression::{linear_features, polynomial_exponents, polynomial_features};
+use crate::regression::linear_features;
 use crate::{
     GaussianCovarianceOptimizer, GaussianCovarianceOptimizerDiagnostics,
-    GaussianCovarianceOptimizerTrial, GaussianCovarianceProblem, GaussianLogParameter,
-    GaussianOptimizerProvenance, GaussianOptimizerStatus, Prediction, PredictionModel,
-    SurrogateModel, TrainableModel, TrainingData, UncertaintyKind,
+    GaussianCovarianceOptimizerTrial, GaussianCovarianceProblem, GaussianLogLikelihood,
+    GaussianLogParameter, GaussianOptimizerProvenance, GaussianOptimizerStatus, Prediction,
+    PredictionModel, SurrogateModel, TrainableModel, TrainingData, UncertaintyKind, ValidationPlan,
+    ValidationSplit,
 };
 use designopt_core::{DesignOptError, Result};
 use nalgebra::{DMatrix, Dyn, linalg::Cholesky};
@@ -23,6 +24,9 @@ mod gaussian_prediction;
 
 #[path = "gaussian_training.rs"]
 mod gaussian_training;
+
+#[path = "gaussian_fitting.rs"]
+mod gaussian_fitting;
 
 /// Native covariance callback in fitted coordinates. Return a finite `left.rows × right.rows` matrix.
 /// Length scales are positive, with one entry per coordinate. Standardization follows model options.
@@ -54,7 +58,7 @@ where
 
 /// Native mean-basis callback. Return a finite matrix with one row per fitted-coordinate input row.
 /// Keep basis columns and their order identical during fitting and prediction. Zero columns express a zero trend.
-/// Ordinary least squares fits the basis coefficients before covariance conditioning. Their uncertainty is excluded.
+/// Covariance-weighted least squares profiles the basis coefficients for each covariance candidate. Their uncertainty is excluded.
 pub trait GaussianTrend {
     /// Evaluate finite basis columns for each input row. Return the same ordered columns throughout the fitted model's lifetime.
     fn basis(&self, samples: ArrayView2<'_, f64>) -> Result<Array2<f64>>;
@@ -91,6 +95,10 @@ struct GaussianCallbacks {
     covariance: Option<(String, Rc<dyn GaussianCovariance>)>,
     trend: Option<(String, Rc<dyn GaussianTrend>)>,
     optimizer: Option<(String, Rc<RefCell<dyn GaussianCovarianceOptimizer>>)>,
+    selection_loss: Option<(
+        String,
+        Rc<RefCell<crate::validation::ModelSelectionLoss<'static>>>,
+    )>,
 }
 
 impl std::fmt::Debug for GaussianCallbacks {
@@ -100,6 +108,10 @@ impl std::fmt::Debug for GaussianCallbacks {
             .field("covariance", &self.covariance.as_ref().map(|c| &c.0))
             .field("trend", &self.trend.as_ref().map(|c| &c.0))
             .field("optimizer", &self.optimizer.as_ref().map(|c| &c.0))
+            .field(
+                "selection_loss",
+                &self.selection_loss.as_ref().map(|c| &c.0),
+            )
             .finish()
     }
 }
@@ -119,7 +131,7 @@ impl GaussianCallbacks {
                 GaussianOptimizerProvenance::Fixed
             } else {
                 self.optimizer.as_ref().map_or(
-                    GaussianOptimizerProvenance::NativePatternSearch,
+                    GaussianOptimizerProvenance::NativeBfgs,
                     |callback| GaussianOptimizerProvenance::NativeCallback {
                         name: callback.0.clone(),
                     },
@@ -127,7 +139,8 @@ impl GaussianCallbacks {
             },
             callbacks_serializable: self.covariance.is_none()
                 && self.trend.is_none()
-                && self.optimizer.is_none(),
+                && self.optimizer.is_none()
+                && self.selection_loss.is_none(),
         }
     }
 }
@@ -170,7 +183,7 @@ impl GaussianKernel {
     }
 }
 
-/// The fitted mean functions. Their coefficients are held fixed during covariance conditioning.
+/// Mean basis functions. Covariance-weighted minimum-norm least squares fits their coefficients.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum GaussianBasis {
     Zero,
@@ -179,123 +192,242 @@ pub enum GaussianBasis {
     Quadratic,
 }
 
-/// Recovery policy for numerical covariance failures or search nonconvergence.
+/// Recovery policy after a numerical failure or continuous-optimizer nonconvergence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FitFailureAction {
-    /// Return the original failure and preserve the previous successful model.
     Error,
-    /// Attempt one squared-exponential fit with fixed initial scales and noise at least `1e-8`.
     Fallback,
 }
 
-/// The reason a bounded hyperparameter search ended.
+/// Continuous-fit completion. Convergence does not certify a global optimum or prediction accuracy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum HyperparameterTermination {
     Fixed,
     StepTolerance,
     IterationLimit,
     NumericalFailure,
-    /// The native provider reported convergence and the driver validated its bounded likelihood candidate.
     OptimizerConverged,
-    /// Every custom-provider start reported nonconvergence.
     OptimizerNonconvergence,
 }
 
-/// Settings for Gaussian-process regression. Noise is a variance in standardized response units.
-#[derive(Debug, Clone)]
-pub struct GaussianProcessOptions {
-    pub kernel: GaussianKernel,
-    pub basis: GaussianBasis,
-    /// One positive length scale, broadcast to every coordinate, or one per coordinate. Empty means ones.
-    pub length_scales: Vec<f64>,
-    pub noise: f64,
-    pub rational_quadratic_alpha: f64,
-    pub standardize: bool,
-    pub uncertainty_kind: UncertaintyKind,
-    pub optimize_hyperparameters: bool,
-    pub optimize_noise: bool,
-    pub optimizer_starts: usize,
-    pub maximum_search_iterations: usize,
-    pub search_step_tolerance: f64,
-    pub length_scale_bounds: (f64, f64),
-    pub noise_bounds: (f64, f64),
-    pub fit_failure_action: FitFailureAction,
-    pub retain_history: bool,
+/// Recognized primary-fit failures. Input errors and optimizer callback errors never become recovery evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum GaussianFitFailureKind {
+    Numerical,
+    Convergence,
 }
 
-impl Default for GaussianProcessOptions {
+/// Complete nonrecursive recovery settings. Unset deviations and lengths use this output's data.
+/// Recovery uses the primary standardization, uncertainty convention, optimizer, and numerical controls.
+#[derive(Debug, Clone)]
+pub struct GaussianFallbackOptions {
+    pub kernel: GaussianKernel,
+    pub basis: GaussianBasis,
+    pub length_scales: Vec<f64>,
+    pub signal_standard_deviation: Option<f64>,
+    pub noise_standard_deviation: Option<f64>,
+    pub noise_standard_deviation_lower_bound: Option<f64>,
+    pub rational_quadratic_alpha: f64,
+    pub optimize_hyperparameters: bool,
+    pub optimize_length_scales: bool,
+    pub optimize_signal: bool,
+    pub optimize_noise: bool,
+    pub optimize_shape: bool,
+    pub optimizer_starts: usize,
+}
+
+impl Default for GaussianFallbackOptions {
+    /// Retry a squared-exponential constant-trend fit from data-based settings and one optimizer start.
     fn default() -> Self {
         Self {
             kernel: GaussianKernel::SquaredExponential,
             basis: GaussianBasis::Constant,
-            length_scales: vec![],
-            noise: 1e-8,
+            length_scales: Vec::new(),
+            signal_standard_deviation: None,
+            noise_standard_deviation: None,
+            noise_standard_deviation_lower_bound: None,
+            rational_quadratic_alpha: 1.0,
+            optimize_hyperparameters: true,
+            optimize_length_scales: true,
+            optimize_signal: true,
+            optimize_noise: true,
+            optimize_shape: true,
+            optimizer_starts: 1,
+        }
+    }
+}
+
+/// Independent-output Gaussian-process settings. Deviations use original response units.
+/// Empty lengths and unset deviations resolve from the fitted data.
+/// Default family selection intentionally performs more work than a fixed-family fit.
+#[derive(Debug, Clone)]
+pub struct GaussianProcessOptions {
+    pub kernel: GaussianKernel,
+    pub basis: GaussianBasis,
+    /// None fixes the configured family. A nonempty list searches that family axis.
+    pub kernel_candidates: Option<Vec<GaussianKernel>>,
+    pub basis_candidates: Option<Vec<GaussianBasis>>,
+    /// Empty uses sample deviations of fitting coordinates. One entry broadcasts.
+    pub length_scales: Vec<f64>,
+    pub signal_standard_deviation: Option<f64>,
+    pub noise_standard_deviation: Option<f64>,
+    pub noise_standard_deviation_lower_bound: Option<f64>,
+    pub rational_quadratic_alpha: f64,
+    pub standardize: bool,
+    pub uncertainty_kind: UncertaintyKind,
+    pub optimize_hyperparameters: bool,
+    pub optimize_length_scales: bool,
+    pub optimize_signal: bool,
+    pub optimize_noise: bool,
+    pub optimize_shape: bool,
+    pub optimizer_starts: usize,
+    pub seed: u64,
+    /// Positive native BFGS iteration limit per start. Default: 1000. Custom providers receive the same requested limit.
+    /// Each iteration permits up to 60 backtracking likelihood trials; their runtime cost is unmeasured.
+    pub maximum_search_iterations: usize,
+    /// Positive finite tolerance. Default: 1e-6. Bounds the absolute maximum-coordinate likelihood gradient in log parameters.
+    /// Also bounds an accepted full step: `||step||_2 <= tolerance * (1 + ||log_parameters||_2)`.
+    /// A backtracked displacement alone cannot establish convergence.
+    pub search_step_tolerance: f64,
+    pub fit_failure_action: FitFailureAction,
+    pub fallback_options: GaussianFallbackOptions,
+    pub model_selection_folds: usize,
+    /// Explicit folds address accepted rows. The validated plan must match the accepted row count.
+    pub model_selection_plan: Option<ValidationPlan>,
+    /// Optional raw-row scoring weights. Fitting remains unweighted.
+    pub model_selection_weights: Option<Array1<f64>>,
+    pub maximum_model_selection_fits: usize,
+    pub retain_history: bool,
+}
+
+impl Default for GaussianProcessOptions {
+    /// Search five kernels and four bases independently per output, with five modulo folds.
+    fn default() -> Self {
+        Self {
+            kernel: GaussianKernel::SquaredExponential,
+            basis: GaussianBasis::Constant,
+            kernel_candidates: Some(vec![
+                GaussianKernel::Exponential,
+                GaussianKernel::Matern32,
+                GaussianKernel::Matern52,
+                GaussianKernel::RationalQuadratic,
+                GaussianKernel::SquaredExponential,
+            ]),
+            basis_candidates: Some(vec![
+                GaussianBasis::Zero,
+                GaussianBasis::Constant,
+                GaussianBasis::Linear,
+                GaussianBasis::Quadratic,
+            ]),
+            length_scales: Vec::new(),
+            signal_standard_deviation: None,
+            noise_standard_deviation: None,
+            noise_standard_deviation_lower_bound: None,
             rational_quadratic_alpha: 1.0,
             standardize: true,
             uncertainty_kind: UncertaintyKind::Response,
             optimize_hyperparameters: true,
+            optimize_length_scales: true,
+            optimize_signal: true,
             optimize_noise: true,
-            optimizer_starts: 5,
-            maximum_search_iterations: 100,
-            search_step_tolerance: 1e-3,
-            length_scale_bounds: ((-8.0_f64).exp(), 8.0_f64.exp()),
-            noise_bounds: ((-25.0_f64).exp(), 1.0),
+            optimize_shape: true,
+            optimizer_starts: 1,
+            seed: 0,
+            maximum_search_iterations: 1000,
+            search_step_tolerance: 1e-6,
             fit_failure_action: FitFailureAction::Fallback,
+            fallback_options: GaussianFallbackOptions::default(),
+            model_selection_folds: 5,
+            model_selection_plan: None,
+            model_selection_weights: None,
+            maximum_model_selection_fits: 256,
             retain_history: false,
         }
     }
 }
 
-/// Evidence from covariance fitting. Recovery does not establish predictive accuracy.
+/// Held-out loss for one kernel and basis pair. Failed fits have infinite loss and retain their cause.
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct GaussianProcessFitDiagnostics {
-    pub accepted_rows: usize,
-    pub discarded_rows: usize,
+pub struct GaussianFamilyScore {
+    pub kernel: GaussianComponentProvenance,
+    pub basis: GaussianComponentProvenance,
+    pub loss: f64,
+    pub failure: Option<String>,
+}
+
+/// Per-output fitting evidence. Scoring attempts are separate from continuous-likelihood evaluations.
+/// On recovery, likelihood_evaluations covers recovery only; primary work has its own optional count.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GaussianOutputFitDiagnostics {
+    pub selected_kernel: GaussianComponentProvenance,
+    pub selected_basis: GaussianComponentProvenance,
+    pub fitted_provenance: GaussianProcessProvenance,
+    pub model_selection_scores: Vec<GaussianFamilyScore>,
+    pub model_selection_fit_count: usize,
     pub used_fallback: bool,
     pub primary_failure: Option<String>,
+    pub primary_failure_kind: Option<GaussianFitFailureKind>,
     pub primary_search_termination: Option<HyperparameterTermination>,
     pub primary_likelihood_evaluations: Option<usize>,
+    pub primary_covariance_optimizer: Option<GaussianCovarianceOptimizerDiagnostics>,
     pub search_termination: HyperparameterTermination,
     pub likelihood_evaluations: usize,
     pub negative_log_marginal_likelihood: f64,
     pub hyperparameters_at_bounds: bool,
     pub objective_history: Option<Vec<f64>>,
     pub covariance_optimizer: Option<GaussianCovarianceOptimizerDiagnostics>,
+    pub basis_coefficients: Array1<f64>,
+    pub basis_rank: usize,
+    pub response_sample_standard_deviation: f64,
     pub elapsed_seconds: f64,
 }
 
+/// Complete evidence from the last successful fit. No state is committed until all outputs succeed.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GaussianProcessFitDiagnostics {
+    pub accepted_rows: usize,
+    pub discarded_rows: usize,
+    pub outputs: Vec<GaussianOutputFitDiagnostics>,
+    pub elapsed_seconds: f64,
+}
+
+/// One output's fitted covariance and profiled trend, in original response units.
 #[derive(Debug, Clone)]
 struct GaussianFit {
     options: GaussianProcessOptions,
     callbacks: GaussianCallbacks,
     provenance: GaussianProcessProvenance,
-    scaled_samples: Array2<f64>,
+    scaled_samples: Rc<Array2<f64>>,
     x_mean: Array1<f64>,
     x_scale: Array1<f64>,
-    y_mean: Array1<f64>,
-    y_scale: Array1<f64>,
     beta: DMatrix<f64>,
     alpha: DMatrix<f64>,
     factor: Cholesky<f64, Dyn>,
     length_scales: Array1<f64>,
+    signal_standard_deviation: Option<f64>,
+    noise_standard_deviation: f64,
+    noise_standard_deviation_lower_bound: f64,
+    rational_quadratic_alpha: Option<f64>,
+    log_marginal_likelihood: f64,
+    // Unit response transformation keeps the reviewed unit-signal helper's interface.
+    y_mean: Array1<f64>,
+    y_scale: Array1<f64>,
     noise: f64,
 }
 
-/// Multi-output Gaussian-process response model with a shared fitted covariance.
-/// Marginal uncertainty excludes uncertainty in the fitted trend and hyperparameters.
-/// Fitting stores quadratic-size covariance arrays and takes cubic time per likelihood calculation.
+/// Independent-output Gaussian-process regression with transactional fitting and optional diagnostics.
+/// Each likelihood takes cubic time and quadratic storage in the accepted training-row count.
 #[derive(Debug, Clone, Default)]
 pub struct GaussianProcessSurrogate {
     pub options: GaussianProcessOptions,
     callbacks: GaussianCallbacks,
     data: Option<TrainingData>,
-    fitted: Option<GaussianFit>,
+    fitted: Option<Vec<GaussianFit>>,
     pub diagnostics: Option<GaussianProcessFitDiagnostics>,
 }
-
 impl GaussianProcessSurrogate {
-    /// Select a named mutable native covariance optimizer for the next fit. Built-in pattern search remains the default.
-    /// The provider receives enabled logarithmic coordinates, bounds, starts, and controlled likelihood access.
+    /// Select a named mutable native covariance optimizer for the next fit. Native unconstrained BFGS remains the default.
+    /// The provider receives enabled logarithmic coordinates, noise lower bound, starts, and controlled likelihood access.
     /// Cloning shares its captured state. Code and state are not serialized, and callback side effects cannot roll back.
     /// Callback errors propagate unchanged. Reported nonconvergence follows the configured fit-failure policy.
     pub fn with_covariance_optimizer(
@@ -309,7 +441,7 @@ impl GaussianProcessSurrogate {
         Ok(self)
     }
 
-    /// Restore native multistart pattern search for the next fit. Keep the last successful fitted process unchanged.
+    /// Restore native multistart BFGS for the next fit. Keep the last successful fitted process unchanged.
     pub fn use_builtin_covariance_optimizer(mut self) -> Self {
         self.callbacks.optimizer = None;
         self
@@ -329,7 +461,7 @@ impl GaussianProcessSurrogate {
         Ok(self)
     }
 
-    /// Set a named native trend for the next fit. Coefficients use ordinary least squares on accepted rows.
+    /// Set a named native trend for the next fit. Coefficients use covariance-weighted minimum-norm least squares.
     /// A failed fit preserves the previous fitted data, diagnostics, coefficients, and callback handles.
     /// Callback code and captured state are not serialized. External callback side effects cannot roll back.
     pub fn with_trend(
@@ -361,8 +493,10 @@ impl GaussianProcessSurrogate {
     }
 
     /// Describe the last successful fit. Recovery can replace a custom covariance with the built-in fallback.
-    pub fn fitted_provenance(&self) -> Option<&GaussianProcessProvenance> {
-        self.fitted.as_ref().map(|fit| &fit.provenance)
+    pub fn fitted_provenance(&self) -> Option<Vec<GaussianProcessProvenance>> {
+        self.fitted
+            .as_ref()
+            .map(|fits| fits.iter().map(|fit| fit.provenance.clone()).collect())
     }
 
     /// Construct an unfitted Gaussian process. Validate all settings before numerical fitting.
@@ -373,314 +507,524 @@ impl GaussianProcessSurrogate {
         }
     }
 
-    /// Return fitted length scales in fitted coordinate units, or `None` before fitting.
-    pub fn fitted_length_scales(&self) -> Option<&Array1<f64>> {
-        self.fitted.as_ref().map(|s| &s.length_scales)
+    /// Select a finite scalar loss on complete original-order held-out arrays for one output.
+    /// Clones share captured callback state. Errors propagate unchanged and never trigger recovery.
+    pub fn with_selection_loss(
+        mut self,
+        name: impl Into<String>,
+        loss: impl for<'a, 'b> FnMut(ArrayView2<'a, f64>, ArrayView2<'b, f64>) -> Result<f64> + 'static,
+    ) -> Result<Self> {
+        let name = name.into();
+        validate_callback_name(&name)?;
+        self.callbacks.selection_loss = Some((name, Rc::new(RefCell::new(loss))));
+        Ok(self)
     }
 
-    /// Return fitted observation-noise variance in fitted response units, or `None` before fitting.
-    pub fn fitted_noise(&self) -> Option<f64> {
-        self.fitted.as_ref().map(|s| s.noise)
+    /// Return lengths as output rows by input columns, or None before fitting.
+    pub fn fitted_length_scales(&self) -> Option<Array2<f64>> {
+        self.fitted.as_ref().map(|fits| {
+            Array2::from_shape_fn((fits.len(), fits[0].length_scales.len()), |(i, j)| {
+                fits[i].length_scales[j]
+            })
+        })
     }
 
-    /// Predict finite query rows with the requested uncertainty convention.
-    /// Response variance equals latent variance plus noise variance times the squared response scale.
-    /// Negative variances beyond roundoff produce a numerical error instead of fabricated zero uncertainty.
-    /// Built-in squared-exponential predictions can use bounded query blocks and a forward-solve norm.
-    /// Custom components and numerically sensitive predictions retain the original scalar conditioning path.
-    /// Batches below 16 queries also retain that path. This preserves arithmetic for scalar numerical derivatives.
-    /// A covariance perturbation bound controls variance accuracy, including fits with zero responses.
-    /// Checked ordinary coordinates use cached reciprocal scales. Other ranges and strided queries retain guarded direct distances.
-    /// Overlapping uncertainty intervals for distinct query rows retain the original uncertainty order through scalar recomputation.
+    /// Return original-unit fitted signal deviations. Custom covariance owns its amplitude and returns None entries.
+    pub fn fitted_signal_standard_deviation(&self) -> Option<Vec<Option<f64>>> {
+        self.fitted
+            .as_ref()
+            .map(|fits| fits.iter().map(|f| f.signal_standard_deviation).collect())
+    }
+
+    /// Return positive fitted observation-noise deviations in original response units.
+    pub fn fitted_noise_standard_deviation(&self) -> Option<Array1<f64>> {
+        self.fitted
+            .as_ref()
+            .map(|fits| Array1::from_iter(fits.iter().map(|f| f.noise_standard_deviation)))
+    }
+
+    /// Return each output's positive noise lower bound in original response units.
+    pub fn fitted_noise_standard_deviation_lower_bound(&self) -> Option<Array1<f64>> {
+        self.fitted.as_ref().map(|fits| {
+            Array1::from_iter(fits.iter().map(|f| f.noise_standard_deviation_lower_bound))
+        })
+    }
+
+    /// Return fitted positive rational-quadratic shapes. Other covariance families return None entries.
+    pub fn fitted_rational_quadratic_alpha(&self) -> Option<Vec<Option<f64>>> {
+        self.fitted
+            .as_ref()
+            .map(|fits| fits.iter().map(|f| f.rational_quadratic_alpha).collect())
+    }
+
+    /// Return the profiled log marginal likelihood of each actual fitted output.
+    pub fn fitted_log_marginal_likelihood(&self) -> Option<Array1<f64>> {
+        self.fitted
+            .as_ref()
+            .map(|fits| Array1::from_iter(fits.iter().map(|f| f.log_marginal_likelihood)))
+    }
+
+    /// Predict requested finite rows and uncertainty. Response variance adds modeled noise variance.
+    /// Profiled trend coefficients are fixed at prediction time; their estimation uncertainty is excluded.
+    /// Invalid negative posterior variance raises a numerical error beyond the established roundoff tolerance.
     pub fn predict_with_uncertainty(
         &self,
         samples: ArrayView2<'_, f64>,
         kind: UncertaintyKind,
     ) -> Result<Prediction> {
-        let fit = self.fitted.as_ref().ok_or_else(unfitted)?;
-        validate_query(samples, fit.scaled_samples.ncols())?;
-        let output_count = fit.y_scale.len();
+        let fits = self.fitted.as_ref().ok_or_else(unfitted)?;
+        validate_query(samples, fits[0].scaled_samples.ncols())?;
         if samples.nrows() == 0 {
             return Prediction::new(
-                Array2::zeros((0, output_count)),
-                Some(Array2::zeros((0, output_count))),
+                Array2::zeros((0, fits.len())),
+                Some(Array2::zeros((0, fits.len()))),
                 Some(kind),
             );
         }
-        let queries = transform(samples, &fit.x_mean, &fit.x_scale)?;
-        let h = checked_basis(queries.view(), &fit.options, &fit.callbacks)?;
-        if h.ncols() != fit.beta.nrows() {
-            return Err(DesignOptError::InvalidInput(
-                "custom trend changed its fitted basis width".into(),
-            ));
-        }
-        let mut means = array(&(dense(h.view()) * &fit.beta));
-        if let Some(prediction) = gaussian_prediction::try_predict(
-            fit,
-            queries.view(),
-            &means,
-            kind,
-            samples.as_slice().is_some(),
-        ) {
-            return Ok(prediction);
-        }
-        let mut deviations = Array2::zeros((samples.nrows(), output_count));
-        // One query at a time bounds prediction temporaries by the training-row count.
-        for i in 0..samples.nrows() {
-            let query = queries.slice_axis(ndarray::Axis(0), ndarray::Slice::from(i..i + 1));
-            let k = dense(
-                checked_covariance(
-                    fit.scaled_samples.view(),
-                    query,
-                    fit.length_scales.view(),
-                    &fit.options,
-                    &fit.callbacks,
-                    false,
-                )?
-                .view(),
+        let mut means = Array2::zeros((samples.nrows(), fits.len()));
+        let mut deviations = Array2::zeros(means.dim());
+        for (output, fit) in fits.iter().enumerate() {
+            let prediction = predict_output(fit, samples, kind)?;
+            means.column_mut(output).assign(&prediction.mean.column(0));
+            deviations.column_mut(output).assign(
+                &prediction
+                    .standard_deviation
+                    .as_ref()
+                    .expect("GP deviation")
+                    .column(0),
             );
-            let prior = if fit.callbacks.covariance.is_some() {
-                checked_covariance(
-                    query,
-                    query,
-                    fit.length_scales.view(),
-                    &fit.options,
-                    &fit.callbacks,
-                    true,
-                )?[[0, 0]]
-            } else {
-                1.0
-            };
-            let correction = k.transpose() * &fit.alpha;
-            let solved = fit.factor.solve(&k);
-            let projection = k.dot(&solved);
-            let variance = prior - projection;
-            // Scale before adding large terms, so overflow cannot turn the error bound into infinity.
-            let tolerance = (256.0 * f64::EPSILON) * prior.abs().max(projection.abs()).max(1.0);
-            if !variance.is_finite() || variance < -tolerance {
-                return Err(DesignOptError::Numerical(format!(
-                    "Gaussian-process posterior variance is invalid: {variance}"
-                )));
-            }
-            let variance = variance.max(0.0)
-                + if kind == UncertaintyKind::Response {
-                    fit.noise
-                } else {
-                    0.0
-                };
-            for output in 0..output_count {
-                means[[i, output]] = (means[[i, output]] + correction[(0, output)])
-                    * fit.y_scale[output]
-                    + fit.y_mean[output];
-                deviations[[i, output]] = variance.sqrt() * fit.y_scale[output];
-            }
         }
         Prediction::new(means, Some(deviations), Some(kind))
     }
 }
 
+/// Condition one output at finite query rows. Keep checked scalar conditioning for unsupported acceleration assumptions.
+fn predict_output(
+    fit: &GaussianFit,
+    samples: ArrayView2<'_, f64>,
+    kind: UncertaintyKind,
+) -> Result<Prediction> {
+    let queries = transform(samples, &fit.x_mean, &fit.x_scale)?;
+    let h = checked_basis(queries.view(), &fit.options, &fit.callbacks)?;
+    if h.ncols() != fit.beta.nrows() {
+        return Err(DesignOptError::InvalidInput(
+            "custom trend changed its fitted basis width".into(),
+        ));
+    }
+    let mut means = array(&(dense(h.view()) * &fit.beta));
+    // Unit-signal posterior algebra is unchanged by profiling: beta enters only the shared trend array.
+    // The helper checks actual alpha norms and trend additions. Its unit covariance bounds need no response rescaling.
+    if fit.signal_standard_deviation == Some(1.0)
+        && let Some(prediction) = gaussian_prediction::try_predict(
+            fit,
+            queries.view(),
+            &means,
+            kind,
+            samples.as_slice().is_some(),
+        )
+    {
+        return Ok(prediction);
+    }
+    let mut deviations = Array2::zeros((samples.nrows(), 1));
+    for row in 0..samples.nrows() {
+        let query = queries.slice_axis(ndarray::Axis(0), ndarray::Slice::from(row..row + 1));
+        let k = dense(
+            checked_covariance(
+                fit.scaled_samples.view(),
+                query,
+                fit.length_scales.view(),
+                &fit.options,
+                &fit.callbacks,
+                false,
+            )?
+            .view(),
+        );
+        let prior = if fit.callbacks.covariance.is_some() {
+            checked_covariance(
+                query,
+                query,
+                fit.length_scales.view(),
+                &fit.options,
+                &fit.callbacks,
+                true,
+            )?[[0, 0]]
+        } else {
+            fit.signal_standard_deviation
+                .expect("built-in signal")
+                .powi(2)
+        };
+        let correction = k.transpose() * &fit.alpha;
+        let projection = k.dot(&fit.factor.solve(&k));
+        let variance = prior - projection;
+        // Both covariance terms use squared response units. A unit floor would change errors when response units change.
+        // This preserves the established relative roundoff allowance without asserting a bound for an ill-conditioned solve.
+        let tolerance = (256.0 * f64::EPSILON) * prior.abs().max(projection.abs());
+        if !variance.is_finite() || variance < -tolerance {
+            return Err(DesignOptError::Numerical(format!(
+                "Gaussian-process posterior variance is invalid: {variance}"
+            )));
+        }
+        let variance = variance.max(0.0)
+            + if kind == UncertaintyKind::Response {
+                fit.noise
+            } else {
+                0.0
+            };
+        means[[row, 0]] += correction[(0, 0)];
+        deviations[[row, 0]] = variance.sqrt();
+    }
+    Prediction::new(means, Some(deviations), Some(kind))
+}
+
+/// Return finite original-unit conditional means for family scoring. Do not calculate unused posterior variances.
+/// The profiled trend and cross covariance define the mean; no prior self-covariance or variance solve is required.
+fn predict_output_mean(fit: &GaussianFit, samples: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
+    let queries = transform(samples, &fit.x_mean, &fit.x_scale)?;
+    let h = checked_basis(queries.view(), &fit.options, &fit.callbacks)?;
+    if h.ncols() != fit.beta.nrows() {
+        return Err(DesignOptError::InvalidInput(
+            "custom trend changed its fitted basis width".into(),
+        ));
+    }
+    let mut means = array(&(dense(h.view()) * &fit.beta));
+    for row in 0..samples.nrows() {
+        let query = queries.slice_axis(ndarray::Axis(0), ndarray::Slice::from(row..row + 1));
+        let k = dense(
+            checked_covariance(
+                fit.scaled_samples.view(),
+                query,
+                fit.length_scales.view(),
+                &fit.options,
+                &fit.callbacks,
+                false,
+            )?
+            .view(),
+        );
+        means[[row, 0]] += (k.transpose() * &fit.alpha)[(0, 0)];
+    }
+    Prediction::new(means, None, None).map(|prediction| prediction.mean)
+}
+
 impl PredictionModel for GaussianProcessSurrogate {
-    /// Select output columns, preserving repetitions. Empty selections validate inputs without invoking callbacks.
+    /// Select output columns, preserving repetitions. Empty requests validate input without invoking callbacks.
     fn predict_selected(
         &self,
         samples: ArrayView2<'_, f64>,
         columns: &[usize],
     ) -> Result<Prediction> {
-        let fit = self.fitted.as_ref().ok_or_else(unfitted)?;
-        validate_query(samples, fit.scaled_samples.ncols())?;
-        if columns.iter().any(|&j| j >= fit.y_scale.len()) {
+        let fits = self.fitted.as_ref().ok_or_else(unfitted)?;
+        validate_query(samples, fits[0].scaled_samples.ncols())?;
+        if columns.iter().any(|&column| column >= fits.len()) {
             return Err(DesignOptError::InvalidInput(
                 "prediction output index is out of range".into(),
             ));
         }
-        if columns.is_empty() {
-            return Prediction::new(
-                Array2::zeros((samples.nrows(), 0)),
-                Some(Array2::zeros((samples.nrows(), 0))),
-                Some(fit.options.uncertainty_kind),
-            );
+        let kind = fits[0].options.uncertainty_kind;
+        let mut mean = Array2::zeros((samples.nrows(), columns.len()));
+        let mut deviation = Array2::zeros(mean.dim());
+        if samples.nrows() != 0 {
+            // Evaluate each requested output once. Repeated selections copy the same result bits.
+            let mut cache: Vec<Option<Prediction>> = vec![None; fits.len()];
+            for (target, &source) in columns.iter().enumerate() {
+                if cache[source].is_none() {
+                    cache[source] = Some(predict_output(&fits[source], samples, kind)?);
+                }
+                let prediction = cache[source].as_ref().expect("selected prediction");
+                mean.column_mut(target).assign(&prediction.mean.column(0));
+                deviation.column_mut(target).assign(
+                    &prediction
+                        .standard_deviation
+                        .as_ref()
+                        .expect("GP deviation")
+                        .column(0),
+                );
+            }
         }
-        self.predict(samples)?.select(columns)
+        Prediction::new(mean, Some(deviation), Some(kind))
     }
-    /// Predict with the uncertainty convention retained by the last successful fit.
+
+    /// Predict in the uncertainty convention retained by the last successful fit.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
-        let kind = self
-            .fitted
-            .as_ref()
-            .ok_or_else(unfitted)?
+        let kind = self.fitted.as_ref().ok_or_else(unfitted)?[0]
             .options
             .uncertainty_kind;
         self.predict_with_uncertainty(samples, kind)
     }
 
-    /// Predict the underlying response function without independent observation noise.
+    /// Predict the response function without independent observation noise.
     fn predict_latent(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         self.predict_with_uncertainty(samples, UncertaintyKind::Latent)
     }
 }
 
 impl TrainableModel for GaussianProcessSurrogate {
-    /// Fit a fixed trend, then maximize the shared covariance's log marginal likelihood.
-    /// Invalid settings never trigger fallback. Numerical fitting failures permit one explicit reduced fit.
+    /// Filter finite paired rows, select each output family, and fit independent profiled covariances.
+    /// Numerical recovery retries only the failed output. Every output must succeed before any fitted state changes.
     fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
         let start = Instant::now();
         validate_options(&self.options, samples.ncols())?;
         let data = TrainingData::from_arrays(samples, measures, None)?;
-        let (x_mean, x_scale) = location_scale(data.samples.view(), self.options.standardize)?;
-        let (y_mean, y_scale) = location_scale(data.measures.view(), self.options.standardize)?;
-        let x = transform(data.samples.view(), &x_mean, &x_scale)?;
-        let y = transform(data.measures.view(), &y_mean, &y_scale)?;
-        let mut working_callbacks = self.callbacks.clone();
-        let h = checked_basis(x.view(), &self.options, &working_callbacks)?;
-        let beta = if h.ncols() == 0 {
-            DMatrix::zeros(0, y.ncols())
-        } else {
-            least_squares(&dense(h.view()), &dense(y.view()), None)?.0
-        };
-        let residuals = dense(y.view()) - dense(h.view()) * &beta;
-        let initial_scales = expand_scales(&self.options.length_scales, x.ncols());
-        let mut working_options = self.options.clone();
-        let mut work = CovarianceWork {
-            evaluations: 0,
-            termination: HyperparameterTermination::NumericalFailure,
-            history: self.options.retain_history.then(Vec::new),
-            optimizer: None,
-            callback_error: false,
-        };
-        let primary = fit_covariance(
-            &x,
-            &residuals,
-            &working_options,
-            &working_callbacks,
-            &initial_scales,
-            &mut work,
-        );
-        let primary_termination = work.termination;
-        let primary_evaluations = work.evaluations;
-        let (fit, used_fallback, primary_failure) = match primary {
-            Ok(result) => (result, false, None),
-            Err(error)
-                if self.options.fit_failure_action == FitFailureAction::Fallback
-                    && matches!(error, DesignOptError::Numerical(_))
-                    && !work.callback_error =>
-            {
-                working_options.kernel = GaussianKernel::SquaredExponential;
-                working_options.optimize_hyperparameters = false;
-                working_options.noise = self.options.noise.max(1e-8);
-                working_callbacks.covariance = None;
-                let reduced = fit_covariance(&x, &residuals, &working_options, &working_callbacks, &initial_scales, &mut work).map_err(|fallback| DesignOptError::Numerical(format!("primary Gaussian-process fit failed ({error}); fallback also failed ({fallback})")))?;
-                (reduced, true, Some(error.to_string()))
-            }
-            Err(error) => return Err(error),
-        };
-        // The likelihood already solved this same factor and residual matrix.
-        let alpha = fit.alpha;
-        if !alpha.iter().all(|v| v.is_finite()) {
-            return Err(DesignOptError::Numerical(
-                "Gaussian-process solve is not finite".into(),
-            ));
+        let scoring_weights =
+            gaussian_fitting::selection_weights(&self.options, &data, samples.nrows())?;
+        let (x_mean, x_scale) = gp_location_scale(data.samples.view(), self.options.standardize)?;
+        let x = Rc::new(transform(data.samples.view(), &x_mean, &x_scale)?);
+        let mut fits = Vec::with_capacity(data.measures.ncols());
+        let mut diagnostics = Vec::with_capacity(data.measures.ncols());
+        for output in 0..data.measures.ncols() {
+            let output_start = Instant::now();
+            let response = data
+                .measures
+                .column(output)
+                .to_owned()
+                .insert_axis(ndarray::Axis(1));
+            let (options, scores, fit_count) = gaussian_fitting::select_output_family(
+                &self.options,
+                &self.callbacks,
+                &data.samples,
+                &response,
+                scoring_weights.as_ref(),
+            )?;
+            let selected = self.callbacks.provenance(&options);
+            let mut work = gaussian_fitting::FitWork::new(options.retain_history);
+            let primary = gaussian_fitting::fit_output(
+                Rc::clone(&x),
+                &x_mean,
+                &x_scale,
+                &response,
+                &options,
+                &self.callbacks,
+                &mut work,
+            );
+            let mut primary_work = None;
+            let (fit, basis_rank, spread, failure, failure_kind) = match primary {
+                Ok((fit, rank, spread)) => (fit, rank, spread, None, None),
+                Err(error)
+                    if options.fit_failure_action == FitFailureAction::Fallback
+                        && matches!(error, DesignOptError::Numerical(_))
+                        && !work.callback_error =>
+                {
+                    let kind = if work.termination
+                        == HyperparameterTermination::OptimizerNonconvergence
+                        || work.termination == HyperparameterTermination::IterationLimit
+                    {
+                        GaussianFitFailureKind::Convergence
+                    } else {
+                        GaussianFitFailureKind::Numerical
+                    };
+                    let recovery = recovery_options(&options);
+                    let mut callbacks = self.callbacks.clone();
+                    callbacks.covariance = None;
+                    callbacks.trend = None;
+                    primary_work = Some(work);
+                    work = gaussian_fitting::FitWork::new(options.retain_history);
+                    let result = match gaussian_fitting::fit_output(
+                        Rc::clone(&x),
+                        &x_mean,
+                        &x_scale,
+                        &response,
+                        &recovery,
+                        &callbacks,
+                        &mut work,
+                    ) {
+                        Ok(result) => result,
+                        Err(fallback)
+                            if matches!(fallback, DesignOptError::Numerical(_))
+                                && !work.callback_error =>
+                        {
+                            return Err(DesignOptError::Numerical(format!(
+                                "Gaussian-process fitting and fallback failed for output {output}: primary {error}; fallback {fallback}"
+                            )));
+                        }
+                        Err(fallback) => return Err(fallback),
+                    };
+                    (
+                        result.0,
+                        result.1,
+                        result.2,
+                        Some(error.to_string()),
+                        Some(kind),
+                    )
+                }
+                Err(error) => return Err(error),
+            };
+            diagnostics.push(GaussianOutputFitDiagnostics {
+                selected_kernel: selected.covariance,
+                selected_basis: selected.trend,
+                fitted_provenance: fit.provenance.clone(),
+                model_selection_scores: scores,
+                model_selection_fit_count: fit_count,
+                used_fallback: failure.is_some(),
+                primary_failure: failure,
+                primary_failure_kind: failure_kind,
+                primary_search_termination: primary_work.as_ref().map(|w| w.termination),
+                primary_likelihood_evaluations: primary_work.as_ref().map(|w| w.evaluations),
+                primary_covariance_optimizer: primary_work.and_then(|w| w.optimizer),
+                search_termination: work.termination,
+                likelihood_evaluations: work.evaluations,
+                negative_log_marginal_likelihood: -fit.log_marginal_likelihood,
+                hyperparameters_at_bounds: fit.options.optimize_hyperparameters
+                    && fit.options.optimize_noise
+                    && x.nrows() > 1
+                    && fit.noise_standard_deviation - fit.noise_standard_deviation_lower_bound
+                        <= 1e-3 * fit.noise_standard_deviation_lower_bound,
+                objective_history: work.history,
+                covariance_optimizer: work.optimizer,
+                basis_coefficients: Array1::from_iter(fit.beta.column(0).iter().copied()),
+                basis_rank,
+                response_sample_standard_deviation: spread,
+                elapsed_seconds: output_start.elapsed().as_secs_f64(),
+            });
+            fits.push(fit);
         }
         self.diagnostics = Some(GaussianProcessFitDiagnostics {
             accepted_rows: data.samples.nrows(),
             discarded_rows: data.discarded_rows,
-            used_fallback,
-            primary_failure,
-            primary_search_termination: used_fallback.then_some(primary_termination),
-            primary_likelihood_evaluations: used_fallback.then_some(primary_evaluations),
-            search_termination: fit.termination,
-            likelihood_evaluations: work.evaluations,
-            negative_log_marginal_likelihood: fit.objective,
-            hyperparameters_at_bounds: fit.at_bounds,
-            objective_history: work.history,
-            covariance_optimizer: work.optimizer,
+            outputs: diagnostics,
             elapsed_seconds: start.elapsed().as_secs_f64(),
         });
-        self.fitted = Some(GaussianFit {
-            provenance: working_callbacks.provenance(&working_options),
-            callbacks: working_callbacks,
-            options: working_options,
-            scaled_samples: x,
-            x_mean,
-            x_scale,
-            y_mean,
-            y_scale,
-            beta,
-            alpha,
-            factor: fit.factor,
-            length_scales: fit.scales,
-            noise: fit.noise,
-        });
+        self.fitted = Some(fits);
         self.data = Some(data);
         Ok(())
     }
 }
 
 impl SurrogateModel for GaussianProcessSurrogate {
+    /// Borrow the accepted original-unit paired rows from the last successful fit.
     fn training_data(&self) -> Option<&TrainingData> {
         self.data.as_ref()
     }
 }
 
-struct CovarianceFit {
-    factor: Cholesky<f64, Dyn>,
-    alpha: DMatrix<f64>,
-    scales: Array1<f64>,
-    noise: f64,
-    objective: f64,
-    termination: HyperparameterTermination,
-    at_bounds: bool,
+/// Apply complete recovery settings without family search or recursive recovery.
+fn recovery_options(options: &GaussianProcessOptions) -> GaussianProcessOptions {
+    let mut result = options.clone();
+    let fallback = &options.fallback_options;
+    result.kernel = fallback.kernel;
+    result.basis = fallback.basis;
+    result.kernel_candidates = None;
+    result.basis_candidates = None;
+    result.length_scales = fallback.length_scales.clone();
+    result.signal_standard_deviation = fallback.signal_standard_deviation;
+    result.noise_standard_deviation = fallback.noise_standard_deviation;
+    result.noise_standard_deviation_lower_bound = fallback.noise_standard_deviation_lower_bound;
+    result.rational_quadratic_alpha = fallback.rational_quadratic_alpha;
+    result.optimize_hyperparameters = fallback.optimize_hyperparameters;
+    result.optimize_length_scales = fallback.optimize_length_scales;
+    result.optimize_signal = fallback.optimize_signal;
+    result.optimize_noise = fallback.optimize_noise;
+    result.optimize_shape = fallback.optimize_shape;
+    result.optimizer_starts = fallback.optimizer_starts;
+    result.fit_failure_action = FitFailureAction::Error;
+    result
 }
 
-struct CovarianceWork {
-    evaluations: usize,
-    termination: HyperparameterTermination,
-    history: Option<Vec<f64>>,
-    optimizer: Option<GaussianCovarianceOptimizerDiagnostics>,
-    callback_error: bool,
-}
-
-/// Validate model configuration separately from numerical fitting, so invalid settings cannot recover silently.
+/// Validate primary and nonrecursive recovery settings before invoking any fitted component.
 fn validate_options(options: &GaussianProcessOptions, dimensions: usize) -> Result<()> {
-    let valid_bounds =
-        |(lo, hi): (f64, f64)| lo.is_finite() && hi.is_finite() && lo > 0.0 && lo < hi;
-    if dimensions == 0
-        || !(options.length_scales.is_empty()
-            || options.length_scales.len() == 1
-            || options.length_scales.len() == dimensions)
-        || !options
-            .length_scales
-            .iter()
-            .all(|v| v.is_finite() && *v > 0.0)
-        || !options.noise.is_finite()
-        || options.noise < 0.0
-        || !options.rational_quadratic_alpha.is_finite()
-        || options.rational_quadratic_alpha <= 0.0
-        || !valid_bounds(options.length_scale_bounds)
-        || !valid_bounds(options.noise_bounds)
-        || options.optimizer_starts == 0
-        || options.maximum_search_iterations == 0
-        || !options.search_step_tolerance.is_finite()
-        || options.search_step_tolerance <= 0.0
+    validate_numerical_options(options, dimensions)?;
+    validate_numerical_options(&recovery_options(options), dimensions)?;
+    if options.model_selection_folds < 2
+        || options.maximum_model_selection_fits == 0
+        || options
+            .kernel_candidates
+            .as_ref()
+            .is_some_and(Vec::is_empty)
+        || options.basis_candidates.as_ref().is_some_and(Vec::is_empty)
     {
         return Err(DesignOptError::InvalidInput(
-            "invalid Gaussian-process dimensions, scales, noise, search bounds, or search budget"
+            "Gaussian-process family choices must be nonempty; folds >= 2 and fit budget >= 1"
                 .into(),
         ));
     }
     Ok(())
 }
 
-/// Expand one shared or default length scale to one positive value per coordinate.
-fn expand_scales(values: &[f64], dimensions: usize) -> Array1<f64> {
-    if values.is_empty() {
-        Array1::ones(dimensions)
-    } else if values.len() == 1 {
-        Array1::from_elem(dimensions, values[0])
-    } else {
-        Array1::from_vec(values.to_vec())
+/// Require finite positive lengths, shapes, deviations, and continuous-fit controls.
+fn validate_numerical_options(options: &GaussianProcessOptions, dimensions: usize) -> Result<()> {
+    let positive = |value: f64| value.is_finite() && value > 0.0;
+    if dimensions == 0
+        || !(options.length_scales.is_empty()
+            || options.length_scales.len() == 1
+            || options.length_scales.len() == dimensions)
+        || !options.length_scales.iter().all(|&v| positive(v))
+        || ![
+            options.signal_standard_deviation,
+            options.noise_standard_deviation,
+            options.noise_standard_deviation_lower_bound,
+        ]
+        .into_iter()
+        .flatten()
+        .all(positive)
+        || !positive(options.rational_quadratic_alpha)
+        || options.optimizer_starts == 0
+        || options.maximum_search_iterations == 0
+        || !positive(options.search_step_tolerance)
+    {
+        return Err(DesignOptError::InvalidInput(
+            "invalid Gaussian-process dimensions, scales, deviations, shape, or optimizer controls"
+                .into(),
+        ));
     }
+    Ok(())
 }
 
+/// Return sample deviations for finite nonempty columns. One row has zero sample spread.
+fn sample_spread(values: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
+    let mut spread = Array1::zeros(values.ncols());
+    if values.nrows() < 2 {
+        return Ok(spread);
+    }
+    for column in 0..values.ncols() {
+        let mean = values
+            .column(column)
+            .iter()
+            .map(|v| *v / values.nrows() as f64)
+            .sum::<f64>();
+        spread[column] = values
+            .column(column)
+            .iter()
+            .fold(0.0_f64, |norm, v| norm.hypot(*v - mean))
+            / ((values.nrows() - 1) as f64).sqrt();
+        if !spread[column].is_finite() {
+            return Err(DesignOptError::InvalidInput("Gaussian-process sample deviation exceeds finite numerical range; rescale the data".into()));
+        }
+    }
+    Ok(spread)
+}
+
+/// Standardize design columns with sample deviation. Near-constant columns remain unchanged, including their location.
+fn gp_location_scale(
+    values: ArrayView2<'_, f64>,
+    standardize: bool,
+) -> Result<(Array1<f64>, Array1<f64>)> {
+    let mut center = Array1::zeros(values.ncols());
+    let mut scale = Array1::ones(values.ncols());
+    if !standardize {
+        return Ok((center, scale));
+    }
+    let spread = sample_spread(values)?;
+    for column in 0..values.ncols() {
+        let mean = values
+            .column(column)
+            .iter()
+            .map(|v| *v / values.nrows() as f64)
+            .sum::<f64>();
+        if !mean.is_finite() {
+            return Err(DesignOptError::InvalidInput(
+                "design_samples cannot be standardized within the finite numerical range".into(),
+            ));
+        }
+        if spread[column] >= f64::EPSILON.sqrt()
+            && values
+                .column(column)
+                .iter()
+                .any(|v| *v != values[[0, column]])
+        {
+            center[column] = mean;
+            scale[column] = spread[column];
+        }
+    }
+    Ok((center, scale))
+}
 /// Calculate population means and standard deviations. Fixed columns use unit scale.
 /// Reject nonfinite arithmetic rather than silently changing standardization.
 pub(crate) fn location_scale(
@@ -778,7 +1122,7 @@ fn checked_covariance(
                 right.row(j),
                 scales,
                 options.rational_quadratic_alpha,
-            )
+            ) * options.signal_standard_deviation.unwrap_or(1.0).powi(2)
         }),
     };
     if result.dim() != (left.nrows(), right.nrows())
@@ -789,6 +1133,10 @@ fn checked_covariance(
         ));
     }
     if self_covariance {
+        let magnitude = result
+            .iter()
+            .fold(0.0_f64, |scale, value| scale.max(value.abs()));
+        let absolute_tolerance = 1e-12 * magnitude;
         for i in 0..result.nrows() {
             if result[[i, i]] < 0.0 {
                 return Err(DesignOptError::InvalidInput(
@@ -798,7 +1146,7 @@ fn checked_covariance(
             for j in 0..i {
                 let left = result[[i, j]];
                 let right = result[[j, i]];
-                if (left - right).abs() > 1e-12 + 1e-10 * left.abs().max(right.abs()) {
+                if (left - right).abs() > absolute_tolerance + 1e-10 * left.abs().min(right.abs()) {
                     return Err(DesignOptError::InvalidInput(
                         "self covariance must be symmetric".into(),
                     ));
@@ -813,15 +1161,24 @@ fn checked_covariance(
     Ok(result)
 }
 
-/// Evaluate fixed mean functions in standardized coordinates.
+/// Evaluate mean functions in fitting coordinates. Quadratic uses pure squares without cross products.
 fn basis(x: ArrayView2<'_, f64>, basis: GaussianBasis) -> Result<Array2<f64>> {
     match basis {
         GaussianBasis::Zero => Ok(Array2::zeros((x.nrows(), 0))),
         GaussianBasis::Constant => Ok(Array2::ones((x.nrows(), 1))),
         GaussianBasis::Linear => Ok(linear_features(x, true)),
-        GaussianBasis::Quadratic => {
-            polynomial_features(x, polynomial_exponents(x.ncols(), 2, 100_000)?.view())
-        }
+        GaussianBasis::Quadratic => Ok(Array2::from_shape_fn(
+            (x.nrows(), 1 + 2 * x.ncols()),
+            |(row, column)| {
+                if column == 0 {
+                    1.0
+                } else if column <= x.ncols() {
+                    x[[row, column - 1]]
+                } else {
+                    x[[row, column - 1 - x.ncols()]].powi(2)
+                }
+            },
+        )),
     }
 }
 
@@ -940,439 +1297,6 @@ fn log_scaled_distance(
                 .ln()
 }
 
-/// Factor covariance and evaluate the negative joint log marginal likelihood of all output residuals.
-/// Return the factor, finite objective, and solved residual coefficients for the same finite training arrays.
-/// Keep the coefficients to avoid repeating an identical solve after selecting the final candidate.
-fn covariance_objective(
-    x: &Array2<f64>,
-    residuals: &DMatrix<f64>,
-    options: &GaussianProcessOptions,
-    callbacks: &GaussianCallbacks,
-    scales: &Array1<f64>,
-    noise: f64,
-) -> Result<(Cholesky<f64, Dyn>, f64, DMatrix<f64>)> {
-    let mut covariance = if callbacks.covariance.is_none() {
-        gaussian_training::builtin_covariance(x.view(), scales.view(), options)
-    } else {
-        dense(
-            checked_covariance(x.view(), x.view(), scales.view(), options, callbacks, true)?.view(),
-        )
-    };
-    for i in 0..covariance.nrows() {
-        covariance[(i, i)] += noise;
-    }
-    let factor = Cholesky::new(covariance).ok_or_else(|| {
-        DesignOptError::Numerical("covariance Cholesky factorization failed".into())
-    })?;
-    let alpha = factor.solve(residuals);
-    let objective = 0.5 * residuals.dot(&alpha)
-        + residuals.ncols() as f64
-            * factor
-                .l_dirty()
-                .diagonal()
-                .iter()
-                .map(|v| v.ln())
-                .sum::<f64>()
-        + 0.5 * (residuals.nrows() * residuals.ncols()) as f64 * (2.0 * std::f64::consts::PI).ln();
-    if !objective.is_finite() {
-        return Err(DesignOptError::Numerical(
-            "Gaussian-process marginal likelihood is not finite".into(),
-        ));
-    }
-    Ok((factor, objective, alpha))
-}
-
-/// Minimize negative log marginal likelihood with deterministic multistart coordinate pattern search.
-/// Each accepted move lowers the objective. Halving unsuccessful steps provides an explicit termination criterion.
-fn fit_covariance(
-    x: &Array2<f64>,
-    residuals: &DMatrix<f64>,
-    options: &GaussianProcessOptions,
-    callbacks: &GaussianCallbacks,
-    initial: &Array1<f64>,
-    work: &mut CovarianceWork,
-) -> Result<CovarianceFit> {
-    work.termination = HyperparameterTermination::NumericalFailure;
-    if !options.optimize_hyperparameters {
-        work.evaluations += 1;
-        let (factor, objective, alpha) =
-            covariance_objective(x, residuals, options, callbacks, initial, options.noise)?;
-        work.termination = HyperparameterTermination::Fixed;
-        if let Some(history) = &mut work.history {
-            history.push(objective);
-        }
-        return Ok(CovarianceFit {
-            factor,
-            alpha,
-            scales: initial.clone(),
-            noise: options.noise,
-            objective,
-            termination: HyperparameterTermination::Fixed,
-            at_bounds: false,
-        });
-    }
-    if callbacks.optimizer.is_some() {
-        return fit_covariance_with_provider(x, residuals, options, callbacks, initial, work);
-    }
-    let dimensions = x.ncols();
-    let mut bounds = vec![
-        (
-            options.length_scale_bounds.0.ln(),
-            options.length_scale_bounds.1.ln()
-        );
-        dimensions
-    ];
-    if options.optimize_noise {
-        bounds.push((options.noise_bounds.0.ln(), options.noise_bounds.1.ln()));
-    }
-    let mut origin: Vec<f64> = initial.iter().map(|v| v.ln()).collect();
-    if options.optimize_noise {
-        origin.push(options.noise.max(options.noise_bounds.0).ln());
-    }
-    for (p, &(lo, hi)) in origin.iter_mut().zip(&bounds) {
-        *p = p.clamp(lo, hi);
-    }
-    let mut best: Option<(Vec<f64>, f64)> = None;
-    let mut converged = false;
-    for start in 0..options.optimizer_starts {
-        let mut point = origin.clone();
-        if start > 0 {
-            // Alternate shorter and longer correlation scales around the configured start.
-            let offset = if start % 2 == 1 { -1.0 } else { 1.0 } * start.div_ceil(2) as f64;
-            for (j, p) in point.iter_mut().enumerate() {
-                *p = (*p + offset).clamp(bounds[j].0, bounds[j].1);
-            }
-        }
-        let evaluate = |point: &[f64]| -> Result<f64> {
-            let scales = Array1::from_iter(point[..dimensions].iter().map(|v| v.exp()));
-            let noise = if options.optimize_noise {
-                point[dimensions].exp()
-            } else {
-                options.noise
-            };
-            match covariance_objective(x, residuals, options, callbacks, &scales, noise) {
-                Ok((_, objective, _)) => Ok(objective),
-                Err(DesignOptError::Numerical(_)) => Ok(f64::INFINITY),
-                Err(error) => Err(error),
-            }
-        };
-        work.evaluations += 1;
-        let mut value = evaluate(&point)?;
-        let mut step = 1.0;
-        let mut this_converged = false;
-        for _ in 0..options.maximum_search_iterations {
-            let mut improved = false;
-            for j in 0..point.len() {
-                let base = point[j];
-                let mut selected = base;
-                for sign in [-1.0, 1.0] {
-                    point[j] = (base + sign * step).clamp(bounds[j].0, bounds[j].1);
-                    if point[j] == base {
-                        continue;
-                    }
-                    work.evaluations += 1;
-                    let candidate = evaluate(&point)?;
-                    if candidate < value {
-                        value = candidate;
-                        selected = point[j];
-                        improved = true;
-                    }
-                }
-                point[j] = selected;
-            }
-            if let Some(h) = &mut work.history
-                && value.is_finite()
-            {
-                h.push(value);
-            }
-            if !improved {
-                step *= 0.5;
-            }
-            if step <= options.search_step_tolerance {
-                this_converged = true;
-                break;
-            }
-        }
-        if value.is_finite() && best.as_ref().is_none_or(|(_, v)| value < *v) {
-            best = Some((point, value));
-            converged = this_converged;
-        }
-    }
-    let (parameters, objective) = best.ok_or_else(|| {
-        DesignOptError::Numerical(
-            "all Gaussian-process search candidates failed numerically".into(),
-        )
-    })?;
-    if !converged {
-        work.termination = HyperparameterTermination::IterationLimit;
-        return Err(DesignOptError::Numerical(format!(
-            "Gaussian-process hyperparameter search reached its iteration limit after {} likelihood evaluations",
-            work.evaluations
-        )));
-    }
-    let scales = Array1::from_iter(parameters[..dimensions].iter().map(|v| v.exp()));
-    let noise = if options.optimize_noise {
-        parameters[dimensions].exp()
-    } else {
-        options.noise
-    };
-    let at_bounds = parameters
-        .iter()
-        .zip(&bounds)
-        .any(|(&p, &(lo, hi))| (p - lo).abs() < 1e-8 || (p - hi).abs() < 1e-8);
-    work.evaluations += 1;
-    let (factor, _, alpha) =
-        covariance_objective(x, residuals, options, callbacks, &scales, noise)?;
-    work.termination = HyperparameterTermination::StepTolerance;
-    Ok(CovarianceFit {
-        factor,
-        alpha,
-        scales,
-        noise,
-        objective,
-        termination: HyperparameterTermination::StepTolerance,
-        at_bounds,
-    })
-}
-
-/// Invoke the native provider at every configured start and compare independently validated likelihood candidates.
-/// Callback errors propagate without fallback. Reported nonconvergence and rejected numerical candidates remain distinct evidence.
-fn fit_covariance_with_provider(
-    x: &Array2<f64>,
-    residuals: &DMatrix<f64>,
-    options: &GaussianProcessOptions,
-    callbacks: &GaussianCallbacks,
-    initial: &Array1<f64>,
-    work: &mut CovarianceWork,
-) -> Result<CovarianceFit> {
-    let (name, provider) = callbacks.optimizer.as_ref().ok_or_else(|| {
-        DesignOptError::InvalidInput("covariance optimizer provider missing".into())
-    })?;
-    let dimensions = x.ncols();
-    let mut coordinates: Vec<GaussianLogParameter> = (0..dimensions)
-        .map(|coordinate| GaussianLogParameter::LengthScale { coordinate })
-        .collect();
-    let mut bounds = vec![
-        (
-            options.length_scale_bounds.0.ln(),
-            options.length_scale_bounds.1.ln()
-        );
-        dimensions
-    ];
-    let mut origin: Vec<f64> = initial.iter().map(|value| value.ln()).collect();
-    if options.optimize_noise {
-        coordinates.push(GaussianLogParameter::NoiseVariance);
-        bounds.push((options.noise_bounds.0.ln(), options.noise_bounds.1.ln()));
-        origin.push(options.noise.max(options.noise_bounds.0).ln());
-    }
-    for (value, &(lower, upper)) in origin.iter_mut().zip(&bounds) {
-        *value = value.clamp(lower, upper);
-    }
-    let mut evidence = GaussianCovarianceOptimizerDiagnostics {
-        name: name.clone(),
-        coordinates: coordinates.clone(),
-        log_bounds: bounds.clone(),
-        trials: Vec::with_capacity(options.optimizer_starts),
-        accepted_start: None,
-        actual_optimizer_calls: 0,
-        actual_objective_calls: 0,
-        validated_candidates: 0,
-    };
-    let mut best: Option<CovarianceFit> = None;
-    let mut numerical_rejection = false;
-    for start_index in 0..options.optimizer_starts {
-        let mut point = origin.clone();
-        if start_index > 0 {
-            // Preserve the existing native start policy, including any enabled noise coordinate.
-            let offset =
-                if start_index % 2 == 1 { -1.0 } else { 1.0 } * start_index.div_ceil(2) as f64;
-            for (j, value) in point.iter_mut().enumerate() {
-                *value = (*value + offset).clamp(bounds[j].0, bounds[j].1);
-            }
-        }
-        let point = Array1::from_vec(point);
-        let mut calls = 0_usize;
-        let solution = {
-            let mut objective = |parameters: ArrayView1<'_, f64>| -> Result<f64> {
-                calls = calls.checked_add(1).ok_or_else(|| {
-                    DesignOptError::Numerical("optimizer objective-call count overflow".into())
-                })?;
-                validate_log_parameters(parameters, &bounds)?;
-                work.evaluations = work.evaluations.checked_add(1).ok_or_else(|| {
-                    DesignOptError::Numerical("likelihood evaluation count overflow".into())
-                })?;
-                let evaluated = decode_log_parameters(parameters, dimensions, options).and_then(
-                    |(scales, noise)| {
-                        covariance_objective(x, residuals, options, callbacks, &scales, noise)
-                    },
-                );
-                match evaluated {
-                    Ok((_, value, _)) => {
-                        if let Some(history) = &mut work.history {
-                            history.push(value);
-                        }
-                        Ok(value)
-                    }
-                    Err(DesignOptError::Numerical(_)) => Ok(f64::INFINITY),
-                    Err(error) => Err(error),
-                }
-            };
-            let mut problem = GaussianCovarianceProblem {
-                objective: &mut objective,
-                initial: point.view(),
-                log_bounds: &bounds,
-                coordinates: &coordinates,
-                start_index,
-                start_count: options.optimizer_starts,
-                maximum_iterations: options.maximum_search_iterations,
-                step_tolerance: options.search_step_tolerance,
-            };
-            let mut optimizer = provider.try_borrow_mut().map_err(|_| {
-                DesignOptError::InvalidInput(
-                    "covariance optimizer is already borrowed by another fit".into(),
-                )
-            })?;
-            optimizer.optimize(&mut problem)
-        };
-        evidence.actual_optimizer_calls += 1;
-        evidence.actual_objective_calls = evidence
-            .actual_objective_calls
-            .checked_add(calls)
-            .ok_or_else(|| {
-                DesignOptError::Numerical("optimizer objective-call count overflow".into())
-            })?;
-        let solution = match solution {
-            Ok(solution) => solution,
-            Err(error) => {
-                work.callback_error = true;
-                work.optimizer = Some(evidence);
-                return Err(error);
-            }
-        };
-        if solution
-            .reported_objective
-            .is_some_and(|value| !value.is_finite())
-        {
-            return Err(DesignOptError::InvalidInput(
-                "covariance optimizer reported a nonfinite objective".into(),
-            ));
-        }
-        if let Some(parameters) = &solution.log_parameters {
-            validate_log_parameters(parameters.view(), &bounds)?;
-        }
-        let mut recomputed_objective = None;
-        let mut rejected = None;
-        if solution.status == GaussianOptimizerStatus::Converged {
-            let parameters = solution.log_parameters.as_ref().ok_or_else(|| {
-                DesignOptError::InvalidInput(
-                    "a converged covariance optimizer must return logarithmic parameters".into(),
-                )
-            })?;
-            evidence.validated_candidates += 1;
-            work.evaluations = work.evaluations.checked_add(1).ok_or_else(|| {
-                DesignOptError::Numerical("likelihood evaluation count overflow".into())
-            })?;
-            let candidate = decode_log_parameters(parameters.view(), dimensions, options).and_then(
-                |(scales, noise)| {
-                    covariance_objective(x, residuals, options, callbacks, &scales, noise)
-                        .map(|(factor, objective, alpha)| (scales, noise, factor, objective, alpha))
-                },
-            );
-            match candidate {
-                Ok((scales, noise, factor, objective, alpha)) => {
-                    recomputed_objective = Some(objective);
-                    if let Some(history) = &mut work.history {
-                        history.push(objective);
-                    }
-                    if best.as_ref().is_none_or(|fit| objective < fit.objective) {
-                        let at_bounds =
-                            parameters
-                                .iter()
-                                .zip(&bounds)
-                                .any(|(&value, &(lower, upper))| {
-                                    (value - lower).abs() < 1e-8 || (value - upper).abs() < 1e-8
-                                });
-                        best = Some(CovarianceFit {
-                            factor,
-                            alpha,
-                            scales,
-                            noise,
-                            objective,
-                            termination: HyperparameterTermination::OptimizerConverged,
-                            at_bounds,
-                        });
-                        evidence.accepted_start = Some(start_index);
-                    }
-                }
-                Err(DesignOptError::Numerical(message)) => {
-                    numerical_rejection = true;
-                    rejected = Some(message);
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        evidence.trials.push(GaussianCovarianceOptimizerTrial {
-            start_index,
-            initial_log_parameters: point,
-            solution,
-            actual_objective_calls: calls,
-            recomputed_objective,
-            numerical_rejection: rejected,
-        });
-    }
-    work.optimizer = Some(evidence);
-    if let Some(best) = best {
-        work.termination = HyperparameterTermination::OptimizerConverged;
-        Ok(best)
-    } else {
-        work.termination = if numerical_rejection {
-            HyperparameterTermination::NumericalFailure
-        } else {
-            HyperparameterTermination::OptimizerNonconvergence
-        };
-        Err(DesignOptError::Numerical(if numerical_rejection {
-            "all converged covariance optimizer candidates failed numerical likelihood validation"
-                .into()
-        } else {
-            "covariance optimizer did not converge from any configured start".into()
-        }))
-    }
-}
-
-/// Require one finite logarithmic value per enabled coordinate, inside its inclusive bounds.
-fn validate_log_parameters(parameters: ArrayView1<'_, f64>, bounds: &[(f64, f64)]) -> Result<()> {
-    if parameters.len() != bounds.len()
-        || parameters
-            .iter()
-            .zip(bounds)
-            .any(|(&value, &(lower, upper))| !value.is_finite() || value < lower || value > upper)
-    {
-        return Err(DesignOptError::InvalidInput("covariance optimizer parameters must be finite, bounded, and match enabled coordinates".into()));
-    }
-    Ok(())
-}
-
-/// Expand checked natural logarithms into positive coordinate scales and optional noise variance.
-/// Reject exponential overflow or underflow rather than accepting a zero scale or nonfinite covariance setting.
-fn decode_log_parameters(
-    parameters: ArrayView1<'_, f64>,
-    dimensions: usize,
-    options: &GaussianProcessOptions,
-) -> Result<(Array1<f64>, f64)> {
-    let scales = Array1::from_iter(parameters.iter().take(dimensions).map(|value| value.exp()));
-    let noise = if options.optimize_noise {
-        parameters[dimensions].exp()
-    } else {
-        options.noise
-    };
-    if !scales.iter().all(|value| value.is_finite() && *value > 0.0)
-        || !noise.is_finite()
-        || noise < 0.0
-        || (options.optimize_noise && noise == 0.0)
-    {
-        return Err(DesignOptError::Numerical(
-            "logarithmic covariance parameters exceed the positive finite numerical range".into(),
-        ));
-    }
-    Ok((scales, noise))
-}
+#[cfg(test)]
+#[path = "../tests/private/gaussian_conditioning_repair.rs"]
+mod repair_r1_conditioning_regressions;

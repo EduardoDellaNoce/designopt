@@ -134,7 +134,12 @@ fn gaussian_process_distinguishes_response_and_latent_variance_for_all_kernels()
             kernel,
             basis: GaussianBasis::Zero,
             standardize: false,
-            noise: 0.25,
+            kernel_candidates: None,
+            basis_candidates: None,
+            length_scales: vec![1.0],
+            signal_standard_deviation: Some(1.0),
+            noise_standard_deviation: Some(0.5),
+            noise_standard_deviation_lower_bound: Some(1e-3),
             optimize_hyperparameters: false,
             ..GaussianProcessOptions::default()
         });
@@ -167,33 +172,40 @@ fn gaussian_process_distinguishes_response_and_latent_variance_for_all_kernels()
     }
 }
 
-/// A singular covariance triggers one reported reduced fit; invalid options do not trigger recovery.
+/// A failed optimizer triggers configured fitted recovery. Invalid deviations preserve the last successful fit.
 #[test]
 fn gaussian_process_reports_fallback_and_keeps_the_last_valid_fit() {
     let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
-        noise: 0.0,
-        optimize_hyperparameters: false,
+        kernel_candidates: None,
+        basis_candidates: None,
+        fallback_options: GaussianFallbackOptions {
+            optimize_hyperparameters: false,
+            ..Default::default()
+        },
         standardize: false,
-        ..GaussianProcessOptions::default()
-    });
+        ..Default::default()
+    })
+    .with_covariance_optimizer(
+        "nonconverged fixture",
+        |_: &mut GaussianCovarianceProblem<'_>| {
+            Ok(GaussianCovarianceSolution::nonconverged(
+                "fixture iteration limit",
+            ))
+        },
+    )
+    .unwrap();
     model
         .fit(array![[0.0], [0.0]].view(), array![[1.0], [1.0]].view())
         .unwrap();
-    assert!(model.diagnostics.as_ref().unwrap().used_fallback);
-    assert!(
-        model
-            .diagnostics
-            .as_ref()
-            .unwrap()
-            .primary_failure
-            .is_some()
-    );
+    let diagnostics = &model.diagnostics.as_ref().unwrap().outputs[0];
+    assert!(diagnostics.used_fallback);
+    assert!(diagnostics.primary_failure.is_some());
     close(
         model.predict(array![[0.0]].view()).unwrap().mean[[0, 0]],
         1.0,
         1e-10,
     );
-    model.options.noise = -1.0;
+    model.options.noise_standard_deviation = Some(-1.0);
     assert!(
         model
             .fit(array![[0.0]].view(), array![[3.0]].view())
@@ -318,7 +330,8 @@ fn nonlinear_custom_responses_fit_and_fallbacks_remain_visible() {
         },
         response.clone(),
         None,
-    );
+    )
+    .unwrap();
     model.fit(x.view(), y.view()).unwrap();
     close(
         model.predict(array![[0.4]].view()).unwrap().mean[[0, 0]],
@@ -334,7 +347,8 @@ fn nonlinear_custom_responses_fit_and_fallbacks_remain_visible() {
         },
         response,
         None,
-    );
+    )
+    .unwrap();
     fallback.fit(x.view(), y.view()).unwrap();
     assert!(fallback.diagnostics[0].used_fallback);
     assert!(fallback.diagnostics[0].primary_failure.is_some());

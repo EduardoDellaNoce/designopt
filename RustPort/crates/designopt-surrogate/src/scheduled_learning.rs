@@ -26,100 +26,83 @@ pub enum IndividualLimitCadence {
 }
 
 /// One typed regional request. One-sided exploration means the strict exterior; two-sided exploration means the closed interval.
-pub struct ScheduledRegionalRequest<'a, 'b, A> {
+pub struct ScheduledRegionalRequest<'a, 'b> {
     pub base: &'a CandidateRequest<'b>,
     pub target: &'a SamplingTarget,
     pub limits: &'a ResponseLimits,
     pub mode: RegionalSamplingMode,
     pub iteration: usize,
-    pub acquisition_state: &'a A,
 }
 
 /// Replace a regional selector with ray, pool, optimal-acquisition, or application-specific native sampling.
-pub trait ScheduledRegionalSelector<A> {
+pub trait ScheduledRegionalSelector {
     /// Return bounded proposals and optional evidence for this target. Callback errors and numerical failures propagate.
     fn select(
         &mut self,
-        request: &ScheduledRegionalRequest<'_, '_, A>,
+        request: &ScheduledRegionalRequest<'_, '_>,
         rng: &mut dyn RngCore,
     ) -> Result<LearningWorkflowSelection>;
 }
 
-impl<A, F> ScheduledRegionalSelector<A> for F
+impl<F> ScheduledRegionalSelector for F
 where
     F: FnMut(
-        &ScheduledRegionalRequest<'_, '_, A>,
+        &ScheduledRegionalRequest<'_, '_>,
         &mut dyn RngCore,
     ) -> Result<LearningWorkflowSelection>,
 {
     /// Forward a typed regional request to its mutable collaborator.
     fn select(
         &mut self,
-        request: &ScheduledRegionalRequest<'_, '_, A>,
+        request: &ScheduledRegionalRequest<'_, '_>,
         rng: &mut dyn RngCore,
     ) -> Result<LearningWorkflowSelection> {
         self(request, rng)
     }
 }
 
-/// Top-down scheduling with the source default split cadence of three and a 1000-row pool per request.
-/// State updates occur before iterations two onward, after budget checks, including iterations with no scheduled request.
+/// Top-down scheduling with split cadence three and a dimension-based default pool per request.
+/// Each selector owns its settings. Requests carry the current model, region, ledger, and iteration.
 /// Custom collaborators retain captured settings. Their state is not serialized or rolled back after errors.
-pub struct ScheduledTopDownStrategy<'a, A> {
+pub struct ScheduledTopDownStrategy<'a> {
     pub limits: ResponseLimits,
     pub individual_limit_cadence: IndividualLimitCadence,
     pub exploration_cadence: Option<usize>,
-    pub acquisition_state: A,
-    pub acquisition_updater: Option<&'a mut LearningAcquisitionStateUpdater<'a, A>>,
-    pub limit_selector: Option<&'a mut dyn ScheduledRegionalSelector<A>>,
-    pub exploration_selector: Option<&'a mut dyn ScheduledRegionalSelector<A>>,
-    pub candidate_count: usize,
+    pub limit_selector: Option<&'a mut dyn ScheduledRegionalSelector>,
+    pub exploration_selector: Option<&'a mut dyn ScheduledRegionalSelector>,
+    pub candidate_count: Option<usize>,
     pub exploration_factor: f64,
     pub retain_candidates: bool,
 }
 
-/// Replace typed acquisition state before an upcoming one-based iteration. Errors leave later workflow actions unperformed.
-pub type LearningAcquisitionStateUpdater<'a, A> = dyn FnMut(&A, usize) -> Result<A> + 'a;
-
-impl<A> ScheduledTopDownStrategy<'_, A> {
-    /// Construct a scheduler from ordered response limits and typed acquisition state. Validate public option mutations at run entry.
-    pub fn new(limits: ResponseLimits, acquisition_state: A) -> Self {
+impl ScheduledTopDownStrategy<'_> {
+    /// Construct a scheduler from ordered response limits. Validate public option mutations at run entry.
+    pub fn new(limits: ResponseLimits) -> Self {
         Self {
             limits,
             individual_limit_cadence: IndividualLimitCadence::Every(3),
             exploration_cadence: None,
-            acquisition_state,
-            acquisition_updater: None,
             limit_selector: None,
             exploration_selector: None,
-            candidate_count: 1000,
-            exploration_factor: 0.0,
+            candidate_count: None,
+            exploration_factor: 0.5,
             retain_candidates: false,
         }
     }
 }
 
-impl<A: Clone> LearningWorkflowStrategy for ScheduledTopDownStrategy<'_, A> {
-    type RoundState = A;
+impl LearningWorkflowStrategy for ScheduledTopDownStrategy<'_> {
+    type RoundState = ();
     /// Validate limits, positive cadences and candidate count, and a nonnegative non-NaN exploration factor.
     fn validate(&self, outputs: usize) -> Result<()> {
         self.limits.validate(outputs)?;
         if self.individual_limit_cadence == IndividualLimitCadence::Every(0)
             || self.exploration_cadence == Some(0)
-            || self.candidate_count == 0
+            || self.candidate_count == Some(0)
             || self.exploration_factor.is_nan()
             || self.exploration_factor < 0.0
         {
             return Err(DesignOptError::InvalidInput("scheduled learning requires positive cadences/candidate count and a nonnegative exploration factor".into()));
-        }
-        Ok(())
-    }
-    /// Apply the optional acquisition-state updater before each permitted iteration after the first.
-    fn before_iteration(&mut self, iteration: usize) -> Result<()> {
-        if iteration > 1
-            && let Some(updater) = &mut self.acquisition_updater
-        {
-            self.acquisition_state = updater(&self.acquisition_state, iteration)?;
         }
         Ok(())
     }
@@ -138,10 +121,8 @@ impl<A: Clone> LearningWorkflowStrategy for ScheduledTopDownStrategy<'_, A> {
                 .is_some_and(|cadence| cadence > 0 && iteration.is_multiple_of(cadence));
         limit || explore
     }
-    /// Clone the typed acquisition state into the round record. Shared mutable state needs a caller-defined independent representation.
-    fn snapshot_state(&self) -> A {
-        self.acquisition_state.clone()
-    }
+    /// Return unit diagnostics because each regional selector owns its acquisition settings.
+    fn snapshot_state(&self) {}
     /// Issue source-order per-output requests. Do not mutate the shared ledger between requests in this round.
     fn propose(
         &mut self,
@@ -249,7 +230,6 @@ impl<A: Clone> LearningWorkflowStrategy for ScheduledTopDownStrategy<'_, A> {
                 limits: &self.limits,
                 mode,
                 iteration,
-                acquisition_state: &self.acquisition_state,
             };
             let callback = match mode {
                 RegionalSamplingMode::Limit => &mut self.limit_selector,
@@ -260,7 +240,10 @@ impl<A: Clone> LearningWorkflowStrategy for ScheduledTopDownStrategy<'_, A> {
             } else {
                 default_scheduled_selection(
                     &request,
-                    self.candidate_count,
+                    crate::sampling::resolve_candidate_count(
+                        self.candidate_count,
+                        base.bounds.dimension(),
+                    )?,
                     self.exploration_factor,
                     self.retain_candidates,
                     rng,
@@ -274,8 +257,8 @@ impl<A: Clone> LearningWorkflowStrategy for ScheduledTopDownStrategy<'_, A> {
 
 /// Draw the full default pool, rank selected-output latent uncertainty or boundary margins, and report regional fallback.
 /// A mean-only model uses domain-scaled nearest-training distance for exploration. Default limit acquisition requires uncertainty.
-fn default_scheduled_selection<A>(
-    request: &ScheduledRegionalRequest<'_, '_, A>,
+fn default_scheduled_selection(
+    request: &ScheduledRegionalRequest<'_, '_>,
     count: usize,
     factor: f64,
     retain: bool,

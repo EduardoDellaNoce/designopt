@@ -30,7 +30,7 @@ impl Prediction {
     ) -> Result<Self> {
         if !mean.iter().all(|v| v.is_finite()) {
             return Err(DesignOptError::Numerical(
-                "prediction means must be finite".into(),
+                "prediction mean is not finite: the fitted response overflowed float64 or the model has nonfinite coefficients; scale the design variables or query closer to the training data".into(),
             ));
         }
         if let Some(sigma) = &standard_deviation {
@@ -263,6 +263,24 @@ pub struct TrainingData {
 }
 
 impl TrainingData {
+    /// Retain finite paired rows and original weights for methods that normalize relative observation weights.
+    /// Weights are finite and nonnegative with positive mass; their unscaled sum need not be representable.
+    /// This leaves the absolute-weight validation of existing model families unchanged.
+    pub(crate) fn from_relative_weights(
+        samples: ArrayView2<'_, f64>,
+        measures: ArrayView2<'_, f64>,
+        weights: Option<ArrayView1<'_, f64>>,
+    ) -> Result<Self> {
+        normalized_observation_weights(weights, samples.nrows())?;
+        let mut data = Self::from_arrays(samples, measures, None)?;
+        data.sample_weights = weights.map(|w| w.select(Axis(0), &data.accepted_rows));
+        normalized_observation_weights(
+            data.sample_weights.as_ref().map(|w| w.view()),
+            data.samples.nrows(),
+        )?;
+        Ok(data)
+    }
+
     /// Copy finite paired rows from nonempty-width arrays. Filter weights with exactly the same row mask.
     /// Weights must be finite and nonnegative before filtering, with positive mass after filtering.
     pub fn from_arrays(
@@ -334,6 +352,35 @@ pub(crate) fn validate_weights(w: ArrayView1<'_, f64>, rows: usize) -> Result<()
         ));
     }
     Ok(())
+}
+
+/// Return normalized nonnegative observation weights using a finite maximum before summation.
+/// Require one finite weight per row and positive mass. `None` supplies equal weights.
+/// This relative normalization accepts large finite weights even when their raw sum overflows.
+pub(crate) fn normalized_observation_weights(
+    weights: Option<ArrayView1<'_, f64>>,
+    rows: usize,
+) -> Result<Array1<f64>> {
+    let mut normalized = weights.map_or_else(|| Array1::ones(rows), |w| w.to_owned());
+    if normalized.len() != rows
+        || rows == 0
+        || !normalized.iter().all(|v| v.is_finite() && *v >= 0.0)
+    {
+        return Err(DesignOptError::InvalidInput(
+            "sample weights must be aligned, finite, nonnegative, and contain a positive entry"
+                .into(),
+        ));
+    }
+    let maximum = normalized.iter().copied().fold(0.0_f64, f64::max);
+    if maximum == 0.0 {
+        return Err(DesignOptError::InvalidInput(
+            "sample weights must contain a positive entry".into(),
+        ));
+    }
+    normalized /= maximum;
+    let total = normalized.sum();
+    normalized /= total;
+    Ok(normalized)
 }
 
 /// Combine retained rows with accepted new rows after checking both widths.

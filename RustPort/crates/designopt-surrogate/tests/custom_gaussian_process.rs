@@ -3,6 +3,7 @@ use ndarray::{Array2, ArrayView1, ArrayView2, array};
 use std::cell::Cell;
 use std::rc::Rc;
 
+/// Return finite nonstationary covariance for aligned rows with positive scales. The diagonal is `4 + x²`.
 fn nonstationary(
     left: ArrayView2<'_, f64>,
     right: ArrayView2<'_, f64>,
@@ -20,11 +21,16 @@ fn nonstationary(
     ))
 }
 
+/// Custom self-diagonals control latent variance, and original-unit observation noise adds response variance.
 #[test]
 fn custom_covariance_uses_its_diagonal_and_retains_response_noise() {
     let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
+        kernel_candidates: None,
+        basis_candidates: None,
+        signal_standard_deviation: Some(1.0),
+        noise_standard_deviation_lower_bound: Some(1e-3),
         standardize: false,
-        noise: 0.25,
+        noise_standard_deviation: Some((0.25_f64).sqrt().max(1e-3)),
         optimize_hyperparameters: false,
         ..Default::default()
     })
@@ -40,22 +46,27 @@ fn custom_covariance_uses_its_diagonal_and_retains_response_noise() {
         .unwrap();
     assert!((latent.standard_deviation.unwrap()[[0, 0]].powi(2) - 404.0).abs() < 1e-10);
     assert!((response.standard_deviation.unwrap()[[0, 0]].powi(2) - 404.25).abs() < 1e-10);
-    assert!(!model.fitted_provenance().unwrap().callbacks_serializable);
+    assert!(!model.fitted_provenance().unwrap()[0].callbacks_serializable);
 }
 
 #[test]
 fn custom_trend_uses_standardized_coordinates_and_skips_empty_predictions() {
     let calls = Rc::new(Cell::new(0));
     let callback_calls = calls.clone();
-    let mut model = GaussianProcessSurrogate::default()
-        .with_trend("quadratic mean", move |x: ArrayView2<'_, f64>| {
-            callback_calls.set(callback_calls.get() + 1);
-            assert!(x.iter().all(|v| v.abs() < 2.0));
-            Ok(Array2::from_shape_fn((x.nrows(), 3), |(i, j)| {
-                x[[i, 0]].powi(j as i32)
-            }))
-        })
-        .unwrap();
+    let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
+        kernel_candidates: None,
+        basis_candidates: None,
+        optimize_hyperparameters: false,
+        ..Default::default()
+    })
+    .with_trend("quadratic mean", move |x: ArrayView2<'_, f64>| {
+        callback_calls.set(callback_calls.get() + 1);
+        assert!(x.iter().all(|v| v.abs() < 2.0));
+        Ok(Array2::from_shape_fn((x.nrows(), 3), |(i, j)| {
+            x[[i, 0]].powi(j as i32)
+        }))
+    })
+    .unwrap();
     let x = array![[10.0], [12.0], [14.0], [16.0]];
     let y = x.mapv(|v| v * v + 2.0);
     model.fit(x.view(), y.view()).unwrap();
@@ -88,8 +99,17 @@ fn callback_failures_preserve_last_fit_and_only_numerical_errors_recover() {
     let x = array![[0.0], [1.0], [2.0]];
     let y = array![[0.0], [1.0], [4.0]];
     let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
+        kernel_candidates: None,
+        basis_candidates: None,
+        signal_standard_deviation: Some(1.0),
+        noise_standard_deviation_lower_bound: Some(1e-3),
         standardize: false,
         fit_failure_action: FitFailureAction::Fallback,
+        optimize_hyperparameters: false,
+        fallback_options: GaussianFallbackOptions {
+            optimize_hyperparameters: false,
+            ..Default::default()
+        },
         ..Default::default()
     });
     model.fit(x.view(), y.view()).unwrap();
@@ -107,7 +127,7 @@ fn callback_failures_preserve_last_fit_and_only_numerical_errors_recover() {
         Err(DesignOptError::InvalidInput(_))
     ));
     assert_eq!(model.predict(x.view()).unwrap(), previous);
-    assert!(!model.diagnostics.as_ref().unwrap().used_fallback);
+    assert!(!model.diagnostics.as_ref().unwrap().outputs[0].used_fallback);
     model = model
         .with_covariance(
             "external failure",
@@ -132,9 +152,9 @@ fn callback_failures_preserve_last_fit_and_only_numerical_errors_recover() {
         .unwrap();
     model.options.optimize_hyperparameters = false;
     model.fit(x.view(), y.view()).unwrap();
-    assert!(model.diagnostics.as_ref().unwrap().used_fallback);
+    assert!(model.diagnostics.as_ref().unwrap().outputs[0].used_fallback);
     assert!(matches!(
-        model.fitted_provenance().unwrap().covariance,
+        model.fitted_provenance().unwrap()[0].covariance,
         GaussianComponentProvenance::BuiltinCovariance(GaussianKernel::SquaredExponential)
     ));
     assert!(matches!(
@@ -152,14 +172,19 @@ fn malformed_self_covariance_and_changing_trend_width_are_errors() {
         array![[-1.0, 0.0], [0.0, 1.0]],
         array![[f64::NAN, 0.0], [0.0, 1.0]],
     ] {
-        let mut model = GaussianProcessSurrogate::default()
-            .with_covariance(
-                "malformed",
-                move |_: ArrayView2<'_, f64>, _: ArrayView2<'_, f64>, _: ArrayView1<'_, f64>| {
-                    Ok(matrix.clone())
-                },
-            )
-            .unwrap();
+        let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
+            kernel_candidates: None,
+            basis_candidates: None,
+            optimize_hyperparameters: false,
+            ..Default::default()
+        })
+        .with_covariance(
+            "malformed",
+            move |_: ArrayView2<'_, f64>, _: ArrayView2<'_, f64>, _: ArrayView1<'_, f64>| {
+                Ok(matrix.clone())
+            },
+        )
+        .unwrap();
         assert!(matches!(
             model.fit(x.view(), y.view()),
             Err(DesignOptError::InvalidInput(_))
@@ -167,11 +192,16 @@ fn malformed_self_covariance_and_changing_trend_width_are_errors() {
     }
     let width = Rc::new(Cell::new(1));
     let callback_width = width.clone();
-    let mut model = GaussianProcessSurrogate::default()
-        .with_trend("mutable width", move |x: ArrayView2<'_, f64>| {
-            Ok(Array2::ones((x.nrows(), callback_width.get())))
-        })
-        .unwrap();
+    let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
+        kernel_candidates: None,
+        basis_candidates: None,
+        optimize_hyperparameters: false,
+        ..Default::default()
+    })
+    .with_trend("mutable width", move |x: ArrayView2<'_, f64>| {
+        Ok(Array2::ones((x.nrows(), callback_width.get())))
+    })
+    .unwrap();
     model.fit(x.view(), y.view()).unwrap();
     width.set(2);
     assert!(matches!(
@@ -180,8 +210,12 @@ fn malformed_self_covariance_and_changing_trend_width_are_errors() {
     ));
     // Finite entries alone do not establish positive semidefiniteness. Large scales must not hide a negative posterior variance.
     let mut indefinite = GaussianProcessSurrogate::new(GaussianProcessOptions {
+        kernel_candidates: None,
+        basis_candidates: None,
+        signal_standard_deviation: Some(1.0),
+        noise_standard_deviation_lower_bound: Some(1e-3),
         standardize: false,
-        noise: 0.0,
+        noise_standard_deviation: Some((0.0_f64).sqrt().max(1e-3)),
         optimize_hyperparameters: false,
         ..Default::default()
     })

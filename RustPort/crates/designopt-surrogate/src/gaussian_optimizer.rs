@@ -14,15 +14,26 @@ use ndarray::{Array1, ArrayView1};
 /// Meaning and order of one logarithmic covariance-fit coordinate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum GaussianLogParameter {
-    LengthScale { coordinate: usize },
-    NoiseVariance,
+    LengthScale {
+        coordinate: usize,
+    },
+    RationalQuadraticShape,
+    SignalStandardDeviation,
+    /// Decode as `lower_bound + exp(value)` in original response units.
+    NoiseStandardDeviationOffset,
 }
 
 /// A mutable negative log marginal likelihood callback with checked logarithmic inputs.
 pub trait GaussianLogLikelihood {
-    /// Evaluate one finite in-bounds parameter vector. Return a finite objective or positive infinity for numerical covariance rejection.
-    /// Dimensions, finite bounds, and enabled coordinates are supplied by the optimization problem.
+    /// Evaluate one finite unconstrained vector. Return a finite objective or positive infinity for numerical covariance rejection.
+    /// The problem supplies the dimension and coordinate meanings. Exponentials enforce positive covariance settings.
     fn evaluate(&mut self, log_parameters: ArrayView1<'_, f64>) -> Result<f64>;
+
+    /// Return the analytic derivative in coordinate order, or `None` for custom covariance.
+    /// Inputs have the same finite unconstrained domain as `evaluate`.
+    fn gradient(&mut self, _log_parameters: ArrayView1<'_, f64>) -> Result<Option<Array1<f64>>> {
+        Ok(None)
+    }
 }
 
 impl<F> GaussianLogLikelihood for F
@@ -35,13 +46,14 @@ where
     }
 }
 
-/// One native covariance fitting start. Bounds and initial values use natural logarithms in coordinate order.
+/// One native covariance fitting start. Initial values use natural logarithms in coordinate order, without artificial bounds.
 /// A provider can query the scalar objective repeatedly. The driver separately counts actual calls and recomputes accepted likelihoods.
 pub struct GaussianCovarianceProblem<'a> {
     pub objective: &'a mut dyn GaussianLogLikelihood,
     pub initial: ArrayView1<'a, f64>,
-    pub log_bounds: &'a [(f64, f64)],
     pub coordinates: &'a [GaussianLogParameter],
+    pub noise_standard_deviation_lower_bound: f64,
+    pub analytic_gradient: bool,
     pub start_index: usize,
     pub start_count: usize,
     pub maximum_iterations: usize,
@@ -52,11 +64,13 @@ pub struct GaussianCovarianceProblem<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum GaussianOptimizerStatus {
     Converged,
+    /// Accept only when independently recomputed likelihood improves on the start.
+    LineSearchStopped,
     Nonconverged,
 }
 
 /// A provider result with explicit status and optional reported numerical evidence.
-/// Every supplied parameter vector must be finite and in bounds. Converged results require parameters.
+/// Every supplied parameter vector must be finite and match enabled coordinates. Converged results require parameters.
 /// The driver validates these coordinates and recomputes their likelihood.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct GaussianCovarianceSolution {
@@ -70,7 +84,7 @@ pub struct GaussianCovarianceSolution {
 
 impl GaussianCovarianceSolution {
     /// Report convergence at supplied parameters without fabricating unreported objective or work values.
-    /// The fitter validates dimension, bounds, and numerical likelihood before accepting these parameters.
+    /// The fitter validates dimension, representable decoded settings, and numerical likelihood before accepting these parameters.
     pub fn converged(log_parameters: Array1<f64>) -> Self {
         Self {
             status: GaussianOptimizerStatus::Converged,
@@ -97,7 +111,7 @@ impl GaussianCovarianceSolution {
 
 /// A mutable native covariance optimizer. Captured settings remain typed and need no Send or Sync requirement.
 pub trait GaussianCovarianceOptimizer {
-    /// Minimize one bounded logarithmic likelihood problem and report status and optional evidence.
+    /// Minimize one unconstrained logarithmic likelihood problem and report status and optional evidence.
     /// Return callback errors directly. They propagate without ordinary numerical fallback, including errors with a Numerical variant.
     fn optimize(
         &mut self,
@@ -122,7 +136,7 @@ where
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub enum GaussianOptimizerProvenance {
     Fixed,
-    NativePatternSearch,
+    NativeBfgs,
     NativeCallback { name: String },
 }
 
@@ -134,8 +148,10 @@ pub struct GaussianCovarianceOptimizerTrial {
     pub solution: GaussianCovarianceSolution,
     /// Count actual calls made by this provider through its controlled objective, including rejected query attempts.
     pub actual_objective_calls: usize,
+    pub actual_gradient_calls: usize,
     pub recomputed_objective: Option<f64>,
     pub numerical_rejection: Option<String>,
+    pub accepted: bool,
 }
 
 /// Complete custom-optimizer evidence retained by a successful primary or explicit fallback fit.
@@ -144,10 +160,10 @@ pub struct GaussianCovarianceOptimizerTrial {
 pub struct GaussianCovarianceOptimizerDiagnostics {
     pub name: String,
     pub coordinates: Vec<GaussianLogParameter>,
-    pub log_bounds: Vec<(f64, f64)>,
     pub trials: Vec<GaussianCovarianceOptimizerTrial>,
     pub accepted_start: Option<usize>,
     pub actual_optimizer_calls: usize,
     pub actual_objective_calls: usize,
+    pub actual_gradient_calls: usize,
     pub validated_candidates: usize,
 }

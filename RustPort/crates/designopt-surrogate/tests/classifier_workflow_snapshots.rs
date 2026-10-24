@@ -37,7 +37,52 @@ impl TrainableClassifier for BoundaryModel {
     }
 }
 
-/// Full checkpoints use an explicit independent provider; known first pools retry before any prediction.
+/// A resumed classifier cannot mix labels from different physical response channels.
+#[test]
+fn classifier_resume_rejects_changed_channel_before_sampler_evaluator_or_factory() {
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    let limits = ResponseLimits::broadcast(f64::NEG_INFINITY, 0.0, 1).unwrap();
+    let fitted = ClassifierWorkflowModel::from_fitted(
+        BoundaryModel::default(),
+        array![[0.0]].view(),
+        array![false].view(),
+        ClassificationPredicate::new(
+            LearningResponseChoice::Performance,
+            limits.lower.clone(),
+            limits.upper.clone(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut sampler = |_: &DesignBox, _: usize, _: &mut dyn RngCore| -> Result<Array2<f64>> {
+        panic!("mismatched provenance must fail before sampling")
+    };
+    let mut strategy = ClassifierBoundaryStrategy {
+        sampler: Some(&mut sampler),
+        ..Default::default()
+    };
+    let result = train_classifier_workflow(
+        || -> Result<BoundaryModel> { panic!("mismatched provenance must fail before fitting") },
+        |_: ArrayView2<'_, f64>| -> Result<LearningEvaluation<()>> {
+            panic!("mismatched provenance must fail before physical evaluation")
+        },
+        &bounds,
+        &limits,
+        MappingLearningInitialization::Model(fitted),
+        &mut strategy,
+        &LearningWorkflowOptions::default(),
+        MappingLearningCallbacks::<
+            ClassifierWorkflowModel<BoundaryModel>,
+            (),
+            ClassifierBoundaryDiagnostics,
+        >::default(),
+        LearningResponseChoice::PhysicalFeasibility,
+        &mut ChaCha8Rng::seed_from_u64(0),
+    );
+    assert!(result.is_err());
+}
+
+/// Full checkpoints use an explicit independent provider. An exhausted first pool predicts every row before retrying.
 #[test]
 fn classifier_full_snapshot_retry_and_metadata_need_no_clone_bound() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -47,8 +92,18 @@ fn classifier_full_snapshot_retry_and_metadata_need_no_clone_bound() {
     classifier
         .fit_labels(history.view(), labels.view(), None)
         .unwrap();
-    let fitted =
-        ClassifierWorkflowModel::from_fitted(classifier, history.view(), labels.view()).unwrap();
+    let fitted = ClassifierWorkflowModel::from_fitted(
+        classifier,
+        history.view(),
+        labels.view(),
+        ClassificationPredicate::new(
+            LearningResponseChoice::Performance,
+            array![f64::NEG_INFINITY],
+            array![0.0],
+        )
+        .unwrap(),
+    )
+    .unwrap();
     let sampler_calls = Cell::new(0);
     let mut sampler = |_: &DesignBox, count: usize, _: &mut dyn RngCore| {
         sampler_calls.set(sampler_calls.get() + 1);
@@ -127,14 +182,14 @@ fn classifier_full_snapshot_retry_and_metadata_need_no_clone_bound() {
     );
     assert_eq!(
         result.learning.prediction_work,
-        LearningPredictionWork { calls: 1, rows: 2 }
+        LearningPredictionWork { calls: 2, rows: 22 }
     );
     let records = result.learning.history.as_ref().unwrap();
     assert_eq!(
         (
-            records[0].acquisition_state.candidate_pools,
-            records[0].acquisition_state.proposed_rows,
-            records[0].acquisition_state.novel_rows
+            records[0].strategy_diagnostics.candidate_pools,
+            records[0].strategy_diagnostics.proposed_rows,
+            records[0].strategy_diagnostics.novel_rows
         ),
         (2, 22, 2)
     );
@@ -260,17 +315,26 @@ fn native_classifier_one_class_bootstrap_preserves_infinite_physical_responses()
     assert!(result.performance.as_ref().unwrap()[[0, 0]].is_infinite());
 }
 
-/// An omitted empty final round keeps real snapshot state without fabricated physical metadata or a prediction batch.
+/// An exhausted retry predicts both full pools but creates no update snapshot or physical evaluation.
 #[test]
-fn exhausted_classifier_retry_keeps_final_checkpoint_without_fake_physical_evidence() {
+fn exhausted_classifier_retry_keeps_no_checkpoint_or_fake_physical_evidence() {
     let bounds = DesignBox::new(array![0.5], array![0.5]).unwrap();
     let mut model = BoundaryModel::default();
     model
         .fit_labels(array![[0.5]].view(), array![true].view(), None)
         .unwrap();
-    let fitted =
-        ClassifierWorkflowModel::from_fitted(model, array![[0.5]].view(), array![true].view())
-            .unwrap();
+    let fitted = ClassifierWorkflowModel::from_fitted(
+        model,
+        array![[0.5]].view(),
+        array![true].view(),
+        ClassificationPredicate::new(
+            LearningResponseChoice::Performance,
+            array![f64::NEG_INFINITY],
+            array![0.0],
+        )
+        .unwrap(),
+    )
+    .unwrap();
     let mut strategy = ClassifierBoundaryStrategy {
         options: ClassifierBoundaryOptions {
             candidate_count: 2,
@@ -318,7 +382,7 @@ fn exhausted_classifier_retry_keeps_final_checkpoint_without_fake_physical_evide
     );
     assert_eq!(
         result.learning.prediction_work,
-        LearningPredictionWork::default()
+        LearningPredictionWork { calls: 2, rows: 22 }
     );
     assert_eq!(
         (
@@ -327,12 +391,12 @@ fn exhausted_classifier_retry_keeps_final_checkpoint_without_fake_physical_evide
         ),
         (2, 22)
     );
-    assert_eq!(
-        result.learning.final_checkpoint.as_ref().unwrap().iteration,
-        1
+    assert!(result.learning.final_checkpoint.is_none());
+    assert!(result.final_checkpoint_evaluation.is_none());
+    assert_eq!(result.learning.history.as_ref().unwrap().len(), 1);
+    assert!(
+        result.learning.history.as_ref().unwrap()[0]
+            .snapshot
+            .is_none()
     );
-    let physical = result.final_checkpoint_evaluation.unwrap();
-    assert_eq!(physical.iteration, 1);
-    assert!(physical.evaluation.is_none());
-    assert!(result.learning.history.as_ref().unwrap().is_empty());
 }

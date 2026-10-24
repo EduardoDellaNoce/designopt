@@ -67,6 +67,7 @@ impl LinearSurrogate {
     /// The matrix has one row and column per raw training row. Filter both axes with accepted rows.
     /// Apply `r^T W r` directly to each response residual vector; do not invert the supplied matrix `W`.
     /// This quadratic residual form permits correlated observations. Reject negative eigenvalues beyond roundoff.
+    /// Normalize W by its largest magnitude, accept Frobenius roundoff asymmetry, then use its symmetric part.
     /// Minimize the absolute matrix-weighted squared residual sum plus ridge. Numerical weight normalization also rescales ridge.
     pub fn fit_generalized(
         &mut self,
@@ -94,16 +95,26 @@ impl LinearSurrogate {
                 "generalized weights must be nonzero after filtering".into(),
             ));
         }
-        let w = dense(filtered.view()) / magnitude;
+        let mut w = dense(filtered.view()) / magnitude;
+        let mut norm = 0.0_f64;
+        let mut asymmetry = 0.0_f64;
+        for i in 0..w.nrows() {
+            for j in 0..w.ncols() {
+                norm = norm.hypot(w[(i, j)]);
+                asymmetry = asymmetry.hypot(w[(i, j)] - w[(j, i)]);
+            }
+        }
+        if asymmetry > 1e-12 * norm.max(1.0) {
+            return Err(DesignOptError::InvalidInput(
+                "generalized weights must be symmetric".into(),
+            ));
+        }
+        // The quadratic residual form depends on the symmetric part of both triangles.
         for i in 0..w.nrows() {
             for j in 0..i {
-                if (w[(i, j)] - w[(j, i)]).abs()
-                    > 1e-14 + 1e-12 * w[(i, j)].abs().max(w[(j, i)].abs())
-                {
-                    return Err(DesignOptError::InvalidInput(
-                        "generalized weights must be symmetric".into(),
-                    ));
-                }
+                let average = 0.5 * (w[(i, j)] + w[(j, i)]);
+                w[(i, j)] = average;
+                w[(j, i)] = average;
             }
         }
         let eig = SymmetricEigen::new(w);
@@ -226,6 +237,8 @@ pub struct PolynomialOptions {
     pub degree: usize,
     /// Maximum number of enumerated monomials. Check the combinatorial count before allocation.
     pub maximum_terms: usize,
+    /// Maximum estimated model-owned feature bytes per fit or prediction call. Default: 512 MiB.
+    pub maximum_feature_bytes: usize,
     /// Nonnegative squared-coefficient penalty, excluding the constant term.
     pub ridge: f64,
     pub relative_tolerance: Option<f64>,
@@ -236,6 +249,7 @@ impl Default for PolynomialOptions {
         Self {
             degree: 2,
             maximum_terms: 100_000,
+            maximum_feature_bytes: 536_870_912,
             ridge: 0.0,
             relative_tolerance: None,
         }
@@ -274,14 +288,19 @@ impl PolynomialSurrogate {
 }
 
 impl PredictionModel for PolynomialSurrogate {
-    /// Evaluate the last fitted polynomial for finite queries. Reject feature or prediction overflow.
+    /// Evaluate the last fitted polynomial for finite queries. Check this call's feature byte budget before allocation.
+    /// Reject feature or prediction overflow with an owned scaling error.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         let data = self.data.as_ref().ok_or_else(unfitted)?;
         validate_query(samples, data.samples.ncols())?;
-        let features = polynomial_features(
-            samples,
-            self.exponents.as_ref().ok_or_else(unfitted)?.view(),
+        let exponents = self.exponents.as_ref().ok_or_else(unfitted)?;
+        require_feature_byte_budget(
+            samples.nrows(),
+            exponents.ncols(),
+            exponents.nrows(),
+            self.options.maximum_feature_bytes,
         )?;
+        let features = polynomial_features(samples, exponents.view())?;
         Prediction::new(
             features.dot(self.coefficients.as_ref().ok_or_else(unfitted)?),
             None,
@@ -297,6 +316,7 @@ impl TrainableModel for PolynomialSurrogate {
     }
 
     /// Fit polynomial coefficients with nonnegative sample weights and optional ridge regularization.
+    /// Check the term and feature byte budgets before exponent enumeration or feature allocation.
     /// Minimize the absolute weighted squared residual sum plus ridge, excluding the constant from its penalty.
     fn fit_weighted(
         &mut self,
@@ -307,6 +327,17 @@ impl TrainableModel for PolynomialSurrogate {
         let start = Instant::now();
         validate_regression(self.options.ridge, self.options.relative_tolerance)?;
         let data = TrainingData::from_arrays(samples, measures, weights)?;
+        let terms = polynomial_term_count(
+            data.samples.ncols(),
+            self.options.degree,
+            self.options.maximum_terms,
+        )?;
+        require_feature_byte_budget(
+            data.samples.nrows(),
+            data.samples.ncols(),
+            terms,
+            self.options.maximum_feature_bytes,
+        )?;
         let exponents = polynomial_exponents(
             samples.ncols(),
             self.options.degree,
@@ -353,6 +384,30 @@ pub fn polynomial_exponents(
     degree: usize,
     maximum_terms: usize,
 ) -> Result<Array2<u32>> {
+    let count = polynomial_term_count(dimensions, degree, maximum_terms)?;
+    count.checked_mul(dimensions).ok_or_else(|| {
+        DesignOptError::InvalidInput("polynomial exponent storage overflows".into())
+    })?;
+    let mut result = Array2::zeros((count, dimensions));
+    if degree == 0 {
+        return Ok(result);
+    }
+    if degree == 1 {
+        for j in 0..dimensions {
+            result[[j + 1, j]] = 1;
+        }
+        return Ok(result);
+    }
+    let mut row = vec![0_u32; dimensions];
+    let mut cursor = 0;
+    for total in 0..=degree as u32 {
+        enumerate_compositions(&mut result, &mut cursor, &mut row, 0, total);
+    }
+    Ok(result)
+}
+
+/// Count the total-degree basis before enumeration. Reject invalid domains or an exceeded term budget.
+fn polynomial_term_count(dimensions: usize, degree: usize, maximum_terms: usize) -> Result<usize> {
     if dimensions == 0 || maximum_terms == 0 || degree > i32::MAX as usize {
         return Err(DesignOptError::InvalidInput(
             "polynomial dimensions/budget must be positive and degree must fit i32".into(),
@@ -376,26 +431,32 @@ pub fn polynomial_exponents(
             )));
         }
     }
-    let count = terms as usize;
-    count.checked_mul(dimensions).ok_or_else(|| {
-        DesignOptError::InvalidInput("polynomial exponent storage overflows".into())
-    })?;
-    let mut result = Array2::zeros((count, dimensions));
-    if degree == 0 {
-        return Ok(result);
+    Ok(terms as usize)
+}
+
+/// Check the target's conservative feature-array estimate before allocating exponents or features.
+/// The estimate is `8 * ((2*rows + 3*dimensions + 2)*(terms - 1) + rows)` bytes.
+/// Checked integer arithmetic rejects an unrepresentable estimate instead of wrapping the memory guard.
+fn require_feature_byte_budget(
+    rows: usize,
+    dimensions: usize,
+    terms: usize,
+    maximum_feature_bytes: usize,
+) -> Result<()> {
+    let estimate = (rows as u128)
+        .checked_mul(2)
+        .and_then(|v| v.checked_add(3 * dimensions as u128 + 2))
+        .and_then(|v| v.checked_mul((terms - 1) as u128))
+        .and_then(|v| v.checked_add(rows as u128))
+        .and_then(|v| v.checked_mul(8));
+    if maximum_feature_bytes == 0
+        || estimate.is_none_or(|bytes| bytes > maximum_feature_bytes as u128)
+    {
+        return Err(DesignOptError::InvalidInput(format!(
+            "estimated polynomial feature arrays exceed maximum_feature_bytes={maximum_feature_bytes}"
+        )));
     }
-    if degree == 1 {
-        for j in 0..dimensions {
-            result[[j + 1, j]] = 1;
-        }
-        return Ok(result);
-    }
-    let mut row = vec![0_u32; dimensions];
-    let mut cursor = 0;
-    for total in 0..=degree as u32 {
-        enumerate_compositions(&mut result, &mut cursor, &mut row, 0, total);
-    }
-    Ok(result)
+    Ok(())
 }
 
 /// Enumerate one fixed-degree composition directly into the output. Earlier coordinates descend first.
@@ -439,7 +500,7 @@ pub fn polynomial_features(
     });
     if !result.iter().all(|v| v.is_finite()) {
         return Err(DesignOptError::Numerical(
-            "polynomial features overflowed".into(),
+            "polynomial features overflow float64; scale the design coordinates before polynomial expansion".into(),
         ));
     }
     Ok(result)

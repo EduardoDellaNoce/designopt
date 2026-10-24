@@ -19,9 +19,13 @@ use std::{
 fn strided_multi_output_predictions_keep_training_variance_and_observation_noise() {
     let noise = 0.25;
     let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
+        kernel_candidates: None,
+        basis_candidates: None,
+        signal_standard_deviation: Some(1.0),
+        noise_standard_deviation_lower_bound: Some(1e-3),
         basis: GaussianBasis::Zero,
         standardize: false,
-        noise,
+        noise_standard_deviation: Some(f64::sqrt(noise)),
         length_scales: vec![0.8],
         optimize_hyperparameters: false,
         optimize_noise: false,
@@ -106,8 +110,12 @@ fn custom_prediction_callbacks_keep_row_shapes_order_and_errors() {
     let covariance_trace = trace.clone();
     let callback_failure = fail.clone();
     let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
+        kernel_candidates: None,
+        basis_candidates: None,
+        signal_standard_deviation: Some(1.0),
+        noise_standard_deviation_lower_bound: Some(1e-3),
         standardize: false,
-        noise: 0.01,
+        noise_standard_deviation: Some((0.01_f64).sqrt().max(1e-3)),
         optimize_hyperparameters: false,
         ..Default::default()
     })
@@ -184,8 +192,12 @@ fn repeated_query_rows_keep_exact_acquisition_ties_across_prediction_blocks() {
     });
     let measures = Array2::from_shape_fn((33, 2), |(row, column)| samples[[row, column]].sin());
     let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
+        kernel_candidates: None,
+        basis_candidates: None,
+        signal_standard_deviation: Some(1.0),
+        noise_standard_deviation_lower_bound: Some(1e-3),
         standardize: false,
-        noise: 0.01,
+        noise_standard_deviation: Some((0.01_f64).sqrt().max(1e-3)),
         length_scales: vec![0.8],
         optimize_hyperparameters: false,
         ..Default::default()
@@ -237,10 +249,14 @@ fn large_training_spread_preserves_variance_and_symmetric_or_nearby_uncertainty_
             });
             for amplitude in [0.0, 1e-200] {
                 let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
+                    kernel_candidates: None,
+                    basis_candidates: None,
+                    signal_standard_deviation: Some(1.0),
+                    noise_standard_deviation_lower_bound: Some(1e-3),
                     basis: GaussianBasis::Zero,
                     length_scales: vec![1.0],
                     standardize: false,
-                    noise,
+                    noise_standard_deviation: Some(f64::sqrt(noise)),
                     optimize_hyperparameters: false,
                     optimize_noise: false,
                     ..Default::default()
@@ -305,9 +321,13 @@ fn large_noise_preserves_mean_accuracy_and_exact_or_near_uncertainty_winners() {
     for amplitude in [0.5, 0.0, 1e-200] {
         for near_shift in [0.0, -1.0 / 33_554_432.0] {
             let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
+                kernel_candidates: None,
+                basis_candidates: None,
+                signal_standard_deviation: Some(1.0),
+                noise_standard_deviation_lower_bound: Some(1e-3),
                 basis: GaussianBasis::Zero,
                 length_scales: vec![1.0],
-                noise: 63.0,
+                noise_standard_deviation: Some((63.0_f64).sqrt().max(1e-3)),
                 standardize: false,
                 optimize_hyperparameters: false,
                 optimize_noise: false,
@@ -379,9 +399,13 @@ fn large_noise_preserves_mean_accuracy_and_exact_or_near_uncertainty_winners() {
 fn unrelated_extreme_query_keeps_duplicate_batch_values_and_first_eligible_winner() {
     let h = 32_781.0 / 8_192.0;
     let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
+        kernel_candidates: None,
+        basis_candidates: None,
+        signal_standard_deviation: Some(1.0),
+        noise_standard_deviation_lower_bound: Some(1e-3),
         basis: GaussianBasis::Zero,
         length_scales: vec![1.0],
-        noise: 63.0,
+        noise_standard_deviation: Some((63.0_f64).sqrt().max(1e-3)),
         standardize: false,
         optimize_hyperparameters: false,
         optimize_noise: false,

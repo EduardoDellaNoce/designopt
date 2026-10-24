@@ -11,6 +11,33 @@ use ndarray::{Array1, Array2, ArrayView2, Axis};
 use rand::{Rng, RngCore, seq::SliceRandom};
 use std::time::Instant;
 
+/// Return the target default random-pool or ray count for a positive design width.
+/// The count is `min(1_000_000, floor(53_687_091 / (3*d+8)))`. Explicit counts can exceed it.
+pub fn default_candidate_count(dimension: usize) -> Result<usize> {
+    let denominator = dimension
+        .checked_mul(3)
+        .and_then(|value| value.checked_add(8));
+    let count = denominator.map_or(0, |value| (53_687_091 / value).min(1_000_000));
+    if dimension == 0 || count == 0 {
+        return Err(DesignOptError::InvalidInput(
+            "the default candidate rule needs a positive dimension and at least one candidate"
+                .into(),
+        ));
+    }
+    Ok(count)
+}
+
+/// Resolve an omitted pool size from the design width. Reject explicit zero and preserve every positive explicit count.
+pub(crate) fn resolve_candidate_count(count: Option<usize>, dimension: usize) -> Result<usize> {
+    match count {
+        Some(0) => Err(DesignOptError::InvalidInput(
+            "candidate count must be positive".into(),
+        )),
+        Some(count) => Ok(count),
+        None => default_candidate_count(dimension),
+    }
+}
+
 /// Selected response column and scalar region limits. An absent limit leaves that side unspecified.
 /// Limit sampling interprets absent sides as unbounded. Exploration needs at least one supplied side.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -20,7 +47,7 @@ pub struct SamplingTarget {
     pub upper: Option<f64>,
 }
 
-/// Controls for both ray directions. The ray count is a separate required sampling argument.
+/// Controls for both ray directions. An omitted separate ray count uses the dimension-based default.
 #[derive(Debug, Clone)]
 pub struct LineSearchSamplingOptions {
     pub vector_norm: f64,
@@ -289,11 +316,12 @@ impl CandidateStrategy for ExplorationLineSearchStrategy<'_> {
 pub fn sample_limit_line_search(
     request: &CandidateRequest<'_>,
     target: &SamplingTarget,
-    ray_count: usize,
+    ray_count: impl Into<Option<usize>>,
     options: &LineSearchSamplingOptions,
     callbacks: Option<&mut RaySamplingCallbacks<'_>>,
     rng: &mut dyn RngCore,
 ) -> Result<LineSearchSamplingResult> {
+    let ray_count = resolve_candidate_count(ray_count.into(), request.bounds.dimension())?;
     sample_rays(request, target, ray_count, options, callbacks, rng, false)
 }
 
@@ -304,11 +332,12 @@ pub fn sample_limit_line_search(
 pub fn sample_exploration_line_search(
     request: &CandidateRequest<'_>,
     target: &SamplingTarget,
-    ray_count: usize,
+    ray_count: impl Into<Option<usize>>,
     options: &LineSearchSamplingOptions,
     callbacks: Option<&mut RaySamplingCallbacks<'_>>,
     rng: &mut dyn RngCore,
 ) -> Result<LineSearchSamplingResult> {
+    let ray_count = resolve_candidate_count(ray_count.into(), request.bounds.dimension())?;
     sample_rays(request, target, ray_count, options, callbacks, rng, true)
 }
 

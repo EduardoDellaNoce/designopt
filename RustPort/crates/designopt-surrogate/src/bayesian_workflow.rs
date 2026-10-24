@@ -185,6 +185,7 @@ impl BayesianWorkflowOptions {
             fit_policy: LearningFitPolicy::AppendUpdate,
             batch_policy: LearningBatchPolicy::AllProposals,
             retain_empty_rounds: true,
+            retain_accepted_training_rows: true,
             ..Default::default()
         };
         options.run.batch_size = self.starts_per_output;

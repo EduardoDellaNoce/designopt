@@ -3,10 +3,68 @@
 use crate::gaussian_process::{location_scale, transform};
 use crate::linalg::{dense, least_squares};
 use crate::protocol::{unfitted, validate_query, validate_weights};
-use crate::{ResponseLimits, TrainingData};
+use crate::{LearningResponseChoice, ResponseLimits, TrainingData};
 use designopt_core::{DesignOptError, Result};
 use nalgebra::DMatrix;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+
+/// The response channel and inclusive limits that produced retained classifier labels.
+/// NaN disables its bound. Scalar limit vectors broadcast to the other vector's width.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ClassificationPredicate {
+    pub response: LearningResponseChoice,
+    pub limits: ResponseLimits,
+}
+
+impl ClassificationPredicate {
+    /// Normalize nonempty scalar/per-output limits for one named response channel.
+    /// Return an error for incompatible widths or reversed inclusive limits.
+    pub fn new(
+        response: LearningResponseChoice,
+        lower: Array1<f64>,
+        upper: Array1<f64>,
+    ) -> Result<Self> {
+        let width = lower.len().max(upper.len());
+        if width == 0 || ![1, width].contains(&lower.len()) || ![1, width].contains(&upper.len()) {
+            return Err(DesignOptError::InvalidInput(
+                "predicate limits must broadcast to a common positive width".into(),
+            ));
+        }
+        let limits = ResponseLimits::new(
+            Array1::from_shape_fn(width, |column| {
+                lower[if lower.len() == 1 { 0 } else { column }]
+            }),
+            Array1::from_shape_fn(width, |column| {
+                upper[if upper.len() == 1 { 0 } else { column }]
+            }),
+        )?;
+        Ok(Self { response, limits })
+    }
+
+    /// Return true only for the same response channel and equal normalized limits after scalar broadcasting.
+    pub fn matches(&self, other: &Self) -> bool {
+        let width = self.limits.lower.len().max(other.limits.lower.len());
+        self.response == other.response
+            && self.limits.validate(self.limits.lower.len()).is_ok()
+            && other.limits.validate(other.limits.lower.len()).is_ok()
+            && [1, width].contains(&self.limits.lower.len())
+            && [1, width].contains(&other.limits.lower.len())
+            && (0..width).all(|column| {
+                let a = if self.limits.lower.len() == 1 {
+                    0
+                } else {
+                    column
+                };
+                let b = if other.limits.lower.len() == 1 {
+                    0
+                } else {
+                    column
+                };
+                self.limits.lower[a] == other.limits.lower[b]
+                    && self.limits.upper[a] == other.limits.upper[b]
+            })
+    }
+}
 
 /// Label each response row true when every measure satisfies its inclusive limits.
 /// Reject NaN measures. Positive infinity always rejects a row, including rows without finite bounds.
@@ -15,7 +73,12 @@ pub fn classify_designs(
     measures: ArrayView2<'_, f64>,
     limits: &ResponseLimits,
 ) -> Result<Array1<bool>> {
-    limits.validate(measures.ncols())?;
+    limits.validate(limits.lower.len())?;
+    if limits.lower.len() != measures.ncols() && limits.lower.len() != 1 {
+        return Err(DesignOptError::InvalidInput(
+            "classification limits must have one entry or one entry per response output".into(),
+        ));
+    }
     if measures.iter().any(|v| v.is_nan()) {
         return Err(DesignOptError::InvalidInput(
             "classification measures must not contain NaN".into(),
@@ -24,7 +87,8 @@ pub fn classify_designs(
     Ok(Array1::from_shape_fn(measures.nrows(), |i| {
         (0..measures.ncols()).all(|j| {
             let value = measures[[i, j]];
-            value != f64::INFINITY && value >= limits.lower[j] && value <= limits.upper[j]
+            let column = if limits.lower.len() == 1 { 0 } else { j };
+            value != f64::INFINITY && value >= limits.lower[column] && value <= limits.upper[column]
         })
     }))
 }

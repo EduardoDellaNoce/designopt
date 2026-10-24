@@ -1,11 +1,11 @@
 //! Weighted regression diagnostics with explicit undefined-result signals.
 
-use crate::protocol::validate_weights;
+use crate::protocol::normalized_observation_weights;
 use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, ArrayView1, ArrayView2};
 
 /// One value per response output. Undefined mathematical ratios and unavailable logarithmic metrics use NaN.
-/// MAPE can be positive infinity near zero observations. Other arithmetic range failures return an error.
+/// MSE can be positive infinity. Quality ratios can be negative infinity. Unrepresentable residual quantities return a named error.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RegressionMetrics {
     pub mae: Array1<f64>,
@@ -27,12 +27,12 @@ pub struct RegressionMetrics {
     pub invalid_log_outputs: Vec<usize>,
 }
 
-/// Compare equally shaped finite nonempty response matrices. Return weighted metrics per output.
-/// Weights are finite and nonnegative, with positive finite sum. Zero-weight rows affect maximum error only.
-/// Residuals are observed minus predicted. Positive bias means the prediction is too low.
-/// R-squared and explained variance are NaN when observed variation is no larger than one floating-point spacing.
-/// Adjusted R-squared also requires a predictor count and more than `predictors + 1` positive-weight rows.
-/// The direct squared-error formulas support ordinary engineering magnitudes; arithmetic overflow returns a named error.
+/// Compare equal finite nonempty response matrices. Return one weighted metric per output.
+/// Weights are finite and nonnegative with positive mass; their raw sum may overflow.
+/// Zero-weight rows affect maximum error only. Positive bias means predictions are too low.
+/// Scaled root mean squares preserve small and large finite residual magnitudes before squaring.
+/// MSE is RMSE squared, so it can overflow or underflow without invalidating RMSE or quality ratios.
+/// Undefined constant-target ratios use NaN. Unrepresentable residuals, centered values, or SMAPE denominators return errors.
 pub fn regression_metrics(
     truth: ArrayView2<'_, f64>,
     predicted: ArrayView2<'_, f64>,
@@ -48,13 +48,11 @@ pub fn regression_metrics(
             "regression metrics require equal finite nonempty response matrices".into(),
         ));
     }
-    let raw_weights = weights.map_or_else(|| Array1::ones(truth.nrows()), |w| w.to_owned());
-    validate_weights(raw_weights.view(), truth.nrows())?;
+    let normalized = normalized_observation_weights(weights, truth.nrows())?;
     let active: Vec<usize> = (0..truth.nrows())
-        .filter(|&i| raw_weights[i] > 0.0)
+        .filter(|&i| weights.is_none_or(|w| w[i] > 0.0))
         .collect();
-    let total = raw_weights.sum();
-    let normalized = &raw_weights / total;
+    let effective_weights: Vec<f64> = active.iter().map(|&i| normalized[i]).collect();
     let outputs = truth.ncols();
     let zero = || Array1::zeros(outputs);
     let missing = || Array1::from_elem(outputs, f64::NAN);
@@ -77,10 +75,15 @@ pub fn regression_metrics(
         invalid_log_outputs: vec![],
     };
     for j in 0..outputs {
+        let residuals: Vec<f64> = active
+            .iter()
+            .map(|&i| truth[[i, j]] - predicted[[i, j]])
+            .collect();
+        require_representable(&residuals, "residual y - p")?;
         let maximum = (0..truth.nrows())
             .map(|i| (truth[[i, j]] - predicted[[i, j]]).abs())
             .fold(0.0_f64, f64::max);
-        require_finite(maximum, "maximum_error")?;
+        require_representable(&[maximum], "maximum error max(abs(y - p))")?;
         result.maximum_error[j] = maximum;
         let largest_truth = active
             .iter()
@@ -92,72 +95,69 @@ pub fn regression_metrics(
             .fold(0.0_f64, f64::max);
         let floor_truth = spacing(largest_truth);
         let floor_both = spacing(largest_truth.max(largest_prediction));
-        require_finite(floor_truth, "mape denominator floor")?;
-        require_finite(floor_both, "smape denominator floor")?;
         let mean_y: f64 = active.iter().map(|&i| normalized[i] * truth[[i, j]]).sum();
-        let bias: f64 = active
+        let bias: f64 = effective_weights
             .iter()
-            .map(|&i| normalized[i] * (truth[[i, j]] - predicted[[i, j]]))
+            .zip(&residuals)
+            .map(|(&w, &r)| w * r)
             .sum();
-        let mut residual_variance = 0.0;
-        let mut truth_variance = 0.0;
+        let centered_residuals: Vec<f64> = residuals.iter().map(|&r| r - bias).collect();
+        let centered_truth: Vec<f64> = active.iter().map(|&i| truth[[i, j]] - mean_y).collect();
+        require_representable(&centered_residuals, "centered residual r - b")?;
+        require_representable(&centered_truth, "centered observation y - y_mean")?;
+        result.mean_bias_error[j] = bias;
+        result.rmse[j] = weighted_root_mean_square(&residuals, &effective_weights);
+        result.mse[j] = result.rmse[j].powi(2);
+        result.standard_deviation_residuals[j] =
+            weighted_root_mean_square(&centered_residuals, &effective_weights);
+        let truth_root = weighted_root_mean_square(&centered_truth, &effective_weights);
         let mut log_error = 0.0;
         let mut invalid_log = false;
         let mut ordered = Vec::with_capacity(active.len());
-        for &i in &active {
+        for (local, &i) in active.iter().enumerate() {
             let y = truth[[i, j]];
             let p = predicted[[i, j]];
-            let r = y - p;
+            let absolute = residuals[local].abs();
             let w = normalized[i];
-            result.mae[j] += w * r.abs();
-            result.mse[j] += w * r * r;
-            result.mape[j] += 100.0 * w * (r.abs() / y.abs().max(floor_truth));
+            result.mae[j] += w * absolute;
+            // Multiply weights before division, matching the target percentage-error arithmetic.
+            result.mape[j] += w * absolute / y.abs().max(floor_truth);
             let symmetric_denominator = ((y.abs() + p.abs()) / 2.0).max(floor_both);
-            require_finite(symmetric_denominator, "smape denominator")?;
-            result.smape[j] += 100.0 * w * (r.abs() / symmetric_denominator);
-            result.mean_absolute_deviation[j] += w * (r - bias).abs();
-            residual_variance += w * (r - bias).powi(2);
-            truth_variance += w * (y - mean_y).powi(2);
+            require_representable(
+                &[symmetric_denominator],
+                "SMAPE denominator (abs(y) + abs(p))/2",
+            )?;
+            result.smape[j] += w * absolute / symmetric_denominator;
+            result.mean_absolute_deviation[j] += w * centered_residuals[local].abs();
             if y < 0.0 || p < 0.0 {
                 invalid_log = true;
             } else {
                 log_error += w * (y.ln_1p() - p.ln_1p()).powi(2);
             }
-            ordered.push((r.abs(), w));
+            ordered.push((absolute, w));
         }
-        result.mean_bias_error[j] = bias;
-        result.rmse[j] = result.mse[j].sqrt();
-        result.standard_deviation_residuals[j] = residual_variance.sqrt();
+        result.mape[j] *= 100.0;
+        result.smape[j] *= 100.0;
         ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let total: f64 = ordered.iter().map(|entry| entry.1).sum();
+        let half = total / 2.0;
+        let tolerance = 8.0 * spacing(total);
         let mut cumulative = 0.0;
         for (index, &(value, weight)) in ordered.iter().enumerate() {
             cumulative += weight;
-            if cumulative >= 0.5 - 8.0 * f64::EPSILON {
-                result.median_absolute_error[j] = if index + 1 < ordered.len()
-                    && (cumulative - 0.5).abs() <= 8.0 * f64::EPSILON
-                {
-                    value / 2.0 + ordered[index + 1].0 / 2.0
-                } else {
-                    value
-                };
+            if cumulative >= half - tolerance {
+                result.median_absolute_error[j] =
+                    if index + 1 < ordered.len() && (cumulative - half).abs() <= tolerance {
+                        value / 2.0 + ordered[index + 1].0 / 2.0
+                    } else {
+                        value
+                    };
                 break;
             }
-        }
-        for (name, value) in [
-            ("mae", result.mae[j]),
-            ("mse", result.mse[j]),
-            ("smape", result.smape[j]),
-            ("mean_bias_error", bias),
-            ("mean_absolute_deviation", result.mean_absolute_deviation[j]),
-            ("residual_variance", residual_variance),
-            ("r_squared denominator", truth_variance),
-        ] {
-            require_finite(value, name)?;
         }
         if invalid_log {
             result.invalid_log_outputs.push(j);
         } else {
-            require_finite(log_error, "msle")?;
             result.msle[j] = log_error;
             result.rmsle[j] = log_error.sqrt();
         }
@@ -170,26 +170,35 @@ pub fn regression_metrics(
             .map(|&i| truth[[i, j]])
             .fold(f64::NEG_INFINITY, f64::max);
         if high - low > floor_truth {
-            result.r_squared[j] = 1.0 - result.mse[j] / truth_variance;
-            result.explained_variance[j] = 1.0 - residual_variance / truth_variance;
-            require_finite(result.r_squared[j], "r_squared")?;
-            require_finite(result.explained_variance[j], "explained_variance")?;
+            result.r_squared[j] = 1.0 - (result.rmse[j] / truth_root).powi(2);
+            result.explained_variance[j] =
+                1.0 - (result.standard_deviation_residuals[j] / truth_root).powi(2);
             if let Some(k) = n_predictors
                 && active.len().saturating_sub(1) > k
             {
                 result.adjusted_r_squared[j] = 1.0
                     - (1.0 - result.r_squared[j]) * (active.len() - 1) as f64
                         / (active.len() - k - 1) as f64;
-                require_finite(result.adjusted_r_squared[j], "adjusted_r_squared")?;
             }
-        }
-        if result.mape[j].is_nan() {
-            return Err(DesignOptError::Numerical(
-                "mape is undefined from arithmetic range failure".into(),
-            ));
         }
     }
     Ok(result)
+}
+
+/// Return a weighted root mean square without squaring values at their original scale.
+/// Inputs are finite aligned slices with normalized nonnegative weights. A zero column gives zero.
+fn weighted_root_mean_square(values: &[f64], weights: &[f64]) -> f64 {
+    let scale = values.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    if scale == 0.0 {
+        return 0.0;
+    }
+    scale
+        * values
+            .iter()
+            .zip(weights)
+            .map(|(&v, &w)| w * (v / scale).powi(2))
+            .sum::<f64>()
+            .sqrt()
 }
 
 /// Return the spacing above a finite nonnegative magnitude. Zero uses the smallest positive subnormal.
@@ -197,11 +206,11 @@ fn spacing(value: f64) -> f64 {
     value.next_up() - value
 }
 
-/// Return a named numerical-range error for a nonfinite required metric.
-fn require_finite(value: f64, name: &str) -> Result<()> {
-    if !value.is_finite() {
+/// Reject an unrepresentable residual quantity by name. Constant-target NaN ratios have a separate meaning.
+fn require_representable(values: &[f64], quantity: &str) -> Result<()> {
+    if !values.iter().all(|v| v.is_finite()) {
         return Err(DesignOptError::Numerical(format!(
-            "{name} is not finite; inputs exceed the supported numerical range"
+            "the {quantity} is not representable in double precision; the data lie outside the numeric domain of the metrics"
         )));
     }
     Ok(())

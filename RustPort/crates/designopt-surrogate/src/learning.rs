@@ -20,10 +20,7 @@ use std::time::Instant;
 pub enum LearningStopReason {
     IterationsCompleted,
     EvaluationBudget,
-    FitBudget,
     NoNovelDesigns,
-    /// Evaluations occurred, but no finite response row was available for the required fit.
-    NoFiniteTrainingData,
 }
 
 /// Scientific work limits and retained diagnostics for all native learning routes.
@@ -33,10 +30,7 @@ pub struct LearningRunOptions {
     pub initial_evaluations: usize,
     pub batch_size: usize,
     pub max_evaluations: Option<usize>,
-    pub maximum_model_fits: Option<usize>,
-    pub maximum_no_progress_rounds: usize,
     pub allow_repeated_evaluations: bool,
-    pub initial_evaluation_ledger: Option<Array2<f64>>,
     pub retain_history: bool,
     /// Retain the model's finite training data before each update. This does not clone model internals.
     pub retain_training_snapshots: bool,
@@ -49,10 +43,7 @@ impl Default for LearningRunOptions {
             initial_evaluations: 10,
             batch_size: 1,
             max_evaluations: None,
-            maximum_model_fits: None,
-            maximum_no_progress_rounds: 1,
             allow_repeated_evaluations: false,
-            initial_evaluation_ledger: None,
             retain_history: true,
             retain_training_snapshots: false,
         }
@@ -73,7 +64,7 @@ pub struct LearningIteration {
 }
 
 /// A fitted model, all observed responses, and independent work/termination evidence.
-/// `model` is unavailable when initialization finds no eligible or finite observations, or the fit budget is zero.
+/// Every successful initialized call returns a fitted model. Invalid required fits return errors.
 pub struct ActiveLearningResult<M> {
     pub model: Option<M>,
     pub design_samples: Array2<f64>,
@@ -83,6 +74,7 @@ pub struct ActiveLearningResult<M> {
     pub evaluated_rows: usize,
     pub model_fits: usize,
     pub completed_rounds: usize,
+    pub proposal_rounds: usize,
     pub stop_reason: LearningStopReason,
     pub effective_options: LearningRunOptions,
     pub elapsed_seconds: f64,
@@ -99,6 +91,20 @@ pub struct CandidateRequest<'a> {
 
 /// A replaceable native candidate strategy. Return bounded finite rows and truthful optional selection evidence.
 pub trait CandidateStrategy {
+    /// Continue sampling after an empty proposal only when later rounds can use different top-down routes.
+    fn continues_after_empty_round(&self) -> bool {
+        false
+    }
+
+    /// Keep empty requested-round records for multi-proposal Bayesian and top-down workflows.
+    fn retains_empty_rounds(&self) -> bool {
+        false
+    }
+
+    /// Append accepted new rows to the current model instead of refitting the complete raw history.
+    fn uses_append_updates(&self) -> bool {
+        false
+    }
     /// Propose up to `requested_count` rows. Exclude ledger entries before ranking when repeats are disabled.
     fn select(
         &mut self,
@@ -327,6 +333,15 @@ pub struct TopDownCandidateStrategy {
 }
 
 impl CandidateStrategy for TopDownCandidateStrategy {
+    fn continues_after_empty_round(&self) -> bool {
+        true
+    }
+    fn retains_empty_rounds(&self) -> bool {
+        true
+    }
+    fn uses_append_updates(&self) -> bool {
+        true
+    }
     /// Run the two defining selection rules in sequence. Exclude first-stage proposals from exploration.
     fn select(
         &mut self,
@@ -394,6 +409,12 @@ impl Default for BayesianUncertaintyStrategy {
 }
 
 impl CandidateStrategy for BayesianUncertaintyStrategy {
+    fn retains_empty_rounds(&self) -> bool {
+        true
+    }
+    fn uses_append_updates(&self) -> bool {
+        true
+    }
     /// Search each output's uncertainty and select novel maxima before final batch truncation.
     fn select(
         &mut self,
@@ -520,8 +541,8 @@ where
             "initial responses must have one nonempty-width row per initial design".into(),
         ));
     }
-    let ledger = initial_ledger(bounds, options)?;
-    let ledger = append_rows(ledger.view(), initial_samples)?;
+    let ledger = Array2::zeros((0, bounds.dimension()));
+    let ledger = append_ledger(ledger.view(), initial_samples)?;
     run_learning(
         &mut factory,
         &mut evaluate,
@@ -538,8 +559,8 @@ where
 }
 
 /// Evaluate supplied initial designs, then run sequential acquisition and refitting.
-/// Filter known initial designs before evaluation. The evaluation budget includes this initialization.
-/// An exhausted initial batch returns no model, no fabricated observations, and `NoNovelDesigns`.
+/// Remove repeated initial coordinates before evaluation. The evaluation budget includes this initialization.
+/// Initialization requires a positive evaluation allowance and at least one distinct design.
 pub fn train_active<M, F, E, S, R>(
     mut factory: F,
     mut evaluate: E,
@@ -559,23 +580,10 @@ where
     let started = Instant::now();
     validate_learning_options(options)?;
     validate_designs(initial_designs, bounds)?;
-    let mut ledger = initial_ledger(bounds, options)?;
-    if options.maximum_model_fits == Some(0) {
-        return Ok(empty_result(
-            bounds,
-            options,
-            ledger,
-            LearningStopReason::FitBudget,
-            started,
-        ));
-    }
+    let mut ledger = Array2::zeros((0, bounds.dimension()));
     if options.max_evaluations == Some(0) {
-        return Ok(empty_result(
-            bounds,
-            options,
-            ledger,
-            LearningStopReason::EvaluationBudget,
-            started,
+        return Err(DesignOptError::InvalidInput(
+            "initialization requires an evaluation".into(),
         ));
     }
     let mut novel = novel_rows(
@@ -588,17 +596,13 @@ where
     }
     let x = initial_designs.select(Axis(0), &novel);
     if x.nrows() == 0 {
-        return Ok(empty_result(
-            bounds,
-            options,
-            ledger,
-            LearningStopReason::NoNovelDesigns,
-            started,
+        return Err(DesignOptError::InvalidInput(
+            "initial_designs must contain at least one distinct design".into(),
         ));
     }
     let y = evaluate(x.view())?;
     validate_evaluation(&y, x.nrows(), None)?;
-    ledger = append_rows(ledger.view(), x.view())?;
+    ledger = append_ledger(ledger.view(), x.view())?;
     let count = x.nrows();
     let mut result = run_learning(
         &mut factory,
@@ -617,8 +621,8 @@ where
     Ok(result)
 }
 
-/// Sample up to three initial uniform batches, then perform Bayesian uncertainty learning.
-/// A partial novel initial batch is sufficient. Fixed domains and known ledgers terminate without reevaluation.
+/// Sample one distinct initial uniform batch, then perform Bayesian uncertainty learning.
+/// A partial distinct initial batch is sufficient. A fixed domain evaluates its single distinct design once.
 /// The native local search differs from SciPy's optimizer. Its explicit options and evidence describe that choice.
 pub fn train_bayesian_uncertainty<M, F, E, R>(
     factory: F,
@@ -655,10 +659,10 @@ where
     train_with_initial_sampling(factory, evaluate, bounds, strategy, options, rng)
 }
 
-/// Draw up to three uniform initial batches, accepting the first nonempty novel batch, then run a supplied candidate strategy.
-/// Initialization respects the evaluation ledger and scientific budgets before any expensive evaluation.
+/// Draw one uniform batch, keep distinct rows unless repeats are enabled, then run the candidate strategy.
+/// Initialization respects the physical evaluation budget before any expensive evaluation.
 /// Inputs use finite bounded design rows and sample-major evaluator responses. Return the fitted model and independent work evidence.
-/// A partial novel batch is sufficient. Preserve the same thorough initialization used by native top-down and Bayesian routes.
+/// A partial distinct batch is sufficient. Top-down and Bayesian routes use the same single initialization draw.
 pub fn train_with_initial_sampling<M, F, E, S, R>(
     factory: F,
     evaluate: E,
@@ -675,22 +679,17 @@ where
     R: RngCore,
 {
     validate_learning_options(options)?;
-    let ledger = initial_ledger(bounds, options)?;
-    let mut initial = Array2::zeros((0, bounds.dimension()));
-    if options.maximum_model_fits != Some(0) && options.max_evaluations != Some(0) {
-        for _ in 0..3 {
-            let pool = sample_box(bounds, options.initial_evaluations, rng)?;
-            let novel = novel_rows(
-                pool.view(),
-                ledger.view(),
-                options.allow_repeated_evaluations,
-            )?;
-            initial = pool.select(Axis(0), &novel);
-            if initial.nrows() > 0 {
-                break;
-            }
-        }
+    if options.max_evaluations == Some(0) {
+        return Err(DesignOptError::InvalidInput(
+            "initialization requires an evaluation".into(),
+        ));
     }
+    let count = options
+        .max_evaluations
+        .map_or(options.initial_evaluations, |maximum| {
+            maximum.min(options.initial_evaluations)
+        });
+    let initial = sample_box(bounds, count, rng)?;
     train_active(
         factory,
         evaluate,
@@ -726,35 +725,29 @@ where
 {
     let start = Instant::now();
     let mut history = options.retain_history.then(Vec::new);
-    let mut model = None;
-    let mut model_fits = 0;
     let mut completed_rounds = 0;
     let mut stop_reason = LearningStopReason::IterationsCompleted;
-    if options.maximum_model_fits == Some(0) {
-        stop_reason = LearningStopReason::FitBudget;
-    } else if !has_finite_pair(x.view(), y.view()) {
-        stop_reason = LearningStopReason::NoFiniteTrainingData;
-    } else {
-        let mut fitted = factory();
-        fitted.fit(x.view(), y.view())?;
-        model = Some(fitted);
-        model_fits = 1;
+    validate_evaluation(&y, x.nrows(), None)?;
+    let mut fitted = factory();
+    fitted.fit(x.view(), y.view())?;
+    let mut model = Some(fitted);
+    let mut model_fits = 1;
+    let mut proposal_rounds = 0;
+    if strategy.uses_append_updates() {
+        let retained = model
+            .as_ref()
+            .and_then(SurrogateModel::training_data)
+            .ok_or_else(crate::protocol::unfitted)?;
+        x = retained.samples.clone();
+        y = retained.measures.clone();
     }
-    let mut no_progress = 0;
     if model.is_some() {
-        for iteration in 0..options.iterations {
+        for iteration in 1..=options.iterations {
             if options
                 .max_evaluations
                 .is_some_and(|limit| evaluated_rows >= limit)
             {
                 stop_reason = LearningStopReason::EvaluationBudget;
-                break;
-            }
-            if options
-                .maximum_model_fits
-                .is_some_and(|limit| model_fits >= limit)
-            {
-                stop_reason = LearningStopReason::FitBudget;
                 break;
             }
             let remaining = options.max_evaluations.map_or(options.batch_size, |limit| {
@@ -768,6 +761,7 @@ where
                 allow_repeated_evaluations: options.allow_repeated_evaluations,
                 requested_count: remaining,
             };
+            proposal_rounds += 1;
             let selection = strategy.select(&request, rng)?;
             validate_selection(&selection, bounds)?;
             let mut novel = novel_rows(
@@ -780,12 +774,12 @@ where
             let mut selection = selection;
             selection.designs = selected;
             selection.acquisition = selection.acquisition.map(|a| a.select(Axis(0), &novel));
-            let samples_before = options
-                .retain_training_snapshots
+            let samples_before = (selection.designs.nrows() > 0
+                && options.retain_training_snapshots)
                 .then(|| current.training_data().map(|d| d.samples.clone()))
                 .flatten();
-            let measures_before = options
-                .retain_training_snapshots
+            let measures_before = (selection.designs.nrows() > 0
+                && options.retain_training_snapshots)
                 .then(|| current.training_data().map(|d| d.measures.clone()))
                 .flatten();
             let observed = if selection.designs.nrows() == 0 {
@@ -794,25 +788,37 @@ where
                 let observed = evaluate(selection.designs.view())?;
                 validate_evaluation(&observed, selection.designs.nrows(), Some(y.ncols()))?;
                 evaluated_rows += selection.designs.nrows();
-                ledger = append_rows(ledger.view(), selection.designs.view())?;
+                ledger = append_ledger(ledger.view(), selection.designs.view())?;
                 x = append_rows(x.view(), selection.designs.view())?;
                 y = append_rows(y.view(), observed.view())?;
                 observed
             };
-            if observed.nrows() > 0 {
-                if !has_finite_pair(selection.designs.view(), observed.view()) {
-                    stop_reason = LearningStopReason::NoFiniteTrainingData;
+            let productive = observed.nrows() > 0;
+            if !productive && !strategy.retains_empty_rounds() {
+                stop_reason = LearningStopReason::NoNovelDesigns;
+                break;
+            }
+            if productive {
+                if strategy.uses_append_updates() {
+                    model
+                        .as_mut()
+                        .ok_or_else(crate::protocol::unfitted)?
+                        .update(selection.designs.view(), observed.view())?;
+                    let retained = model
+                        .as_ref()
+                        .and_then(SurrogateModel::training_data)
+                        .ok_or_else(crate::protocol::unfitted)?;
+                    x = retained.samples.clone();
+                    y = retained.measures.clone();
                 } else {
+                    // A fresh fit filters the full raw history, including prior valid rows after a rejected new observation.
                     let mut fitted = factory();
                     fitted.fit(x.view(), y.view())?;
                     model = Some(fitted);
-                    model_fits += 1;
-                    no_progress = 0;
                 }
-            } else {
-                no_progress += 1;
+                model_fits += 1;
+                completed_rounds += 1;
             }
-            completed_rounds += 1;
             let record = LearningIteration {
                 iteration,
                 selection,
@@ -829,10 +835,7 @@ where
             if let Some(history) = &mut history {
                 history.push(record);
             }
-            if stop_reason == LearningStopReason::NoFiniteTrainingData {
-                break;
-            }
-            if no_progress >= options.maximum_no_progress_rounds {
+            if !productive && !strategy.continues_after_empty_round() {
                 stop_reason = LearningStopReason::NoNovelDesigns;
                 break;
             }
@@ -847,6 +850,7 @@ where
         evaluated_rows,
         model_fits,
         completed_rounds,
+        proposal_rounds,
         stop_reason,
         effective_options: options.clone(),
         elapsed_seconds: start.elapsed().as_secs_f64(),
@@ -897,29 +901,12 @@ pub fn novel_rows(
 
 /// Validate common scientific budgets before any physical evaluation or fitting.
 pub(crate) fn validate_learning_options(options: &LearningRunOptions) -> Result<()> {
-    if options.initial_evaluations == 0
-        || options.batch_size == 0
-        || options.maximum_no_progress_rounds == 0
-    {
+    if options.initial_evaluations == 0 || options.batch_size == 0 {
         return Err(DesignOptError::InvalidInput(
-            "initial_evaluations, batch_size, and maximum_no_progress_rounds must be positive"
-                .into(),
+            "initial_evaluations and batch_size must be positive".into(),
         ));
     }
     Ok(())
-}
-
-/// Copy and validate finite ledger coordinates against the proposal width. Historical rows may lie outside its current bounds.
-pub(crate) fn initial_ledger(
-    bounds: &DesignBox,
-    options: &LearningRunOptions,
-) -> Result<Array2<f64>> {
-    let ledger = options
-        .initial_evaluation_ledger
-        .clone()
-        .unwrap_or_else(|| Array2::zeros((0, bounds.dimension())));
-    validate_query(ledger.view(), bounds.dimension())?;
-    Ok(ledger)
 }
 
 /// Check finite sample-major coordinates and inclusive domain membership, including empty batches.
@@ -933,10 +920,11 @@ pub(crate) fn validate_designs(samples: ArrayView2<'_, f64>, bounds: &DesignBox)
     Ok(())
 }
 
-/// Check response shape. Nonfinite rows remain in observations and the ledger but cannot train numerical models.
+/// Check response shape and reject NaN. Infinite rows remain raw observations but cannot train regression models.
 fn validate_evaluation(measures: &Array2<f64>, rows: usize, outputs: Option<usize>) -> Result<()> {
     if measures.nrows() != rows
         || measures.ncols() == 0
+        || measures.iter().any(|value| value.is_nan())
         || outputs.is_some_and(|count| count != measures.ncols())
     {
         return Err(DesignOptError::Evaluation(
@@ -959,19 +947,18 @@ fn validate_selection(selection: &CandidateSelection, bounds: &DesignBox) -> Res
     Ok(())
 }
 
-/// Check whether a batch contains at least one jointly finite input/response row.
-fn has_finite_pair(x: ArrayView2<'_, f64>, y: ArrayView2<'_, f64>) -> bool {
-    (0..x.nrows()).any(|i| {
-        x.row(i)
-            .iter()
-            .chain(y.row(i).iter())
-            .all(|v| v.is_finite())
-    })
-}
-
 /// Append two same-width matrices while converting shape errors to typed input failures.
 pub(crate) fn append_rows(a: ArrayView2<'_, f64>, b: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
     concatenate(Axis(0), &[a, b]).map_err(|e| DesignOptError::InvalidInput(e.to_string()))
+}
+
+/// Append only previously unseen coordinates to an in-run evaluation ledger, including deliberate repeated observations.
+pub(crate) fn append_ledger(
+    ledger: ArrayView2<'_, f64>,
+    rows: ArrayView2<'_, f64>,
+) -> Result<Array2<f64>> {
+    let indices = novel_rows(rows, ledger, false)?;
+    append_rows(ledger, rows.select(Axis(0), &indices).view())
 }
 
 /// Rank finite acquisition scores in descending order. Ties retain candidate order.
@@ -1003,28 +990,5 @@ fn empty_selection(dimensions: usize) -> CandidateSelection {
         candidate_acquisition: None,
         optimizer_result: None,
         used_region_fallback: None,
-    }
-}
-
-/// Construct an initialization result that performed no physical evaluations or model fits.
-fn empty_result<M>(
-    bounds: &DesignBox,
-    options: &LearningRunOptions,
-    ledger: Array2<f64>,
-    reason: LearningStopReason,
-    started: Instant,
-) -> ActiveLearningResult<M> {
-    ActiveLearningResult {
-        model: None,
-        design_samples: Array2::zeros((0, bounds.dimension())),
-        measures: Array2::zeros((0, 0)),
-        evaluation_ledger: ledger,
-        history: options.retain_history.then(Vec::new),
-        evaluated_rows: 0,
-        model_fits: 0,
-        completed_rounds: 0,
-        stop_reason: reason,
-        effective_options: options.clone(),
-        elapsed_seconds: started.elapsed().as_secs_f64(),
     }
 }

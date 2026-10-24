@@ -7,9 +7,9 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::cell::Cell;
 
-/// Native classifier learning spends only permitted physical rows and fits and retains one-class initialization.
+/// Native classifier learning spends only permitted physical rows and retains one-class initialization.
 #[test]
-fn svm_learning_obeys_physical_fit_and_proposal_budgets() {
+fn svm_learning_obeys_physical_and_proposal_budgets() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
     let limits = ResponseLimits::broadcast(f64::NEG_INFINITY, 0.0, 1).unwrap();
     let rows = Cell::new(0);
@@ -56,7 +56,8 @@ fn svm_learning_obeys_physical_fit_and_proposal_budgets() {
     let only_initial = SvmActiveLearningOptions {
         learning: ClassifierActiveLearningOptions {
             run: LearningRunOptions {
-                maximum_model_fits: Some(1),
+                iterations: 0,
+
                 ..LearningRunOptions::default()
             },
             ..ClassifierActiveLearningOptions::default()
@@ -76,7 +77,7 @@ fn svm_learning_obeys_physical_fit_and_proposal_budgets() {
         result.model.unwrap().diagnostics.unwrap().one_class_label,
         Some(true)
     );
-    assert_eq!(result.stop_reason, LearningStopReason::FitBudget);
+    assert_eq!(result.stop_reason, LearningStopReason::IterationsCompleted);
     assert_eq!(result.evaluated_rows, 1);
     assert_eq!(result.completed_rounds, 0);
 }
@@ -120,7 +121,6 @@ fn classifier_candidates_are_ranked_by_absolute_margin() {
         },
         candidate_count: 12,
         retain_candidates: true,
-        ..ClassifierActiveLearningOptions::default()
     };
     let fits = Cell::new(0);
     let result = train_classifier_active(
@@ -153,22 +153,13 @@ fn classifier_candidates_are_ranked_by_absolute_margin() {
     assert!(![0.0, 1.0].contains(&record.evaluated_designs[[0, 0]]));
 }
 
-/// Exhausted fixed-domain initialization invokes no physical evaluator and returns no fabricated classifier.
+/// A fixed domain evaluates one distinct initial design and stops after its exhausted classifier retry.
 #[test]
-fn known_fixed_domain_exhausts_classifier_initialization() {
+fn fixed_domain_initializes_once_then_exhausts_classifier_retry() {
     let bounds = DesignBox::new(array![0.5], array![0.5]).unwrap();
     let limits = ResponseLimits::broadcast(f64::NEG_INFINITY, 0.0, 1).unwrap();
     let calls = Cell::new(0);
-    let options = SvmActiveLearningOptions {
-        learning: ClassifierActiveLearningOptions {
-            run: LearningRunOptions {
-                initial_evaluation_ledger: Some(array![[0.5]]),
-                ..LearningRunOptions::default()
-            },
-            ..ClassifierActiveLearningOptions::default()
-        },
-        ..SvmActiveLearningOptions::default()
-    };
+    let options = SvmActiveLearningOptions::default();
     let result = train_svm_active(
         |x| {
             calls.set(calls.get() + x.nrows());
@@ -181,18 +172,12 @@ fn known_fixed_domain_exhausts_classifier_initialization() {
         &mut ChaCha8Rng::seed_from_u64(0),
     )
     .unwrap();
-    assert!(result.model.is_none());
-    assert_eq!(result.evaluated_rows, 0);
-    assert_eq!(result.model_fits, 0);
-    assert_eq!(calls.get(), 0);
+    assert!(result.model.is_some());
+    assert_eq!(result.evaluated_rows, 1);
+    assert_eq!(result.model_fits, 1);
+    assert_eq!(calls.get(), 1);
     assert_eq!(result.stop_reason, LearningStopReason::NoNovelDesigns);
-    let resumed = ClassifierActiveLearningOptions {
-        run: LearningRunOptions {
-            maximum_model_fits: Some(0),
-            ..LearningRunOptions::default()
-        },
-        ..ClassifierActiveLearningOptions::default()
-    };
+    let resumed = ClassifierActiveLearningOptions::default();
     let result = train_classifier_active(
         || KnownBoundary,
         |x| Ok(x.to_owned()),
@@ -209,5 +194,5 @@ fn known_fixed_domain_exhausts_classifier_initialization() {
     assert_eq!(result.design_samples.nrows(), 1);
     assert_eq!(result.evaluation_ledger.nrows(), 1);
     assert_eq!(result.labels.to_vec(), vec![false]);
-    assert!(result.model.is_none());
+    assert!(result.model.is_some());
 }

@@ -175,11 +175,15 @@ impl CandidateStrategy for RegionalPoolStrategy<'_> {
 pub fn sample_limit_random(
     request: &CandidateRequest<'_>,
     target: &SamplingTarget,
-    candidate_count: usize,
+    candidate_count: impl Into<Option<usize>>,
     options: &RegionalPoolOptions,
     sampler: Option<&mut dyn BoxSamplingFunction>,
     rng: &mut dyn RngCore,
 ) -> Result<RegionalSamplingResult> {
+    let candidate_count = crate::sampling::resolve_candidate_count(
+        candidate_count.into(),
+        request.bounds.dimension(),
+    )?;
     sample_regional_pool(
         request,
         target,
@@ -196,11 +200,15 @@ pub fn sample_limit_random(
 pub fn sample_exploration_random(
     request: &CandidateRequest<'_>,
     target: &SamplingTarget,
-    candidate_count: usize,
+    candidate_count: impl Into<Option<usize>>,
     options: &RegionalPoolOptions,
     sampler: Option<&mut dyn BoxSamplingFunction>,
     rng: &mut dyn RngCore,
 ) -> Result<RegionalSamplingResult> {
+    let candidate_count = crate::sampling::resolve_candidate_count(
+        candidate_count.into(),
+        request.bounds.dimension(),
+    )?;
     sample_regional_pool(
         request,
         target,

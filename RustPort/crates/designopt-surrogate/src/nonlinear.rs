@@ -122,19 +122,29 @@ impl NonlinearSurrogate {
         }
     }
 
-    /// Construct an unfitted custom response model. Custom callbacks require explicit nonempty initial parameters.
+    /// Construct an unfitted custom response model with explicit finite nonempty initial parameters.
+    /// Return an input error before invoking callbacks when the custom formula has no defined starting parameters.
     pub fn with_response(
         options: NonlinearOptions,
         response: NonlinearResponse,
         jacobian: Option<NonlinearJacobian>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self> {
+        if options.initial_parameters.is_empty() {
+            return Err(DesignOptError::InvalidInput(
+                "custom nonlinear models require initial_parameters".into(),
+            ));
+        }
+        validate_options(
+            &options,
+            Array1::from_vec(options.initial_parameters.clone()).view(),
+        )?;
+        Ok(Self {
             options,
             response,
             jacobian,
             default_response: false,
             ..Self::default()
-        }
+        })
     }
 
     /// Return fitted parameters for nonlinear outputs, and `None` for linear recovery outputs.
