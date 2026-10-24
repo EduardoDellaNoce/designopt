@@ -35,6 +35,46 @@ fn box_measures_preserve_compensating_factors_and_relative_weights() {
     assert_eq!(tiny.measure().unwrap(), 0.0);
 }
 
+/// Unit weights retain extreme reference compensation, range signals, and ties-to-even subnormal rounding.
+#[test]
+fn unit_weight_measures_keep_reference_compensation_and_final_rounding() {
+    let high = 2.0_f64.powi(900);
+    let low = 2.0_f64.powi(-900);
+    let compensated = DesignBox::new(Array1::zeros(4), array![high, high, low, low]).unwrap();
+    let relative = DesignBox::new(Array1::zeros(4), array![high, low, 1.0, 1.0]).unwrap();
+    let reference = DesignBox::new(Array1::zeros(4), array![low, high, 1.0, 1.0]).unwrap();
+    let scalar = array![1.0];
+    let per_coordinate = Array1::ones(4);
+    for weights in [None, Some(scalar.view()), Some(per_coordinate.view())] {
+        assert_eq!(box_measure(&compensated, 1.0, weights, None).unwrap(), 1.0);
+        assert_eq!(
+            box_measure(&relative, 1.0, weights, Some(&reference)).unwrap(),
+            1.0
+        );
+    }
+    let overflow = DesignBox::new(Array1::zeros(2), array![high, high]).unwrap();
+    let underflow = DesignBox::new(Array1::zeros(2), array![low, low]).unwrap();
+    assert_eq!(
+        box_measure(&overflow, 1.0, Some(scalar.view()), None).unwrap(),
+        f64::INFINITY
+    );
+    assert_eq!(
+        box_measure(&underflow, 1.0, Some(scalar.view()), None).unwrap(),
+        0.0
+    );
+    let subnormal = DesignBox::new(array![0.0], array![f64::from_bits(1)]).unwrap();
+    for (factor, expected_bits) in [(0.5, 0), (0.75, 1), (1.5, 2)] {
+        assert_eq!(
+            box_measure(&subnormal, factor, Some(scalar.view()), None)
+                .unwrap()
+                .to_bits(),
+            expected_bits
+        );
+    }
+    let fixed = DesignBox::new(array![0.0], array![0.0]).unwrap();
+    assert!(box_measure(&fixed, 0.0, Some(scalar.view()), Some(&fixed)).is_err());
+}
+
 /// Large requested iteration counts stop at floating-point stagnation and charge only actual predicate rows.
 #[test]
 fn ray_bracketing_accepts_large_limits_and_stops_before_stalled_callbacks() {

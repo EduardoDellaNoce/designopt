@@ -13,6 +13,8 @@
 
 ### Geometry interface decisions
 
+- Avoid heap allocation for box measures with omitted or exactly-one weights.
+  Retain reference division, fraction-product order, compensated exponents, and final range and rounding signals.
 - Document raw weighted/reference measure range signals separately from DesignBox.measure finite-result validation.
 - Retain positive-label radial growth as an explicit native extension after removal of the target Python helper.
 

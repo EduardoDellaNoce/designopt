@@ -113,6 +113,7 @@ impl DesignBox {
 /// An omitted reference uses physical widths. A reference must match the dimension and have positive widths.
 /// Validate every option before returning zero for a fixed coordinate or zero factor.
 /// Binary fractions stay in range while integer exponents accumulate separately. Compensating widths therefore remain usable.
+/// Omitted or exactly-one weights use allocation-free integer accumulation. Other weights retain the scaled exponent expansion.
 /// Return positive infinity only for final overflow, and zero for final underflow. Weighted exponent overflow is an error.
 pub fn box_measure(
     bounds: &DesignBox,
@@ -147,6 +148,9 @@ pub fn box_measure(
             .any(|(low, high)| low == high)
     {
         return Ok(0.0);
+    }
+    if weights.is_none_or(|values| values.iter().all(|value| *value == 1.0)) {
+        return Ok(unit_weight_box_measure(bounds, factor, reference));
     }
     let (mut fraction, initial_exponent) = binary_fraction(factor);
     let mut exponent_terms = vec![initial_exponent as f64];
@@ -214,6 +218,45 @@ pub fn box_measure(
         fraction * 2.0_f64.powi(exponent)
     };
     Ok(value)
+}
+
+/// Measure positive widths with unit weights after validating a positive factor and optional positive reference widths.
+/// Preserve the general path's width division, fraction multiplication, and final floating-point scaling order.
+/// Only the sum of integer binary exponents changes representation; this path needs no heap storage.
+fn unit_weight_box_measure(bounds: &DesignBox, factor: f64, reference: Option<&DesignBox>) -> f64 {
+    let (mut fraction, initial_exponent) = binary_fraction(factor);
+    let mut exponent = i128::from(initial_exponent);
+    // At most 2*n+1 i32 terms enter the sum. Supported Rust targets have at most 64-bit usize.
+    // Even with n=usize::MAX, every prefix has magnitude below 2^96, so i128 cannot overflow.
+    for coordinate in 0..bounds.dimension() {
+        let (mut width_fraction, mut width_exponent) =
+            binary_width(bounds.lower()[coordinate], bounds.upper()[coordinate]);
+        if let Some(other) = reference {
+            let (reference_fraction, reference_exponent) =
+                binary_width(other.lower()[coordinate], other.upper()[coordinate]);
+            let (ratio, correction) = binary_fraction(width_fraction / reference_fraction);
+            width_fraction = ratio;
+            width_exponent += correction - reference_exponent;
+        }
+        exponent += i128::from(width_exponent);
+        let (product, correction) = binary_fraction(fraction * width_fraction);
+        fraction = product;
+        exponent += i128::from(correction);
+    }
+    if exponent > 1024 {
+        return f64::INFINITY;
+    }
+    if exponent < -1075 {
+        return 0.0;
+    }
+    let exponent = exponent as i32;
+    if exponent > 1023 {
+        (fraction * 2.0_f64.powi(1023)) * 2.0
+    } else if exponent < -1022 {
+        (fraction * 2.0_f64.powi(exponent + 1074)) * f64::from_bits(1)
+    } else {
+        fraction * 2.0_f64.powi(exponent)
+    }
 }
 
 /// Split a positive finite number into a fraction in `[0.5,1)` and an integer binary exponent.
