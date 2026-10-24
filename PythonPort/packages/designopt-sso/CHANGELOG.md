@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Performance: sampled cut-region measure estimates calculate the native envelope volume once per request.
+  Sampling, cache keys, confidence intervals, and classification counts are unchanged.
+  Custom `Box` subclasses retain their separate measure-property reads.
+
 - Documentation (R3-06): the `plot_candidate_space_3d` docstring states that the drawn surface is exact for an affine
   score when the score preprocessing keeps the affine values, and that for any score each vertex lies within one grid
   step of a membership change in each coordinate, also on the cut edges where the boundary meets an envelope face.

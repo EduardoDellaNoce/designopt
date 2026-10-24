@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Performance: cut-region measure estimates reuse the native envelope volume within each request.
+  Sampling, estimate values, confidence intervals, and work counts are unchanged.
+
 - Component changes. Each component changelog states the old behavior, the new behavior, and the reason.
   Changed interfaces have no aliases, so update callers together with the upgrade.
   - Core: see [packages/designopt-core/CHANGELOG.md](packages/designopt-core/CHANGELOG.md). Correctness fixes:

@@ -629,17 +629,24 @@ def _estimate_measure(
         cache[key] = accepted
     fraction = accepted / count
     lower, upper = _wilson_interval(accepted, count, confidence_level)
+    # The envelope stays fixed during this estimate. Reuse its native volume.
+    # A Box subclass can own a stateful measure property. Preserve its separate reads.
+    native_box = type(box) is Box
+    volume = box.measure
     return MeasureEstimate(
-        box.measure * fraction,
+        volume * fraction,
         count,
         0 if cache_hit else count,
         seed,
         cache_hit,
-        box.measure * float(np.sqrt(fraction * (1 - fraction) / count)),
+        (volume if native_box else box.measure) * float(np.sqrt(fraction * (1 - fraction) / count)),
         accepted,
         confidence_level,
         (lower, upper),
-        (box.measure * lower, box.measure * upper),
+        (
+            (volume if native_box else box.measure) * lower,
+            (volume if native_box else box.measure) * upper,
+        ),
     )
 
 
