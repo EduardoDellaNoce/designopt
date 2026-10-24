@@ -1,25 +1,35 @@
-"""Minimize a bounded scalar objective with Newton directions and gradient fallback.
+"""Minimize a bounded scalar objective with modified Newton directions.
 
 The solver starts from one continuous design and returns the final design, status, counts, and
-retained transitions. It computes a gradient and Hessian at each starting point, then solves for a
-Newton direction. With the default controls, a failed positive-definiteness check selects the
-negative gradient. A singular linear solve always selects the negative gradient, regardless of the
-fallback option.
+retained transitions. It computes a gradient and Hessian at each starting point, then solves a
+shifted Newton system on the free coordinates. Bounds can be infinite.
 
-At x_k compute g_k and the Hessian B_k of the ObjectiveEvaluator scalar, then solve B_k*d_k = -g_k.
-This equation minimizes the local quadratic model when B_k is positive definite. Bound-aware finite
-differences are the defaults. Analytic gradient and Hessian callbacks can replace them. The optional
-Cholesky check detects a Hessian that is not positive definite. The solver does not shift Hessian
-eigenvalues or add regularization.
+At x_k compute g_k and the Hessian B_k of the ObjectiveEvaluator scalar. The free set F holds the
+coordinates that are not blocked (at a bound with the negative gradient pointing out) and not
+fixed. Solve (B_FF + tau*I) d_F = -g_F and set d = 0 on the other coordinates. The shift tau is the
+smallest tried multiple of the identity that makes the matrix positive definite (Nocedal and
+Wright, Numerical Optimization, Algorithm 3.3, with beta = 1e-3): tau = 0 when the smallest
+diagonal entry is positive, otherwise beta - min(diag(B_FF)); after a failed Cholesky
+factorization tau = max(2*tau, beta). The shifted system is positive definite, so d is a descent
+direction that keeps the curvature of B. A large shift approaches a scaled gradient step, so a
+separate gradient fallback is not needed. Each shift costs one more Cholesky factorization and no
+callback row. The reduced system minimizes the quadratic model with the active coordinates fixed,
+which is the projected-Newton step of Bertsekas, so the unit step stays meaningful at active
+bounds. Bound-aware finite differences are the defaults. Analytic gradient and Hessian callbacks
+can replace them. When gradient_step equals hessian_step and no callback is supplied, the gradient
+comes from the probes of the Hessian stencil and costs no extra row.
 
 The solver projects the direction at active bounds, optionally normalizes it, and applies bounded
-golden-section search. The default stopping test measures absolute objective change. It measures
-progress, not stationarity. When it fires, one more gradient g at the accepted design x decides the
-status: CONVERGED if the infinity norm of the projected gradient mapping x - clip(x - g) is at most
-gradient_tolerance, otherwise STALLED, which is not a success. This check computes no Hessian. An
-accepted step that cannot change the stored coordinates reports NO_REPRESENTABLE_PROGRESS. Each
-retained NewtonIteration stores the starting Hessian and gradient, accepted point, and
-used_gradient_fallback flag.
+golden-section search. After every gradient evaluation, before the Hessian and the line search,
+the solver reports CONVERGED when the projected gradient norm is at most
+gradient_tolerance * max(1, ||pg_0||_inf). The default stopping test measures absolute objective
+change. It measures progress, not stationarity. When it fires, the next pass decides the status
+by the stationarity test: CONVERGED, otherwise STALLED, which is not a success. A stationary pass
+computes no Hessian unless the shared stencil supplies the gradient. A rejected line search keeps
+the current design and reports NO_FEASIBLE_STEP. An accepted step that cannot change the stored
+coordinates reports NO_REPRESENTABLE_PROGRESS. A budget denial reports MAX_EVALUATIONS at the last
+accepted design. Each retained NewtonIteration stores the starting Hessian and gradient, accepted
+point, and the Hessian shift.
 
 Positive definite means positive curvature in every nonzero direction.
 Cholesky factorization tests this by forming a triangular factor and its transpose.
@@ -52,10 +62,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.linalg import solve_triangular
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designopt.core.arrays import FloatArray, as_float_array, expand_row
 from designopt.point._accounting import account_evaluations
 from designopt.point.differentiation import (
+    finite_difference_gradient_and_hessian,
     finite_difference_hessian,
 )
 from designopt.point.evaluation import ObjectiveEvaluator
@@ -64,133 +76,178 @@ from designopt.point.methods._gradient import (
     ConvergenceFunction,
     GradientFunction,
     LineSearch,
+    _bounded_step_point,
+    _budget_message,
+    _evaluate_design,
     _gradient,
     _has_converged,
     _normalize_if_requested,
     _project_direction,
+    _projected_gradient,
+    _rejection_message,
     _single_initial_point,
+    _TrialRecorder,
     _validated_line_search,
 )
 from designopt.point.options import LocalOptions
-from designopt.point.problem import OptimizationProblem, _normalize_real_fields
+from designopt.point.problem import OptimizationProblem
 from designopt.point.results import (
+    EvaluationBudgetExceededError,
     EvaluationCounts,
     GradientIteration,
     GradientOptimizationResult,
+    ObjectiveEvaluation,
     OptimizationStatus,
     _retain_history,
 )
 
 
-@dataclass(frozen=True, slots=True, eq=False)
-class ModifiedNewtonOptions(LocalOptions):
-    """Modified-Newton controls.
-
-    These controls enable the Cholesky check and fallback after that check fails. Newton directions
-    use the local quadratic objective model. A singular linear solve always falls back to the
-    negative gradient.
-
-    Positive definite means positive curvature in every nonzero direction.
-    The Cholesky factorization detects whether the supplied Hessian has that property.
-
-    Attributes
-    ----------
-    check_positive_definite : bool
-        Whether the Hessian is checked for positive definiteness before use as a
-        descent-direction operator.
-    gradient_fallback : bool
-        Whether a failed positive-definiteness check selects steepest descent.
-        Singular linear solves always select steepest descent.
-    """
-
-    check_positive_definite: bool = True
-    gradient_fallback: bool = True
-
-    def __post_init__(self) -> None:
-        """Validate inherited local controls and the Newton safeguard flags.
-
-        Require Boolean controls for the Cholesky check and gradient fallback.
-        These flags select how an unsuitable Hessian changes the search direction.
-
-        Raises
-        ------
-        TypeError
-            If safeguard flags or inherited local controls have incompatible types.
-        ValueError
-            If inherited local controls violate their declared limits.
-        """
-        _normalize_real_fields(self)
-        LocalOptions.__post_init__(self)
-        if not isinstance(self.check_positive_definite, bool):
-            raise TypeError("check_positive_definite must be a boolean.")
-        if not isinstance(self.gradient_fallback, bool):
-            raise TypeError("gradient_fallback must be a boolean.")
-        ImmutableArrayRecord.__post_init__(self)
-
-
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class NewtonIteration(GradientIteration):
-    """Gradient iteration carrying a Hessian matrix.
+    """Gradient iteration carrying a Hessian matrix and its identity shift.
 
-    The record describes one accepted transition and the Hessian at its starting point. Two flags
-    record the two places where the solver can replace the Newton direction by the negative
-    gradient. ``used_gradient_fallback`` records the Hessian check or the linear solve, before
-    bound projection. The inherited ``descent_fallback`` records the later check after bound
-    projection: a Newton direction of an indefinite Hessian, used with
-    ``check_positive_definite=False``, can fail it.
+    The record describes one transition and the Hessian at its starting point. The direction
+    solves the free-coordinate system with ``hessian + hessian_shift * I``. The inherited
+    ``descent_fallback`` records the shared check after bound projection; the shifted system is
+    positive definite, so its direction fails that check only through rounding.
 
     Attributes
     ----------
     hessian : FloatArray
-        Hessian of the evaluator scalar at ``starting_point``, shape (n_variables, n_variables).
-    used_gradient_fallback : bool
-        Whether the Hessian check or linear solve selected ``-gradient`` instead.
+        Hessian of the evaluator scalar at ``starting_point``, shape (n_variables, n_variables),
+        before the shift.
+    hessian_shift : float
+        Nonnegative multiple of the identity added to the free-coordinate Hessian block
+        Zero when that block is positive definite.
     """
 
     hessian: FloatArray
-    used_gradient_fallback: bool = False
+    hessian_shift: float = 0.0
 
 
 HessianFunction = Callable[[Callable[[FloatArray], float], FloatArray], FloatArray]
+
+
+def _cholesky_with_added_identity(matrix: FloatArray) -> tuple[FloatArray, float]:
+    """Factor ``matrix + shift * I`` with the smallest tried shift.
+
+    Return the lower Cholesky factor L, with ``L @ L.T = matrix + shift * I``, and the shift.
+    Implement Nocedal and Wright, Algorithm 3.3 (Cholesky with added multiple of the identity)
+    with ``beta = 1e-3``: start at zero when the smallest diagonal entry is positive, otherwise
+    at ``beta - min(diag(matrix))``; after a failed factorization use ``max(2 * shift, beta)``.
+
+    A symmetric matrix is positive definite exactly when its Cholesky factorization succeeds.
+    Adding ``tau * I`` raises every eigenvalue by tau, so some finite tau always succeeds.
+    Starting at zero keeps a positive definite matrix unchanged. Starting at
+    ``beta - min(diag)`` for a nonpositive diagonal entry skips shifts that cannot succeed,
+    because a positive definite matrix has a positive diagonal. Doubling needs a number of
+    attempts that grows only with the logarithm of the needed shift. The factorization reads
+    the lower triangle, so supply a symmetric matrix.
+
+    Parameters
+    ----------
+    matrix : FloatArray
+        Symmetric finite Hessian block, shape ``(n, n)``.
+
+    Returns
+    -------
+    factor : FloatArray
+        Lower triangular Cholesky factor, shape ``(n, n)``.
+    shift : float
+        Added multiple of the identity; zero when ``matrix`` is positive definite.
+
+    Raises
+    ------
+    ValueError
+        No finite shift makes the matrix positive definite.
+    """
+    minimum_shift = 1e-3
+    size = matrix.shape[0]
+    if size == 0:
+        return np.zeros((0, 0)), 0.0
+    smallest_diagonal = float(np.min(np.diag(matrix)))
+    shift = 0.0 if smallest_diagonal > 0.0 else minimum_shift - smallest_diagonal
+    identity = np.eye(size)
+    while np.isfinite(shift):
+        try:
+            factor = np.linalg.cholesky(matrix + shift * identity)
+        except np.linalg.LinAlgError:
+            factor = None
+        if factor is not None and np.all(np.isfinite(factor)):
+            return factor, float(shift)
+        shift = max(2.0 * shift, minimum_shift)
+    raise ValueError("No finite multiple of the identity makes the Hessian positive definite.")
+
+
+def _same_derivative_steps(options: LocalOptions, size: int) -> bool:
+    """Return True when the gradient and Hessian stencils use the same steps.
+
+    The gradient of a Hessian stencil equals the gradient stencil only for equal relative steps
+    and equal typical magnitudes. ``typical_x`` is one shared option, so the steps decide.
+    ``gradient_step`` always holds a concrete number, so the comparison needs no default rule.
+    When the steps differ, each iteration evaluates one separate gradient stencil. The derivative
+    values do not depend on this choice; only the callback row count does.
+
+    Parameters
+    ----------
+    options : LocalOptions
+        Solver controls.
+    size : int
+        Number of design variables.
+
+    Returns
+    -------
+    bool
+        True when ``gradient_step`` and ``hessian_step`` give equal values per coordinate.
+    """
+    gradient_steps = expand_row(options.gradient_step, size, name="gradient_step")
+    hessian_steps = expand_row(options.hessian_step, size, name="hessian_step")
+    return bool(np.array_equal(gradient_steps, hessian_steps))
 
 
 @account_evaluations
 def modified_newton(
     problem: OptimizationProblem,
     *,
-    options: ModifiedNewtonOptions | None = None,
+    options: LocalOptions | None = None,
     line_search: LineSearch | None = None,
     gradient_function: GradientFunction | None = None,
     hessian_function: HessianFunction | None = None,
     convergence_function: ConvergenceFunction | None = None,
 ) -> GradientOptimizationResult:
-    """Minimize a bounded problem using Newton directions with a gradient fallback.
+    """Minimize a bounded problem using shifted Newton directions on the free coordinates.
 
-    Use one initial continuous design with finite lower and upper bounds. Newton directions solve
-    the stationarity equation for the local quadratic objective model. Bound projection and the line
-    search limit the accepted movement. When the stop rule fires, one more gradient decides the
-    status: CONVERGED if the projected gradient norm is at most ``options.gradient_tolerance``,
-    otherwise STALLED.
+    Use one initial continuous design; bounds can be finite or outward infinite. After each
+    gradient evaluation the solver tests stationarity first: CONVERGED when the projected
+    gradient norm is at most ``options.gradient_tolerance * max(1, ||pg_0||_inf)``. Otherwise it
+    computes the Hessian, adds the smallest tried multiple of the identity that makes the
+    free-coordinate block positive definite, and solves for the direction on the free
+    coordinates. Bound projection and the line search limit the accepted movement. When the stop
+    rule fires, the next pass decides the status by the stationarity test: CONVERGED, otherwise
+    STALLED. A rejected line search keeps the current design and gives NO_FEASIBLE_STEP. A
+    budget denial gives MAX_EVALUATIONS at the last accepted design.
 
-    Stationarity of the local quadratic model means its gradient is zero.
-    A Hessian with positive curvature in every direction gives a model minimum.
-    A singular Hessian does not determine a unique Newton solution.
-    The projected gradient mapping ``x - clip(x - g)`` measures the first-order descent that the
-    bounds still permit; its infinity norm is zero at a first-order stationary point.
+    Stationarity of the local quadratic model means its gradient is zero. A Hessian with
+    positive curvature in every direction gives a model minimum. An indefinite or singular
+    Hessian gives no model minimum; the identity shift restores positive curvature while it keeps
+    the curvature information of the Hessian (modified Newton). The projected gradient, with
+    blocked components zero, measures the first-order descent that the bounds still permit; its
+    infinity norm is zero at a first-order stationary point.
 
     Parameters
     ----------
     problem : OptimizationProblem
         Optimization problem defining the objective, constraints, and bounds.
-    options : ModifiedNewtonOptions | None
-        Evaluation, line-search, stop-rule, stationarity, Hessian-check, and
-        iteration controls; :class:`ModifiedNewtonOptions` defaults are used
-        when omitted.
+    options : LocalOptions | None
+        Evaluation, line-search, stop-rule, stationarity, finite-difference (``gradient_step``,
+        ``hessian_step``, ``typical_x``), and iteration controls; :class:`LocalOptions`
+        defaults are used when omitted.
     line_search : LineSearch | None
         Optional ``(scalar, point, direction, maximum_step) -> LineSearchResult``
         callback. Treat point and direction as read-only design vectors.
-        Return a finite step_size within ``[0, maximum_step]``.
-        The selected multiplier is used even if the search reports nonconvergence.
+        Return a finite step_size within ``[0, maximum_step]``; ``maximum_step`` is infinite on
+        an unbounded ray. ``converged=True`` accepts the step. ``converged=False`` rejects it:
+        the solver keeps the current design and stops with NO_FEASIBLE_STEP.
     gradient_function : GradientFunction | None
         Optional ``(scalar, copied_point) -> gradient`` callback.
         Differentiate the complete evaluator scalar, including configured
@@ -199,164 +256,216 @@ def modified_newton(
         If omitted, use bound-aware finite differences.
     hessian_function : HessianFunction | None
         Optional ``(scalar, copied_point) -> Hessian`` callback for the same
-        complete evaluator scalar. Return a finite real matrix with shape
-        ``(n_variables, n_variables)``. If omitted, use bound-aware finite differences.
+        complete evaluator scalar. Return a finite real symmetric matrix with shape
+        ``(n_variables, n_variables)``. The solver accepts an asymmetry
+        ``max|H - H.T|`` up to ``1e-8 * max|H|``, the rounding of mixed second derivatives
+        evaluated in floating point, and uses the symmetric part ``0.5 * H + 0.5 * H.T``, the
+        nearest symmetric matrix. A larger asymmetry
+        shows a matrix that is not a Hessian. If omitted, use bound-aware finite differences.
     convergence_function : ConvergenceFunction | None
         Optional ``(previous_value, next_value, iteration) -> bool`` callback that replaces
         the objective-change rule. Values are consecutive evaluator scalars; iteration starts
-        at one. Return true to request a stop. The projected-gradient check then decides
-        between CONVERGED and STALLED. Search-failure and final feasibility checks can override
-        that decision.
+        at one. Return true to request a stop. The stationarity test of the next pass then
+        decides between CONVERGED and STALLED. The final feasibility check can override that
+        decision.
 
     Returns
     -------
     GradientOptimizationResult
         Final design/objective, termination status, evaluation counts, and
-        Newton-step and gradient-fallback history. ``counts.gradient`` includes the
-        stationarity gradient when the stop rule fires; ``counts.hessian`` counts only the
-        Hessians that formed Newton directions. ``success`` is true only for CONVERGED at a
-        feasible design.
+        Newton-step and Hessian-shift history. ``counts.gradient`` includes the
+        stationarity gradient of the pass after the stop rule fires; ``counts.hessian`` counts
+        the computed Hessians. ``success`` is true only for CONVERGED at a feasible design.
+        When the budget denies the initial evaluation, the result holds the initial design with
+        a NaN objective and MAX_EVALUATIONS.
+
+    Raises
+    ------
+    ValueError
+        The Hessian callback returns a matrix with another shape, a value that is not finite, or
+        an asymmetry above ``1e-8 * max|H|``, or no finite identity shift makes the
+        free-coordinate block positive definite.
     """
 
-    options = ModifiedNewtonOptions() if options is None else options
+    options = LocalOptions() if options is None else options
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
     current = _single_initial_point(problem)
-    initial_value = evaluator.scalar(current)
-    current_value = initial_value
+    initial_point = current.copy()
+    initial_value = float("nan")
+    current_value = float("nan")
+    current_record: ObjectiveEvaluation | None = None
     history: list[NewtonIteration] = []
-    status = OptimizationStatus.MAX_ITERATIONS
-    message = "Maximum iterations reached."
+    completed_iterations = 0
     gradient_evaluations = 0
     hessian_evaluations = 0
-    for iteration in range(1, options.max_iterations + 1):
-        # Differentiate the scalar objective at the start of this step.
-        gradient = _gradient(
-            evaluator.scalar,
-            current,
-            options.gradient_step,
-            gradient_function,
-            problem.bounds,
-            value_at_point=current_value,
+    status = OptimizationStatus.MAX_ITERATIONS
+    message = "Maximum iterations reached."
+    stationarity_scale: float | None = None
+    stagnant = False
+    # With equal steps and no callbacks, the Hessian stencil also supplies the gradient.
+    shared_stencil = (
+        gradient_function is None
+        and hessian_function is None
+        and _same_derivative_steps(options, current.size)
+    )
+    try:
+        current_value, current_record = _evaluate_design(
+            evaluator, current, options.retain_evaluations
         )
-        gradient_evaluations += 1
-        hessian_evaluations += 1
-        hessian = as_float_array(
-            finite_difference_hessian(
-                evaluator.scalar, current, relative_step=options.hessian_step, bounds=problem.bounds
-            )
-            if hessian_function is None
-            else hessian_function(evaluator.scalar, current.copy()),
-            name="hessian_function",
-        )
-        if hessian.shape != (current.size, current.size) or not np.all(np.isfinite(hessian)):
-            raise ValueError("hessian_function must return a finite square variable matrix.")
-        fallback = False
-        positive_definite = True
-        if options.check_positive_definite:
-            try:
-                np.linalg.cholesky(hessian)
-            except np.linalg.LinAlgError:
-                positive_definite = False
-        if not positive_definite and options.gradient_fallback:
-            direction = -gradient
-            fallback = True
-        else:
-            try:
-                direction = -np.linalg.solve(hessian, gradient)
-            except np.linalg.LinAlgError:
-                direction = -gradient
-                fallback = True
-        # Keep the search ray inside the box before selecting a step length.
-        direction, descent_fallback = _project_direction(
-            direction, gradient, current, problem.bounds
-        )
-        direction = _normalize_if_requested(direction, options.normalize_direction)
-        # A zero projected direction means no first-order decrease is possible: stationarity.
-        if not np.any(direction):
-            status = OptimizationStatus.CONVERGED
-            message = "No bound-feasible first-order descent direction remains."
-            break
-        maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
-        search = (
-            golden_section_search(
-                evaluator.scalar,
-                current,
-                direction,
-                maximum_step,
-                options=options.line_search,
-                starting_value=current_value,
-            )
-            if line_search is None
-            else line_search(evaluator.scalar, current, direction, maximum_step)
-        )
-        search = _validated_line_search(search, maximum_step)
-        next_point = problem.bounds.clip(current + search.step_size * direction)[0]
-        next_values, records = evaluator.evaluate(next_point)
-        next_value = float(next_values[0])
-        unchanged = np.array_equal(next_point, current)
-        # Record both ends of the step before advancing the current iterate.
-        history.append(
-            NewtonIteration(
-                iteration=iteration,
-                point=next_point,
-                objective_value=next_value,
-                evaluation=records[0] if options.retain_evaluations else None,
-                starting_point=current,
-                gradient=gradient if options.retain_derivatives else np.empty(0),
-                search_direction=direction if options.retain_derivatives else np.empty(0),
-                step_size=search.step_size,
-                line_search=search if options.retain_line_search else None,
-                descent_fallback=descent_fallback,
-                hessian=hessian if options.retain_derivatives else np.empty((0, 0)),
-                used_gradient_fallback=fallback,
-            )
-        )
-        _retain_history(history, options.history_stride, options.history_limit)
-        # The default test measures objective change, not gradient stationarity.
-        converged = _has_converged(
-            current_value,
-            next_value,
-            iteration,
-            options.objective_tolerance,
-            convergence_function,
-        )
-        current, current_value = next_point, next_value
-        if options.stop_callback is not None and options.stop_callback(history[-1]):
-            status = OptimizationStatus.STOPPED
-            message = "Stopped by callback."
-            break
-        if unchanged and search.step_size == 0.0 and not search.converged:
-            status = OptimizationStatus.NO_FEASIBLE_STEP
-            message = "Line search failed to find an improving feasible step."
-            break
-        if unchanged:
-            status = OptimizationStatus.NO_REPRESENTABLE_PROGRESS
-            message = "The accepted nonstationary step cannot change stored coordinates."
-            break
-        if converged:
-            # The stop rule measures progress only. One more gradient at the accepted
-            # design decides whether the stop is also first-order stationary.
-            final_gradient = _gradient(
-                evaluator.scalar,
-                current,
-                options.gradient_step,
-                gradient_function,
-                problem.bounds,
-                value_at_point=current_value,
-            )
-            gradient_evaluations += 1
-            projected_mapping = current - problem.bounds.clip(current - final_gradient)[0]
-            stationarity = float(np.linalg.norm(projected_mapping, ord=np.inf))
-            if stationarity <= options.gradient_tolerance:
-                status = OptimizationStatus.CONVERGED
-                message = "Stop rule met and projected gradient is within gradient_tolerance."
+        initial_value = current_value
+        # After the stop rule fires, one more pass tests stationarity at the accepted design.
+        while completed_iterations < options.max_iterations or stagnant:
+            # Differentiate the scalar objective at the start of this step; the known objective
+            # is the stencil base value.
+            hessian: FloatArray | None = None
+            if shared_stencil:
+                gradient, hessian = finite_difference_gradient_and_hessian(
+                    evaluator.scalar,
+                    current,
+                    relative_step=options.hessian_step,
+                    typical_x=options.typical_x,
+                    bounds=problem.bounds,
+                    value_at_point=current_value,
+                )
+                hessian_evaluations += 1
             else:
+                gradient = _gradient(
+                    evaluator.scalar,
+                    current,
+                    options.gradient_step,
+                    gradient_function,
+                    problem.bounds,
+                    value_at_point=current_value,
+                    typical_x=options.typical_x,
+                )
+            gradient_evaluations += 1
+            # Converge at first-order stationarity: a small projected gradient.
+            projected_gradient, blocked = _projected_gradient(gradient, current, problem.bounds)
+            stationarity = float(np.linalg.norm(projected_gradient, ord=np.inf))
+            if stationarity_scale is None:
+                stationarity_scale = max(1.0, stationarity)
+            threshold = options.gradient_tolerance * stationarity_scale
+            if stationarity <= threshold:
+                status = OptimizationStatus.CONVERGED
+                message = (
+                    f"Projected gradient norm {stationarity:.3g} is within "
+                    f"gradient_tolerance * max(1, initial norm) = {threshold:.3g}."
+                )
+                break
+            if stagnant:
                 status = OptimizationStatus.STALLED
                 message = (
-                    "Stop rule met, but the projected gradient norm "
-                    f"{stationarity:.3g} exceeds gradient_tolerance."
+                    f"Stop rule met, but the projected gradient norm {stationarity:.3g} exceeds "
+                    f"gradient_tolerance * max(1, initial norm) = {threshold:.3g}."
                 )
-            break
+                break
+            iteration = completed_iterations + 1
+            if hessian is None:
+                hessian = as_float_array(
+                    finite_difference_hessian(
+                        evaluator.scalar,
+                        current,
+                        relative_step=options.hessian_step,
+                        typical_x=options.typical_x,
+                        bounds=problem.bounds,
+                        value_at_point=current_value,
+                    )
+                    if hessian_function is None
+                    else hessian_function(evaluator.scalar, current.copy()),
+                    name="hessian_function",
+                )
+                hessian_evaluations += 1
+            if hessian.shape != (current.size, current.size) or not np.all(np.isfinite(hessian)):
+                raise ValueError("hessian_function must return a finite square variable matrix.")
+            # A Hessian is symmetric: accept rounding-level asymmetry and use the symmetric part.
+            # Halving before the addition keeps every finite entry finite.
+            with np.errstate(over="ignore", invalid="ignore"):
+                asymmetry = float(np.max(np.abs(hessian - hessian.T)))
+            if not asymmetry <= 1e-8 * float(np.max(np.abs(hessian))):
+                raise ValueError("hessian_function must return a symmetric matrix.")
+            hessian = 0.5 * hessian + 0.5 * hessian.T
+            # Solve the shifted Newton system on the free coordinates; active coordinates stay.
+            free = ~blocked & (problem.bounds.lower < problem.bounds.upper)
+            factor, hessian_shift = _cholesky_with_added_identity(hessian[np.ix_(free, free)])
+            direction = np.zeros_like(gradient)
+            direction[free] = -solve_triangular(
+                factor.T, solve_triangular(factor, gradient[free], lower=True), lower=False
+            )
+            # Keep the search ray inside the box before selecting a step length.
+            direction, descent_fallback = _project_direction(
+                direction, gradient, current, problem.bounds
+            )
+            direction = _normalize_if_requested(direction, options.normalize_direction)
+            maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
+            trials = _TrialRecorder(evaluator, options.retain_evaluations)
+            search = (
+                golden_section_search(
+                    trials,
+                    current,
+                    direction,
+                    maximum_step,
+                    options=options.line_search,
+                    starting_value=current_value,
+                    bounds=problem.bounds,
+                )
+                if line_search is None
+                else line_search(trials, current, direction, maximum_step)
+            )
+            search = _validated_line_search(search, maximum_step)
+            rejected = not search.converged
+            step_size = 0.0 if rejected else search.step_size
+            next_point = _bounded_step_point(current, step_size, direction, problem.bounds)
+            unchanged = np.array_equal(next_point, current)
+            # Keep the current state after a rejected or unchanged step. Otherwise reuse the
+            # search evaluation of exactly next_point, or evaluate it.
+            if unchanged:
+                next_value, next_record = current_value, current_record
+            else:
+                next_value, next_record = trials.value_at(next_point)
+                # The criterion detects small progress; stationarity decides convergence.
+                stagnant = _has_converged(
+                    current_value,
+                    next_value,
+                    iteration,
+                    options.objective_tolerance,
+                    convergence_function,
+                )
+            # Record both ends of the step before advancing the current iterate.
+            history.append(
+                NewtonIteration(
+                    iteration=iteration,
+                    point=next_point,
+                    objective_value=next_value,
+                    evaluation=next_record,
+                    starting_point=current,
+                    gradient=gradient if options.retain_derivatives else np.empty(0),
+                    search_direction=direction if options.retain_derivatives else np.empty(0),
+                    step_size=step_size,
+                    line_search=search if options.retain_line_search else None,
+                    descent_fallback=descent_fallback,
+                    hessian=hessian if options.retain_derivatives else np.empty((0, 0)),
+                    hessian_shift=hessian_shift,
+                )
+            )
+            _retain_history(history, options.history_stride, options.history_limit)
+            completed_iterations = iteration
+            current, current_value, current_record = next_point, next_value, next_record
+            if options.stop_callback is not None and options.stop_callback(history[-1]):
+                status = OptimizationStatus.STOPPED
+                message = "Stopped by callback."
+                break
+            if rejected:
+                status = OptimizationStatus.NO_FEASIBLE_STEP
+                message = _rejection_message(search)
+                break
+            if unchanged:
+                status = OptimizationStatus.NO_REPRESENTABLE_PROGRESS
+                message = "The accepted nonstationary step cannot change stored coordinates."
+                break
+    except EvaluationBudgetExceededError as error:
+        # A budget stop is a normal termination at the last accepted design.
+        status = OptimizationStatus.MAX_EVALUATIONS
+        message = _budget_message(error)
     return GradientOptimizationResult(
         problem=problem,
         point=current,
@@ -364,14 +473,14 @@ def modified_newton(
         status=status,
         success=status is OptimizationStatus.CONVERGED,
         message=message,
-        n_iterations=history[-1].iteration if history else 0,
+        n_iterations=completed_iterations,
         counts=EvaluationCounts(
             objective=evaluator.objective_evaluations,
             constraints=evaluator.constraint_evaluations,
             gradient=gradient_evaluations,
             hessian=hessian_evaluations,
         ),
-        initial_point=_single_initial_point(problem),
+        initial_point=initial_point,
         initial_objective_value=initial_value,
         history=tuple(history),
     )

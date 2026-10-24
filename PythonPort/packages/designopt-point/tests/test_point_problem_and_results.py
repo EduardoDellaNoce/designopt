@@ -51,7 +51,11 @@ def test_bounds_clip_contains_and_maximum_step() -> None:
 
 
 def test_constraint_callbacks_are_normalized_sample_major() -> None:
-    """Scalar and vector callbacks become explicit residual matrices."""
+    """Scalar and vector callbacks become explicit residual matrices.
+
+    The second row has inequality excess 1 and equality magnitudes 2 and 0. Its largest
+    violation is 2; its summed overall violation is 1 + 2 + 0 = 3.
+    """
 
     constraints = NonlinearConstraints(
         inequality=lambda points: points[:, 0] - 1.0,
@@ -61,7 +65,8 @@ def test_constraint_callbacks_are_normalized_sample_major() -> None:
     assert values.inequality.shape == (2, 1)
     assert values.equality.shape == (2, 2)
     assert values.feasible().tolist() == [True, False]
-    assert_allclose(values.violation(), np.array([0.0, 3.0]))
+    assert_allclose(values.violation(), np.array([0.0, 2.0]))
+    assert_allclose(values.total_violation(), np.array([0.0, 3.0]))
 
 
 def test_constraint_values_validate_shared_sample_count() -> None:

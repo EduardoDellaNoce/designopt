@@ -32,6 +32,7 @@ from designopt.sso.regions import (
 )
 from designopt.sso.regions.geometry import (
     GeometryUnavailableError,
+    _corner_faces,
     geometry_change_evidence,
     validate_geometry_comparable,
 )
@@ -54,12 +55,29 @@ def _defined(box: Box, cuts: tuple[PlanarCut, ...] = ()) -> PlanarRegion:
         ("maximum_linear_programs", 0),
         ("maximum_linear_programs", -1),
         ("maximum_linear_programs", True),
+        ("maximum_combinations", 0),
+        ("precision_digits", 16),
+        ("precision_digits", -1),
+        ("precision_digits", True),
     ],
 )
 def test_geometry_policy_rejects_invalid_work_limits(name: str, value: object) -> None:
     """Work limits are positive non-Boolean integers; the error names the parameter."""
     with pytest.raises(ValueError, match=name):
         GeometryWorkPolicy(**{name: value})
+
+
+def test_box_geometry_change_uses_the_comparison_precision() -> None:
+    """A face move of 1e-13 of the domain width rounds to zero at the default twelve digits.
+
+    Fifteen digits resolve it, as for convex vertices and corner faces.
+    """
+    domain = Box([0.0], [1.0])
+    first = BoundingBoxRegion(domain, Box([0.2], [0.6]))
+    second = BoundingBoxRegion(domain, Box([0.2], [0.6 + 1e-13]))
+    assert geometry_change(first, second) == 0.0
+    fine = GeometryWorkPolicy(precision_digits=15)
+    assert geometry_change(first, second, policy=fine) == pytest.approx(1e-13, abs=1e-15)
 
 
 def test_geometry_change_detects_equal_volume_movement_and_cut_change() -> None:
@@ -126,10 +144,18 @@ def test_geometry_change_ignores_reordered_redundant_cuts() -> None:
 
 
 def test_undefined_hull_geometry_uses_its_explicit_seed_envelope() -> None:
-    """Uninitialized hull and bounded-box seeds represent the same set."""
+    """A pending hull and a bounded-box seed represent the same set, the seed box.
+
+    A pending planar region is the same box. Box regions compare and prove containment by their
+    endpoints, so a one-cell work cap completes.
+    """
     domain, seed = Box([0, 0], [1, 1]), Box([0.2, 0.3], [0.4, 0.6])
     hull, bounded = ConvexHullRegion(domain, sampling_bounds=seed), BoundingBoxRegion(domain, seed)
     assert geometry_change(hull, bounded) == pytest.approx(0.0, abs=1e-12)
+    planar = PlanarRegion(domain).initialize_from_box(seed)
+    tight = GeometryWorkPolicy(maximum_cells=1, maximum_combinations=1)
+    assert geometry_change(hull, planar, policy=tight) == 0.0
+    assert geometry_is_subset(planar, bounded, policy=tight)
 
 
 def test_corner_change_ignores_redundant_grid_partition() -> None:
@@ -158,12 +184,31 @@ def test_corner_change_ignores_redundant_partition_in_three_dimensions() -> None
     assert geometry_change(refined, coarse) == pytest.approx(0.0, abs=1e-12)
 
 
+def test_corner_faces_merge_along_the_in_plane_coordinates_in_order() -> None:
+    """The L-shaped top face of [0, 2]^3 without x > 1, y > 1, z > 0 has two canonical rows.
+
+    The merge joins the first in-plane coordinate, x, before y. The top face z = 2 therefore
+    gives x in [0, 1] with y in [0, 0.5], and x in [0, 0.5] with y in [0.5, 1], in normalized
+    coordinates.
+    """
+    domain = Box(np.zeros(3), np.full(3, 2.0))
+    region = (
+        CornerRemovalRegion(domain)
+        .initialize_from_box(domain)
+        .updated((CornerCut([1.0, 1.0, 0.0], np.array([True, True, True])),))
+    )
+    faces = _corner_faces(region, GeometryWorkPolicy())
+    top = faces[(faces[:, 0] == 2) & (faces[:, 1] == 1)]
+    np.testing.assert_array_equal(top, [[2, 1, 0, 0, 1, 0.5], [2, 1, 0, 0.5, 0.5, 1]])
+
+
 def test_empty_corner_geometry_has_zero_change() -> None:
     """An empty region can participate in a geometry comparison."""
     empty = CornerRemovalRegion(
         Box([0, 0], [1, 1]), cuts=(CornerCut([-1, -1], np.array([True, True])),)
     )
-    generated = empty.generated([[0, 0], [1, 1]], empty.cuts)
+    # Every row is removed, so the empty region needs its envelope explicitly.
+    generated = empty.generated([[0, 0], [1, 1]], empty.cuts, envelope=Box([0, 0], [1, 1]))
     assert geometry_change(empty, generated) == pytest.approx(0.0, abs=1e-12)
     assert geometry_change(empty, empty) == pytest.approx(0.0, abs=1e-12)
 
@@ -180,7 +225,9 @@ def test_corner_geometry_distinguishes_boundary_sets_from_empty_sets() -> None:
 def test_empty_convex_subset_differs_from_symmetric_empty_change() -> None:
     """Empty sets are contained in matching domains, but differ from a nonempty set."""
     domain = Box([0.0], [1.0])
-    empty = PlanarRegion(domain).generated(domain.as_array(), (PlanarCut([2.0], [1.0], [1.0]),))
+    empty = PlanarRegion(domain).generated(
+        domain.as_array(), (PlanarCut([2.0], [1.0], [1.0]),), envelope=domain
+    )
     full = BoundingBoxRegion(domain, domain)
     assert not empty.classify([[0.0], [0.5], [1.0]]).is_inside.any()
     assert geometry_is_subset(empty, full)
@@ -242,17 +289,22 @@ def test_geometry_work_cap_preflights_boundary_construction() -> None:
 
 
 def test_shared_geometry_policy_controls_distance_and_containment() -> None:
-    """Every built-in comparison uses the caller's scoped proof capacity."""
+    """Every built-in comparison uses the caller's scoped proof capacity.
+
+    The containment proof compares an equal copy, because the same object needs no proof.
+    """
     region = CornerRemovalRegion(Box([0, 0], [1, 1]), (CornerCut([0.5, 0.5], [True, True]),))
+    copy = replace(region)
     for operation in (
         lambda: geometry_change(region, region, policy=GeometryWorkPolicy(1)),
-        lambda: geometry_is_subset(region, region, policy=GeometryWorkPolicy(1)),
+        lambda: geometry_is_subset(region, copy, policy=GeometryWorkPolicy(1)),
     ):
         with pytest.raises(ValueError, match="maximum_cells"):
             operation()
     policy = GeometryWorkPolicy(100)
     assert geometry_change(region, region, policy=policy) == pytest.approx(0, abs=1e-12)
-    assert geometry_is_subset(region, region, policy=policy)
+    assert geometry_is_subset(region, copy, policy=policy)
+    assert geometry_is_subset(region, region, policy=GeometryWorkPolicy(1))
 
 
 def test_fitted_hull_comparison_enforces_optional_solve_limit() -> None:
@@ -324,13 +376,14 @@ def test_custom_geometry_capability_receives_the_effective_override() -> None:
             return True
 
     region = Geometry()
+    other = Geometry()
     validate_geometry_comparable(region)
     for operation in (
         lambda: geometry_change(region, region, maximum_cells=2),
-        lambda: geometry_is_subset(region, region, maximum_cells=2),
+        lambda: geometry_is_subset(region, other, maximum_cells=2),
     ):
         with pytest.raises(ValueError, match="maximum_cells"):
             operation()
-    assert geometry_is_subset(region, region, maximum_cells=3)
+    assert geometry_is_subset(region, other, maximum_cells=3)
     with pytest.raises(TypeError, match="GeometryComparable"):
         validate_geometry_comparable(AnalyticalRegion(Box([0], [1])))

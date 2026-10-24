@@ -196,14 +196,19 @@ class EvaluationOptions(ImmutableArrayRecord):
         and ``(inequality_penalty + equality_penalty) / c``. Thus increasing
         ``c`` strengthens barriers and weakens penalties. Zero disables both,
         while Lagrange and merit-weight terms still apply. Default is zero.
+        With ``c == 0``, value-only evaluations do not call the penalty and barrier
+        policies; evaluations that retain records still call them for the decomposition.
     inequality_penalty : PenaltyFunction | None
         Custom penalty applied to inequality residuals, replacing the default squared-violation
-        penalty. Receive residuals with shape (n_samples, n_constraints). Return finite values with
-        the same shape. The evaluator sums returned constraint columns for each design row.
+        penalty. Receive residuals with shape (n_samples, n_constraints). Return finite values or
+        positive infinity with the same shape. Positive infinity is a saturated penalty: the
+        merit becomes positive infinity, worse than every finite merit. The evaluator sums
+        returned constraint columns for each design row.
     equality_penalty : PenaltyFunction | None
         Custom penalty applied to equality residuals, replacing the default squared-residual
-        penalty. Receive residuals with shape (n_samples, n_constraints). Return finite values with
-        the same shape. The evaluator sums returned constraint columns for each design row.
+        penalty. Receive residuals with shape (n_samples, n_constraints). Return finite values or
+        positive infinity with the same shape, as for ``inequality_penalty``. The evaluator sums
+        returned constraint columns for each design row.
     inequality_barrier : PenaltyFunction | None
         Custom interior-point barrier applied to inequality residuals instead
         of a penalty, active only when ``inequality_penalty`` is unset.
@@ -219,16 +224,30 @@ class EvaluationOptions(ImmutableArrayRecord):
         merit for each equality residual.
     inequality_merit_weight : FloatArray | float
         Per-constraint (or scalar) weight applied to the positive part of
-        each inequality residual in an augmented-Lagrangian merit term.
+        each inequality residual in an augmented-Lagrangian merit term. Values must be finite
+        and nonnegative.
     equality_merit_weight : FloatArray | float
         Per-constraint (or scalar) weight applied to the absolute value of
-        each equality residual in an augmented-Lagrangian merit term. Values must be finite.
+        each equality residual in an augmented-Lagrangian merit term. Values must be finite
+        and nonnegative.
+
+    Raises
+    ------
+    ValueError
+        If ``penalty_constant`` is negative or not finite, a Lagrange multiplier is not
+        finite, or a merit weight is negative or not finite.
+    TypeError
+        If a supplied scalarizer, penalty, or barrier is not callable.
 
     Notes
     -----
     The merit is the scalar base objective plus ``sum(lambda_i * g)`` and
     ``sum(lambda_e * h)``, plus ``sum(w_i * max(g, 0))`` and
     ``sum(w_e * abs(h))``, and the penalty/barrier terms described above.
+    A merit-weight term exists to penalize violation, so its weights must be nonnegative. A
+    negative weight would reward a larger violation and make the merit unbounded below along
+    infeasible directions. Lagrange multipliers keep both signs, because a multiplier estimate
+    can have either sign at a stationary point.
     The scalarizer applies only when the objective has more than one column;
     a single objective column passes through unchanged. Target limits belong
     to :class:`ScalarizationOptions` and describe output targets, not design bounds.
@@ -247,7 +266,8 @@ class EvaluationOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate scalarization callbacks and finite scalar or vector merit coefficients.
 
-        Require a nonnegative penalty constant and callable custom terms.
+        Require a nonnegative penalty constant, callable custom terms, and nonnegative merit
+        weights.
         Policy validation keeps malformed coefficients out of row-wise merit arithmetic.
         """
         _normalize_real_fields(self)
@@ -272,6 +292,10 @@ class EvaluationOptions(ImmutableArrayRecord):
             if values.size == 0 or values.ndim > 1 or not np.all(np.isfinite(values)):
                 raise ValueError(f"{name} must contain finite scalar or vector values.")
             object.__setattr__(self, name, values)
+        # A merit weight penalizes violation; a negative weight would reward it.
+        for name in ("inequality_merit_weight", "equality_merit_weight"):
+            if np.any(np.asarray(getattr(self, name)) < 0.0):
+                raise ValueError("merit weights must be finite and nonnegative.")
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -290,10 +314,13 @@ def squared_inequality_penalty(values: FloatArray) -> FloatArray:
     -------
     FloatArray
         Element-wise squared positive part, with the same shape as ``values``;
-        nonpositive residuals map to zero.
+        nonpositive residuals map to zero. A residual above about 1.3e154 overflows to
+        positive infinity without a warning. This saturated penalty keeps the correct order: the
+        row is worse than every row with a finite penalty.
     """
 
-    return np.maximum(as_float_array(values, name="values"), 0.0) ** 2
+    with np.errstate(over="ignore"):
+        return np.maximum(as_float_array(values, name="values"), 0.0) ** 2
 
 
 def squared_equality_penalty(values: FloatArray) -> FloatArray:
@@ -311,10 +338,12 @@ def squared_equality_penalty(values: FloatArray) -> FloatArray:
     -------
     FloatArray
         Nonnegative squared residuals with the same shape as ``values``. A residual above about
-        1.3e154 in magnitude overflows to positive infinity.
+        1.3e154 in magnitude overflows to positive infinity without a warning. This saturated
+        penalty keeps the correct order: the row is worse than every row with a finite penalty.
     """
 
-    return as_float_array(values, name="values") ** 2
+    with np.errstate(over="ignore"):
+        return as_float_array(values, name="values") ** 2
 
 
 def logarithmic_barrier(values: FloatArray) -> FloatArray:
@@ -678,7 +707,8 @@ class ObjectiveEvaluator:
             per-sample records in the same order as the input rows.
         """
 
-        return self._evaluate(points, include_records=True)
+        values, _, records = self._evaluate(points, include_records=True)
+        return values, records
 
     def values(self, points: object) -> FloatArray:
         """Evaluate one or more designs without allocating decomposition records.
@@ -706,14 +736,49 @@ class ObjectiveEvaluator:
         See Also
         --------
         evaluate : Retain the decomposition of each scalar merit.
+        values_and_constraints : Also return the constraint values of the same batch.
         scalar : Evaluate exactly one design and return a Python float.
         """
-        values, _ = self._evaluate(points, include_records=False)
+        values, _, _ = self._evaluate(points, include_records=False)
         return values
+
+    def values_and_constraints(self, points: object) -> tuple[FloatArray, ConstraintValues]:
+        """Evaluate designs and return their merits with the constraint values of the same batch.
+
+        Return the same scalar merits and callback counts as :meth:`values`. Also return the
+        linear and nonlinear constraint values that this same callback batch observed. Row i of
+        these values is the constraint witness of design row i. A method that
+        keeps the witness with an accepted design can later qualify that exact observation
+        without another constraint call. A fresh call can disagree with the accepted observation
+        when a constraint callback is noisy or stateful. Like :meth:`values`, this method builds
+        no decomposition records, so a disabled penalty or barrier policy still does not run.
+
+        Parameters
+        ----------
+        points : object
+            Design points with one sample per row, or one design vector.
+
+        Returns
+        -------
+        values : FloatArray
+            Scalar merits with shape (n_samples,), the same values as :meth:`values`.
+        constraints : ConstraintValues
+            Constraint values with one row per design, in the supplied row order. Each column
+            keeps the tolerance of its constraint source. A problem without constraints gives
+            zero-column groups, which are feasible. ``ConstraintValues.row`` selects the witness
+            of one design.
+
+        Raises
+        ------
+        ValueError
+            Callback shapes, scalarization outputs, or raw numerical values are invalid.
+        """
+        values, constraints, _ = self._evaluate(points, include_records=False)
+        return values, constraints
 
     def _evaluate(
         self, points: object, *, include_records: bool
-    ) -> tuple[FloatArray, tuple[ObjectiveEvaluation, ...]]:
+    ) -> tuple[FloatArray, ConstraintValues, tuple[ObjectiveEvaluation, ...]]:
         """Share merit validation while allocating records only for retained evaluations.
 
         Validate callback output groups and apply the same scalar merit formula with or without
@@ -724,7 +789,10 @@ class ObjectiveEvaluator:
         ``penalty_constant`` r is positive, ``r * barrier + (inequality_penalty +
         equality_penalty) / r``. Here c are inequality residuals and h equality residuals. Each
         call adds the row count to ``objective_evaluations`` and, for nonlinear constraint
-        callbacks, the callback rows to ``constraint_evaluations``.
+        callbacks, the callback rows to ``constraint_evaluations``. The penalty and barrier
+        policies run only when r is positive or records are requested; otherwise their terms
+        are zero. Penalty and barrier values may be positive infinity, and finite terms that
+        overflow saturate to positive infinity without a warning.
 
         Parameters
         ----------
@@ -737,8 +805,11 @@ class ObjectiveEvaluator:
         -------
         values : FloatArray
             Merit per row, shape (n_samples,): finite or positive infinity. Positive infinity
-            comes from a barrier, from a penalized objective value, or from floating-point
-            overflow of finite terms, so it does not by itself prove barrier rejection.
+            comes from a barrier, from a saturated penalty, from a penalized objective value, or
+            from floating-point overflow of finite terms, so it does not by itself prove barrier
+            rejection.
+        constraints : ConstraintValues
+            Linear and nonlinear constraint values of this batch, one row per sample.
         records : tuple[ObjectiveEvaluation, ...]
             Per-row decomposition, or an empty tuple when ``include_records`` is False.
 
@@ -791,27 +862,43 @@ class ObjectiveEvaluator:
                 samples.shape[0] * self.problem.constraints.callback_count
             )
 
-        inequality_policy = self.options.inequality_penalty or squared_inequality_penalty
-        equality_policy = self.options.equality_penalty or squared_equality_penalty
-        inequality_penalty_values = _policy_values(
-            inequality_policy, constraints.inequality, "inequality_penalty"
-        )
-        equality_penalty_values = _policy_values(
-            equality_policy, constraints.equality, "equality_penalty"
-        )
+        # Penalty and barrier terms enter the merit only for a positive penalty_constant. Skip
+        # their policy callbacks otherwise, unless records request the full decomposition.
+        # A disabled penalty then costs no work and cannot stop a solve.
+        inequality_penalty_values = np.zeros_like(constraints.inequality)
+        equality_penalty_values = np.zeros_like(constraints.equality)
         barrier_values = np.zeros_like(constraints.inequality)
-        if self.options.inequality_penalty is None and self.options.inequality_barrier is not None:
-            inequality_penalty_values = np.zeros_like(constraints.inequality)
-            barrier_values = _policy_values(
-                self.options.inequality_barrier,
-                constraints.inequality,
-                "inequality_barrier",
+        if self.options.penalty_constant > 0.0 or include_records:
+            # A saturated +inf penalty or barrier is valid: it ranks the row after every finite
+            # merit. NaN, -inf, and wrong shapes remain errors.
+            if (
+                self.options.inequality_penalty is None
+                and self.options.inequality_barrier is not None
+            ):
+                barrier_values = _policy_values(
+                    self.options.inequality_barrier,
+                    constraints.inequality,
+                    "inequality_barrier",
+                    allow_positive_infinity=True,
+                )
+            else:
+                inequality_penalty_values = _policy_values(
+                    self.options.inequality_penalty or squared_inequality_penalty,
+                    constraints.inequality,
+                    "inequality_penalty",
+                    allow_positive_infinity=True,
+                )
+            equality_penalty_values = _policy_values(
+                self.options.equality_penalty or squared_equality_penalty,
+                constraints.equality,
+                "equality_penalty",
                 allow_positive_infinity=True,
             )
 
-        inequality_penalty = np.sum(inequality_penalty_values, axis=1)
-        equality_penalty = np.sum(equality_penalty_values, axis=1)
-        barrier = np.sum(barrier_values, axis=1)
+        with np.errstate(over="ignore"):
+            inequality_penalty = np.sum(inequality_penalty_values, axis=1)
+            equality_penalty = np.sum(equality_penalty_values, axis=1)
+            barrier = np.sum(barrier_values, axis=1)
         objective = unconstrained.copy()
         if constraints.inequality.shape[1]:
             objective += np.sum(
@@ -831,13 +918,15 @@ class ObjectiveEvaluator:
                 axis=1,
             )
         if self.options.penalty_constant > 0.0:
-            objective += self.options.penalty_constant * barrier
-            objective += (inequality_penalty + equality_penalty) / self.options.penalty_constant
+            # Overflow of finite penalty terms saturates to +inf without a warning.
+            with np.errstate(over="ignore"):
+                objective += self.options.penalty_constant * barrier
+                objective += (inequality_penalty + equality_penalty) / self.options.penalty_constant
         if np.any(np.isnan(objective)) or np.any(np.isneginf(objective)):
-            raise ValueError("merit must contain finite values or positive infinity barriers.")
+            raise ValueError("merit must contain finite values or positive infinity.")
 
         if not include_records:
-            return objective, ()
+            return objective, constraints, ()
 
         records = tuple(
             ObjectiveEvaluation(
@@ -857,7 +946,7 @@ class ObjectiveEvaluator:
             )
             for index in range(samples.shape[0])
         )
-        return objective, records
+        return objective, constraints, records
 
     def scalar(self, point: object) -> float:
         """Evaluate a single point and return its scalar merit.
@@ -877,7 +966,7 @@ class ObjectiveEvaluator:
             scalarization, constraint, penalty, barrier, and multiplier terms.
         """
 
-        values, _ = self._evaluate(point, include_records=False)
+        values, _, _ = self._evaluate(point, include_records=False)
         if values.size != 1:
             raise ValueError("scalar evaluation requires exactly one point.")
         return float(values[0])
@@ -893,7 +982,9 @@ def _policy_values(
     """Validate elementwise custom merit policies before reducing their output.
 
     Require each custom penalty or barrier to preserve the residual matrix shape.
-    Allow positive infinity only for a barrier policy, so finite residual penalties remain valid.
+    The evaluator allows positive infinity for penalty and barrier policies: a barrier is
+    infinite at or beyond its boundary, and an overflowing penalty saturates to positive
+    infinity, which still ranks the row after every finite merit.
 
     Parameters
     ----------
@@ -904,13 +995,13 @@ def _policy_values(
     name : str
         Option name used in the error message.
     allow_positive_infinity : bool
-        True for a barrier, whose value is positive infinity at or beyond the boundary.
+        True accepts positive infinity, the saturated value of a barrier or a penalty.
 
     Returns
     -------
     FloatArray
-        Policy values, shape (n_samples, n_constraints): finite, or positive infinity for a
-        barrier.
+        Policy values, shape (n_samples, n_constraints): finite, or positive infinity when
+        allowed.
 
     Raises
     ------

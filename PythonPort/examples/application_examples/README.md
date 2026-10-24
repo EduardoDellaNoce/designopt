@@ -12,20 +12,24 @@ Read each model's assumptions and units before applying it to another physical s
 | Example | Physical problem | What to expect |
 | --- | --- | --- |
 | [truss_analysis.py](truss_analysis.py) | Calculate displacement and stress in a triangular three-bar structure under a downward load. | Prints nodal displacements, bar stresses, and bar forces beside hand statics, and counts the sampled tube designs that meet the strength limits. `run()` also returns reactions and strains. Start with this application. |
-| [engineering_applications.py](engineering_applications.py) | Calculate gravity-driven bead motion and crash-energy absorption by two deforming structures. | Solves the bead's fastest-descent curve and prints analytical and numerical travel times. Import `car_crash_2d` or `car_crash_5d` to evaluate crash energy, peak acceleration, and deformation order. |
+| [continuous_area_stiffness.py](continuous_area_stiffness.py) | Calculate the axial stiffness of two parallel bars whose cross-sectional area varies along each bar. | Searches box, planar-trimming, and corner-removal solution spaces for a stiffness within 10 percent of the initial design, checks each region with 64 independent validation draws, and prints the normalized measure and the validation purity of each region. |
+| [engineering_applications.py](engineering_applications.py) | Calculate gravity-driven bead motion and crash-energy absorption by two deforming structures. | Solves the bead's fastest-descent curve and prints analytical and numerical travel times. Import `car_crash_2d` or `car_crash_5d` to evaluate crash energy, peak acceleration, and deformation order. Import `car_crash_feasible_geometry` for the analytic feasible force region and its largest box. |
 | [xray_session.py](xray_session.py) | Classify crash designs by forces, vehicle mass, and deformation distances. | Evaluates two-variable projections of the five-variable design space. Direct execution saves images and data using the adjacent workbook. |
 | [quadrotor_uav.py](quadrotor_uav.py) | Calculate payload-carrying drone performance and catalogue compatibility. | Prints performance and physical-feasibility responses for a reference design using adjacent catalogue snapshots. |
+| [uav_seed_search.py](uav_seed_search.py) | Find a starting design (seed) that meets every requirement of a drone product. | Checks the stored starting design of five drone products, repairs the ones that fail, and prints whether each one qualifies. |
 
 From `PythonPort`, after [environment setup](../../README.md#installation-and-availability):
 
 ```shell
 uv run python examples/application_examples/truss_analysis.py
+uv run python examples/application_examples/continuous_area_stiffness.py
 uv run python examples/application_examples/engineering_applications.py
 uv run python examples/application_examples/xray_session.py
 uv run python examples/application_examples/quadrotor_uav.py
+uv run python examples/application_examples/uav_seed_search.py
 ```
 
-The truss and bead-slide examples need no external data.
+The truss, continuous-area, and bead-slide examples need no external data.
 Read tutorial 01 for design-to-response mapping.
 Read tutorial 02 before searching for acceptable regions.
 Each model function documents its input units and output columns.
@@ -39,6 +43,18 @@ This parameterization avoids invalid independent radius and thickness draws.
 Material inputs use pascals (Pa) and kilograms per cubic metre.
 Stress-to-yield and buckling ratios have an upper acceptance limit of one.
 Joint restraint, imperfections, bending, and large displacements can require a different model.
+
+The continuous-area model `two_bar_continuous_area_stiffness` treats a sampled area distribution as the design.
+Piecewise cubic Hermite interpolation (PCHIP) rebuilds each bar's area from equally spaced samples.
+PCHIP creates no new extremum, so positive samples give positive areas.
+The trapezoidal rule integrates the axial compliance `1/(E*A)` along each bar.
+The reciprocal compliance is the bar stiffness, and the stiffnesses of parallel bars add.
+Increase the integration point count until the stiffness stops changing.
+`run()` checks each returned region with `designopt.sso.estimate_solution_space_purity`.
+The keyword `validation_samples` (default 64, `0` skips the check) sets the independent draws per region.
+Each method uses a new validation generator with the seed `(seed + 104729) % 2**32`.
+The result `validation` reports the empirical purity, the accepted fraction of the in-region draws, with a 95 percent Wilson interval.
+A finite sample estimates the purity; it does not prove that every design in the region is acceptable.
 
 ## Car-crash workbook and figures
 
@@ -75,6 +91,28 @@ Forces, critical displacements, and speed must be nonnegative, and mass must be 
 `car_crash_2d` requires positive critical displacements.
 An input outside these ranges raises `ValueError` that names the parameter.
 A response that is not finite, for example after a product overflows, raises `ValueError` that names the response.
+
+`car_crash_feasible_geometry(system_parameters, maximum_acceleration)` is the analytic reference of the two-variable crash.
+It returns the feasible force polygon, its largest axis-aligned box, and the box center as a feasible seed.
+The feasible forces absorb the kinetic energy, keep `F1 <= F2`, and stay below `mass * maximum_acceleration`.
+Compare a computed box solution space with this exact box.
+An acceleration limit that cannot absorb the energy gives an empty region and raises `ValueError`.
+
+## Drone model and seed search
+
+The no-load speed `Kv * battery_voltage / 60` revolutions per second caps the propeller speed of `quadrotor_uav_model`.
+At that speed the motor back electromotive force (back-EMF) equals the supply voltage, so no torque remains.
+The model uses the smaller of this bound and the torque-limited speed, and `speed_diagnostics` reports both.
+The keyword `battery_voltage` (default 24 V) sets the bound and the battery energy.
+
+`uav_seed_search.py` finds a seed: a starting design that meets every requirement of one product.
+`uav_problem()` holds the bounds, payloads, requirement limits, and stored starting designs of five products.
+`uav_seed_search` checks each start, repairs only a start that fails, and checks the repaired design again.
+The repair minimizes the largest requirement deficit with SciPy Sequential Least Squares Programming (SLSQP).
+This is the phase I feasibility problem of constrained optimization.
+SLSQP has no evaluation limit, so the default limit of 60 iterations sets the work.
+On the five stored starts, the repair used 786 to 1079 model evaluations and qualified every start.
+Only the independent check qualifies a design; the solver status never does.
 
 ## Drone catalogues
 

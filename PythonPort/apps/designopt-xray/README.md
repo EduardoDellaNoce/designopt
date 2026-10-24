@@ -150,6 +150,9 @@ Before replacement, an input edit makes both the retained projections and select
 `runtime.result_configuration_status("projection")` reports their input freshness.
 
 Numeric editor changes redraw cached geometry and submit model work to the worker.
+An edit of the samples per plot or of the pairs above the 2,000,000 total-sample rule is kept.
+The job submission then rejects the work before any sample is drawn, and the status area and `last_error` show the error.
+Reduce the pairs or the samples per plot and evaluate again.
 Moving a range slider redraws boundaries without evaluating the model.
 Use **Update plot** to replace its historical samples after moving the bounds.
 Changes to the output destination require no model evaluation.
@@ -181,17 +184,14 @@ The controller keeps its figures, widgets, and editor navigation as its own attr
 `figure` raises `RuntimeError` after `close()`; the other handles are then empty or `None`.
 Complete design and requirement editor rows are constructed and validated without widgets.
 The controller installs accepted records and chooses whether to submit new model work.
-An export-folder context owns staged files, checks their combined byte size, and removes failures.
+An export-folder context owns staged files, renames them into the destination when every writer finished, and removes failures.
 The controller retains figure rendering and selection of scientific output files.
 It creates and closes these windows. This responsibility is resource ownership.
-Pass `XRayRenderPolicy` to `create_xray_gui` to validate rendering work before drawing or saving.
-The policy limits panel count, physical size, dpi, and raster-buffer memory.
-A raster buffer stores image pixels before display or export.
-These limits apply alongside the domain's numerical resource limits.
-The pixel estimate covers controlled rendering buffers and temporary copies.
-It excludes internal renderer, desktop-window, and model-function allocations.
-Save estimates file bytes before writing, then checks actual combined bytes in its staging folder.
-Compression and metadata can change the final file size.
+Pass `XRayRenderPolicy` to `create_xray_gui` to set the panel sizes and the window and export resolutions in dots per inch (dpi).
+The policy validates each canvas size and resolution before drawing or saving; save checks every export image before it writes the first file.
+`last_render_plan` records the bytes of one raster buffer of the window canvas. A raster buffer stores image pixels before display or export.
+No panel, raster, memory, or byte limit applies: the projection request already applies the one X-Ray work rule, at most 2,000,000 total samples.
+A canvas or export that does not fit in memory raises the Matplotlib error or `MemoryError`.
 
 ## Window design and exports
 
@@ -200,6 +200,8 @@ The bound hit test uses the domain's `patch_relative_width`.
 `patch_options` supplies Matplotlib properties for the bound highlight patches.
 This application saves PNG images, a CSV table, and an NPZ archive.
 It has no workbook writer, so the table is a CSV file.
+The workbook reader keeps limits on untrusted input files: `XRayResourceLimits.maximum_sheets` (16) and `maximum_theme_bytes` (1 MiB), and the shared `designopt.core.InputLimits`.
+These limits are input-security validation of the OpenPyXL and `defusedxml` parsing, not resource caps on the work.
 
 ## Engine results and recorded evidence
 

@@ -19,18 +19,19 @@ inside every member region. For three variants::
 
 Modules, by concept:
 
-- :mod:`.assignments`: count, enumerate, restrict, filter, and pack assignments.
-- :mod:`.common_design`: find a witness for a variant subset; membership-box bounds.
+- :mod:`.assignments`: count, enumerate, restrict, and pack assignments.
+- :mod:`.common_design`: find a witness for a variant subset; common bounds.
 - :mod:`.grouping`: cover all variants with witnessed groups.
 - :mod:`.component_optimization`: optimize assignments and their shared continuous designs.
 - :mod:`.assignment_genetic`: the integer genetic algorithm over assignments.
 - :mod:`.boxes`: exact sharing and optimization when every solution space is a box.
-- :mod:`.search_adapters`: continuous solvers and qualification of their proposals.
-- :mod:`.search_state`: result records, search outcomes, and the reusable search cache.
+- :mod:`.search_adapters`: continuous solvers and verification of their proposals.
+- :mod:`.search_state`: result records, verification evidence, and search outcomes.
 
 Every workflow accepts regions that implement :class:`~designopt.sso.regions.base.RegionQuery`:
-``bounds``, ``membership_box``, and ``classify``. A membership box contains every design that its
-region accepts, so an empty intersection of membership boxes proves that a group is infeasible.
+``bounds``, ``membership_box``, and ``classify``. A shared design must lie in every member's
+declared ``bounds``, and a membership box contains every design that its region accepts. An empty
+intersection of these boxes therefore proves that a group is infeasible.
 
 A common-design search ends with one of three outcomes: a verified witness, a proof of
 infeasibility, or a search miss, which proves nothing. Only a proof prunes larger groups.
@@ -50,17 +51,15 @@ from designopt.sso.family.assignment_genetic import (
     genetic_assignment_metaheuristic,
 )
 from designopt.sso.family.assignments import (
-    DEFAULT_MAXIMUM_PATTERNS,
-    DEFAULT_MAXIMUM_SCHEMES,
     AssignmentScheme,
     AssignmentVectorization,
     BellNumberResult,
     ComponentAssignmentSchemes,
     ComponentAssignmentVectorization,
+    RestrictedAssignmentEnumeration,
     all_assignment_schemes,
     all_binary_vectors,
     all_commonality_patterns,
-    assignment_schemes_from_commonality,
     bell_number,
     canonicalize_assignment,
     canonicalize_assignment_with_arrays,
@@ -87,7 +86,6 @@ from designopt.sso.family.boxes import (
 from designopt.sso.family.common_design import (
     CommonDesignFinder,
     CommonDesignOptions,
-    ConstraintPenaltyPolicy,
     all_inclusive_bounds,
     common_bounds,
     component_cumulative_score,
@@ -103,17 +101,14 @@ from designopt.sso.family.grouping import (
     CliqueSelectionMethod,
     GroupingSampler,
     RandomGroupingOptions,
-    ScoreGroupingMethod,
     clique_compatible_groups,
-    exhaustive_score_compatible_groups,
     random_compatible_groups,
-    score_compatible_groups,
     uniform_grouping_sampler,
     validate_component_commonality,
-    worst_incompatible_score_groups,
 )
 from designopt.sso.family.search_adapters import BoundedOptimizer, scipy_bounded_optimizer
 from designopt.sso.family.search_state import (
+    AssignmentResult,
     BoxExhaustiveResult,
     CliqueGroupingResult,
     CommonalityValidationResult,
@@ -121,19 +116,20 @@ from designopt.sso.family.search_state import (
     ExhaustiveFamilyResult,
     FamilyOptimizationCandidate,
     MetaheuristicFamilyResult,
-    SearchCache,
     SearchDiagnostics,
     SearchOutcome,
+    SubproblemCheck,
+    SubproblemEvidence,
     SubproblemResult,
+    SubsetResult,
 )
 
 __all__: list[str] = [
-    "DEFAULT_MAXIMUM_PATTERNS",
-    "DEFAULT_MAXIMUM_SCHEMES",
     "AssignmentGeneticOptions",
     "AssignmentGeneticOutput",
     "AssignmentMetaheuristic",
     "AssignmentMetaheuristicResult",
+    "AssignmentResult",
     "AssignmentScheme",
     "AssignmentVectorization",
     "BellNumberResult",
@@ -150,23 +146,23 @@ __all__: list[str] = [
     "CommonalityValidationResult",
     "ComponentAssignmentSchemes",
     "ComponentAssignmentVectorization",
-    "ConstraintPenaltyPolicy",
     "ExhaustiveFamilyResult",
     "FamilyOptimizationCandidate",
     "GroupingSampler",
     "IntervalGrouping",
     "MetaheuristicFamilyResult",
     "RandomGroupingOptions",
-    "ScoreGroupingMethod",
-    "SearchCache",
+    "RestrictedAssignmentEnumeration",
     "SearchDiagnostics",
     "SearchOutcome",
+    "SubproblemCheck",
+    "SubproblemEvidence",
     "SubproblemResult",
+    "SubsetResult",
     "all_assignment_schemes",
     "all_binary_vectors",
     "all_commonality_patterns",
     "all_inclusive_bounds",
-    "assignment_schemes_from_commonality",
     "bell_number",
     "box_commonality",
     "canonicalize_assignment",
@@ -176,7 +172,6 @@ __all__: list[str] = [
     "component_cumulative_score",
     "component_product_family_constraints",
     "compute_bell_number",
-    "exhaustive_score_compatible_groups",
     "find_common_design",
     "genetic_assignment_metaheuristic",
     "group_boxes",
@@ -192,11 +187,9 @@ __all__: list[str] = [
     "random_compatible_groups",
     "restricted_assignment_schemes",
     "scipy_bounded_optimizer",
-    "score_compatible_groups",
     "stirling_numbers",
     "uniform_grouping_sampler",
     "validate_component_commonality",
     "vectors_for_assignment_scheme",
     "vectors_for_assignment_schemes",
-    "worst_incompatible_score_groups",
 ]

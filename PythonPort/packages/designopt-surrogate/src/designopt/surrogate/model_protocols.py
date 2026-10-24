@@ -234,12 +234,20 @@ class Prediction(ImmutableArrayRecord):
     ------
     ValueError
         If an array is not finite, the shapes differ, a deviation is negative, or
-        ``uncertainty_kind`` is not a supported name.
+        ``uncertainty_kind`` is not a supported name. A nonfinite mean raises the owned
+        message ``"prediction mean is not finite: ..."``, which names the overflow cause
+        and the remedy.
 
     Notes
     -----
     Mean and deviation matrices pair each design row with each output column. None means
     uncertainty is unavailable; a numeric zero deviation means a deterministic prediction.
+
+    A finite fitted model gives a nonfinite mean only when the response arithmetic
+    leaves the float64 range (about ``1.8e308``), for example for a polynomial query far
+    from the training data. This lies outside ordinary engineering magnitudes, so the
+    record raises an owned error instead of rescaling. Every surrogate builds its result through
+    this record, so this one check gives the same owned error for every family.
 
     Marginal uncertainty describes each output separately rather than joint output
     correlations.
@@ -253,7 +261,15 @@ class Prediction(ImmutableArrayRecord):
     uncertainty_kind: Literal["response", "latent"] | None = None
 
     def __post_init__(self) -> None:
-        mean = _matrix(self.mean, "mean")
+        # Check finiteness first, so an overflow names its cause and not the array format.
+        raw_mean = _real_numeric_array(self.mean, "mean")
+        if not np.all(np.isfinite(raw_mean)):
+            raise ValueError(
+                "prediction mean is not finite: the fitted response overflowed float64 or "
+                "the model has nonfinite coefficients; scale the design variables or query "
+                "closer to the training data"
+            )
+        mean = _matrix(raw_mean, "mean")
         if self.uncertainty_kind not in (None, "response", "latent"):
             raise ValueError("uncertainty_kind must be response, latent, or None")
         object.__setattr__(self, "mean", mean)

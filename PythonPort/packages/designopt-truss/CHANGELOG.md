@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Breaking change: a finite nonpositive radius, thickness, modulus, density, or yield strength rejects only its row
+  (`+inf` performance and structural-rejection deficit) instead of raising for the whole batch. NaN or infinity still
+  raises. Reason: a box corner on a zero bound must not abort a solution-space run.
+  (truss-examples:TE-03)
+- Fix: the load-direction displacement divides the forces by their largest magnitude first, so loads near `1e-200` or
+  `1e200` no longer report zero displacement. (truss-examples:TE-05)
+- Breaking change: the tube evaluators check the area and second moment of every valid section, and both evaluators
+  check the Euler load; a value that is not positive and finite raises `ValueError` naming the quantity. Before,
+  radius `1e155` could give a false safe row. (truss-examples:TE-06)
 - Fix: `analyze_truss` no longer rejects valid rigid trusses whose bars carry almost no force, such as braced
   2x2 to 10x5 lattices with one-norm condition numbers between 26 and 1,600. Two changes give this result:
   - The recovered-force equilibrium check divides each residual by `|C_f|^T (k * (|C| |u|)) + |f_f|`, the

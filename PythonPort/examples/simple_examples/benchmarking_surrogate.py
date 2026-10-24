@@ -12,6 +12,14 @@ It does not cover top-down or support vector machine (SVM) active learning.
 This example returns and prints curves without writing
 intermediate models, archives, or convergence plots.
 
+Fixed GP policy and its tradeoff. Every GP fits one fixed family, a squared-exponential
+kernel with a constant mean basis. Its length
+scales, signal standard deviation, and noise are still fitted by marginal likelihood. The
+default ``GaussianProcessSurrogate`` would first compare 20 kernel and basis pairs by
+cross-validation, about 100 extra fits per output in every fit and active-learning update.
+Skipping that selection reduces fitting work but can change prediction accuracy and the
+acquisition. The kernel fits one length scale per coordinate.
+
 A Gaussian process models unknown responses using covariance between observed and queried designs.
 Acquisition is a score used to select the next expensive evaluation. Monte Carlo
 estimates use random samples.
@@ -44,6 +52,28 @@ DEFAULT_BENCHMARK_KEYS: tuple[str, ...] = ("Booth", "Branin", "McCormick", "Thre
 
 #: Cumulative training-set sizes at which the convergence curve is sampled.
 DEFAULT_BUDGETS: tuple[int, ...] = (10, 15, 20, 30)
+
+
+def _fixed_family_gaussian_process() -> GaussianProcessSurrogate:
+    """Return the unfitted GP of this study: one fixed kernel and basis family.
+
+    Returns
+    -------
+    GaussianProcessSurrogate
+        Squared-exponential kernel with a constant basis and no kernel or basis
+        selection. The continuous settings are fitted by marginal likelihood.
+
+    Notes
+    -----
+    This is a fixed GP policy. See the module
+    docstring for its cost and quality tradeoff.
+    """
+    return GaussianProcessSurrogate(
+        kernel="squared_exponential",
+        basis="constant",
+        kernel_candidates=None,
+        basis_candidates=None,
+    )
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -222,7 +252,7 @@ def _random_gp_curve(
         y = all_y[:budget]
         if y.ndim == 1:
             y = y[:, None]
-        model = GaussianProcessSurrogate().fit(x, y)
+        model = _fixed_family_gaussian_process().fit(x, y)
         error = _error_rate(
             model,
             test_points,
@@ -307,7 +337,7 @@ def _active_learning_curve(
 
         training_options["trace_sink"] = report_round
     result = training_function(
-        lambda **_options: GaussianProcessSurrogate(),
+        lambda **_options: _fixed_family_gaussian_process(),
         entry.function,
         initial_design,
         lower_bounds=entry.design_space_lower_bound,
@@ -329,7 +359,7 @@ def _active_learning_curve(
         observed = min(budget, len(result.design_samples))
         x = result.design_samples[:observed]
         y = result.measures[:observed]
-        model = GaussianProcessSurrogate().fit(x, y)
+        model = _fixed_family_gaussian_process().fit(x, y)
         error = _error_rate(
             model,
             test_points,

@@ -60,6 +60,32 @@ def _samples(value: FloatArray, dimensions: int | None = None) -> FloatArray:
     return points
 
 
+def _finite_coefficient(value: float, name: str) -> float:
+    """Validate one benchmark coefficient as a finite real scalar.
+
+    Parameters
+    ----------
+    value : float
+        Coefficient supplied by the caller.
+    name : str
+        Coefficient letter used in the error message.
+
+    Returns
+    -------
+    float
+        The coefficient as a Python float.
+
+    Raises
+    ------
+    ValueError
+        If the value is complex, not a scalar, NaN, or infinite.
+    """
+    coefficient = as_float_array(value, name=name)
+    if coefficient.ndim != 0 or not np.isfinite(coefficient):
+        raise ValueError(f"{name} must be a finite real scalar")
+    return float(coefficient)
+
+
 def sphere(points: FloatArray) -> FloatArray:
     """Evaluate the sphere benchmark.
 
@@ -128,29 +154,59 @@ def rastrigin(points: FloatArray) -> FloatArray:
     return np.sum(samples**2 - 10 * np.cos(2 * np.pi * samples) + 10, axis=1)
 
 
-def ackley(points: FloatArray) -> FloatArray:
+def ackley(
+    points: FloatArray,
+    *,
+    a: float = 20.0,
+    b: float = 0.2,
+    c: float = 2 * np.pi,
+) -> FloatArray:
     """Evaluate the Ackley benchmark.
 
     Combine an exponential of the root-mean-square coordinate radius with an exponential of the mean
     cosine modulation. The radial term and periodic term produce a central minimum with surrounding
-    oscillations.
+    oscillations. The formula is
+    ``-a*exp(-b*sqrt(mean(x**2))) - exp(mean(cos(c*x))) + a + e``.
 
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
         Finite coordinates with one design per row.
+    a : float, default=20.0
+        Finite radial amplitude: the depth of the radial funnel.
+    b : float, default=0.2
+        Finite radial decay rate: how fast the funnel flattens away from the origin.
+    c : float, default=2*pi
+        Finite cosine frequency: it sets the spacing of the local minima.
 
     Returns
     -------
     ndarray of shape (n_samples,)
         Ackley objective for every row.
+
+    Raises
+    ------
+    ValueError
+        If the points are invalid or a coefficient is not a finite real scalar.
+
+    Notes
+    -----
+    The coefficients use the letters of the Surjanovic and Bingham benchmark library, so the
+    formula is easy to compare with that reference. The defaults are the published values; with
+    them the global minimum is zero at the origin. Other values change the landscape scale and
+    the locations of the local minima. The registered benchmark entries use the defaults, so
+    their output limits apply only to the defaults.
+    takes the same coefficients as optional positional arguments.
     """
 
     samples = _samples(points)
+    a = _finite_coefficient(a, "a")
+    b = _finite_coefficient(b, "b")
+    c = _finite_coefficient(c, "c")
     return (
-        -20 * np.exp(-0.2 * np.sqrt(np.mean(samples**2, axis=1)))
-        - np.exp(np.mean(np.cos(2 * np.pi * samples), axis=1))
-        + 20
+        -a * np.exp(-b * np.sqrt(np.mean(samples**2, axis=1)))
+        - np.exp(np.mean(np.cos(c * samples), axis=1))
+        + a
         + np.e
     )
 
@@ -581,29 +637,68 @@ def goldstein_price(points: FloatArray) -> FloatArray:
     return cast(FloatArray, first * second)
 
 
-def branin(points: FloatArray) -> FloatArray:
+def branin(
+    points: FloatArray,
+    *,
+    a: float = 1.0,
+    b: float = 5.1 / (4 * np.pi**2),
+    c: float = 5 / np.pi,
+    r: float = 6.0,
+    s: float = 10.0,
+    t: float = 1 / (8 * np.pi),
+) -> FloatArray:
     """Evaluate the two-dimensional Branin benchmark.
 
     Add a squared residual from a parabolic relation to a cosine term in the first coordinate. The
-    parabolic valley and periodic modulation produce separated low-value regions.
+    parabolic valley and periodic modulation produce separated low-value regions. The formula is
+    ``a*(x2 - b*x1**2 + c*x1 - r)**2 + s*(1 - t)*cos(x1) + s``.
 
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
         Finite coordinates with one design per row.
+    a : float, default=1.0
+        Finite valley scale: the weight of the squared residual.
+    b : float, default=5.1/(4*pi**2)
+        Finite valley curvature: the coefficient of ``x1**2``.
+    c : float, default=5/pi
+        Finite valley slope: the coefficient of ``x1``.
+    r : float, default=6.0
+        Finite valley shift: the constant subtracted inside the residual.
+    s : float, default=10.0
+        Finite cosine weight: it scales the cosine term and adds a constant.
+    t : float, default=1/(8*pi)
+        Finite cosine offset: the cosine term has the factor ``1 - t``.
 
     Returns
     -------
     ndarray of shape (n_samples,)
         Branin objective values.
+
+    Raises
+    ------
+    ValueError
+        If the points are invalid or a coefficient is not a finite real scalar.
+
+    Notes
+    -----
+    The coefficients use the letters of the Surjanovic and Bingham benchmark library, so the
+    formula is easy to compare with that reference. With the published defaults, the function
+    has three equivalent global minima of about 0.397887. Other values change the function scale
+    and the minimum locations. The registered benchmark entry uses the defaults, so its output
+    limits apply only to the defaults.
     """
 
     x1, x2 = _samples(points, 2).T
+    a = _finite_coefficient(a, "a")
+    b = _finite_coefficient(b, "b")
+    c = _finite_coefficient(c, "c")
+    r = _finite_coefficient(r, "r")
+    s = _finite_coefficient(s, "s")
+    t = _finite_coefficient(t, "t")
     return cast(
         FloatArray,
-        (x2 - 5.1 * x1**2 / (4 * np.pi**2) + 5 * x1 / np.pi - 6) ** 2
-        + 10 * (1 - 1 / (8 * np.pi)) * np.cos(x1)
-        + 10,
+        a * (x2 - b * x1**2 + c * x1 - r) ** 2 + s * (1 - t) * np.cos(x1) + s,
     )
 
 

@@ -8,11 +8,14 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
 from designopt.core.signal import (
+    FilterState,
     derivative_with_low_pass_filter,
     low_pass_filter_first_order,
     spencer_smoothing,
@@ -84,6 +87,59 @@ def test_low_pass_filter_first_order_rejects_invalid_inputs(
 ) -> None:
     with pytest.raises(ValueError, match=token):
         low_pass_filter_first_order(signal, times, time_constant)
+
+
+def test_initial_value_options_start_the_filter_recurrences() -> None:
+    """With tau = 2 and h = 1, the time ratio is r = (1 / 2) / 2 = 1/4.
+
+    The low-pass weight is w = r / (1 + r) = 1/5, so y(1) = 0.6 * 1 + 0.2 * (3 + 0) = 1.2.
+    The derivative filter gives d(1) = 0.6 * 5 + ((1 - 0) / 2) / 1.25 = 3.4.
+    """
+    assert_allclose(
+        low_pass_filter_first_order([0.0, 3.0], [0.0, 1.0], 2.0, initial_value=1.0),
+        [1.0, 1.2],
+        rtol=1e-12,
+    )
+    assert_allclose(
+        derivative_with_low_pass_filter([0.0, 1.0], [0.0, 1.0], 2.0, initial_derivative=5.0),
+        [5.0, 3.4],
+        rtol=1e-12,
+    )
+
+
+@pytest.mark.parametrize(
+    "filter_function", [low_pass_filter_first_order, derivative_with_low_pass_filter]
+)
+def test_continuation_state_reproduces_one_call_over_the_whole_signal(
+    filter_function: Callable[..., object],
+) -> None:
+    """Both calls use the effective time constant 1, above the largest interval 0.7.
+
+    The second chunk continues from the saved sample at time 1.7 and ignores its requested
+    constant 0.01.
+    """
+    times = np.array([0.0, 0.5, 1.0, 1.7, 2.0, 2.6])
+    signal = np.array([0.0, 1.0, 3.0, 2.0, 5.0, 4.0])
+    whole = filter_function(signal, times, 1.0)
+    head, state = filter_function(signal[:4], times[:4], 1.0, return_state=True)
+    tail = filter_function(signal[4:], times[4:], 0.01, continuation=state)
+    assert isinstance(state, FilterState)
+    assert (state.time, state.time_constant) == (1.7, 1.0)
+    assert_allclose(np.concatenate((head, tail)), whole, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "filter_function", [low_pass_filter_first_order, derivative_with_low_pass_filter]
+)
+def test_time_constant_policies_reject_intervals_above_the_constant(
+    filter_function: Callable[..., object],
+) -> None:
+    """The interval 1 exceeds the requested constant 0.5 and the saved constant 0.5."""
+    with pytest.raises(ValueError, match="time_constant_policy='error'"):
+        filter_function([0.0, 1.0, 2.0], [0.0, 1.0, 1.5], 0.5, time_constant_policy="error")
+    _, state = filter_function([0.0, 1.0], [0.0, 0.5], 0.5, return_state=True)
+    with pytest.raises(ValueError, match="saved time constant"):
+        filter_function([2.0, 3.0], [1.5, 2.0], continuation=state)
 
 
 def test_derivative_filter_caps_initial_stencil_for_short_signal() -> None:

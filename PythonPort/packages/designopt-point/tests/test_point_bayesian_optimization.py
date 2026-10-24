@@ -100,6 +100,16 @@ def test_compact_gaussian_process_and_acquisitions() -> None:
         [0.8413447460685429, 1.0, 0.0, 0.0],
         atol=1e-12,
     )
+    # Every positive deviation uses the Gaussian formulas, even far below machine epsilon:
+    # zero improvement gives EI = s * phi(0) and PI = Phi(0) = 1/2.
+    tiny = np.array([[0.0, 1e-20]])
+    assert_allclose(
+        expected_improvement(tiny, controlled, current_best=0.0),
+        [1e-20 / np.sqrt(2.0 * np.pi)],
+        rtol=1e-12,
+        atol=0.0,
+    )
+    assert_allclose(probability_of_improvement(tiny, controlled, current_best=0.0), [0.5])
 
 
 def test_gp_response_default_and_acquisition_latent_quantity() -> None:
@@ -121,63 +131,101 @@ def test_gp_response_default_and_acquisition_latent_quantity() -> None:
     )
 
 
-@pytest.mark.parametrize("scale", [1e-200, 1.0, 1e200])
-def test_gaussian_process_equivalent_coordinate_units_preserve_predictions(scale: float) -> None:
-    """A dimensionless separation of one gives the same two-point posterior in every unit system."""
+@pytest.mark.parametrize("scale", [1e-6, 1.0, 1e6])
+def test_gaussian_process_predictions_do_not_depend_on_coordinate_or_response_units(
+    scale: float,
+) -> None:
+    """Standardized data give the same literal two-point posterior in every unit system.
+
+    The two designs standardize to -1/sqrt(2) and 1/sqrt(2), a distance sqrt(2), so the unit
+    length scale gives the correlation exp(-1). The responses standardize to -/+1/sqrt(2), and
+    by symmetry the generalized least-squares (GLS) constant is their mean. Rescaling the
+    responses by ``scale`` rescales the mean offset and the deviation by ``scale`` and shifts the
+    log likelihood by ``-2 * log(scale)``.
+    """
     points = scale * np.array([[0.0], [1.0]])
-    model = GaussianProcess(points, np.array([0.0, 1.0]), length_scale=scale, noise=0.1)
+    values = scale * np.array([0.0, 1.0])
+    model = GaussianProcess(points, values, length_scale=1.0, noise=0.1)
     prediction = model.predict(points)
-    np.testing.assert_allclose(
-        prediction.mean, [0.1013234175215082, 0.8986765824784918], atol=1e-12
-    )
-    correlation = np.exp(-0.5)
-    determinant = 1.21 - correlation**2
-    latent_variance = 1.0 - (1.1 * (1.0 + correlation**2) - 2.0 * correlation**2) / determinant
-    np.testing.assert_allclose(prediction.standard_deviation**2, latent_variance + 0.1, atol=1e-12)
-    expected_likelihood = (
-        -0.25 / (1.1 - correlation) - 0.5 * np.log(determinant) - np.log(2.0 * np.pi)
-    )
-    assert model.log_marginal_likelihood() == pytest.approx(expected_likelihood, abs=1e-12)
-
-
-@pytest.mark.parametrize("length_scale", [1e-308, 1e308])
-def test_gaussian_process_handles_overflowing_coordinate_differences(length_scale: float) -> None:
-    """Opposite finite extrema have finite predictions even if their raw difference overflows."""
-    points = np.array([[-1e308], [1e308]])
-    model = GaussianProcess(points, np.array([0.0, 1.0]), length_scale=length_scale, noise=0.1)
-    correlation = 0.0 if length_scale < 1.0 else np.exp(-2.0)
+    correlation = np.exp(-1.0)
     decrease = 0.5 * (1.0 - correlation) / (1.1 - correlation)
     np.testing.assert_allclose(
-        model.predict(points).mean, [0.5 - decrease, 0.5 + decrease], atol=1e-12
+        prediction.mean / scale, [0.5 - decrease, 0.5 + decrease], atol=1e-12
+    )
+    determinant = 1.21 - correlation**2
+    latent_variance = 1.0 - (1.1 * (1.0 + correlation**2) - 2.0 * correlation**2) / determinant
+    # The response standard deviation is 1/sqrt(2), so the variance scale is scale**2 / 2.
+    np.testing.assert_allclose(
+        prediction.standard_deviation**2 / scale**2, 0.5 * (latent_variance + 0.1), atol=1e-12
+    )
+    standardized_likelihood = (
+        -0.5 / (1.1 - correlation) - 0.5 * np.log(determinant) - np.log(2.0 * np.pi)
+    )
+    assert model.log_marginal_likelihood() == pytest.approx(
+        standardized_likelihood - 2.0 * np.log(scale / np.sqrt(2.0)), abs=1e-9
     )
 
 
-def test_gaussian_process_constant_large_response_has_finite_mean_and_likelihood() -> None:
-    """Constant 1e308 observations center to zero and predict their literal empirical mean."""
-    model = GaussianProcess(np.array([[0.0], [1.0]]), np.array([1e308, 1e308]), noise=0.1)
-    prediction = model.predict([[0.0], [0.5], [2.0]])
-    np.testing.assert_allclose(prediction.mean, [1e308] * 3, rtol=1e-14, atol=0.0)
-    assert np.all(np.isfinite(prediction.standard_deviation))
-    expected_likelihood = -0.5 * np.log(1.21 - np.exp(-1.0)) - np.log(2.0 * np.pi)
-    assert model.log_marginal_likelihood() == pytest.approx(expected_likelihood, abs=1e-12)
-    fitted = GaussianProcess.fit([[0.0], [1.0]], [1e308, 1e308], noise=0.1, max_iterations=2)
-    np.testing.assert_allclose(fitted.predict([[0.5]]).mean, [1e308], rtol=1e-14, atol=0.0)
+def test_gaussian_process_keeps_a_near_constant_coordinate_in_design_units() -> None:
+    """A coordinate whose deviation is below sqrt(eps) stays unscaled.
 
-
-def test_gaussian_process_rejects_unrepresentable_centered_targets_at_construction() -> None:
-    """Unrepresentable centered observations receive an actionable numerical range error."""
-    with pytest.raises(ValueError, match=r"training_values.*numerical range"):
-        GaussianProcess(np.array([[0.0], [1.0], [2.0]]), np.array([-1.7e308, 1.7e308, 1.7e308]))
-
-
-def test_gaussian_process_rejects_unrepresentable_fitted_weights_at_construction() -> None:
-    """Duplicate designs with opposite 1e308 responses require weights beyond the finite range.
-
-    Observation noise 0.1 makes the covariance invertible. The centered difference
-    mode has weights of magnitude 1e309, which float64 cannot represent.
+    The designs 0 and 2e-9 have the sample standard deviation 1.41e-9, below ``sqrt(eps)``
+    (about 1.49e-8). The standardization rule keeps such a coordinate in
+    design units: input scale 1. The unit length scale then sees designs 2e-9 apart, so every
+    correlation rounds to one, and the midpoint latent variance is ``1 - 2 / (2 + noise)``. With
+    ``std_y = 1 / sqrt(2)``, the response deviation is
+    ``std_y * sqrt(noise + 1 - 2 / (2 + noise)) = 0.0865307``. Dividing the coordinate by its
+    own deviation would stretch it to unit spread and give 0.254575 instead.
     """
-    with pytest.raises(ValueError, match=r"training_values.*fitted weights"):
-        GaussianProcess(np.array([[0.0], [0.0]]), np.array([-1e308, 1e308]), noise=0.1)
+    model = GaussianProcess.fit(
+        np.array([[0.0], [2e-9]]),
+        np.array([0.0, 1.0]),
+        length_scale=1.0,
+        signal_variance=1.0,
+        noise=0.01,
+        optimize_hyperparameters=False,
+    )
+    prediction = model.predict([[1e-9]])
+    np.testing.assert_allclose(prediction.standard_deviation, [0.08653070084689402], rtol=1e-12)
+
+
+def test_gaussian_process_constant_mean_is_the_generalized_least_squares_coefficient() -> None:
+    """With a fixed covariance, the constant mean is the GLS coefficient of the raw responses.
+
+    The GLS coefficient ``(1' K^-1 y) / (1' K^-1 1)`` does not change when the covariance is
+    scaled, so response standardization adds no hidden intercept. Far from every design the
+    correlation is zero, and the prediction equals that coefficient, not the sample mean.
+    """
+    points = np.array([[0.0], [1.0], [3.0]])
+    values = np.array([1.0, 2.0, 5.0])
+    model = GaussianProcess(points, values, length_scale=1.0, signal_variance=1.0, noise=0.01)
+    standardized = (points[:, 0] - np.mean(points)) / np.std(points, ddof=1)
+    covariance = np.exp(-0.5 * np.subtract.outer(standardized, standardized) ** 2)
+    covariance += 0.01 * np.eye(3)
+    weights = np.linalg.solve(covariance, np.ones(3))
+    coefficient = float(weights @ values / np.sum(weights))
+    assert model.constant_mean == pytest.approx(coefficient, abs=1e-12)
+    assert coefficient != pytest.approx(np.mean(values), abs=1e-3)
+    np.testing.assert_allclose(model.predict([[1e3]]).mean, [coefficient], atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("points", "values", "message"),
+    [
+        ([[0.0], [1.0], [2.0]], [-1.7e308, 1.7e308, 1.7e308], r"training_values.*numerical range"),
+        ([[-1e308], [1e308]], [0.0, 1.0], r"training_points.*numerical range"),
+    ],
+)
+def test_gaussian_process_rejects_data_outside_the_float64_range(
+    points: list[list[float]], values: list[float], message: str
+) -> None:
+    """Data whose mean or standard deviation overflows raise an owned range error.
+
+    Standardization uses plain mean and standard-deviation formulas; data outside ordinary
+    engineering magnitudes receive an actionable error instead of rescue arithmetic.
+    """
+    with pytest.raises(ValueError, match=message):
+        GaussianProcess(np.array(points), np.array(values))
 
 
 def test_gp_rejects_nonfinite_configuration_and_bad_queries() -> None:
@@ -194,7 +242,8 @@ def test_gp_rejects_nonfinite_configuration_and_bad_queries() -> None:
 def test_gaussian_process_hyperparameter_fit_improves_likelihood() -> None:
     """Log-space fitting keeps parameters positive and improves a poor fixed model.
 
-    Logarithmic parameter coordinates enforce positivity during likelihood optimization.
+    Logarithmic parameter coordinates enforce positivity during likelihood optimization. The
+    fitted noise standard deviation respects the default lower bound max(1e-3, 0.01 * std(y)).
     """
 
     points = np.linspace(-2.0, 2.0, 15).reshape(-1, 1)
@@ -205,13 +254,74 @@ def test_gaussian_process_hyperparameter_fit_improves_likelihood() -> None:
         values,
         length_scale=50.0,
         noise=0.5,
-        length_scale_bounds=(0.05, 100.0),
-        noise_bounds=(1e-10, 1.0),
         max_iterations=100,
     )
     assert fitted.length_scale > 0.0
-    assert fitted.noise > 0.0
+    assert fitted.signal_variance > 0.0
+    assert fitted.noise_standard_deviation >= 0.01 * np.std(values, ddof=1) * (1.0 - 1e-9)
     assert fitted.log_marginal_likelihood() > fixed.log_marginal_likelihood()
+
+
+def test_gaussian_process_noise_lower_bound_applies_in_response_units() -> None:
+    """The default noise floor is the absolute 1e-3 for a small-unit response.
+
+    A response that varies by about 1e-6 has ``0.01 * std(y)`` far below 1e-3, so the fitted
+    noise standard deviation stays at least 1e-3 in response units, the documented
+    default. A smaller explicit bound lets the noise follow the response scale. The data-based
+    noise start ``max(1e-3, std(y) / sqrt(2))`` also has the absolute part 1e-3, so the free
+    fit starts from explicit near-interpolating settings instead.
+    """
+    points = np.linspace(-2.0, 2.0, 15).reshape(-1, 1)
+    values = 1e-6 * np.sin(2.5 * points[:, 0])
+    floored = GaussianProcess.fit(points, values)
+    assert floored.noise_standard_deviation >= 1e-3 * (1.0 - 1e-9)
+    free = GaussianProcess.fit(
+        points,
+        values,
+        length_scale=1.0,
+        signal_variance=1.0,
+        noise=1e-8,
+        noise_standard_deviation_lower_bound=1e-12,
+    )
+    assert free.noise_standard_deviation < 0.1 * np.std(values, ddof=1)
+
+
+def test_gaussian_process_default_fixed_settings_are_the_documented_start() -> None:
+    """Without fitting, the default settings are the documented data-based start values.
+
+    The twelve designs have coordinates of very different spreads, so standardization rescales
+    both. Each standardized column then has the sample standard deviation 1, so the start
+    length scale ``max(1e-3, mean(std(u_j)))`` is 1. The signal and noise standard deviations
+    both start at ``std(y) / sqrt(2)``. In standardized units, divided by ``std(y)`` and
+    squared, the signal and noise variances are therefore both 0.5.
+    """
+    rng = default_rng(0)
+    points = rng.random((12, 2)) * np.array([10.0, 0.1])
+    values = 50.0 * np.sin(points[:, 0]) + 3.0
+    model = GaussianProcess.fit(points, values, optimize_hyperparameters=False)
+    deviation = np.std(values, ddof=1) / np.sqrt(2.0)
+    assert model.length_scale == pytest.approx(1.0, rel=1e-12)
+    assert model.signal_variance == pytest.approx(0.5, rel=1e-12)
+    assert model.noise == pytest.approx(0.5, rel=1e-12)
+    assert model.signal_standard_deviation == pytest.approx(deviation, rel=1e-12)
+    assert model.noise_standard_deviation == pytest.approx(deviation, rel=1e-12)
+
+
+def test_gaussian_process_constant_response_uses_the_signal_floor() -> None:
+    """A constant response lowers the signal deviation to the kernel floor 1e-6.
+
+    Three equal responses leave zero residuals, so the likelihood rises as the signal and
+    noise variances fall. The fit only bounds the
+    signal standard deviation at 1e-6 in response units, and the noise standard deviation
+    stops at its floor 1e-3. The far response deviation is then
+    ``sqrt(1e-12 + 1e-6) = 0.00100000`` and the log likelihood is about 17.9664. A hard
+    signal-variance floor of 1e-6 would give 0.00141421 and 17.2733 instead.
+    """
+    fitted = GaussianProcess.fit(np.array([[0.0], [1.0], [2.0]]), np.full(3, 5.0))
+    assert 1e-6 * (1.0 - 1e-9) <= fitted.signal_standard_deviation < 1e-5
+    far = fitted.predict([[1e3]])
+    assert far.standard_deviation[0] == pytest.approx(1e-3, rel=1e-3)
+    assert fitted.log_marginal_likelihood() == pytest.approx(17.9664, abs=2e-3)
 
 
 def test_bayesian_optimizer_expands_training_data_and_returns_surrogate() -> None:
@@ -243,10 +353,13 @@ def test_bayesian_optimizer_expands_training_data_and_returns_surrogate() -> Non
     )
     assert_allclose(result.surrogate.training_points, result.evaluated_points, atol=1e-12)
     assert_allclose(result.surrogate.training_values, result.evaluated_objectives, atol=1e-12)
+    assert result.training_sample_count == 5
+    # The fitted noise is at least 1 percent of the response spread, so the posterior mean
+    # follows the observations closely but does not interpolate them exactly.
     assert_allclose(
         result.surrogate.predict(result.evaluated_points).mean,
         result.evaluated_objectives,
-        atol=2e-5,
+        atol=0.05 * np.ptp(result.evaluated_objectives),
     )
 
 
@@ -269,8 +382,6 @@ def test_bayesian_optimizer_can_fit_surrogate_hyperparameters() -> None:
             kernel_length_scale=50.0,
             noise=0.5,
             fit_hyperparameters=True,
-            length_scale_bounds=(0.05, 100.0),
-            noise_bounds=(1e-10, 1.0),
         ),
     )
     fixed = GaussianProcess(
@@ -280,8 +391,9 @@ def test_bayesian_optimizer_can_fit_surrogate_hyperparameters() -> None:
         noise=0.5,
     )
     assert result.surrogate.log_marginal_likelihood() > (fixed.log_marginal_likelihood() + 1e-3)
-    assert 0.05 <= result.surrogate.length_scale <= 100.0
-    assert 1e-10 <= result.surrogate.noise <= 1.0
+    assert result.surrogate.length_scale >= 1e-6
+    floor = max(1e-3, 0.01 * np.std(result.evaluated_objectives, ddof=1))
+    assert result.surrogate.noise_standard_deviation >= floor * (1.0 - 1e-9)
 
 
 def _seeded_bayesian_result() -> object:
@@ -323,8 +435,10 @@ def test_iteration_records_retain_their_refit_surrogates() -> None:
         np.testing.assert_allclose(
             surrogate.training_values, result.evaluated_objectives[:cumulative]
         )
+        assert record.training_sample_count == cumulative
         predicted = surrogate.predict(record.evaluated_points).mean
-        np.testing.assert_allclose(predicted, record.evaluated_objectives, atol=1e-5, rtol=1e-5)
+        spread = np.ptp(result.evaluated_objectives[:cumulative])
+        np.testing.assert_allclose(predicted, record.evaluated_objectives, atol=0.05 * spread)
 
 
 def test_bayesian_callbacks_update_exploration_and_report_infeasibility() -> None:
@@ -410,7 +524,12 @@ def test_bayesian_zero_iterations_keep_empty_history() -> None:
 def test_bayesian_known_designs_are_not_repeated_unless_noisy_mode_is_explicit(
     repeat: bool, expected_rows: int
 ) -> None:
-    """Repeated acquisition optima do not spend extra default training work."""
+    """Repeated acquisition optima do not spend extra default training work.
+
+    Without repeats, the first acquisition returns only the known design 0.5. That iteration
+    did real acquisition work, so it counts in ``n_iterations`` and keeps a record with its two
+    candidates and no evaluated point.
+    """
     problem = OptimizationProblem(lambda x: x[:, 0] ** 2, [[0.5]], Bounds([0.0], [1.0]))
     result = bayesian_optimization(
         problem,
@@ -429,6 +548,12 @@ def test_bayesian_known_designs_are_not_repeated_unless_noisy_mode_is_explicit(
     else:
         assert result.status is OptimizationStatus.NO_FEASIBLE_STEP
         assert not result.converged
+        assert result.n_iterations == 1
+        assert len(result.history) == 1
+        record = result.history[0]
+        assert record.evaluated_points.shape == (0, 1)
+        assert_allclose(record.candidate_points, [[0.5], [0.5]], atol=0.0)
+        assert record.predicted_improvement.shape == (2,)
 
 
 def test_bayesian_budget_completion_is_feasible_with_or_without_harmless_constraints() -> None:
@@ -516,6 +641,38 @@ def test_bayesian_zero_history_keeps_actual_work_and_current_callback_records(
     )
 
 
+def test_bayesian_stop_request_is_no_success_after_a_fresh_threshold_observation() -> None:
+    """A stop request keeps STOPPED, also when the fresh final observation meets the threshold.
+
+    The initial objective 0.36 at x=0.8 is above the threshold 0.1. The first acquisition
+    evaluates x=0.4 with objective 0.04, and the callback stops the run there. The fresh final
+    observation of x=0.4 also meets the threshold, but a stop request claims no success.
+    """
+    result = bayesian_optimization(
+        OptimizationProblem.from_bounds(
+            objective=lambda points: (points[:, 0] - 0.2) ** 2,
+            initial_design=np.array([[0.8]]),
+            lower=np.array([0.0]),
+            upper=np.array([1.0]),
+        ),
+        options=BayesianOptions(
+            initial_evaluations=1,
+            max_iterations=3,
+            trial_batch_size=1,
+            objective_threshold=0.1,
+            reevaluate_final_candidate=True,
+            stop_callback=lambda record: True,
+        ),
+        sampling_function=lambda bounds, count, generator, phase: np.full((count, 1), 0.4),
+        acquisition_optimizer=lambda objective, start, bounds, constraints: start,
+    )
+    assert result.status is OptimizationStatus.STOPPED
+    assert result.solver_status is OptimizationStatus.STOPPED
+    assert not result.success
+    assert result.n_iterations == 1
+    assert result.objective_value == pytest.approx(0.04)
+
+
 @pytest.mark.parametrize("constraint_residual,expected", [(-1.0, True), (5e-7, False)])
 def test_bayesian_success_requires_a_final_feasible_threshold_certificate(
     constraint_residual: float,
@@ -568,7 +725,7 @@ def test_duplicate_coordinates_retain_the_selected_feasible_observation(
         [[0.0], [0.0]],
         Bounds([-1.0], [1.0]),
         NonlinearConstraints(inequality=_observation_stream(inequalities, 1.0)),
-        evaluation_budget=EvaluationBudget(objective=2, constraints=2) if budgeted else None,
+        evaluation_budget=EvaluationBudget(total=4) if budgeted else None,
     )
     result = bayesian_optimization(
         problem,
@@ -718,3 +875,130 @@ def test_duplicate_observations_keep_combined_equality_evidence() -> None:
     assert result.feasible and result.success
     assert result.selected_constraints.inequality.shape == (1, 0)
     np.testing.assert_allclose(result.selected_constraints.equality, [[0.0]], atol=1e-12)
+
+
+def test_observation_only_run_fits_no_model() -> None:
+    """A run that needs no model does not fit one, so singular data cannot make it fail.
+
+    Without acquisition iterations and without retained models, the solver skips the fit. The
+    trainer here raises if the solver calls it. The result then keeps no model.
+    """
+
+    def failing_trainer(points: FloatArray, values: FloatArray, options: BayesianOptions) -> object:
+        """Fail the test when the solver fits a model that no step needs."""
+        raise AssertionError("the solver must not fit a model for an observation-only run")
+
+    result = bayesian_optimization(
+        OptimizationProblem(lambda x: x[:, 0] ** 2, [[0.5], [0.5]], Bounds([0.0], [1.0])),
+        options=BayesianOptions(
+            initial_evaluations=2,
+            max_iterations=0,
+            allow_repeated_evaluations=True,
+            retain_surrogates=False,
+        ),
+        model_trainer=failing_trainer,  # type: ignore[arg-type]
+    )
+    assert result.surrogate is None
+    assert result.initial_surrogate is None
+    assert result.training_sample_count is None
+    assert len(result.evaluated_points) == 2
+
+
+def test_training_window_fits_the_newest_observations_with_a_structural_model() -> None:
+    """``max_training_samples`` passes only the newest rows to the model trainer.
+
+    The trainer returns an object that is not a GaussianProcess but has ``predict``, the
+    structural SurrogateModel contract. Incumbent selection still uses every observation.
+    """
+    received: list[FloatArray] = []
+
+    class ConstantModel:
+        """Predict a constant mean and a unit latent deviation."""
+
+        def predict(
+            self, points: FloatArray, *, uncertainty_kind: str = "response"
+        ) -> GaussianProcessPrediction:
+            """Return zero means and unit deviations aligned with the query rows."""
+            query = np.atleast_2d(np.asarray(points, dtype=float))
+            return GaussianProcessPrediction(
+                np.zeros(query.shape[0]), np.ones(query.shape[0]), uncertainty_kind=uncertainty_kind
+            )
+
+    def trainer(points: FloatArray, values: FloatArray, options: BayesianOptions) -> ConstantModel:
+        """Record the training rows and return the structural model."""
+        received.append(points.copy())
+        return ConstantModel()
+
+    result = bayesian_optimization(
+        OptimizationProblem(lambda x: (x[:, 0] - 0.3) ** 2, [[0.9]], Bounds([0.0], [1.0])),
+        options=BayesianOptions(
+            initial_evaluations=3,
+            max_iterations=2,
+            trial_batch_size=2,
+            max_training_samples=2,
+            rng=6,
+        ),
+        model_trainer=trainer,
+    )
+    assert received
+    assert all(rows.shape[0] <= 2 for rows in received)
+    np.testing.assert_allclose(received[-1], result.evaluated_points[-2:])
+    assert result.training_sample_count == 2
+    assert all(record.training_sample_count == 2 for record in result.history)
+    best = int(np.argmin(result.evaluated_objectives))
+    assert result.selected_observation_index == best
+
+
+@pytest.mark.parametrize(
+    ("fresh_objective", "fresh_residual", "budget", "expected_status", "expected_feasible"),
+    [
+        (1.0, -1.0, None, OptimizationStatus.OBJECTIVE_THRESHOLD, True),
+        (2.0, -1.0, None, OptimizationStatus.FINAL_OBJECTIVE_THRESHOLD_FAILED, True),
+        (1.0, 1.0, None, OptimizationStatus.FINAL_FEASIBILITY_FAILED, False),
+        (1.0, -1.0, 2, OptimizationStatus.MAX_EVALUATIONS, None),
+    ],
+)
+def test_fresh_final_observation_confirms_or_withdraws_threshold_success(
+    fresh_objective: float,
+    fresh_residual: float,
+    budget: int | None,
+    expected_status: OptimizationStatus,
+    expected_feasible: bool | None,
+) -> None:
+    """``reevaluate_final_candidate`` returns a fresh observation of the selected design.
+
+    The first observation (objective 1, feasible) reaches the threshold 1.5. The fresh noisy
+    observation confirms success, withdraws it with FINAL_OBJECTIVE_THRESHOLD_FAILED (objective
+    above the threshold), or withdraws it with FINAL_FEASIBILITY_FAILED (violated constraint).
+    A budget that denies the fresh observation keeps the
+    selected observation with unavailable feasibility.
+    """
+    problem = OptimizationProblem(
+        _observation_stream([1.0, fresh_objective], 100.0),
+        [[0.0]],
+        Bounds([-1.0], [1.0]),
+        NonlinearConstraints(inequality=_observation_stream([-1.0, fresh_residual], 1.0)),
+        evaluation_budget=None if budget is None else EvaluationBudget(total=budget),
+    )
+    result = bayesian_optimization(
+        problem,
+        options=BayesianOptions(
+            initial_evaluations=1,
+            max_iterations=0,
+            objective_threshold=1.5,
+            reevaluate_final_candidate=True,
+        ),
+    )
+    assert result.status is expected_status
+    assert result.feasible is expected_feasible
+    assert result.success is (expected_status is OptimizationStatus.OBJECTIVE_THRESHOLD)
+    if budget is None:
+        assert result.final_reevaluated is True
+        assert result.selected_observation_index == 1
+        assert result.objective_value == pytest.approx(fresh_objective, abs=1e-12)
+        assert result.counts.objective == 2
+    else:
+        assert result.final_reevaluated is False
+        assert result.solver_status is OptimizationStatus.OBJECTIVE_THRESHOLD
+        assert result.selected_observation_index == 0
+        assert result.counts.objective == 1

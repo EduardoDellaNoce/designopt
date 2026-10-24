@@ -2,11 +2,14 @@
 
 One-variable bounds give analytic endpoints. Duplicate columns determine only the optimal sum.
 Equivalent row and coordinate units must keep the same analytic optimum.
-These cases examine results without constraining internal bases or pivot order.
+These cases examine results without constraining internal bases or pivot order. One case checks
+the documented entering column of each pivot rule through its one-pivot partial result.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
+
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -274,7 +277,11 @@ def test_simplex_coupled_optimum_is_invariant_under_row_and_coordinate_units(
 
 @pytest.mark.parametrize("row_unit", [1e-12, 1.0, 1e12])
 def test_simplex_constraint_implied_wide_ranges_preserve_material_costs(row_unit: float) -> None:
-    """Ranges implied by inequalities receive the same coordinate conditioning as a box."""
+    """A small slope over a range that only an inequality limits still reaches its vertex.
+
+    The coordinate has no finite bound width, so its scale is one. The attainable-gain rule keeps
+    its small reduced cost material: the cost times the row-limited step is one objective unit.
+    """
     result = simplex(
         [-1e-12, -1.0],
         0.0,
@@ -288,6 +295,71 @@ def test_simplex_constraint_implied_wide_ranges_preserve_material_costs(row_unit
     assert result.status is OptimizationStatus.OPTIMAL
     np.testing.assert_allclose(result.point, [1e12, 1.0], rtol=1e-9, atol=0.0)
     assert result.objective_value == pytest.approx(-2.0, abs=1e-9)
+
+
+def test_simplex_solves_finite_bounds_whose_width_overflows() -> None:
+    """min x on [-1e308, 1e308] is optimal at the lower bound, although upper - lower overflows.
+
+    The coordinate scale is max(|lower|, |upper|), and the solver scales before it shifts, so the
+    tableau keeps the finite range [0, 2].
+    """
+    result = simplex([1.0], 0.0, None, None, None, None, [-1e308], [1e308])
+    assert result.status is OptimizationStatus.OPTIMAL
+    assert result.success
+    assert result.feasible is True
+    assert result.point[0] == pytest.approx(-1e308, rel=1e-12)
+
+
+def test_simplex_reports_primal_feasibility_after_phase_two() -> None:
+    """Phase II ends report the primal check; a Phase I stop leaves feasibility unavailable."""
+    optimal = simplex([-1.0], 0.0, None, None, None, None, [0.0], [2.0])
+    budget = simplex(
+        [-1.0],
+        0.0,
+        None,
+        None,
+        None,
+        None,
+        [0.0],
+        [2.0],
+        options=SimplexOptions(max_iterations=0),
+    )
+    unbounded = simplex([-1.0], 0.0, None, None, None, None, [0.0], None)
+    infeasible = simplex([1.0], 0.0, [[1.0]], [-1.0], None, None, [0.0], None)
+    assert optimal.feasible is True
+    assert budget.status is OptimizationStatus.MAX_ITERATIONS and budget.feasible is True
+    assert unbounded.status is OptimizationStatus.UNBOUNDED and unbounded.feasible is True
+    assert infeasible.status is OptimizationStatus.INFEASIBLE and infeasible.feasible is None
+
+
+@pytest.mark.parametrize(
+    ("pivot_rule", "expected_point", "expected_objective"),
+    [("dantzig", [0.0, 1.0], -2.0), ("bland", [1.0, 0.0], -1.0)],
+)
+def test_pivot_rule_selects_the_documented_entering_column(
+    pivot_rule: Literal["dantzig", "bland"],
+    expected_point: list[float],
+    expected_objective: float,
+) -> None:
+    """One pivot on min -x1 - 2*x2 over [0, 1]**2 shows which column each rule enters.
+
+    The Dantzig rule enters the largest reduced cost (x2). The Bland rule enters the
+    lowest-index improving column (x1). Both stop at the pivot budget with x still improvable.
+    """
+    result = simplex(
+        [-1.0, -2.0],
+        0.0,
+        None,
+        None,
+        None,
+        None,
+        [0.0, 0.0],
+        [1.0, 1.0],
+        options=SimplexOptions(max_iterations=1, pivot_rule=pivot_rule),
+    )
+    assert result.status is OptimizationStatus.MAX_ITERATIONS
+    assert_allclose(result.point, expected_point, rtol=0.0, atol=1e-12)
+    assert result.objective_value == pytest.approx(expected_objective, abs=1e-12)
 
 
 def test_zero_pivot_budget_reports_an_incomplete_feasible_start() -> None:

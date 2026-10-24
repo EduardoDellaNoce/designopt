@@ -21,8 +21,8 @@ from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
+from designopt.core.plotting.level_sets import marching_tetrahedra
 from designopt.surrogate.model_protocols import RetainedPredictionModel, _real_numeric_array
-from designopt.surrogate.plotting_geometry import _marching_tetrahedra
 
 
 def plot_surrogate_boundary(
@@ -173,7 +173,7 @@ def plot_surrogate_boundary(
         for values, index in zip(grids, free, strict=True):
             complete[:, index] = values.ravel()
         prediction = model.predict(complete).mean[:, measure_index].reshape(grids[0].shape)
-        triangles = _marching_tetrahedra(
+        triangles = marching_tetrahedra(
             grids[0],
             grids[1],
             grids[2],

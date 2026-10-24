@@ -2,6 +2,7 @@
 
 Subset or append row metadata with the corresponding training rows.
 Separate static options from row data and route weights to the selected estimator fit keyword.
+Compute the weighted standardization center and scale shared by the kernel learners.
 
 Metadata is additional observation data or fitting controls, such as weights and
 row-specific offsets.
@@ -216,3 +217,55 @@ def observation_weights(value: object | None, rows: int) -> FloatArray | None:
     ):
         raise ValueError("sample_weight must be an aligned nonnegative finite nonzero vector")
     return weights
+
+
+def _weighted_standardization(
+    samples: FloatArray, weights: FloatArray
+) -> tuple[FloatArray, FloatArray]:
+    """Return the weighted column center and scale used to standardize designs.
+
+    Parameters
+    ----------
+    samples : ndarray of shape (n_samples, n_dimensions)
+        Finite training designs.
+    weights : ndarray of shape (n_samples,)
+        Nonnegative observation weights that sum to one.
+
+    Returns
+    -------
+    center : ndarray of shape (n_dimensions,)
+        Weighted column means ``mu = sum(w * x)``. An exactly constant column gets its
+        constant value.
+    scale : ndarray of shape (n_dimensions,)
+        Weighted column standard deviations. An exactly constant column, or a column
+        without weighted spread, gets 1.
+
+    Notes
+    -----
+    Steps. First find the exactly constant columns: every training row holds the same
+    value. Give each one the center equal to that value and the scale 1, so it is only
+    centered. Then compute the weighted mean and the weighted standard deviation of the
+    other columns.
+
+    The variance uses the unbiased reliability-weights denominator,
+    ``sum(w * (x - mu)**2) / (1 - sum(w**2))`` for weights that sum to one.
+    Equal weights give the ordinary sample variance with denominator ``n - 1``. A column
+    with zero variance keeps scale 1, so it is only centered. One effective observation
+    column undivided. One effective observation (``sum(w**2) == 1``) has no spread.
+    Standardization makes the Gaussian kernel geometry independent of the units of each
+    design variable.
+
+    Why constant columns come first. The weighted sum ``sum(w * x)`` of a constant can
+    differ from the constant by rounding, for example ``6.999999999999999`` for the
+    value 7 with class-prior weights. The residuals then give a scale near ``1e-15``,
+    and dividing by it would magnify an ordinary query change by about ``1e15``. The
+    exact test applies the zero-spread rule to these columns in every fold and in the
+    final fit.
+    """
+    constant = np.all(samples == samples[0], axis=0)
+    center = np.where(constant, samples[0], weights @ samples)
+    squared = weights @ (samples - center) ** 2
+    denominator = 1.0 - float(np.sum(weights**2))
+    variance = squared / denominator if denominator > 0 else np.zeros_like(squared)
+    scale = np.sqrt(variance)
+    return center, np.where(~constant & (scale > 0), scale, 1.0)

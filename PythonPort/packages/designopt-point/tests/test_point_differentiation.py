@@ -27,11 +27,13 @@ from designopt.point import (
 )
 from designopt.point.differentiation import (
     DerivativePolicy,
-    bfgs_hessian_update,
     bfgs_inverse_update,
+    damped_bfgs_hessian_update,
     finite_difference_gradient,
+    finite_difference_gradient_and_hessian,
     finite_difference_hessian,
     finite_difference_jacobian,
+    is_negligible_step,
 )
 from designopt.point.methods.sequential_quadratic_programming import SqpOptions
 from designopt.point.problem import Bounds
@@ -148,24 +150,26 @@ def test_bounded_gradient_at_an_upper_bound_uses_the_available_domain() -> None:
 
 @pytest.mark.parametrize("x", ENGINEERING_MAGNITUDES)
 def test_relative_step_keeps_cubic_gradient_accurate_at_engineering_magnitudes(x: float) -> None:
-    """The central difference of x**3 has truncation error h**2 and rounding error 2 * s * x**2.
+    """The central difference of x**3 equals 3 * x**2 + h**2 plus rounding error.
 
-    The step is h = s * max(1, |x|) with s = sqrt(eps), about 1.5e-8.
-    For |x| >= 1, the rounding error dominates: (2 / 3) * s, about 1e-8, relative to 3 * x**2.
-    For |x| < 1, h = s and the truncation error is s**2 = eps, about 2.2e-16, below 1e-15.
+    The default step is h = s * max(|x|, 1) with s = cbrt(eps), about 6.1e-6. This step
+    balances truncation and rounding. For |x| >= 1, the truncation error s**2 / 3 and the
+    rounding error eps / (3 * s) are both about 1.2e-11 relative to 3 * x**2. For |x| < 1,
+    h = s and the truncation error is s**2, about 3.7e-11, below the absolute 1e-10.
     """
     gradient = finite_difference_gradient(lambda point: float(point[0] ** 3), [x])
-    np.testing.assert_allclose(gradient, [3.0 * x**2], rtol=1e-7, atol=1e-15)
+    np.testing.assert_allclose(gradient, [3.0 * x**2], rtol=1e-10, atol=1e-10)
 
 
 @pytest.mark.parametrize("x", ENGINEERING_MAGNITUDES)
 def test_relative_step_keeps_cubic_hessian_accurate_at_engineering_magnitudes(x: float) -> None:
     """The central second difference of x**3 has no truncation error.
 
-    The step is h = c * max(1, |x|) with c = cbrt(eps), about 6.1e-6.
+    The default step is h = c * max(|x|, 1) with c = 1e-4, near eps**(1/4).
     Each cubed probe value has a relative rounding error of at most 2 * eps.
     The weights (1, -2, 1) / h**2 then bound the error by 8 * eps * |x|**3 / h**2.
-    The bound is largest for |x| >= 1: 8 * c * |x|, about 8e-6 relative to 6 * |x|.
+    The bound is largest for |x| >= 1: 8 * eps / c**2 * |x|, about 1.8e-7 * |x|, or 3e-8
+    relative to 6 * |x|.
     """
     hessian = finite_difference_hessian(lambda point: float(point[0] ** 3), [x])
     np.testing.assert_allclose(hessian, [[6.0 * x]], rtol=2e-5, atol=0.0)
@@ -207,23 +211,78 @@ def test_box_one_float_spacing_wide_raises_value_error_naming_the_variable(
         solver(problem)
 
 
-@pytest.mark.parametrize(("point", "bounds"), [([1e160], None), ([0.0], Bounds([0.0], [1e-160]))])
-def test_step_whose_square_is_not_normal_raises_before_callback(
-    point: list[float], bounds: Bounds | None
-) -> None:
-    """Both steps square outside the normal float64 range [2.2e-308, 1.8e308].
+def test_narrow_box_gradient_divides_after_summation() -> None:
+    """The derivative of x at 0 in [0, 1e-160] is 1, although the step squares below 1e-308.
 
-    The Hessian step is cbrt(eps) * 1e160, about 6.1e154, with a square of about 3.7e309.
-    The bounded one-sided step is half the box width, 5e-161, with a square of 2.5e-321.
+    The one-sided step is half the box width, 5e-161. The weighted sum of value differences is
+    divided by h after the summation, so no subnormal h**2 is formed.
+    """
+    gradient = finite_difference_gradient(
+        lambda point: float(point[0]), [0.0], bounds=Bounds([0.0], [1e-160])
+    )
+    assert_allclose(gradient, [1.0], rtol=1e-12, atol=0.0)
+
+
+def test_rounding_distorted_stencil_raises_before_callback() -> None:
+    """The step 2e-16 at x = 1 rounds to probe offsets 1.11 h, an 11 percent distortion.
+
+    The nominal weights then do not describe the evaluated probes, so the stencil raises
+    ValueError that names the relative step and the design variable before any evaluation.
     """
     with pytest.raises(ValueError, match=r"relative_step.*design variable 0"):
-        finite_difference_hessian(_forbidden, point, bounds=bounds)
+        finite_difference_gradient(_forbidden, [1.0], relative_step=2e-16)
+
+
+def test_typical_x_and_per_coordinate_steps_set_each_probe_step() -> None:
+    """Coordinate i uses the step relative_step[i] * max(|x_i|, typical_x[i]).
+
+    At x = (0, 0) the steps (1e-3, 2e-3) and typical magnitudes (1, 10) give the probe steps
+    1e-3 and 2e-2. The central probes of the linear function 3x + 5y recover (3, 5).
+    """
+    probes: list[FloatArray] = []
+
+    def linear(point: FloatArray) -> float:
+        """Record the probe and evaluate 3x + 5y."""
+        probes.append(point.copy())
+        return float(3.0 * point[0] + 5.0 * point[1])
+
+    gradient = finite_difference_gradient(
+        linear, [0.0, 0.0], relative_step=[1e-3, 2e-3], typical_x=[1.0, 10.0]
+    )
+    assert_allclose(gradient, [3.0, 5.0], rtol=1e-12)
+    offsets = np.array(probes[1:])
+    assert_allclose(sorted(np.abs(offsets[:, 0][offsets[:, 0] != 0.0])), [1e-3, 1e-3])
+    assert_allclose(sorted(np.abs(offsets[:, 1][offsets[:, 1] != 0.0])), [2e-2, 2e-2])
+
+
+def test_gradient_and_hessian_share_one_hessian_stencil() -> None:
+    """One Hessian stencil gives the gradient and the Hessian of a quadratic.
+
+    For f = x**2 + 3xy + 2y**2 at (1, -1), the gradient is (-1, -1) and the Hessian
+    [[2, 3], [3, 4]]. The gradient costs no callback beyond the Hessian probes.
+    """
+    calls = 0
+
+    def quadratic(point: FloatArray) -> float:
+        """Count calls and evaluate the quadratic."""
+        nonlocal calls
+        calls += 1
+        return float(point[0] ** 2 + 3.0 * point[0] * point[1] + 2.0 * point[1] ** 2)
+
+    gradient, hessian = finite_difference_gradient_and_hessian(quadratic, [1.0, -1.0])
+    hessian_calls = calls
+    calls = 0
+    finite_difference_hessian(quadratic, [1.0, -1.0])
+    assert hessian_calls == calls
+    assert_allclose(gradient, [-1.0, -1.0], atol=1e-8)
+    assert_allclose(hessian, [[2.0, 3.0], [3.0, 4.0]], atol=1e-6)
 
 
 def test_derivative_beyond_float64_range_raises_value_error_naming_its_entry() -> None:
     """The exact derivative 2e308 exceeds the float64 maximum, about 1.8e308.
 
-    The probe values stay finite: 2e308 * h is about 3e300 for the default step h of 1.5e-8.
+    The probe values stay finite: 2e308 * h is about 1.2e303 for the default step h of 6.1e-6.
+    The division by h after the summation leaves the float64 range.
     """
     with pytest.raises(ValueError, match="design variable 0 is not finite"):
         finite_difference_gradient(lambda point: 1e308 * (2.0 * point[0]), [0.0])
@@ -312,35 +371,75 @@ def test_bfgs_updates_satisfy_secant_equations() -> None:
 
     step = np.array([1.0, 0.0])
     gradient_change = np.array([2.0, 1.0])
-    hessian, accepted_hessian = bfgs_hessian_update(np.eye(2), step, gradient_change)
+    hessian, record = damped_bfgs_hessian_update(np.eye(2), step, gradient_change)
     inverse, accepted_inverse = bfgs_inverse_update(np.eye(2), step, gradient_change)
-    assert accepted_hessian
+    assert not record.skipped
+    assert record.damping == 1.0
     assert accepted_inverse
     assert_allclose(hessian @ step, gradient_change)
     assert_allclose(inverse @ gradient_change, step)
 
 
-def test_bfgs_rejects_negative_curvature_without_changing_hessian() -> None:
-    """A negative secant curvature leaves the supplied Hessian unchanged."""
+def test_damped_bfgs_update_keeps_negative_curvature_information() -> None:
+    """Powell damping updates a positive definite matrix also after a negative-curvature step.
 
-    original = np.eye(2)
-    unchanged, accepted = bfgs_hessian_update(
-        original,
-        np.array([1.0, 0.0]),
-        np.array([-1.0, 0.0]),
-    )
-    assert not accepted
-    assert_allclose(unchanged, original)
+    For B = I, s = (1, 0), and y = (-1, 0), s.T y = -1 is below 0.2 * s.T B s = 0.2, so the damping
+    factor is theta = 0.8 / (1 - (-1)) = 0.4 and r = 0.4 y + 0.6 B s = (0.2, 0). The update gives
+    diag(0.2, 1), which maps s to r. A zero step is skipped and leaves the matrix unchanged.
+    """
+    hessian, record = damped_bfgs_hessian_update(np.eye(2), [1.0, 0.0], [-1.0, 0.0])
+    assert not record.skipped
+    assert record.damping == pytest.approx(0.4, abs=1e-15)
+    assert_allclose(hessian, np.diag([0.2, 1.0]), atol=1e-15)
+    assert np.all(np.linalg.eigvalsh(hessian) > 0.0)
+    unchanged, skipped = damped_bfgs_hessian_update(np.eye(2), [0.0, 0.0], [1.0, 0.0])
+    assert skipped.skipped
+    assert_allclose(unchanged, np.eye(2), atol=0.0)
+    with pytest.raises(FloatingPointError, match="nonfinite"):
+        damped_bfgs_hessian_update(np.eye(2), [1e200, 0.0], [1e200, 0.0])
 
 
-@pytest.mark.parametrize("update", [bfgs_hessian_update, bfgs_inverse_update])
-def test_bfgs_relative_curvature_accepts_small_positive_changes(
-    update: Callable[..., tuple[FloatArray, bool]],
-) -> None:
+def test_bfgs_inverse_relative_curvature_accepts_small_positive_changes() -> None:
     """Accept positive relative curvature when objective units make its absolute magnitude small."""
-    matrix, applied = update(np.eye(1), [1e-4], [2e-12])
+    matrix, applied = bfgs_inverse_update(np.eye(1), [1e-4], [2e-12])
     assert applied
     assert np.all(np.isfinite(matrix))
     assert matrix[0, 0] > 0.0
-    expected = 2e-8 if update is bfgs_hessian_update else 5e7
-    np.testing.assert_allclose(matrix, [[expected]], rtol=1e-8, atol=0.0)
+    np.testing.assert_allclose(matrix, [[5e7]], rtol=1e-8, atol=0.0)
+
+
+@pytest.mark.parametrize(
+    ("displacement", "change", "applied"), [(1e154, 1e-154, True), (1e150, 1e-160, False)]
+)
+def test_bfgs_inverse_update_never_applies_an_infinite_matrix(
+    displacement: float, change: float, applied: bool
+) -> None:
+    """An inverse update near the float64 maximum is applied finite or skipped.
+
+    With s = (s0, 0) and y = (y0, 0) the update holds the entry s0**2 / (s0 * y0). For
+    s0 = 1e154 and y0 = 1e-154 the entry is 1e308, finite; halving before the symmetrizing
+    addition keeps it finite. For s0 = 1e150 and y0 = 1e-160 the entry 1e310 leaves the float64
+    range, so the update is skipped and the previous matrix returns.
+    """
+    matrix, was_applied = bfgs_inverse_update(np.eye(2), [displacement, 0.0], [change, 0.0])
+    assert was_applied is applied
+    assert np.all(np.isfinite(matrix))
+    if applied:
+        assert matrix[0, 0] == pytest.approx(displacement / change, rel=1e-12)
+    else:
+        assert_allclose(matrix, np.eye(2), atol=0.0)
+
+
+def test_negligible_step_uses_the_rounding_scale_of_each_coordinate() -> None:
+    """Only a step within ten units in the last place of its coordinate is negligible.
+
+    At x = 1 the step 1e-10 moves the design, so it is real motion; 1e-16 cannot change x.
+    A large second coordinate does not hide the motion of the small first coordinate.
+    """
+    reference = np.vstack(([1.0, 1e6], [1.0, 1e6]))
+    assert not is_negligible_step([1e-10, 0.0], reference)[0]
+    assert is_negligible_step([1e-16, 0.0], reference)[0]
+    negligible, norm, tolerance = is_negligible_step([1e-10, 1e-12], [1.0, 1e6])
+    assert not negligible
+    assert norm == pytest.approx(np.hypot(1e-10, 1e-12))
+    assert_allclose(tolerance, 10.0 * np.spacing([1.0, 1e6]))

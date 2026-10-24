@@ -1,12 +1,11 @@
-"""Extract surrogate level-set polygons with marching tetrahedra.
+"""Extract level-set triangles of a gridded score with marching tetrahedra.
 
 Subdivide each grid cube, interpolate crossed edges, and order the resulting planar polygons.
-These shared geometric steps support three-dimensional boundary and progress plots.
+The surrogate boundary plots and the solution space candidate-region plots share these steps.
 
-A level set contains points with the same predicted response. In three dimensions, this
-is an isosurface.
-Marching tetrahedra splits each cube into four-corner solids and interpolates edges that
-cross the response level.
+A level set contains the points where a score equals one value. In three dimensions, this
+set is a surface, called an isosurface. Marching tetrahedra splits each grid cube into
+four-corner solids and interpolates the edges that cross the level.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,13 +19,13 @@ from numpy.typing import NDArray
 from designopt.core.arrays import FloatArray
 
 
-def _crosses_level(scores: FloatArray, level: float) -> bool:
-    """Test whether vertex scores intersect a requested isosurface level.
+def crosses_level(scores: FloatArray, level: float) -> bool:
+    """Test whether grid scores reach a requested level.
 
     Parameters
     ----------
     scores : ndarray
-        Real grid scores of any shape. A NaN score makes the test false.
+        Real grid scores of any nonempty shape. A NaN score makes the test false.
     level : float
         Finite level to test.
 
@@ -42,8 +41,9 @@ def _crosses_level(scores: FloatArray, level: float) -> bool:
 
     Notes
     -----
-    An isosurface contains points with the same score. The vertex range must reach that
-    score for an intersection to exist.
+    A continuous score that interpolates the grid values takes every value between its
+    minimum and maximum (intermediate value theorem). The level set is therefore nonempty
+    exactly when the grid range reaches the level.
     """
     if not np.isfinite(level):
         raise ValueError("level must be finite")
@@ -78,44 +78,60 @@ _TETRAHEDRON_EDGES: tuple[tuple[int, int], ...] = (
 )
 
 
-def _marching_tetrahedra(
+def marching_tetrahedra(
     first: FloatArray,
     second: FloatArray,
     third: FloatArray,
     scores: FloatArray,
     level: float,
 ) -> list[NDArray[np.float64]]:
-    """Generate level-set triangles by subdividing grid cubes into tetrahedra.
+    """Return the triangles of a level set of a three-dimensional grid score.
 
     Parameters
     ----------
-    first, second, third, scores : ndarray of shape (nx, ny, nz)
-        Coordinate grids and response values. Each dimension has at least two nodes.
+    first, second, third : ndarray of shape (nx, ny, nz)
+        Coordinate grids, as ``numpy.meshgrid(..., indexing="ij")`` returns them. Each
+        dimension has at least two nodes with distinct coordinates. A caller with a
+        zero-width axis extracts the surface on a unit fraction grid and then maps the
+        vertices to physical coordinates, because a collapsed quadrilateral has no plane
+        normal for its vertex ordering.
+    scores : ndarray of shape (nx, ny, nz)
+        Finite score at each grid node.
     level : float
-        Finite response level to extract.
+        Finite score level to extract.
 
     Returns
     -------
     list of ndarray of shape (3, 3)
-        Triangle vertices, or an empty list when the response range misses the level.
+        Triangle vertices, one row per vertex, in grid coordinates. The list is empty when
+        the score range misses the level.
 
     Raises
     ------
     ValueError
-        If the level or the grid shapes are invalid.
+        If the level is not finite or the grid shapes are invalid.
 
     Notes
     -----
-    A level set contains points with the same score. Each cube splits into six four-corner
-    solids, called tetrahedra. Linear edge interpolation locates each level crossing.
+    Each grid cube splits into six tetrahedra, solids with four corners, that share the
+    cube diagonal from corner ``(0, 0, 0)`` to corner ``(1, 1, 1)``. On each tetrahedron
+    edge whose end scores lie on opposite sides of the level, linear interpolation of the
+    two end scores locates the crossing. The crossings of one tetrahedron form a triangle
+    or a planar quadrilateral, which is split into triangles.
+
+    The result is exact for an affine score, a weighted sum of the coordinates plus a
+    constant: the interpolated crossings then lie on the true plane. For other scores, the
+    triangles approximate the surface, and the error falls with the grid spacing.
+
     Screening stores eight corner-score arrays with one entry per grid cell, about
     ``64 * (nx - 1) * (ny - 1) * (nz - 1)`` bytes. Each retained triangle stores 72 bytes.
+    The loop visits only the cells whose corner scores reach the level.
     """
     if scores.ndim != 3 or any(size < 2 for size in scores.shape):
         raise ValueError("scores must be a three-dimensional grid with at least two nodes per axis")
     if any(grid.shape != scores.shape for grid in (first, second, third)):
         raise ValueError("coordinate grids must match scores")
-    if not _crosses_level(scores, level):
+    if not crosses_level(scores, level):
         return []
     triangles: list[NDArray[np.float64]] = []
     cell_scores = np.stack(
@@ -175,7 +191,7 @@ def _tetrahedron_intersections(
     scores: FloatArray,
     level: float,
 ) -> list[FloatArray]:
-    """Interpolate unique isosurface intersections on tetrahedron edges.
+    """Interpolate unique level crossings on the edges of one tetrahedron.
 
     Parameters
     ----------
@@ -195,9 +211,7 @@ def _tetrahedron_intersections(
 
     Notes
     -----
-    An isosurface contains points with the same score. A tetrahedron is a solid with
-    four corners. Linear interpolation estimates each crossing between the two endpoint
-    scores.
+    Linear interpolation between the two end scores of an edge estimates its crossing.
 
     Divide the scores and the level by their largest magnitude before subtracting. This
     keeps very large or very small scores from overflowing or underflowing in the

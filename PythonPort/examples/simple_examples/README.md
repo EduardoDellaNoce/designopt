@@ -12,12 +12,12 @@ The benchmark studies use more advanced methods than the small examples.
 
 | Example | Question it answers | What running it produces |
 | --- | --- | --- |
-| [solution_space_sphere.py](solution_space_sphere.py) | How can we find ranges of variables whose combinations lie inside a sphere? | Box bounds and an independent validation fraction. Start here after tutorials 01–02. |
+| [solution_space_sphere.py](solution_space_sphere.py) | How can we find ranges of variables whose combinations lie inside a sphere? | Box bounds and an independent validation purity with its 95 percent Wilson interval, from `estimate_solution_space_purity`. Start here after tutorials 01–02. |
 | [point_optimization.py](point_optimization.py) | How do we find a minimum of an analytical function, with or without constraints? | A Rosenbrock solution, pattern-search and sequential least squares programming (SLSQP) phase results, and a mixed-integer genetic-algorithm result. See tutorial 06 first. |
 | [inspect_optimization_decisions.py](inspect_optimization_decisions.py) | Inspect decisions in trust-region, curvature, simplex, population, Bayesian, multiplier, and least-squares methods. | Known solutions and selected decisions from nine method histories. Read tutorial 06 first. Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) stores curvature pairs; covariance matrix adaptation evolution strategy (CMA-ES) adapts a population's sampling distribution. `run(figure_folder=...)` also saves the differential-evolution stage view and the Bayesian frames. |
 | [geometric_models.py](geometric_models.py) | How do ellipse scores and distances turn coordinates into requirement measures? | Scores for two overlapping ellipses and distances to the origin. Distance bounds can define spheres or hollow spheres. |
 | [product_family_design.py](product_family_design.py) | When can several products share a component value? | Heuristic and optimal sharing assignments, a common design, and cost for three abstract feasible intervals. Shared interval intersections determine compatible values. The cost combines variant count and squared design magnitude. |
-| [data_to_model_to_solution_space.py](data_to_model_to_solution_space.py) | Can we learn from noisy measurements and use the learned model to find acceptable designs? | Cross-validation metrics, box bounds, and validation against the noise-free synthetic system; the returned result also retains the feasible seed. Read tutorials 02–03 first. |
+| [data_to_model_to_solution_space.py](data_to_model_to_solution_space.py) | Can we learn from noisy measurements and use the learned model to find acceptable designs? | Cross-validation metrics, box bounds, and validation against the noise-free synthetic system, with a 95 percent Wilson interval; the returned result also retains the feasible seed. Read tutorials 02–03 first. |
 
 From `PythonPort`, after [environment setup](../../README.md#installation-and-availability):
 
@@ -71,6 +71,7 @@ Repetition is one-based. Callback exceptions stop the study.
 Neither callback changes the selected scientific policy.
 The compensation example has no million-point validation and saves no archived plots.
 The surrogate example compares random Gaussian-process sampling with active learning only.
+It fits one fixed Gaussian-process family (squared-exponential kernel, constant basis) instead of the default kernel and basis selection; this reduces fitting work but can change accuracy and acquisition.
 
 Import `plot_benchmark` from `examples.simple_examples.visualize_benchmark_functions` to create supported one- and two-dimensional figures.
 Save a returned Matplotlib figure with `figure.savefig(path)`.

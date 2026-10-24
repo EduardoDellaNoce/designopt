@@ -217,7 +217,7 @@ def test_cross_validation_keeps_zero_entries_when_each_fold_has_positive_mass() 
 
 
 def test_model_selection_groups_and_weighted_loss_have_independent_expectations() -> None:
-    """Groups stay together, and the weighted second-output squared error is 7.
+    """Groups stay together, and the weighted squared error of one output is 7.
 
     The effective rows 0 and 2 have weights 1 and 3 and squared errors 1 and 9.
     Their normalized weighted mean is (1 + 27) / 4 = 7.
@@ -225,56 +225,54 @@ def test_model_selection_groups_and_weighted_loss_have_independent_expectations(
     policy = ModelSelectionPolicy(
         partition=[4, 4, 9, 9],
         sample_weight=np.array([1.0, 0.0, 3.0, 0.0]),
-        output_weights=np.array([0.0, 1.0]),
     )
     x = np.arange(4.0)[:, None]
-    y = np.zeros((4, 2))
+    y = np.zeros((4, 1))
     for training, validation in policy.splits(x, y, 2):
         assert not set(training) & set(validation)
         assert set(validation) in ({0, 1}, {2, 3})
-    assert policy.score(
-        y, np.array([[100.0, 1.0], [0.0, 9.0], [100.0, 3.0], [0.0, 9.0]])
-    ) == pytest.approx(7.0)
+    assert policy.score(y, np.array([[1.0], [9.0], [3.0], [9.0]])) == pytest.approx(7.0)
     model = GaussianProcessSurrogate(
+        kernel_candidates=None,
         basis_candidates=("zero", "linear"),
         model_selection_policy=ModelSelectionPolicy(partition=[1, 1, 2, 2]),
         optimize_hyperparameters=False,
         standardize=False,
-        noise=0.1,
+        noise_standard_deviation=np.sqrt(0.1),
     ).fit(x, 1.0 + 2.0 * x)
-    assert model.selected_basis == "linear"
+    assert model.selected_basis == ("linear",)
     assert_allclose(model.predict([[1.5]]).mean, [[4.0]], atol=1e-8)
     # Two basis candidates over two groups give four selection fits.
-    assert model.model_selection_fit_count == 4
+    assert model.model_selection_fit_count == (4,)
 
 
 def test_selection_weight_scaling_and_zero_exclusion_preserve_literal_loss() -> None:
     """Finite large weights normalize safely and zero-weight outliers are excluded."""
-    policy = ModelSelectionPolicy(
-        sample_weight=np.array([1e308, 1e308, 0.0]), output_weights=np.array([1e308, 0.0])
-    )
-    loss = policy.score(np.zeros((3, 2)), np.array([[1.0, 1e308], [3.0, -1e308], [1e308, 1e308]]))
-    # The two effective first-output squared errors 1 and 9 have equal weight.
+    policy = ModelSelectionPolicy(sample_weight=np.array([1e308, 1e308, 0.0]))
+    loss = policy.score(np.zeros((3, 1)), np.array([[1.0], [3.0], [1e308]]))
+    # The two effective squared errors 1 and 9 have equal weight.
     assert loss == pytest.approx(5.0)
 
 
-def test_gp_output_weight_policy_changes_selected_basis_for_competing_outputs() -> None:
-    """Weighted selection targets the formula-based linear output over a larger noisy one."""
+def test_gp_selects_the_basis_of_each_output_separately() -> None:
+    """Each output keeps its own best basis, whatever the other outputs prefer.
+
+    The first output is the affine response 2 + x, which the linear basis predicts
+    exactly on held-out rows. The second output alternates between 10 and -10, so
+    each held-out fold has the opposite sign of its training fold. The zero basis
+    predicts about 0 there and the linear basis about the wrong sign, so the zero
+    basis wins for that output only.
+    """
     x = np.array([[-1.0], [-0.5], [0.5], [1.0]])
     y = np.column_stack((2.0 + x[:, 0], [10.0, -10.0, 10.0, -10.0]))
-    options: dict[str, object] = dict(
+    model = GaussianProcessSurrogate(
+        kernel_candidates=None,
         basis_candidates=("zero", "linear"),
         length_scale=1.0,
         optimize_hyperparameters=False,
         standardize=False,
-        noise=0.1,
+        noise_standard_deviation=np.sqrt(0.1),
         model_selection_folds=2,
-    )
-    default = GaussianProcessSurrogate(**options).fit(x, y)  # type: ignore[arg-type]
-    targeted = GaussianProcessSurrogate(
-        **options,  # type: ignore[arg-type]
-        model_selection_policy=ModelSelectionPolicy(output_weights=np.array([1.0, 0.0])),
     ).fit(x, y)
-    assert default.selected_basis == "zero"
-    assert targeted.selected_basis == "linear"
-    assert_allclose(targeted.predict([[0.25]]).mean[:, 0], [2.25], atol=1e-8)
+    assert model.selected_basis == ("linear", "zero")
+    assert_allclose(model.predict([[0.25]]).mean[:, 0], [2.25], atol=1e-8)

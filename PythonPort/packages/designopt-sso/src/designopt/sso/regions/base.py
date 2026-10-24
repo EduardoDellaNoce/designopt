@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from statistics import NormalDist
 from typing import TYPE_CHECKING, Any, Protocol, Self, runtime_checkable
 
 import numpy as np
@@ -30,7 +31,7 @@ from designopt.core.validation import validate_integer
 
 from .._sample_contracts import _binary_labels as _binary_labels
 from .._sample_contracts import _points as _points
-from ..geometry_policy import GeometryUnavailableError, GeometryWorkPolicy
+from ..geometry_policy import GeometryWorkPolicy
 
 if TYPE_CHECKING:
     from .bounding_box import BoundingBoxRegion
@@ -44,13 +45,6 @@ MEASURE_ESTIMATION_SEED = 0
 Region ``measure`` properties deliberately do not accept an injected
 generator: a fixed seed keeps repeated queries of the same region equal and
 leaves any caller-supplied generator untouched.
-"""
-
-_MEASURE_PROPERTY_MAXIMUM_SAMPLES = 100_000
-"""Largest evidence-derived sample count of the planar and corner ``measure`` property.
-
-It equals the default ``maximum_evaluations`` of ``estimate_measure``, so the derived count of
-the property always fits that budget.
 """
 
 
@@ -215,10 +209,12 @@ def _merge_labeled_evidence(
 
 
 def _inside_evidence_box(definition: RegionDefinition, bounds: Box) -> Box:
-    """Return the tight box of inside evidence rows, clipped to the design domain.
+    """Return the tight box of the inside evidence rows that lie in the design domain.
 
-    The box uses the coordinate extrema of the inside rows. Without inside evidence, it is
-    ``bounds``. Planar and corner regions use it as their default proposal box.
+    The box uses the coordinate extrema of the inside rows inside ``bounds``, so it lies in
+    ``bounds``. Planar and corner regions without an explicit envelope use it as their envelope:
+    their membership is the domain, this box, and the cuts. Box and hull regions use the
+    clipped extrema of :func:`_definition_boxes` instead.
 
     Parameters
     ----------
@@ -230,15 +226,20 @@ def _inside_evidence_box(definition: RegionDefinition, bounds: Box) -> Box:
     Returns
     -------
     Box
-        Tight inside-evidence box clipped to ``bounds``, or ``bounds``.
+        Tight box of the in-domain inside rows.
+
+    Raises
+    ------
+    ValueError
+        No inside row lies in ``bounds``. A cut region then has no envelope, and the
+        domain is not a substitute: the cuts alone do not state where evidence supports the
+        region.
     """
-    inside = definition.samples[definition.is_inside]
+    rows = definition.samples
+    inside = rows[definition.is_inside & bounds.classify(rows)[0]]
     if inside.shape[0] == 0:
-        return bounds
-    return Box(
-        np.maximum(np.min(inside, axis=0), bounds.lower),
-        np.minimum(np.max(inside, axis=0), bounds.upper),
-    )
+        raise ValueError("cut region needs an envelope or inside evidence")
+    return Box(np.min(inside, axis=0), np.max(inside, axis=0))
 
 
 def _definition_boxes(definition: RegionDefinition, bounds: Box) -> tuple[Box, Box]:
@@ -265,9 +266,11 @@ def _definition_boxes(definition: RegionDefinition, bounds: Box) -> tuple[Box, B
 
     if not np.any(definition.is_inside):
         return bounds, bounds
-    _, relaxed = bounding_boxes(definition.samples, definition.is_inside)
+    strict, relaxed = bounding_boxes(definition.samples, definition.is_inside)
+    # Clip, not filter: a box or hull fitted to an inside row outside the domain still
+    # reaches the domain face, so the clipped extrema contain its accepted points.
     return (
-        _inside_evidence_box(definition, bounds),
+        Box(np.maximum(strict.lower, bounds.lower), np.minimum(strict.upper, bounds.upper)),
         Box(np.maximum(relaxed.lower, bounds.lower), np.minimum(relaxed.upper, bounds.upper)),
     )
 
@@ -323,7 +326,8 @@ def _extreme_evidence(definition: RegionDefinition) -> FloatArray:
     """Return the evidence rows that hold coordinate extrema of all rows and of inside rows.
 
     Corner and planar updates, and corner growth, keep only these earlier rows. They add the
-    new samples, moved copies, and cut anchors. The kept
+    new samples, moved copies, and cut anchors. Corner
+    growth also keeps every row outside the design domain unchanged. The kept
     rows preserve the lower and upper bound of every coordinate, for all and for inside
     evidence. Without this rule the evidence grows every iteration. Measure estimates draw
     ``measure_estimation_factor`` samples per evidence row, so their cost would grow with it.
@@ -353,8 +357,8 @@ def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
 ) -> R:
     """Return a cut region whose evidence labels come from its own geometric membership.
 
-    Give ``region`` the new cuts, proposal envelope, and cadence count. Classify every evidence
-    row against the design bounds and the cuts, without the evidence box. Store these labels
+    Give ``region`` the new cuts, envelope, and cadence count. Classify every evidence row with
+    the default membership: the design bounds, the envelope, and the cuts. Store these labels
     and the shape rows of :func:`_shape_definition` as the new definition.
 
     Parameters
@@ -366,7 +370,7 @@ def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
     cuts : tuple
         Cuts of the result, of the cut type of ``region``.
     sampling_bounds : Box or None
-        Explicit proposal envelope of the result. ``None`` uses the inside-evidence box.
+        Explicit envelope of the result. ``None`` uses the box of the in-domain inside rows.
     redundancy_check_count : int
         Completed pruning events since the last detailed redundancy check.
     include_anchors : bool, default=True
@@ -377,12 +381,26 @@ def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
     PlanarRegion or CornerRemovalRegion
         New read-only region with the same type as ``region``.
 
+    Raises
+    ------
+    ValueError
+        ``sampling_bounds`` is ``None`` and no evidence row lies in the domain and on the
+        retained side of every cut. The region then has no envelope.
+
     Notes
     -----
     Planar and corner membership is a geometric rule. Supplied labels cannot define membership
     between sampled rows, so these regions recompute every label from their cuts. The first
     definition labels every row inside only so that the region counts as generated while it
     classifies its own evidence.
+
+    The labels use the same test as :meth:`classify` with its default
+    ``include_bounding_box=True``, so every row labeled inside is a member. A row outside the
+    envelope is labeled outside, even when it satisfies every cut. With an explicit envelope,
+    the provisional and the returned region have the same envelope and cuts, so the labels
+    equal the membership of the returned region exactly. Without one, the provisional envelope
+    is the box of every in-domain row; the returned envelope is the box of the inside rows,
+    which contains every inside row.
     """
     provisional = replace(
         region,
@@ -391,10 +409,14 @@ def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
         sampling_bounds=sampling_bounds,
         redundancy_check_count=redundancy_check_count,
     )
-    labels = provisional.classify(evidence, include_bounding_box=False).is_inside
+    labels = provisional.classify(evidence).is_inside
+    if sampling_bounds is None and not np.any(labels):
+        raise ValueError("cut region needs an envelope or inside evidence")
     shape = _shape_definition(
         evidence, labels, [cut.anchor for cut in cuts], include_anchors=include_anchors
     )
+    # The labels read only the envelope, not the planar proposal box. The result computes that
+    # box (up to 2 * dimension linear programs) at its first use.
     return replace(provisional, definition=RegionDefinition(evidence, labels, shape))
 
 
@@ -419,30 +441,60 @@ class RegionClassification(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True)
 class MeasureEstimate:
-    """Report a bounded Monte Carlo measure estimate and its sampling inputs.
+    """Report a Monte Carlo measure estimate, its sampling inputs, and its uncertainty.
 
     Monte Carlo estimation multiplies proposal-box volume by the fraction of sampled points inside
     the region.
 
     ``standard_error`` estimates sampling uncertainty from the observed inside fraction and proposal
-    volume.
-    It does not prove feasibility or give a guaranteed error bound. ``evaluations`` is zero on a
-    cache hit. ``sample_count`` describes the estimate actually returned.
+    volume. It is zero when no sample or every sample is inside, although such a sample does not
+    certify an empty or a full box. The Wilson score intervals keep a positive width in these
+    cases. Neither value proves feasibility or gives a guaranteed error bound. ``evaluations`` is
+    zero on a cache hit. ``sample_count`` describes the estimate actually returned.
+    A region without cuts is exactly its envelope box, so its measure is exact: no sample is
+    drawn, ``sample_count`` and ``evaluations`` are zero, ``standard_error`` is zero,
+    ``accepted_count`` is ``None``, and both intervals have zero width.
 
     Attributes
     ----------
     value : float or None
         Estimated geometric measure in physical coordinates. ``None`` means undefined geometry.
     sample_count : int
-        Number of rows used for the returned estimate; zero for undefined geometry.
+        Number of rows used for the returned estimate; zero for undefined geometry and for an
+        exact measure.
     evaluations : int
-        Membership rows evaluated during this request; zero on a cache hit.
+        Membership rows evaluated during this request; zero on a cache hit and for an exact
+        measure.
     seed : int
         Seed of the local random number generator.
     cache_hit : bool
         Whether an existing estimate supplied the result.
     standard_error : float or None
-        Estimated sampling error in measure units; ``None`` for undefined geometry.
+        Estimated sampling error in measure units; ``None`` for undefined geometry and zero for
+        an exact measure.
+    accepted_count : int or None
+        Number of sampled rows inside the region; ``None`` for undefined geometry and for an
+        exact measure, which samples no row.
+    confidence_level : float
+        Coverage requested for the intervals, strictly between zero and one.
+    fraction_interval : tuple of float or None
+        Wilson score interval ``(lower, upper)`` of the inside fraction, within ``[0, 1]``;
+        ``(1.0, 1.0)`` for an exact measure; ``None`` for undefined geometry.
+    measure_interval : tuple of float or None
+        ``fraction_interval`` multiplied by the proposal-box volume, in measure units;
+        ``None`` for undefined geometry.
+
+    Notes
+    -----
+    Each sampled row is a Bernoulli trial: inside or outside. With ``k`` inside rows of ``n``,
+    the fraction is ``p = k / n``. The Wilson score interval inverts the normal approximation of
+    the score test. With ``z`` the normal quantile ``NormalDist().inv_cdf(0.5 + c / 2)`` for the
+    confidence level ``c``, its center is ``(p + z**2 / (2 n)) / (1 + z**2 / n)`` and its radius
+    is ``z * sqrt(p (1 - p) / n + z**2 / (4 n**2)) / (1 + z**2 / n)``. The interval is clipped to
+    ``[0, 1]``. Zero hits set the lower end to exactly zero and ``n`` hits set the upper end to
+    exactly one. The other end then stays
+    away from the observed fraction, for example ``z**2 / (n + z**2)`` for zero hits. The
+    finite-sample coverage of the interval is approximate.
     """
 
     value: float | None
@@ -451,13 +503,51 @@ class MeasureEstimate:
     seed: int
     cache_hit: bool
     standard_error: float | None
+    accepted_count: int | None
+    confidence_level: float
+    fraction_interval: tuple[float, float] | None
+    measure_interval: tuple[float, float] | None
+
+
+def _wilson_interval(accepted: int, count: int, confidence_level: float) -> tuple[float, float]:
+    """Return the Wilson score interval of a binomial fraction.
+
+    Parameters
+    ----------
+    accepted : int
+        Number of successes, from zero to ``count``.
+    count : int
+        Positive number of trials.
+    confidence_level : float
+        Coverage strictly between zero and one.
+
+    Returns
+    -------
+    tuple of float
+        ``(lower, upper)`` within ``[0, 1]``. Zero successes give the lower end zero, and
+        ``count`` successes give the upper end one.
+
+    Notes
+    -----
+    See :class:`MeasureEstimate` for the formula and its theory.
+    """
+    z = NormalDist().inv_cdf(0.5 + confidence_level / 2.0)
+    fraction = accepted / count
+    denominator = 1.0 + z**2 / count
+    center = (fraction + z**2 / (2.0 * count)) / denominator
+    radius = (
+        z * float(np.sqrt(fraction * (1.0 - fraction) / count + z**2 / (4.0 * count**2)))
+    ) / denominator
+    lower = 0.0 if accepted == 0 else max(0.0, center - radius)
+    upper = 1.0 if accepted == count else min(1.0, center + radius)
+    return lower, upper
 
 
 def _estimate_measure(
     region: PlanarRegion | CornerRemovalRegion,
     number_samples: int | None,
     seed: int,
-    maximum_evaluations: int | None,
+    confidence_level: float,
     refresh: bool,
 ) -> MeasureEstimate:
     """Estimate one read-only region without changing caller random number generator (RNG) state.
@@ -472,74 +562,92 @@ def _estimate_measure(
     region : PlanarRegion or CornerRemovalRegion
         Read-only geometry whose proposal box and membership define the estimate.
     number_samples : int or None
-        Positive requested count. ``None`` uses the region count or evidence-row factor.
+        Positive requested count. ``None`` uses ``measure_samples``, or
+        ``measure_estimation_factor`` rows per evidence row.
     seed : int
         Local random number generator seed.
-    maximum_evaluations : int or None
-        Nonnegative cap on new membership rows. ``None`` removes this cap.
+    confidence_level : float
+        Coverage of the Wilson intervals, strictly between zero and one.
     refresh : bool
         Recompute even when the count and seed already have a cached estimate.
 
     Returns
     -------
     MeasureEstimate
-        Value and sampling evidence. Undefined geometry returns ``None`` and zero work.
+        Value, inside count, standard error, and Wilson intervals. A region without evidence
+        and without an envelope (``definition`` and ``sampling_bounds`` both ``None``) is
+        undefined: it returns ``None`` fields and zero work. A region without cuts returns the
+        exact envelope measure with zero work and zero-width intervals.
 
     Raises
     ------
     TypeError
-        ``seed``, ``number_samples``, or ``maximum_evaluations`` is not an integer.
+        ``seed`` or ``number_samples`` is not an integer.
     ValueError
-        ``number_samples`` is below one or ``maximum_evaluations`` is negative.
-    GeometryUnavailableError
-        An uncached estimate exceeds ``maximum_evaluations``. Its status is ``work-limit``.
-        This error is a ValueError.
+        ``number_samples`` is below one, or ``confidence_level`` is not a real number strictly
+        between zero and one.
+
+    Notes
+    -----
+    The cache stores the inside count of each count-and-seed pair, so a cache hit with another
+    confidence level computes its intervals without new membership work. Without cuts,
+    membership is the domain intersected with the envelope, and the envelope lies in the
+    domain, so the region is exactly the envelope box. Its measure is then known without
+    sampling. This covers a region initialized from a box, which has an envelope but no
+    evidence.
     """
     seed = validate_integer(seed, "seed")
+    if (
+        isinstance(confidence_level, bool)
+        or not isinstance(confidence_level, (int, float, np.integer, np.floating))
+        or not 0.0 < float(confidence_level) < 1.0
+    ):
+        raise ValueError("confidence_level must be a real number strictly between zero and one")
+    confidence_level = float(confidence_level)
     count = (
         validate_integer(number_samples, "number_samples", minimum=1)
         if number_samples is not None
-        else (
-            region.measure_samples
-            or region.measure_estimation_factor
-            * max(1, region.definition.samples.shape[0] if region.definition else 1)
-        )
+        else _measure_property_count(region)
     )
-    if maximum_evaluations is not None:
-        maximum_evaluations = validate_integer(
-            maximum_evaluations, "maximum_evaluations", minimum=0
+    if region.definition is None and region.sampling_bounds is None:
+        return MeasureEstimate(None, 0, 0, seed, False, None, None, confidence_level, None, None)
+    box = region.sampling_box
+    if not region.cuts:
+        # Without cuts, membership is the whole envelope box, so its measure is exact.
+        exact = box.measure
+        return MeasureEstimate(
+            exact, 0, 0, seed, False, 0.0, None, confidence_level, (1.0, 1.0), (exact, exact)
         )
     cache = region._estimate_cache
     key = (count, seed)
-    if not refresh and key in cache:
-        prior = cache[key]
-        return MeasureEstimate(prior.value, count, 0, seed, True, prior.standard_error)
-    if region.definition is None:
-        return MeasureEstimate(None, 0, 0, seed, False, None)
-    if maximum_evaluations is not None and count > maximum_evaluations:
-        raise GeometryUnavailableError(
-            "measure estimate exceeds maximum_evaluations", status="work-limit"
-        )
-    box = region.sampling_box
-    points = box.interpolate(np.random.default_rng(seed).random((count, box.dimension)))
-    fraction = float(np.mean(region.classify(points).is_inside))
-    result = MeasureEstimate(
+    cache_hit = not refresh and key in cache
+    if cache_hit:
+        accepted = cache[key]
+    else:
+        points = box.interpolate(np.random.default_rng(seed).random((count, box.dimension)))
+        accepted = int(np.count_nonzero(region.classify(points).is_inside))
+        cache[key] = accepted
+    fraction = accepted / count
+    lower, upper = _wilson_interval(accepted, count, confidence_level)
+    return MeasureEstimate(
         box.measure * fraction,
         count,
-        count,
+        0 if cache_hit else count,
         seed,
-        False,
+        cache_hit,
         box.measure * float(np.sqrt(fraction * (1 - fraction) / count)),
+        accepted,
+        confidence_level,
+        (lower, upper),
+        (box.measure * lower, box.measure * upper),
     )
-    cache[key] = result
-    return result
 
 
 def _measure_property_count(region: PlanarRegion | CornerRemovalRegion) -> int:
     """Return the Monte Carlo sample count of the scalar ``measure`` property.
 
     An explicit ``measure_samples`` is the caller's choice and is returned unchanged. Otherwise
-    the count is ``measure_estimation_factor`` rows per evidence row, at most 100,000.
+    the count is ``measure_estimation_factor`` rows per evidence row, with at least one row.
 
     Parameters
     ----------
@@ -553,18 +661,15 @@ def _measure_property_count(region: PlanarRegion | CornerRemovalRegion) -> int:
 
     Notes
     -----
-    The bound keeps the derived count inside the default 100,000-row budget of
-    ``estimate_measure``, so the property gives a value for any number of evidence rows. Without
-    it, more than 10,000 evidence rows with the default factor of 10 would exceed the budget and
-    the property would raise a work-limit error. Below the bound the count, and so the estimate,
-    is the same as the default count of ``estimate_measure``. Above it, the estimate uses fewer
-    rows than the evidence-row rule asks for. Its standard error is then at most
-    ``0.5 * V / sqrt(100,000)``, about ``0.0016 * V``, where ``V`` is the proposal-box volume.
+    The count has no upper cap. A region with many evidence rows therefore uses
+    more samples and gets a smaller sampling error. The work grows linearly with the evidence.
+    Updates keep only the coordinate extrema of earlier evidence, so the evidence of a
+    component run stays bounded.
     """
     if region.measure_samples is not None:
         return region.measure_samples
     rows = region.definition.samples.shape[0] if region.definition is not None else 1
-    return min(region.measure_estimation_factor * max(1, rows), _MEASURE_PROPERTY_MAXIMUM_SAMPLES)
+    return region.measure_estimation_factor * max(1, rows)
 
 
 class SamplingMethod(Protocol):
@@ -615,12 +720,17 @@ class RegionQuery(Protocol):
     Notes
     -----
     A membership box is an axis-aligned box outside which :meth:`classify` accepts no point.
-    Every design that the region accepts therefore lies in it. Product-family searches intersect
-    membership boxes: an empty intersection proves that no design lies in all regions. The
-    declared domain ``bounds`` and a proposal box such as ``sampling_box`` cannot give this proof,
-    because a region can accept points outside them. The membership box and the proposal box
-    coincide only for some regions. ``None`` states that the region gives no membership box; it
-    then constrains no coordinate of the intersection.
+    Every design that the region accepts therefore lies in it. The membership box and the
+    proposal box coincide only for some regions. ``None`` states that the region gives no
+    membership box.
+
+    Product-family searches intersect the declared domains ``bounds`` and the available
+    membership boxes. A product's solution space lies inside its declared design space, so a
+    shared design must lie in every member's ``bounds``, also when ``classify`` accepts points
+    outside them. A shared design must also lie in every membership box. An empty intersection
+    of these boxes therefore proves that the family problem has no shared design. A proposal box
+    such as ``sampling_box`` cannot give this proof, because a region can accept points outside
+    it.
     """
 
     @property
@@ -724,7 +834,10 @@ class CandidateRegion(RegionQuery, Protocol):
     a possibly tighter proposal box. ``membership_box``, inherited from :class:`RegionQuery`,
     contains every accepted point; product-family searches use it for their proofs. Component
     optimization does not read it. ``measure`` may be ``None`` when no
-    candidate geometry has yet been generated. ``definition`` exposes retained
+    candidate geometry has yet been generated; component optimization then uses the measure
+    of ``sampling_box``. Built-in regions initialized from a box report the exact box measure.
+    ``plot_envelope`` is the box that the candidate-space plotters cover with their grid.
+    ``definition`` exposes retained
     evidence semantically without requiring an ``active_design`` convenience
     property or a particular internal storage layout.
     A required interface specifies methods and properties. Any region object providing them can use
@@ -753,6 +866,29 @@ class CandidateRegion(RegionQuery, Protocol):
         -------
         Box
             Proposal limits, which may be tighter than :attr:`bounds`.
+        """
+        ...
+
+    @property
+    def plot_envelope(self) -> Box:
+        """Return the box that the candidate-space plotters cover with their grid.
+
+        :func:`designopt.sso.plotting.plot_candidate_space_1d`, ``_2d``, and ``_3d`` classify
+        a regular grid over this box at the displayed coordinates. They can draw only the
+        membership inside it.
+
+        Returns
+        -------
+        Box
+            Box inside :attr:`bounds` that contains every point of the region inside
+            :attr:`bounds`. The region class owns the rule.
+
+        Notes
+        -----
+        A box close to the region gives the same number of grid nodes a finer spacing near
+        the region, so a plot resolves smaller features. A box that cuts the region would
+        hide part of it, so a class whose membership can extend past its evidence must use
+        a larger box, for example the domain.
         """
         ...
 
@@ -847,7 +983,9 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
         -------
         Self
             Separate read-only region with the same configuration. The representation decides
-            whether initialization also constructs explicit geometry.
+            whether initialization also constructs explicit geometry. Every built-in region
+            initialized from a box is that box until evidence arrives: its membership is the
+            box and its measure is the box measure, zero for a flat box.
         """
         ...
 

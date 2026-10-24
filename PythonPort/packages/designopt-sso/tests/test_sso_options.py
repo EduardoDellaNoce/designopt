@@ -38,12 +38,17 @@ def test_unlimited_padding_and_resolved_hard_bound_are_consistent() -> None:
     assert bounded.padding_limits(8) == (2, 4)
 
 
-def test_phase_planning_uses_unbounded_python_integer_arithmetic() -> None:
-    """An enormous first batch cannot fit a small total evaluation budget."""
+def test_evaluation_caps_never_change_the_phase_iteration_limits() -> None:
+    """Iteration limits come only from the iteration options; evaluation caps only cap."""
     options = BoxSsoOptions(number_samples=(2**64, 1), maximum_function_evaluations=2)
-    assert options.phase_iterations() == (0, 0)
-    options = BoxSsoOptions(number_samples=(2, 3), maximum_function_evaluations=19)
-    assert options.phase_iterations() == (3, 3)
+    assert options.phase_iterations() == (20, 20)
+    options = BoxSsoOptions(
+        exploration_samples=100,
+        consolidation_samples=100,
+        maximum_function_evaluations=10_000,
+        maximum_exploration_evaluations=5_000,
+    )
+    assert options.phase_iterations() == (20, 20)
 
 
 def test_options_schedule_repeats_last() -> None:
@@ -65,22 +70,16 @@ def test_mutable_sample_schedule_is_snapshotted() -> None:
     assert options.sample_count(OptimizationPhase.EXPLORATION, 0) == 2
 
 
-def test_function_budget_derives_complete_phase_batches() -> None:
-    """Split evaluation budgets by phase and never count partial batches."""
-
+def test_total_iterations_and_an_evaluation_cap_can_be_given_together() -> None:
+    """At most ten iterations and at most 100 evaluated rows is a valid request."""
+    options = BoxSsoOptions(maximum_iterations=10, maximum_function_evaluations=100)
+    assert options.phase_iterations() == (5, 5)
     options = BoxSsoOptions(
-        exploration_samples=10,
-        consolidation_samples=20,
+        maximum_iterations=10,
         maximum_function_evaluations=100,
+        maximum_exploration_iterations=3,
     )
-    assert options.phase_iterations() == (5, 2)
-
-    options = BoxSsoOptions(
-        exploration_samples=(10, 15),
-        consolidation_samples=20,
-        maximum_function_evaluations=100,
-    )
-    assert options.phase_iterations() == (3, 2)
+    assert options.phase_iterations() == (3, 7)
 
 
 @pytest.mark.parametrize(
@@ -110,27 +109,25 @@ def test_total_iterations_allocate_missing_phase_limits(
 
 
 @pytest.mark.parametrize(
-    "options",
+    ("options", "expected"),
     [
-        {
-            "maximum_iterations": 2,
-            "maximum_exploration_iterations": 8,
-            "maximum_consolidation_iterations": 4,
-        },
-        {"maximum_iterations": 2, "maximum_exploration_iterations": 8},
-        {"maximum_iterations": 2, "maximum_consolidation_iterations": 8},
-        {"maximum_iterations": 10, "maximum_function_evaluations": 100},
-        {
-            "maximum_iterations": 10,
-            "maximum_function_evaluations": 100,
-            "maximum_exploration_iterations": 3,
-        },
+        (
+            {
+                "maximum_iterations": 2,
+                "maximum_exploration_iterations": 8,
+                "maximum_consolidation_iterations": 4,
+            },
+            (8, 4),
+        ),
+        ({"maximum_iterations": 2, "maximum_exploration_iterations": 8}, (8, 0)),
+        ({"maximum_iterations": 2, "maximum_consolidation_iterations": 8}, (0, 8)),
     ],
 )
-def test_total_iterations_that_conflict_with_other_limits_raise(options: dict[str, int]) -> None:
-    """A total cannot disagree with explicit phase limits or share the budget allocation."""
-    with pytest.raises(ValueError, match="maximum_iterations"):
-        BoxSsoOptions(**options)  # type: ignore[arg-type]
+def test_explicit_phase_limits_take_precedence_over_a_disagreeing_total(
+    options: dict[str, int], expected: tuple[int, int]
+) -> None:
+    """A total that disagrees with explicit phase limits gives way to them."""
+    assert BoxSsoOptions(**options).phase_iterations() == expected  # type: ignore[arg-type]
 
 
 def test_consistent_total_and_phase_limits_keep_the_phase_limits() -> None:
@@ -150,6 +147,20 @@ def test_options_reject_negative_total_and_zero_adaptive_target() -> None:
         BoxSsoOptions(maximum_iterations=-1)
     with pytest.raises(ValueError, match="target_accepted_fraction"):
         BoxSsoOptions(target_accepted_fraction=0)
+
+
+def test_box_geometry_change_must_be_callable() -> None:
+    """A custom box convergence metric is a function of two boxes or None."""
+    with pytest.raises(TypeError, match="geometry_change"):
+        BoxSsoOptions(geometry_change=0.01)  # type: ignore[arg-type]
+
+
+def test_save_geometry_change_must_be_bool() -> None:
+    """The geometry-change diagnostic flag is a bool in both box and component options."""
+    with pytest.raises(TypeError, match="save_geometry_change"):
+        BoxSsoOptions(save_geometry_change=1)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="save_geometry_change"):
+        ComponentSsoOptions(save_geometry_change="yes")  # type: ignore[arg-type]
 
 
 def test_invalid_schedules_and_ranges_are_rejected() -> None:

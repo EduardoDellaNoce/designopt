@@ -5,6 +5,7 @@ Rotated quadratics have known minima and test movement across correlated coordin
 Fixed dimensions and box faces restrict every evaluated design.
 Complete polls rank qualified candidates. Incomplete polls cannot claim mesh convergence.
 Evaluation budgets and retention limits must keep the actual work and termination cause.
+The final feasibility verdict uses the constraint values observed with the accepted objective value.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,7 +26,12 @@ from designopt.point.methods.covariance_matrix_adaptation import (
 from designopt.point.methods.nelder_mead import NelderMeadOptions, nelder_mead
 from designopt.point.methods.pattern_search import PatternSearchOptions, pattern_search
 from designopt.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
-from designopt.point.problem import Bounds, NonlinearConstraints, OptimizationProblem
+from designopt.point.problem import (
+    Bounds,
+    EvaluationBudget,
+    NonlinearConstraints,
+    OptimizationProblem,
+)
 from designopt.point.results import OptimizationResult, OptimizationStatus
 from designopt.point.workflow_dispatch import solve
 
@@ -263,6 +269,66 @@ def test_cma_result_populations_describe_evaluated_designs(generations: int) -> 
 
 
 @pytest.mark.parametrize("method", [nelder_mead, covariance_matrix_adaptation])
+@pytest.mark.parametrize("budget", [0, 5])
+def test_denied_problem_budget_returns_a_max_evaluations_result(
+    method: Callable[..., OptimizationResult], budget: int
+) -> None:
+    """A denied problem budget batch ends the run with a result instead of an exception.
+
+    A zero budget denies the initial batch, so the initial design returns with a NaN objective.
+    A budget of five rows admits the initial evaluation and denies a later batch, so the result
+    keeps the best evaluated design and its objective value.
+    """
+
+    def objective(points: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Return the squared distance from [0.3, 0.3]."""
+        return np.sum((points - 0.3) ** 2, axis=1)
+
+    problem = OptimizationProblem.from_bounds(
+        objective=objective,
+        initial_design=[0.8, 0.8],
+        lower=[0.0, 0.0],
+        upper=[1.0, 1.0],
+        evaluation_budget=EvaluationBudget(total=budget),
+    )
+    options = (
+        CovarianceMatrixAdaptationOptions(rng=np.random.default_rng(6))
+        if method is covariance_matrix_adaptation
+        else NelderMeadOptions()
+    )
+    result = method(problem, options=options)
+    assert result.status is OptimizationStatus.MAX_EVALUATIONS
+    assert not result.success
+    assert result.counts.objective <= budget
+    if budget == 0:
+        np.testing.assert_allclose(result.point, [0.8, 0.8])
+        assert np.isnan(result.objective_value)
+    else:
+        assert result.objective_value == pytest.approx(float(objective(result.point[None])[0]))
+
+
+def test_nelder_mead_denied_expansion_keeps_the_better_reflection() -> None:
+    """A problem budget that denies the expansion still returns the evaluated reflection.
+
+    The initial vertices x=0.1 and x=0.15 and the reflection x=0.2 use the three budget rows.
+    The reflection value 0.36 beats the best vertex value 0.4225, so the solver requests an
+    expansion, and the budget denies it. The result is the reflection, not the old best vertex.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda points: (points[:, 0] - 0.8) ** 2,
+        initial_design=[0.1],
+        lower=[0.0],
+        upper=[1.0],
+        evaluation_budget=EvaluationBudget(total=3),
+    )
+    result = nelder_mead(problem)
+    assert result.status is OptimizationStatus.MAX_EVALUATIONS
+    assert result.counts.objective == 3
+    np.testing.assert_allclose(result.point, [0.2], atol=1e-12)
+    assert result.objective_value == pytest.approx(0.36)
+
+
+@pytest.mark.parametrize("method", [nelder_mead, covariance_matrix_adaptation])
 def test_scalarization_and_zero_iteration_result(method: Callable[..., OptimizationResult]) -> None:
     """Scalarized vector objectives and zero-step requests preserve accounting."""
     problem = OptimizationProblem.from_bounds(
@@ -285,19 +351,133 @@ def test_scalarization_and_zero_iteration_result(method: Callable[..., Optimizat
 
 
 @pytest.mark.parametrize("method", [nelder_mead, covariance_matrix_adaptation])
-def test_derivative_free_methods_reject_unsupported_constraints(
+def test_penalty_merit_reaches_the_constrained_minimum_with_one_constraint_row_per_design(
     method: Callable[..., OptimizationResult],
 ) -> None:
-    """Reject constraint types that the selected derivative-free solver does not support."""
+    """Minimize x**2 subject to 0.5 - x <= 0 with the exact penalty 10 * max(0.5 - x, 0).
+
+    The constrained minimizer is x = 0.5 with multiplier 2 * 0.5 = 1. A merit weight above the
+    multiplier makes x = 0.5 the exact minimizer of the merit. Each design sends one objective
+    row and one constraint row, and the final check reuses the observed constraint row, so the
+    constraint rows equal the objective rows.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 2,
-        initial_design=[0.0],
+        initial_design=[0.9],
         lower=[-1.0],
         upper=[1.0],
-        constraints=NonlinearConstraints(inequality=lambda points: points[:, 0] + 0.5),
+        constraints=NonlinearConstraints(inequality=lambda points: 0.5 - points[:, 0]),
     )
-    with pytest.raises(ValueError, match="constraints"):
-        method(problem)
+    evaluation = EvaluationOptions(inequality_merit_weight=10.0)
+    options = (
+        CovarianceMatrixAdaptationOptions(evaluation=evaluation, rng=np.random.default_rng(3))
+        if method is covariance_matrix_adaptation
+        else NelderMeadOptions(evaluation=evaluation)
+    )
+    result = method(problem, options=options)
+    assert result.feasible is True
+    assert_allclose(result.point, [0.5], atol=1e-5)
+    assert result.counts.constraints == result.counts.objective
+
+
+@pytest.mark.parametrize("method", [nelder_mead, covariance_matrix_adaptation])
+@pytest.mark.parametrize("columns", [1, 2], ids=["scalar_objective", "vector_objective"])
+def test_fixed_design_qualifies_within_a_two_row_cap(
+    method: Callable[..., OptimizationResult], columns: int
+) -> None:
+    """A fixed design costs one objective row and one constraint row, the whole cap of two.
+
+    The final feasibility check reuses the constraint row observed with the objective, so it
+    needs no third row and the run converges at its only design. A two-column objective, which
+    the default linear scalarization sums, keeps the same witness: the witness does not depend
+    on the number of objective columns.
+    """
+    traffic = {"objective": 0, "constraints": 0}
+
+    def objective(points: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Count objective rows and return x**2, or the columns x**2 and x."""
+        traffic["objective"] += points.shape[0]
+        values = np.column_stack((points[:, 0] ** 2, points[:, 0]))
+        return values[:, :columns]
+
+    def inequality(points: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Count constraint rows and return 0.5 - x."""
+        traffic["constraints"] += points.shape[0]
+        return 0.5 - points[:, 0]
+
+    problem = OptimizationProblem.from_bounds(
+        objective=objective,
+        initial_design=[0.7],
+        lower=[0.7],
+        upper=[0.7],
+        constraints=NonlinearConstraints(inequality=inequality),
+    )
+    options = (
+        CovarianceMatrixAdaptationOptions(max_evaluations=2, rng=np.random.default_rng(3))
+        if method is covariance_matrix_adaptation
+        else NelderMeadOptions(max_evaluations=2)
+    )
+    result = method(problem, options=options)
+    assert traffic == {"objective": 1, "constraints": 1}
+    assert (result.counts.objective, result.counts.constraints) == (1, 1)
+    assert result.objective_value == pytest.approx(0.49 if columns == 1 else 0.49 + 0.7)
+    assert result.status is OptimizationStatus.CONVERGED
+    assert result.feasible is True
+    assert result.success
+
+
+def test_nelder_mead_qualifies_a_repeated_vertex_by_its_accepted_observation() -> None:
+    """A repeated design keeps the constraint witness of its accepted observation.
+
+    The one-dimensional simplex starts at x = 0 and x = 0.25. The reflection of 0.25 through
+    the centroid 0 mirrors back to 0.25, so the same coordinates are observed twice. The
+    stateful callbacks first return the objective values (1, 2) with the residuals (1, -1), and
+    then the objective 0 with the residual 1 for the repeated design. The reflection improves
+    the merit, so its observation replaces the vertex and is the accepted observation of the
+    returned design. That observation violates the constraint. The earlier feasible
+    observation at the same coordinates must not qualify it. The cap of six rows admits the two
+    batches and no final query.
+    """
+    observations: list[tuple[str, list[float], list[float]]] = []
+
+    def objective(points: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Return (1, 2) at the first call and 0 afterwards, and record each output."""
+        first = not any(kind == "objective" for kind, _, _ in observations)
+        values = np.array([1.0, 2.0]) if first else np.zeros(len(points))
+        observations.append(("objective", points[:, 0].tolist(), values.tolist()))
+        return values
+
+    def inequality(points: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Return (1, -1) at the first call and 1 afterwards, and record each output."""
+        first = not any(kind == "constraint" for kind, _, _ in observations)
+        values = np.array([1.0, -1.0]) if first else np.ones(len(points))
+        observations.append(("constraint", points[:, 0].tolist(), values.tolist()))
+        return values
+
+    problem = OptimizationProblem.from_bounds(
+        objective=objective,
+        initial_design=[0.0],
+        lower=[0.0],
+        upper=[1.0],
+        constraints=NonlinearConstraints(inequality=inequality),
+    )
+    result = nelder_mead(
+        problem,
+        options=NelderMeadOptions(max_evaluations=6, max_iterations=1, initial_step=0.25),
+    )
+    assert observations == [
+        ("objective", [0.0, 0.25], [1.0, 2.0]),
+        ("constraint", [0.0, 0.25], [1.0, -1.0]),
+        ("objective", [0.25], [0.0]),
+        ("constraint", [0.25], [1.0]),
+    ]
+    assert_allclose(result.point, [0.25])
+    assert result.objective_value == 0.0
+    assert result.final_constraints is not None
+    assert_allclose(result.final_constraints.inequality, [[1.0]])
+    assert result.feasible is False
+    assert not result.success
+    assert (result.counts.objective, result.counts.constraints) == (3, 3)
 
 
 @pytest.mark.parametrize(
@@ -540,7 +720,10 @@ def test_sampling_prefers_feasibility_and_stops_at_threshold() -> None:
 
 
 def test_sampling_reports_infeasible_fallback_minimum() -> None:
-    """An infeasible sample set returns its known raw minimum with its budget status."""
+    """An infeasible sample set returns its known raw minimum with its completion status.
+
+    The three supplied points are fewer than ``max_evaluations``, so the sweep completes.
+    """
 
     impossible = OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2,
@@ -554,11 +737,15 @@ def test_sampling_reports_infeasible_fallback_minimum() -> None:
         options=SamplingOptions(points=np.array([[2.0], [0.0], [1.0]])),
     )
     assert_allclose(fallback.point, np.array([0.0]))
-    assert fallback.status == OptimizationStatus.MAX_EVALUATIONS
+    assert fallback.status == OptimizationStatus.EVALUATIONS_COMPLETED
 
 
-def test_explicit_sampling_points_are_evaluated_without_projection() -> None:
-    """Explicit sweep mode evaluates continuous points without projection."""
+def test_explicit_sweep_rows_outside_the_bounds_are_diagnostics_not_candidates() -> None:
+    """Sweep mode evaluates outside points without projection, but they stay infeasible.
+
+    The outside point 2.0 has the lower objective, yet the feasible inside point 0.0 is the
+    incumbent. The outside point also reaches the threshold 0 without stopping the sweep.
+    """
 
     problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 2.0) ** 2,
@@ -568,11 +755,49 @@ def test_explicit_sampling_points_are_evaluated_without_projection() -> None:
     )
     result = sampling_optimization(
         problem,
-        options=SamplingOptions(points=np.array([[2.0], [0.0]]), outside_points="sweep"),
+        options=SamplingOptions(
+            points=np.array([[2.0], [0.0]]),
+            outside_points="sweep",
+            batch_size=1,
+            objective_threshold=0.0,
+        ),
     )
     assert_allclose(result.evaluated_points[:, 0], [2.0, 0.0])
-    assert_allclose(result.point, [2.0])
-    assert result.objective_value == pytest.approx(0.0, abs=1e-12)
+    assert_allclose(result.point, [0.0])
+    assert result.objective_value == pytest.approx(4.0, abs=1e-12)
+    assert result.feasible
+    assert result.status is OptimizationStatus.EVALUATIONS_COMPLETED
+
+
+def test_sampling_caps_supplied_points_and_names_the_completed_sweep() -> None:
+    """``max_evaluations`` caps supplied points; a shorter sweep reports EVALUATIONS_COMPLETED.
+
+    The solver validates every supplied point first, then processes the first
+    ``max_evaluations`` rows. A positive-infinity threshold accepts the first batch that
+    contains a feasible design.
+    """
+    problem = OptimizationProblem(lambda x: x[:, 0], [[0.5]], Bounds([0.0], [1.0]))
+    points = np.array([[0.8], [0.5], [0.1]])
+    capped = sampling_optimization(
+        problem, options=SamplingOptions(points=points, max_evaluations=1)
+    )
+    assert capped.counts.objective == 1
+    assert_allclose(capped.point, [0.8])
+    assert capped.status is OptimizationStatus.MAX_EVALUATIONS
+    with pytest.raises(ValueError, match="points"):
+        sampling_optimization(
+            problem, options=SamplingOptions(points=np.array([[0.5], [2.0]]), max_evaluations=1)
+        )
+    complete = sampling_optimization(problem, options=SamplingOptions(points=points))
+    assert complete.status is OptimizationStatus.EVALUATIONS_COMPLETED
+    assert not complete.success and not complete.budget_exhausted
+    assert_allclose(complete.point, [0.1])
+    first_feasible = sampling_optimization(
+        problem, options=SamplingOptions(points=points, batch_size=1, objective_threshold=np.inf)
+    )
+    assert first_feasible.status is OptimizationStatus.OBJECTIVE_THRESHOLD
+    assert first_feasible.success
+    assert first_feasible.counts.objective == 1
 
 
 def test_sampling_outside_points_require_explicit_sweep_and_batch_size_is_effective() -> None:
@@ -606,8 +831,12 @@ def test_sampling_initial_record_belongs_to_the_first_evaluated_row() -> None:
     assert result.initial_objective_value == pytest.approx(0.0, abs=1e-12)
 
 
-def test_sampling_injection_receives_remaining_count_and_vectorizes_default_batch() -> None:
-    """Custom sampling options are forwarded and unthresholded work uses one call."""
+def test_sampling_injection_receives_remaining_count_and_uses_square_root_batches() -> None:
+    """Custom sampling options are forwarded, and the default batch has ceil(sqrt(n)) rows.
+
+    The default batch size does not depend on the threshold, so four planned rows give two
+    callback batches of two rows each.
+    """
 
     objective_batches = []
     sampling_requests = []
@@ -639,10 +868,10 @@ def test_sampling_injection_receives_remaining_count_and_vectorizes_default_batc
     )
     assert sampling_requests
     assert all(count == 3 and payload == {"offset": 2} for count, payload in sampling_requests)
-    assert [len(batch) for batch in objective_batches] == [4]
+    assert [len(batch) for batch in objective_batches] == [2, 2]
     assert_allclose(np.sort(np.vstack(objective_batches)[:, 0]), [-1.0, 0.0, 0.5, 1.0], atol=1e-12)
     assert_allclose(result.evaluated_objectives, result.evaluated_points[:, 0] ** 2, atol=1e-12)
-    assert result.n_iterations == 1
+    assert result.n_iterations == 2
     assert_allclose(result.point, np.array([0.0]))
 
 

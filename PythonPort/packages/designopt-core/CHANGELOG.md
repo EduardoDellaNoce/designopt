@@ -2,6 +2,113 @@
 
 ## Unreleased
 
+- Breaking behavior change and new option: `designopt.core.numdiff.gradient` and `hessian` default to relative steps,
+  `h * max(abs(x), typical_x)`; the new `typical_x` defaults to 1.0. Before, the absolute default
+  step rounded away from about `abs(x) = 1e8` (gradient) or `1e12` (Hessian) and raised `ValueError`. Steps for
+  `abs(x) <= 1` do not change. Tradeoff: larger truncation error at large `abs(x)` when curvature does not grow with
+  `x`; pass `use_relative_step_size=False` for the old default. (core-numerics:CNUM-01)
+- New options: `gradient` and `hessian` take `lower_bound` and `upper_bound` (default `None`). A stencil that crosses
+  a bound shifts to the side with more room (ties: upper side) and shrinks, with recomputed weights, so the callback
+  never runs outside its domain; equal bounds fix a coordinate. Unbounded results do not change.
+  (core-numerics:CNUM-02, point-gradient:PG06)
+- Behavior change: `gradient` and `hessian` check the rounded stencil nodes before the callback:
+  finite, distinct, and within `max(1e-6 * abs(offset), 32 * spacing(...))` of the nominal offsets. Before, a
+  distorted absolute step returned a wrong slope without a signal. The relative default is not affected.
+  (core-numerics:CNUM-03)
+- Behavior change: `gradient`, `hessian`, `gradient_from_function_values`, and `signal_derivative` divide by the step
+  once per derivative order instead of by the step product. Representable derivatives with tiny steps no longer raise
+  `ValueError`. Results change at most in the last bit. (core-numerics:CNUM-04)
+- Behavior change: `gradient` and `hessian` evaluate every stencil node with a nonzero weight, and each weight vector
+  must satisfy its moment equations within `1e-6`. Before, tiny far weights were dropped, which gave a wrong slope for
+  the offsets `(0, 1, 1e8)`. Cost: one more row per tiny far weight. The default stencil does not change.
+  (core-numerics:CNUM-05)
+- Behavior change: `designopt.core.numdiff.gradient` and `hessian` no longer solve and check the weights of the
+  requested stencil before fitting. Only the fitted stencils are checked.
+  A call whose coordinates are all fixed, or an empty batch, with an unusable requested stencil (for example a Hessian
+  with `relative_points=(0, 1)` and equal bounds) now returns zero derivatives instead of raising `ValueError`. The
+  inferred default step uses the requested first-derivative weights without a moment check, so it does not change.
+  The ill-conditioning `RuntimeWarning` now comes from the
+  fitted stencils only, once per distinct stencil and call; an unshifted unusable stencil with a free coordinate still
+  raises before the callback. (R2-006, core-numerics:CNUM-02, CNUM-03)
+- Documentation: the `signal_derivative` docstring and the core README state the exact coordinate tolerance, the real
+  value domain, and the subtraction of the derivative-sample value. (core-numerics:CNUM-06, CNUM-07, CNUM-08)
+- Behavior change: `signal_derivative` subtracts the value at the derivative sample before the weighted sum, and the
+  generated-weight paths of `gradient` and `hessian` always subtract the first stencil response. Before, the
+  subtraction depended on a weight-sum test. Results change at the rounding level. (core-numerics:CNUM-07)
+- Documentation: the `gradient` notes state that the base point is evaluated only for a stencil with a nonzero weight
+  at offset zero, so a central gradient evaluates `2 * n_dimensions` rows per sample.
+  (R2-005, core-numerics:CNUM-02)
+- Behavior change: `integrate_runge_kutta` scales each tableau coefficient by `h` before it weights a stage
+  derivative, so finite steps no longer overflow in the unscaled sum. Trajectories change in the last
+  bit. (core-numerics:CNUM-09)
+- New options and class: `low_pass_filter_first_order` and `derivative_with_low_pass_filter` take
+  `time_constant_policy` (`"clamp"` default or `"error"`), `initial_value` or `initial_derivative`, `continuation`,
+  and `return_state`; `FilterState` records the last sample. Defaults give the former results. (core-geometry:CG-12)
+- Behavior change: the low-pass, derivative, and Spencer filters use an overflow-safe operation order and raise `ValueError`
+  for a nonfinite output. Before, the low-pass filter formed `2 * tau`, which overflowed, and Spencer smoothing of a
+  constant `1e307` returned NaN. Ordinary results change at the rounding level. (core-geometry:CG-13)
+- Behavior change: the startup derivative of `derivative_with_low_pass_filter` subtracts the first sample value before
+  its fit. Before, `1e15 + [0, 1, 4, 9]` gave `-1/3` instead of 0. (core-geometry:CG-14)
+- Behavior change and new option: `ConvexPolytope.classify` returns the largest facet deficit, tolerance included, so
+  a nonpositive score means inside; before, an accepted point could score `+0.0707`. Labels do not change. A nonfinite
+  facet projection or automatic tolerance raises `ValueError` instead of a NaN score. Projections add coordinates in
+  order, so a stored point keeps the projection that placed its plane. Breaking:
+  `find_convex_hull_facet_normal_inside` returns a fifth element `facet_offsets`, and
+  `is_in_convex_hull_with_facet_normal` accepts `facet_offset=None` (default: no shift). (core-geometry:CG-01)
+- Behavior change: `ConvexPolytope.facet_deficits`, `ConvexPolytope.classify`, and
+  `is_in_convex_hull_with_facet_normal` with an explicit `tolerance` no longer form or check the automatic rounding
+  allowance. Before, they raised `ValueError` when that unused allowance was not finite, for example for facet
+  references `2e308` apart or an overflowing `|q - p| @ |n|`, and the message named the projection. Now a finite
+  deficit returns its label. With an omitted tolerance, a
+  non-finite allowance raises a separate `ValueError` that names the rounding allowance and suggests rescaling or an
+  explicit tolerance. The hull extent is computed without an overflow `RuntimeWarning`. `ConvexPolytope` construction
+  and `find_convex_hull_facet_normal_inside` skip the unused allowance work; their results do not change. The default
+  automatic tolerance does not change. (R2-004, core-geometry:CG-01)
+- Behavior change: `find_facet_reference_point_normal` scales each facet edge before its norm and rank test, so valid
+  anisotropic facets and edges near `1e200` get a unit normal instead of a degenerate-facet error. Facet and hull
+  centers use `sum(x / n)`, which stays finite near the float64 limit. Ordinary results change at the rounding level.
+  (core-geometry:CG-02)
+- New option and method: `is_in_convex_hull_with_facet_normal` accepts `variant_score_policy` (default
+  `DeficitScoringPolicy()`), and `ConvexPolytope.facet_deficits` returns the sample-by-facet deficit matrix.
+  Default scores do not change. (core-geometry:CG-03)
+- New function: `designopt.core.geometry.box_measure` multiplies side-length ratios by binary fractions and exponents,
+  so intermediate products cannot overflow or underflow. `Box.measure` uses it: compensating sides such as
+  `[1e-200, 1e-200, 1e200, 1e200]` give 1 instead of 0. Ordinary boxes give bitwise equal measures.
+  (core-geometry:CG-04)
+- Behavior change: `Box.unit_coordinates` scales opposite-sign dimensions by their largest bound magnitude, and
+  `grow_box` grows in unit coordinates of the design space. Boxes whose side length overflows now work. Ordinary
+  results change at the rounding level, so seeded SSO results can move by one rounding unit.
+  (core-geometry:CG-05)
+- Breaking change: `degenerate_distance_policy` is removed from the distance functions. A singular or ill-conditioned
+  covariance (reciprocal condition at most `100 * eps`) raises `ValueError`; choose an explicit metric
+  such as `"euclidean"`. `V` reaches only `"seuclidean"` and `VI` only `"mahalanobis"`, and `boundary_samples` gains
+  `distance_options` for one shared statistic list. Well-conditioned results do not change. (core-geometry:CG-07)
+- Behavior change: `region_limit_line_search` raises `ValueError` for a nonfinite face distance, step, or ray point;
+  before, a tiny direction returned the step `inf`. Bracketing no longer overflows for large `max_iterations`, and
+  bisection stops at a representable bracket. Default results do not change. (core-geometry:CG-08)
+- New options: `random_sample` and `latin_hypercube_sample` accept `max_proposals` (a hard total of proposed rows;
+  `RuntimeError` when spent), and `HitAndRunOptions` accepts `max_steps` (checked before the chain starts).
+  The default `None` sets no limit. (core-geometry:CG-09)
+- Breaking change: `designopt.core.regions.grow_positive_label_region` is removed. No maintained code called it.
+  Grow candidate regions with their `expanded` methods. (core-geometry:CG-16)
+- Breaking change: `designopt.core.geometry.find_triangulation_facets` is removed.
+  Count sorted facets with `numpy.unique(..., axis=0, return_counts=True)`. (core-geometry:CG-17)
+- New options: `SurrogateMapping` accepts `performance_trusted_range` and `feasibility_trusted_range`, `(2, n)` design
+  boxes. Rows outside a box are not predicted and get `+inf` in every measure column; `SurrogateMappingOutput` gains
+  the skipped-prediction masks. Before, a model that failed outside its training range stopped the whole evaluation.
+  The default predicts every row. (evaluation-mapping:EM-05)
+- Fix (behavior change): the `"worst-case"` and `"max"` scorers of `deficit_to_label_score` and `DeficitScoringPolicy`
+  divide satisfying margins by their weights, as `measure_to_deficit` does. Before, a heavier satisfied
+  requirement looked safer; the margins `[-0.5, -1]` with weights `[2, 1]` now score `-0.25` instead of `-1`.
+  Violating rows and the default scores do not change. (evaluation-mapping:EM-01)
+- Behavior change: `ContinuousVariableMapping.from_design_spaces` accepts an equal-endpoint domain for one free node,
+  at that endpoint; two or more nodes there raise `ValueError`. (evaluation-mapping:EM-04)
+- New functions: `designopt.core.plotting.marching_tetrahedra` and `crosses_level` extract a level set of a 3-D grid
+  score, exactly on the plane of an affine score. They moved from the private `designopt.surrogate.plotting_geometry`
+  module, so SSO plots can use them. Results do not change. (xray-projection:XRP-08)
+- Breaking interface change: the count-based `classification_evaluation_metrics` returns nine values. After the
+  first five come balanced accuracy, the false-positive and false-negative rates, and the Matthews correlation
+  coefficient. Code that unpacks five values must take the first five. (surrogate-learning:SL-21)
 - Dependencies: the Pillow requirement is now `pillow>=10.1,<14`, so Pillow 13 is allowed. The workspace lock
   uses Pillow 13.0.0, because Pillow 12.3.0 has published security advisories (fixed in 13.0.0). The lower
   bound is unchanged.
@@ -61,7 +168,7 @@
   characters, depth 32, or 100,000 elements.
 - Removal: `DerivativePolicy` moved to `designopt.point.differentiation` and is exported from `designopt.point`.
   `designopt.core` and `designopt.core.numdiff` no longer provide it. Only point methods use its relative steps; the
-  core `gradient` and `hessian` functions default to absolute steps and keep their own relative-step option.
+  core `gradient` and `hessian` functions keep their own step controls.
 - Removal: `save_print_figure` no longer takes `renderer`, `content_type`, `page_layout`, `paper_position_mode`,
   `eps_level`, `eps_preview`, or `eps_color_space`, and no longer accepts the format `eps-b&w`. Every non-default
   value of these controls raised `ValueError`, because Matplotlib cannot implement it, and the defaults had no
@@ -111,8 +218,6 @@
 - Behavior change: `RequirementSpace.parse`, `requirement_space_labels`, `RungeKuttaMethod.parse`,
   `integrate_runge_kutta`, and `region_limit_line_search` raise `TypeError` when an option name is not a string,
   such as `3` or `None`. Before, they raised `AttributeError` from `casefold`.
-- `find_triangulation_facets` returns facets with shape `(0, k - 1)` for an empty triangulation of `k`-vertex
-  simplices. Before, it returned shape `(0,)`.
 - Typing: `BottomUpMapping.response` and `FunctionalDesignMapping.response` return the new type alias
   `MappingResponse`, and `DesignEvaluator.evaluate` returns the new type alias `EvaluationResponse`. Both are exported
   from `designopt.core`. They name the forms that `coerce_mapping_result` and `coerce_evaluation` accept: the record,
@@ -170,20 +275,13 @@
   adapters, derivative tensor shapes and step rules, region search, grids, integration, immutable records,
   staged outputs, and run archives. Statements about removed machinery were not carried over: the plotting
   `resource_policy` limits and the `sort_min_distance` budget diagnostic.
-- Behavior change: `Box.measure`, `Box.unit_coordinates`, and `grow_box` use their plain formulas with the side
-  length `upper - lower`. The README section "Supported numeric domain" states them. The rescue arithmetic for a side
-  length that overflows is removed: the logarithmic measure, the halved unit coordinates, and the split growth
-  difference. Outside the domain, a local check now raises `ValueError` that names the quantity: a side length, a
-  measure, or a unit coordinate of a nonfixed dimension that is not finite. `points_in_box`, `Box.classify`, and the
-  samplers that check box membership raise for such a box too. Before, `Box([-1e308], [1e308])` gave the unit
-  coordinate 0.5 for the point 0 and finite growth, and an overflowing measure returned infinity. `Box.lengths`
-  still returns an infinite side length, and `Box.interpolate` keeps its convex combination. In-domain results are
-  unchanged: on 1,000 random boxes of one to six dimensions, with widths from 1e-6 to 1e6, centers up to 1e6, and
-  some fixed dimensions, measures, unit coordinates of inside and outside points, and grown boxes are bit-identical.
-  Default box runs and default component runs (`x0**2 <= 1` and `x1**2 <= 0.25` on [-2, 2] x [-1, 1], seeds 19 and
-  7, with one component per variable and with one two-variable component) give identical termination, iterations,
-  measures, and final geometry. Two-variable component runs with 100 samples and 8 iterations are also identical with
-  bounding-box and corner regions for both seeds, and with convex-hull regions for seed 19.
+- Behavior change, partly reverted by core-geometry:CG-04 and CG-05: `Box.measure`, `Box.unit_coordinates`, and
+  `grow_box` used their plain formulas with the side length `upper - lower`, and a side length that overflowed raised
+  `ValueError`. CG-04 and CG-05 restore range-safe forms: `box_measure` multiplies side-length
+  ratios, and unit coordinates and growth scale opposite-sign dimensions. So `Box([-1e308], [1e308])` again gives the
+  unit coordinate 0.5 for the point 0, finite growth, and box membership. A measure outside the float64 range still
+  raises `ValueError`; before this change, it returned infinity. `Box.lengths` still returns an infinite side length,
+  and `Box.interpolate` keeps its convex combination.
 - `convex_hull` no longer rejects a valid hull with a facet vertex at or near the coordinate origin. The check
   that each equation passes through its facet vertices gave each vertex an allowance of 64 machine epsilons times
   that vertex's own magnitude. Qhull computes the facet offset from coordinate differences across the hull, so its
@@ -199,16 +297,16 @@
   binary-exponent and exact-fraction sums in `numdiff`, the exponent-scaled ellipsoid radius, the halved deficit
   difference in `measure_to_deficit`, and the exponent-scaled wide-channel decoding in `convert_base10hexcode_to_rgb`.
   Outside the domain, a local check now raises `ValueError` that names the quantity:
-  - `gradient`, `hessian`, `gradient_from_function_values`, and `signal_derivative` raise when the step product
-    (`h`, `h**2` or `h_i*h_j`, or `h**k`) is not a normal float64 number, before the function is called, and
-    when a derivative is not finite. Before, steps such as 1e155 in a Hessian returned rescued values, and a
-    derivative outside the float64 range raised `OverflowError`.
+  - `gradient`, `hessian`, `gradient_from_function_values`, and `signal_derivative` raise when a derivative is not
+    finite. Before, steps such as 1e155 in a Hessian returned rescued values, and a derivative outside the float64
+    range raised `OverflowError`. Their step check is the stencil-node check of core-numerics:CNUM-03, and they divide
+    by each step in turn (core-numerics:CNUM-04); an earlier check of the step product is removed.
   - `Ellipsoid.normalized_radius_squared` and `classify` raise when a squared normalized radius is not finite, for
     example when `x - center` overflows. Before, an overflowing offset gave a rescued radius and an overflowing
     square gave infinity. `Ellipsoid.quadratic_form` raises `ValueError` instead of `OverflowError`.
   - `measure_to_deficit` raises when `measure - limit` overflows. Before, halved operands gave a finite deficit.
   - `convert_base10hexcode_to_rgb` raises for `number_digits` above 255. Before, it returned values near zero.
-  The zero-sum constant subtraction and the step representability check stay. In-domain results are unchanged:
+  The constant subtraction stays; it is unconditional since core-numerics:CNUM-07. In-domain results are unchanged:
   at 1,000 random points with `|x|` from 1e-6 to 1e6, with absolute and relative steps, gradients and Jacobians
   with the stencils `(-1, 0, 1)` and `(0, 1)` and the reuse path are bit-identical. Ellipsoid radii, deficits, and
   colors with up to 255 digits are bit-identical. Other gradient stencils, Hessians, and signal derivatives differ
@@ -254,8 +352,9 @@
   Import `Predictor` from `designopt.core.mapping` and `ScoreFunction` from `designopt.core.evaluation`.
 - Behavior change: `designopt.core.geometry` no longer re-exports grid and labeled-sample region functions.
   Import `DesignSpaceGridData` and `compute_design_space_grid_value` from `designopt.core.grid`.
-  Import `boundary_samples`, `closest_points_with_different_labels`, `grow_positive_label_region`,
-  `region_limit_line_search`, `select_max_distance`, and `sort_min_distance` from `designopt.core.regions`.
+  Import `boundary_samples`, `closest_points_with_different_labels`, `region_limit_line_search`,
+  `select_max_distance`, and `sort_min_distance` from `designopt.core.regions` (`grow_positive_label_region` is
+  removed, core-geometry:CG-16).
   `dir(designopt.core.geometry)` no longer lists these names.
 - Behavior change: Merge `ResourceBudgetPolicy` and `WorkbookReadLimits` into one reader-limit type, `InputLimits`.
   Import it from `designopt.core`. Its module is `designopt.core.input_limits`.
@@ -278,8 +377,8 @@
   These functions do not read untrusted input. File readers keep their limits.
   Remove the `resource_policy` parameter and the policy caps that it enforced.
   `compute_design_space_grid_value`, `gradient`, and `hessian` lose the evaluation and memory-estimate caps.
-  `integrate_runge_kutta`, `select_max_distance`, `sort_min_distance`, and `grow_positive_label_region`
-  lose the sample, evaluation, and memory-estimate caps.
+  `integrate_runge_kutta`, `select_max_distance`, and `sort_min_distance` lose the sample, evaluation, and
+  memory-estimate caps.
   `random_sample`, `latin_hypercube_sample`, `full_factorial_sample`, and `point_hit_and_run_sample`
   lose the sample, evaluation, and memory-estimate caps.
   `ContinuousVariableMapping.from_design_spaces`, `prepare_distance_metric`, `colormap_viridis`, and `colormap_cmocean`

@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import pickle
 from dataclasses import replace
+from statistics import NormalDist
 
 import numpy as np
 import pytest
 
+from designopt.core.evaluation import DeficitScoringPolicy
 from designopt.core.geometry import Box
 from designopt.sso import (
     ConvexHullRegion,
@@ -173,7 +175,7 @@ def test_planar_generation_growth_update_measure_and_shape() -> None:
 
 
 def test_planar_controls_normalize_validate_and_prune() -> None:
-    """Exercise logical coercion, negative rounding digits, and update cadence."""
+    """Exercise logical coercion, the equal-normal pruning pass, and update cadence."""
 
     region = PlanarRegion(
         Box(np.zeros(2), np.ones(2)),
@@ -184,11 +186,10 @@ def test_planar_controls_normalize_validate_and_prune() -> None:
         check_duplicate_points_update=1,  # type: ignore[arg-type]
         perform_detailed_redundancy_check=0,  # type: ignore[arg-type]
         compute_variant_score=1,  # type: ignore[arg-type]
-        redundancy_digit_rounding_tolerance=-2,
     )
     assert not region.normalize_growth_direction
     assert region.check_redundant_trimming_growth
-    assert region.redundancy_digit_rounding_tolerance == -2
+    assert region.check_redundancy_cadence == 1
     samples = np.array([[0, 0], [0, 1], [0.5, 0], [0.5, 1], [1, 1]], dtype=float)
     weak = PlanarCut(np.array([0.8, 0.5]), np.array([-1.0, 0.0]), np.ones(2))
     strong = PlanarCut(np.array([0.6, 0.5]), np.array([-1.0, 0.0]), np.ones(2))
@@ -280,22 +281,63 @@ def test_explicit_measure_estimates_preserve_cached_meaning() -> None:
         [[0, 0], [1, 1]], [PlanarCut([0, 0], [1, -1], [1, 1])]
     )
     scalar = region.measure
-    refinement = region.estimate_measure(1000, seed=4, maximum_evaluations=1000)
-    repeat = region.estimate_measure(1000, seed=4, maximum_evaluations=0)
+    refinement = region.estimate_measure(1000, seed=4)
+    repeat = region.estimate_measure(1000, seed=4)
     assert refinement.value == pytest.approx(0.5, abs=0.06)
     assert refinement.evaluations == 1000
     assert repeat.cache_hit and repeat.evaluations == 0
     assert repeat.value == pytest.approx(refinement.value, abs=1e-12)
+    assert repeat.accepted_count == refinement.accepted_count
     assert region.measure == pytest.approx(scalar, abs=1e-12)
-    with pytest.raises(ValueError, match="maximum_evaluations"):
-        region.estimate_measure(1001, maximum_evaluations=1000)
+
+
+def test_zero_and_full_hits_keep_a_positive_width_wilson_interval() -> None:
+    """Twenty samples with no hit and with only hits keep the Wilson bound z**2 / (n + z**2).
+
+    With z = 1.959964 for 95 percent, that bound is 3.8415 / 23.8415 = 0.1611. The standard
+    error is zero in both cases, although twenty samples cannot certify an empty or a full box.
+    The cut x >= 0 keeps every sample, so the full region is still sampled.
+    """
+    domain = Box([0.0], [1.0])
+    z_squared = NormalDist().inv_cdf(0.975) ** 2
+    bound = z_squared / (20 + z_squared)
+    empty = PlanarRegion(domain).generated(
+        np.empty((0, 1)), (PlanarCut([2.0], [1.0], [1.0]),), envelope=domain
+    )
+    full = PlanarRegion(domain).generated([[0.0], [1.0]], (PlanarCut([0.0], [1.0], [1.0]),))
+    none_inside = empty.estimate_measure(20)
+    all_inside = full.estimate_measure(20)
+    assert none_inside.accepted_count == 0 and none_inside.standard_error == 0.0
+    assert none_inside.fraction_interval == pytest.approx((0.0, bound), abs=1e-12)
+    assert none_inside.measure_interval == pytest.approx((0.0, bound), abs=1e-12)
+    assert all_inside.accepted_count == 20 and all_inside.standard_error == 0.0
+    assert all_inside.fraction_interval == pytest.approx((1.0 - bound, 1.0), abs=1e-12)
+    assert all_inside.confidence_level == pytest.approx(0.95)
+    with pytest.raises(ValueError, match="confidence_level"):
+        full.estimate_measure(20, confidence_level=1.0)
+
+
+@pytest.mark.parametrize("region_type", [PlanarRegion, CornerRemovalRegion])
+def test_uncut_region_measure_is_the_exact_envelope_measure(
+    region_type: type[PlanarRegion] | type[CornerRemovalRegion],
+) -> None:
+    """Without cuts the region is its envelope [0.2, 0.8] x [0.1, 0.6], of area 0.3.
+
+    The estimate draws no sample, so its intervals have zero width.
+    """
+    region = region_type(Box([0.0, 0.0], [1.0, 1.0])).generated([[0.2, 0.1], [0.8, 0.6]])
+    estimate = region.estimate_measure(50)
+    assert estimate.value == pytest.approx(0.3, abs=1e-12)
+    assert (estimate.evaluations, estimate.accepted_count) == (0, None)
+    assert estimate.fraction_interval == (1.0, 1.0)
+    assert estimate.measure_interval == pytest.approx((0.3, 0.3), abs=1e-12)
 
 
 def test_measure_of_a_region_with_many_evidence_rows_stays_available() -> None:
-    """20,000 evidence rows ask for 200,000 samples; the property uses its 100,000-row bound.
+    """20,000 evidence rows ask for 200,000 samples, and the property uses all of them.
 
-    The cut x >= y keeps half of the unit square. The Monte Carlo standard error with 100,000
-    samples is about 0.0016, so the estimate lies well within 0.01 of the area 0.5.
+    The cut x >= y keeps half of the unit square. The Monte Carlo standard error with 200,000
+    samples is about 0.0011, so the estimate lies well within 0.01 of the area 0.5.
     """
     evidence = np.random.default_rng(5).random((20_000, 2))
     region = PlanarRegion(Box([0, 0], [1, 1])).generated(
@@ -338,6 +380,35 @@ def test_no_cut_region_can_ignore_its_definition_box(
     region = region_type(Box([0.0, 0.0], [1.0, 1.0])).generated([[0.2, 0.2], [0.8, 0.8]])
     assert region.classify([[0.1, 0.1]], include_bounding_box=False).is_inside[0]
     assert not region.classify([[0.1, 0.1]]).is_inside[0]
+
+
+@pytest.mark.parametrize("region_type", [PlanarRegion, CornerRemovalRegion])
+def test_pending_region_can_ignore_its_envelope(
+    region_type: type[PlanarRegion] | type[CornerRemovalRegion],
+) -> None:
+    """A pending region is its envelope [0.4, 0.6]; without the envelope it is the domain [0, 1].
+
+    With ``include_bounding_box=False``, membership tests the domain, also before any
+    evidence exists.
+    """
+    pending = region_type(Box([0.0], [1.0])).initialize_from_box(Box([0.4], [0.6]))
+    assert not pending.classify([[0.2]]).is_inside[0]
+    assert pending.classify([[0.2]], include_bounding_box=False).is_inside[0]
+
+
+def test_planar_query_tolerance_is_not_limited_by_the_proposal_box() -> None:
+    """The cut x >= 0.5 with query tolerance 0.1 accepts x = 0.45 inside the envelope [0, 1].
+
+    The proposal box [0.5, 1] uses the configured tolerance 0, so membership tests the envelope
+    instead.
+    """
+    bounds = Box([0.0], [1.0])
+    region = PlanarRegion(bounds, tolerance=0.0).generated(
+        [[0.5], [1.0]], (PlanarCut([0.5], [1.0], [1.0]),), envelope=bounds
+    )
+    np.testing.assert_allclose(region.sampling_box.as_array(), [[0.5], [1.0]])
+    assert not region.classify([[0.45]]).is_inside[0]
+    assert region.classify([[0.45]], distance_to_plane_tolerance=0.1).is_inside[0]
 
 
 @pytest.mark.parametrize("width", [1e-16, 1e-9, 1.0, 1e9])
@@ -429,19 +500,21 @@ def test_unavailable_hull_does_not_mean_empty_geometry() -> None:
     """A hard work cap gives None geometry while membership remains usable.
 
     Unavailable change evidence reports no change value, so it cannot certify an unchanged region.
+    The cut x + y >= 1 makes the region convex geometry; an uncut region is a box, which two
+    comparisons describe by its endpoints without any reconstruction work.
     """
-    region = _defined(Box([0, 0], [1, 1]))
+    region = _defined(Box([0, 0], [1, 1]), (PlanarCut([0.5, 0.5], [1.0, 1.0], [1.0, 1.0]),))
     result = region.convex_hull_evidence(maximum_candidates=1)
     assert not result.complete and result.status == "work-limit"
     assert result.vertices is None and result.simplices is None and result.measure is None
     assert region.classify([[0.5, 0.5]]).is_inside[0]
-    policy = GeometryWorkPolicy(maximum_cells=1)
+    policy = GeometryWorkPolicy(maximum_cells=1, maximum_combinations=1)
     evidence = geometry_change_evidence(region, region, policy=policy)
     assert evidence.change is None and not evidence.complete and evidence.status == "work-limit"
     with pytest.raises(GeometryUnavailableError, match="maximum_candidates"):
         region.convex_hull(maximum_candidates=1)
     with pytest.raises(GeometryUnavailableError) as unavailable:
-        geometry_is_subset(region, region, policy=policy)
+        geometry_is_subset(region, replace(region), policy=policy)
     assert unavailable.value.status == "work-limit"
 
 
@@ -564,15 +637,29 @@ def _grid(bounds: Box, count: int) -> np.ndarray:
 
 
 def test_stored_redundancy_witnesses_keep_the_cuts_of_a_full_check() -> None:
-    """An update that reuses witnesses removes only y <= 0.8, as a check without them does."""
+    """An update that reuses witnesses removes only y <= 0.8, as a check without them does.
+
+    Only an update that adds cuts runs the detailed check. A copy of x >= 0.2
+    adds no constraint, but it runs the check, which stores one witness per cut. An evidence
+    refresh without cuts keeps the redundant y <= 0.8. The new cut tightens the proposal box to
+    y <= 0.72, at the corner (0.68, 0.72), but every later update keeps the envelope of
+    ``checked``, the box [0.2, 0.8]^2 of its inside grid rows.
+    """
     bounds, square, new = _cut_square()
     region = PlanarRegion(bounds, check_redundancy_cadence=1).generated(_grid(bounds, 6), square)
-    checked = region.updated(())
+    checked = region.updated((square[0],))
     assert len(checked.cuts) == 5
     expected = (*square[:3], square[4], new)
     for updated in (checked.updated((new,)), replace(checked).updated((new,))):
         assert len(updated.cuts) == len(expected)
         assert all(kept is cut for kept, cut in zip(updated.cuts, expected, strict=True))
+    refreshed = region.generated(_grid(bounds, 6), (*square, new)).updated(())
+    assert len(refreshed.cuts) == 6
+    tightened = checked.updated((new,))
+    np.testing.assert_allclose(tightened.sampling_box.upper, [0.8, 0.72], atol=1e-9)
+    np.testing.assert_array_equal(
+        tightened.updated(()).membership_box.as_array(), checked.membership_box.as_array()
+    )
 
 
 def test_pruning_witnesses_prove_each_kept_cut_necessary() -> None:
@@ -785,11 +872,18 @@ def test_corner_shape_flag_and_measure_do_not_touch_global_rng() -> None:
 
 
 def test_default_corner_cadence_preserves_empty_geometry() -> None:
-    """Opposing open orthants covering the interval remain excluded after pruning."""
+    """Opposing open orthants covering the interval remain excluded after pruning.
+
+    Nine refreshes without cuts count nine pruning events. The tenth event, an update that adds
+    a copy of x < 0.6, reaches the default cadence and runs the partition proof.
+    """
     cuts = (CornerCut([0.6], [False]), CornerCut([0.4], [True]))
-    region = CornerRemovalRegion(Box([0], [1])).generated([[0], [1]], cuts)
-    for _ in range(10):
+    region = CornerRemovalRegion(Box([0], [1])).generated([[0], [1]], cuts, envelope=Box([0], [1]))
+    for _ in range(9):
         region = region.updated(())
+    region = region.updated(cuts[:1])
+    assert region.redundancy_check_count == 0
+    assert len(region.cuts) == 2
     assert not np.any(region.classify([[0], [0.4], [0.5], [0.6], [1]]).is_inside)
     assert region.measure == pytest.approx(0, abs=1e-12)
 
@@ -798,34 +892,67 @@ def test_default_corner_cadence_preserves_empty_geometry() -> None:
 def test_corner_proof_preserves_opposing_cuts_and_budgeted_boundary(maximum_cells: int) -> None:
     """A finite proof cannot delete either side of a retained singleton.
 
-    The opposing open orthants x < 0.5 and x > 0.5 leave only the point 0.5. A one-cell cap
-    stops the redundancy proof, and a hundred-cell cap completes it; both keep the point.
+    The opposing open orthants x < 0.5 and x > 0.5 leave only the point 0.5. An update adds a
+    copy of x > 0.5, which dominance removes, and runs the proof. A one-cell cap stops the
+    proof, and a hundred-cell cap completes it; both keep the point.
     """
     cuts = (CornerCut([0.5], [False]), CornerCut([0.5], [True]))
     region = (
         CornerRemovalRegion(
             Box([0], [1]), redundancy_maximum_cells=maximum_cells, check_redundancy_cadence=1
         )
-        .generated([[0], [1]], cuts)
-        .updated(())
+        .generated([[0], [1]], cuts, envelope=Box([0], [1]))
+        .updated(cuts[1:])
     )
+    assert len(region.cuts) == 2
     np.testing.assert_array_equal(
         region.classify([[0.25], [0.5], [0.75]]).is_inside, [False, True, False]
     )
 
 
-@pytest.mark.parametrize("batch_size", [1, 64])
-def test_corner_proof_batches_preserve_necessary_open_boundary_cut(batch_size: int) -> None:
-    """Exact partition batching retains a boundary that finite anchor evidence could miss."""
+def test_corner_proof_keeps_a_necessary_open_boundary_cut() -> None:
+    """The proof keeps x > 0, which leaves only the point 0, and removes the empty x < 0.
+
+    Finite anchor evidence could miss the retained boundary point. The partition proof
+    classifies the knots 0 and 1 and the midpoint 0.5, so it keeps the boundary cut. The cut
+    x < 0 removes no domain point, so the proof removes it.
+    """
     domain = Box([0.0], [1.0])
-    region = CornerRemovalRegion(
-        domain,
-        check_redundancy_cadence=1,
-        redundancy_batch_size=batch_size,
-    ).generated(domain.as_array())
-    updated = region.updated((CornerCut([0.0], [True]),))
+    region = CornerRemovalRegion(domain, check_redundancy_cadence=1).generated(domain.as_array())
+    updated = region.updated((CornerCut([0.0], [True]), CornerCut([0.0], [False])))
+    assert len(updated.cuts) == 1
+    np.testing.assert_array_equal(updated.cuts[0].corner_direction, [True])
     np.testing.assert_array_equal(
         updated.classify([[0.0], [0.5], [1.0]]).is_inside, [True, False, False]
+    )
+
+
+def test_corner_partition_proof_runs_only_at_updates_that_add_cuts() -> None:
+    """The orthant x > 0.5, y > 0.5 is covered by x > 0.5, y < 0.8 and x > 0.4, y > 0.7.
+
+    No cut contains another, so only the partition proof can remove the covered cut. A refresh
+    without cuts keeps it. The next update that adds a cut removes it, and the membership of
+    every grid row equals that of the same update without pruning.
+    """
+    bounds = Box([0.0, 0.0], [1.0, 1.0])
+    first = CornerCut([0.5, 0.8], [True, False])
+    second = CornerCut([0.4, 0.7], [True, True])
+    covered = CornerCut([0.5, 0.5], [True, True])
+    new = CornerCut([0.1, 0.1], [False, False])
+    region = CornerRemovalRegion(bounds, check_redundancy_cadence=1).generated(
+        bounds.as_array(), (first, second, covered), envelope=bounds
+    )
+    refreshed = region.updated(())
+    assert len(refreshed.cuts) == 3
+    updated = refreshed.updated((new,))
+    np.testing.assert_array_equal(
+        np.vstack([cut.anchor for cut in updated.cuts]), [[0.5, 0.8], [0.4, 0.7], [0.1, 0.1]]
+    )
+    grid = _grid(bounds, 21)
+    unpruned = refreshed.updated((new,), prune_redundant=False)
+    assert len(unpruned.cuts) == 4
+    np.testing.assert_array_equal(
+        updated.classify(grid).is_inside, unpruned.classify(grid).is_inside
     )
 
 
@@ -860,7 +987,6 @@ def test_candidate_region_constructor_options_are_behavioral() -> None:
         check_redundancy_cadence=2,
         perform_detailed_redundancy_check=False,
         measure_estimation_factor=2,
-        redundancy_digit_rounding_tolerance=8,
         growth_direction_type="away-from-center",
         compute_variant_score=True,
     )
@@ -897,7 +1023,7 @@ def test_candidate_region_constructor_options_are_behavioral() -> None:
             check_duplicate_points_growth=True,
             check_duplicate_points_update=False,
             check_redundancy_cadence=2,
-            redundancy_batch_size=8,
+            redundancy_maximum_cells=8,
             perform_detailed_redundancy_check=False,
             measure_estimation_factor=2,
             use_3d_operations=True,
@@ -910,3 +1036,148 @@ def test_candidate_region_constructor_options_are_behavioral() -> None:
         np.testing.assert_array_equal(corner.classify(probe).is_inside, [False, False, True])
         expected = [False, False, True] if growth_type == "isotropic" else [True, False, True]
         np.testing.assert_array_equal(grown_corner.classify(probe).is_inside, expected)
+
+
+@pytest.mark.parametrize("region_type", [PlanarRegion, CornerRemovalRegion])
+def test_update_keeps_the_envelope_and_labels_rows_by_default_membership(
+    region_type: type[PlanarRegion] | type[CornerRemovalRegion],
+) -> None:
+    """New rows (0.1, 0.1) and (0.9, 0.9) lie outside the kept envelope [0.4, 0.6]^2.
+
+    Outside rows cannot widen the region, and every evidence label equals the membership of
+    its row, so both rows are labeled outside.
+    """
+    bounds = Box([0.0, 0.0], [1.0, 1.0])
+    region = region_type(bounds).generated([[0.4, 0.4], [0.6, 0.6]])
+    updated = region.update_candidate_space([[0.1, 0.1], [0.9, 0.9], [0.5, 0.5]])
+    np.testing.assert_allclose(updated.sampling_box.as_array(), [[0.4, 0.4], [0.6, 0.6]])
+    np.testing.assert_array_equal(
+        updated.classify([[0.1, 0.1], [0.9, 0.9], [0.5, 0.5]]).is_inside, [False, False, True]
+    )
+    assert updated.definition is not None
+    np.testing.assert_array_equal(
+        updated.definition.is_inside, updated.classify(updated.definition.samples).is_inside
+    )
+
+
+@pytest.mark.parametrize(
+    ("region", "row", "cut"),
+    [
+        (PlanarRegion(Box([0.0], [1.0])), [0.2], PlanarCut([0.5], [1.0], [1.0])),
+        (CornerRemovalRegion(Box([0.0], [1.0])), [0.8], CornerCut([0.5], [True])),
+    ],
+)
+def test_generation_without_an_envelope_or_inside_evidence_raises(
+    region: PlanarRegion | CornerRemovalRegion, row: list[float], cut: PlanarCut | CornerCut
+) -> None:
+    """A cut removes the only row, so no evidence defines where the region is."""
+    with pytest.raises(ValueError, match="envelope or inside evidence"):
+        region.generated([row], (cut,))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("region_type", [PlanarRegion, CornerRemovalRegion])
+def test_boundary_limited_growth_keeps_rows_on_their_rays_and_outside_rows_fixed(
+    region_type: type[PlanarRegion] | type[CornerRemovalRegion],
+) -> None:
+    """Growth 0.5 moves (0.1, 0.4) away from the centroid (0.5, 0.5) until x reaches zero.
+
+    The unit direction is (-0.4, -0.1) / sqrt(0.17). The face x = 0 is 0.1 / 0.9701 = 0.1031
+    away, so the row stops at (0, 0.4 - 0.1031 * 0.2425) = (0, 0.375) on its ray. The row
+    (1.5, 0.5) lies outside the domain; it stays unchanged and adds no row at (1, 0.5).
+    """
+    bounds = Box([0.0, 0.0], [1.0, 1.0])
+    region = region_type(bounds).generated([[0.1, 0.4], [0.9, 0.6], [0.5, 0.5]])
+    region = region.update_candidate_space([[1.5, 0.5]])
+    grown = region.expanded(0.5)
+    assert grown.definition is not None
+    samples = grown.definition.samples
+    assert np.any(np.all(np.isclose(samples, [0.0, 0.375], rtol=0, atol=1e-12), axis=1))
+    assert np.any(np.all(samples == [1.5, 0.5], axis=1))
+    assert not np.any(np.all(np.isclose(samples, [1.0, 0.5], rtol=0, atol=1e-12), axis=1))
+
+
+def test_planar_growth_moves_each_plane_by_the_growth_rate_in_unit_coordinates() -> None:
+    """The cut x + y >= 5.5 in [0, 10] x [0, 1] moves outward by exactly 0.1 in unit coordinates.
+
+    With u = x / 10 and v = y, the cut is 10 u + v >= 5.5 with normal m = (10, 1). Its unit
+    offset 5.5 / |m| = 0.5473 drops to 0.4473, although the cut normalization (1, 1) is not
+    proportional to the domain widths. Moving along the physical normal (1, 1) would move
+    the plane by only 0.0774.
+    """
+    domain = Box([0.0, 0.0], [10.0, 1.0])
+    cut = PlanarCut([5.0, 0.5], [1.0, 1.0], [1.0, 1.0])
+    region = PlanarRegion(domain).generated([[10.0, 1.0], [6.0, 0.5]], (cut,), envelope=domain)
+    grown = region.expanded(0.1)
+
+    def unit_offset(moved: PlanarCut) -> float:
+        """Return the plane offset along its unit normal in unit-domain coordinates."""
+        normal = moved.direction * domain.lengths
+        anchor = domain.unit_coordinates(moved.anchor[None, :])[0]
+        return float(anchor @ normal / np.linalg.norm(normal))
+
+    assert len(grown.cuts) == 1
+    assert unit_offset(cut) - unit_offset(grown.cuts[0]) == pytest.approx(0.1, abs=1e-12)
+
+
+def test_nearly_parallel_cuts_that_bound_a_narrow_strip_are_both_kept() -> None:
+    """The cuts x >= 0.5 and x + 4e-11 y >= 0.5 + 4e-11 differ only near y = 0.
+
+    At y = 0 the second cut requires x >= 0.5 + 4e-11, so it rejects (0.5 + 2e-11, 0), which
+    the first cut accepts. Neither cut is implied by the other, so pruning keeps both.
+    """
+    bounds = Box([0.0, 0.0], [1.0, 1.0])
+    cuts = (
+        PlanarCut([0.5, 0.0], [1.0, 0.0], [1.0, 1.0]),
+        PlanarCut([0.5, 1.0], [1.0, 4e-11], [1.0, 1.0]),
+    )
+    reduced, _ = prune_planar_cuts(cuts, bounds)
+    assert len(reduced) == 2
+    region = PlanarRegion(bounds, cuts=reduced)
+    assert not region.classify([[0.5 + 2e-11, 0.0]], include_bounding_box=False).is_inside[0]
+
+
+def test_corner_update_detaches_anchors_with_the_spans_of_the_prior_region() -> None:
+    """A detach tolerance of 0.02 of the prior unit spans aligns the anchor 0.95 with 0.96.
+
+    The prior inside evidence spans the unit square. The upper-left removal at (0.95, 0.4)
+    therefore moves to (0.96, 0.4) and removes (0.955, 0.9). The inside rows after the update
+    span only 0.05 in x, a span that would not align these anchors.
+    """
+    bounds = Box([0.0, 0.0], [1.0, 1.0])
+    corners = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+    region = CornerRemovalRegion(bounds, detach_tolerance=0.02).generated(
+        corners, (CornerCut([0.96, 0.4], [True, True]),)
+    )
+    updated = region.updated(
+        (CornerCut([0.95, 0.4], [False, True]), CornerCut([0.9, -1.0], [False, True]))
+    )
+    np.testing.assert_allclose(updated.cuts[1].anchor, [0.96, 0.4], rtol=0, atol=1e-12)
+    assert not updated.classify([[0.955, 0.9]]).is_inside[0]
+
+
+def test_planar_variant_score_policy_changes_the_score_but_not_the_labels() -> None:
+    """At (0.8, 0.8) both cuts x <= 0.6 and y <= 0.6 have deficit 0.2.
+
+    The default variant score is the Euclidean norm sqrt(0.08); the worst-case scorer gives 0.2.
+    """
+    bounds = Box(np.zeros(2), np.ones(2))
+    samples = np.array([[0.0, 0.0], [0.5, 0.5], [1.0, 1.0]])
+    cuts = (
+        PlanarCut(np.array([0.6, 0.0]), np.array([-1.0, 0.0]), np.ones(2)),
+        PlanarCut(np.array([0.0, 0.6]), np.array([0.0, -1.0]), np.ones(2)),
+    )
+    worst = PlanarRegion(
+        bounds,
+        compute_variant_score=True,
+        variant_score_policy=DeficitScoringPolicy(score_bad="worst-case"),
+    ).generated(samples, cuts)
+    default = PlanarRegion(bounds, compute_variant_score=True).generated(samples, cuts)
+    probes = [[0.8, 0.8], [0.3, 0.3]]
+    result = worst.classify(probes, include_bounding_box=False)
+    np.testing.assert_array_equal(
+        result.is_inside, default.classify(probes, include_bounding_box=False).is_inside
+    )
+    assert result.score[0] == pytest.approx(0.2, abs=1e-12)
+    assert default.classify(probes, include_bounding_box=False).score[0] == pytest.approx(
+        np.sqrt(0.08), abs=1e-12
+    )

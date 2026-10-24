@@ -75,6 +75,50 @@ def test_random_rejection_keeps_only_region_points() -> None:
     assert np.all(np.sum(sample, axis=1) <= 1.0)
 
 
+@pytest.mark.parametrize("sampler", [random_sample, latin_hypercube_sample])
+def test_proposal_limit_bounds_region_criterion_evaluations_exactly(
+    sampler: Callable[..., np.ndarray],
+) -> None:
+    """The limit 7 for four rows allows one batch of four rows and one batch of three rows.
+
+    The criterion rejects every row, so the sample cannot fill before the limit is spent.
+    """
+    evaluated_rows: list[int] = []
+
+    def reject_every_row(points: np.ndarray) -> np.ndarray:
+        evaluated_rows.append(points.shape[0])
+        return np.zeros(points.shape[0], dtype=bool)
+
+    with pytest.raises(RuntimeError, match="proposal limit reached"):
+        sampler(
+            _UNIT_BOX,
+            4,
+            rng=np.random.default_rng(5),
+            region_criterion=reject_every_row,
+            max_proposals=7,
+        )
+    assert evaluated_rows == [4, 3]
+
+
+def test_hit_and_run_step_budget_is_checked_before_the_chain_starts() -> None:
+    """Burn-in 100 and three samples with thinning 10 need 130 steps, one more than 129."""
+    evaluated_rows: list[int] = []
+
+    def accept_every_row(points: np.ndarray) -> np.ndarray:
+        evaluated_rows.append(points.shape[0])
+        return np.ones(points.shape[0], dtype=bool)
+
+    with pytest.raises(ValueError, match="max_steps=129"):
+        point_hit_and_run_sample(
+            _UNIT_BOX,
+            3,
+            rng=np.random.default_rng(5),
+            region_criterion=accept_every_row,
+            options=HitAndRunOptions(max_steps=129),
+        )
+    assert evaluated_rows == []
+
+
 def test_random_backend_dtype_controls_precision_and_advances_generator() -> None:
     """Single-precision draws are unchanged by a float32 round trip."""
     actual_rng = np.random.default_rng(19)

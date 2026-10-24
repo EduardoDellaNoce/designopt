@@ -25,6 +25,9 @@ from designopt.sso import (
     BoxOptimizationResult,
     BoxSsoOptions,
     FastForwardEvaluator,
+    MappingEvaluator,
+    SolutionSpacePurityEstimate,
+    estimate_solution_space_purity,
     optimize_box,
 )
 from designopt.surrogate import CrossValidationResult, LinearSurrogate, cross_validate
@@ -49,15 +52,16 @@ class DataToSolutionSpaceResult(ImmutableArrayRecord):
     solution_space : BoxOptimizationResult
         Final box Solution Space Optimization (SSO) result,
         including the candidate box and sampled trace.
-    validation_purity : float
-        Fraction of an independent, uniformly sampled validation set whose
-        noise-free measures satisfy both performance intervals.
+    validation : SolutionSpacePurityEstimate
+        Independent, uniformly sampled validation set of the candidate box, evaluated with
+        the noise-free system. ``empirical_purity`` is the fraction whose measures satisfy
+        both performance intervals, and ``purity_interval`` its 95 percent Wilson interval.
     """
 
     cross_validation: CrossValidationResult
     optimum: MappedOptimizationResult
     solution_space: BoxOptimizationResult
-    validation_purity: float
+    validation: SolutionSpacePurityEstimate
 
 
 def noise_free_system(designs: FloatArray) -> FloatArray:
@@ -194,6 +198,8 @@ def run(
     Notes
     -----
     The purity is a Monte Carlo estimate, not a proof of robust feasibility.
+    :func:`designopt.sso.estimate_solution_space_purity` reports it with a 95 percent Wilson
+    score interval, which states the finite-sample uncertainty of the estimate.
 
     Cross-validation assesses predictions on observation groups withheld from their
     corresponding training fits.
@@ -243,21 +249,26 @@ def run(
         ),
         rng=generator,
     )
-    validation_designs = generator.uniform(
-        solution_space.candidate_box.lower,
-        solution_space.candidate_box.upper,
-        size=(validation_samples, design_space.dimension),
+    # Validate with the noise-free system, not the learned surrogate: fresh uniform draws
+    # from the returned box, their accepted fraction, and its 95 percent Wilson interval.
+    true_system = MappingEvaluator(
+        noise_free_system,
+        performance_lower=lower_limits,
+        performance_upper=upper_limits,
     )
-    validation_measures = noise_free_system(validation_designs)
-    is_valid = np.all(
-        (validation_measures >= lower_limits) & (validation_measures <= upper_limits),
-        axis=1,
+    validation = estimate_solution_space_purity(
+        true_system,
+        solution_space.candidate_box,
+        solution_space.candidate_box,
+        validation_samples,
+        rng=generator,
     )
+    assert validation is not None
     return DataToSolutionSpaceResult(
         cross_validation,
         optimum,
         solution_space,
-        float(np.mean(is_valid)),
+        validation,
     )
 
 
@@ -266,4 +277,5 @@ if __name__ == "__main__":
     print("cross-validation RMSE", result.cross_validation.metrics.rmse)
     print("solution box")
     print(result.solution_space.candidate_box.as_array())
-    print(f"independent noise-free purity: {result.validation_purity:.4f}")
+    print(f"independent noise-free purity: {result.validation.empirical_purity:.4f}")
+    print(f"95 percent Wilson interval: {result.validation.purity_interval}")

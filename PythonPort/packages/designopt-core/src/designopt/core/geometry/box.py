@@ -3,14 +3,23 @@
 Each dimension has an inclusive lower and upper bound. Equal bounds fix that dimension.
 Normalized violations compare distances with side lengths.
 
-Supported numeric domain: ordinary engineering magnitudes in double precision.
-The measure, unit coordinates, and growth use the plain side length upper - lower.
-They do not rescale differences or products that leave the float64 range.
-Outside the domain, a local check raises ValueError that names the quantity:
-a side length, a measure, or a unit coordinate that is not finite.
-Box.lengths itself returns an infinite side length when upper - lower overflows.
-Box.interpolate forms a convex combination of the bounds, so it stays finite for any
-finite bounds.
+Supported numeric domain: every finite box. The maps between physical and unit
+coordinates, the growth, and the measure act on any finite bounds, also when the side length
+upper - lower of opposite-sign bounds overflows. The forms are:
+
+- Box.interpolate forms the convex combination (1 - u) * lower + u * upper for opposite-sign
+  bounds.
+- Box.unit_coordinates divides opposite-sign bounds and points by s = max(|lower|, |upper|)
+  before the subtraction: (x/s - lower/s) / (upper/s - lower/s).
+- grow_box moves the faces in unit coordinates of the design space and interpolates back.
+- box_measure splits each side length into a binary fraction and an exponent, multiplies the
+  fractions, and adds the exponents, so wide and thin sides compensate without an
+  intermediate overflow or underflow.
+
+A query point far outside a box can still give a unit coordinate that is not finite. This
+raises ValueError that names the sample and the dimension. Box.measure raises ValueError
+when the final measure exceeds the float64 range. Box.lengths returns an infinite side
+length when upper - lower overflows.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,9 +27,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import (
     BoolArray,
@@ -100,26 +111,25 @@ class Box(ImmutableArrayRecord):
     def measure(self) -> float:
         """Return the box hypervolume, the product of its side lengths in any dimension.
 
-        A fixed dimension has zero side length, so its box has zero measure.
+        A fixed dimension has zero side length, so its box has zero measure. A box without
+        dimensions has the empty product one.
 
         Returns
         -------
         float
-            Product of all side lengths.
+            Product of all side lengths, from :func:`box_measure`. Side lengths that
+            compensate, such as 1e-200 and 1e200, give their finite product. A product below
+            the float64 range returns zero.
 
         Raises
         ------
         ValueError
-            If a side length or the product is not finite. The module docstring states the
-            supported numeric domain.
+            If the final product exceeds the float64 range, about 1.8e308.
         """
 
-        lengths = _finite_lengths(self, "box")
-        # An overflowing product gives infinity; the check reports it.
-        with np.errstate(over="ignore"):
-            measure = float(np.prod(lengths))
-        if not np.isfinite(measure):
-            raise ValueError("box measure is not finite, outside the supported domain")
+        measure = box_measure(self)
+        if not math.isfinite(measure):
+            raise ValueError("box measure is not finite, outside the float64 range")
         return measure
 
     def classify(self, samples: object) -> tuple[BoolArray, FloatArray]:
@@ -225,20 +235,39 @@ class Box(ImmutableArrayRecord):
         Raises
         ------
         ValueError
-            If the sample width does not match, or if a side length or a coordinate of a
-            nonfixed dimension is not finite. The module docstring states the supported
-            numeric domain.
+            If the sample width does not match, or if a coordinate of a nonfixed dimension is
+            not finite. This happens only for a point far outside the box.
+
+        Notes
+        -----
+        Dimensions whose bounds have the same sign use ``(x - lower) / (upper - lower)``; their
+        side length cannot overflow. Opposite-sign dimensions first divide the bounds and the
+        point by ``s = max(|lower|, |upper|)``:
+        ``(x / s - lower / s) / (upper / s - lower / s)``. The scaled width lies in ``(0, 2]``,
+        so finite bounds such as ``-1e308`` and ``1e308`` do not give an infinite width. This
+        form is the exact counterpart of the convex combination in :meth:`interpolate`.
         """
 
         points = as_samples(samples)
         if points.shape[1] != self.dimension:
             raise ValueError("sample width must match box dimension")
-        lengths = _finite_lengths(self, "box")
         fixed = self.upper == self.lower
-        # Fixed dimensions divide by zero and are replaced below. In nonfixed dimensions, an
-        # overflowing difference or quotient gives infinity; the check reports it.
-        with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
-            result = (points - self.lower) / lengths
+        opposite = (self.lower < 0.0) & (self.upper > 0.0)
+        ordinary = ~fixed & ~opposite
+        result = np.empty(points.shape, dtype=np.float64)
+        # In nonfixed dimensions, an overflowing difference or quotient gives infinity; the
+        # check below reports it.
+        with np.errstate(over="ignore", invalid="ignore"):
+            result[:, ordinary] = (points[:, ordinary] - self.lower[ordinary]) / (
+                self.upper[ordinary] - self.lower[ordinary]
+            )
+            # Divide by the largest bound magnitude before subtracting, so the width stays
+            # finite for opposite-sign bounds near the float64 limit.
+            scale = np.maximum(np.abs(self.lower[opposite]), np.abs(self.upper[opposite]))
+            scaled_lower = self.lower[opposite] / scale
+            result[:, opposite] = (points[:, opposite] / scale - scaled_lower) / (
+                self.upper[opposite] / scale - scaled_lower
+            )
         result[:, fixed] = np.where(points[:, fixed] == self.lower[fixed], 0.0, np.inf)
         nonfinite = np.argwhere(~np.isfinite(result) & ~fixed)
         if nonfinite.size:
@@ -309,8 +338,8 @@ def points_in_box(samples: object, box: Box) -> tuple[BoolArray, FloatArray]:
     Raises
     ------
     ValueError
-        If the sample width does not match, or if :meth:`Box.unit_coordinates` raises outside
-        the supported numeric domain.
+        If the sample width does not match, or if :meth:`Box.unit_coordinates` raises for a
+        point so far outside the box that its unit coordinate is not finite.
     """
 
     points = as_samples(samples)
@@ -422,15 +451,28 @@ def grow_box(box: Box, design_space: Box, growth_rate: float) -> Box:
     Box
         Grown bounds clipped to ``design_space``. A rate of zero returns a copy of ``box``. A
         rate of one or more returns ``design_space``: a growth of one full side length moves
-        every face inside the design space at least to its design-space bound.
+        every face inside the design space at least to its design-space bound. Fixed
+        dimensions of ``design_space`` stay fixed.
 
     Raises
     ------
     ValueError
-        If the dimensions differ, ``growth_rate`` is invalid, ``box`` leaves
-        ``design_space``, or a growth rate strictly between zero and one meets a
-        ``design_space`` side length that is not finite. The module docstring states the
-        supported numeric domain.
+        If the dimensions differ, ``growth_rate`` is invalid, or ``box`` leaves
+        ``design_space``.
+
+    Notes
+    -----
+    The growth runs in unit coordinates of ``design_space``, where every side length is one:
+
+    1. Map the box bounds to unit coordinates with :meth:`Box.unit_coordinates`.
+    2. Subtract ``growth_rate`` from the lower bounds and add it to the upper bounds.
+    3. Clip the unit bounds to ``[0, 1]``.
+    4. Map back with :meth:`Box.interpolate` and clip to the physical design-space bounds.
+
+    A face that moves by ``growth_rate`` in unit coordinates moves by ``growth_rate`` times
+    the design-space side length in physical coordinates, so every variable grows by the same
+    relative amount. Both maps act on any finite bounds, so a design space whose side length
+    ``upper - lower`` overflows is valid.
     """
 
     if box.dimension != design_space.dimension:
@@ -443,41 +485,159 @@ def grow_box(box: Box, design_space: Box, growth_rate: float) -> Box:
         return Box(box.lower, box.upper)
     if growth_rate >= 1.0:
         return Box(design_space.lower, design_space.upper)
-    growth = growth_rate * _finite_lengths(design_space, "design_space")
-    lower = np.maximum(box.lower - growth, design_space.lower)
-    upper = np.minimum(box.upper + growth, design_space.upper)
+    # Move the faces in unit coordinates, where each design-space side length is one.
+    unit_bounds = design_space.unit_coordinates(box.as_array())
+    unit_bounds[0] -= growth_rate
+    unit_bounds[1] += growth_rate
+    grown = design_space.interpolate(np.clip(unit_bounds, 0.0, 1.0))
+    lower = np.maximum(grown[0], design_space.lower)
+    upper = np.minimum(grown[1], design_space.upper)
     return Box(lower, upper)
 
 
-def _finite_lengths(box: Box, name: str) -> FloatArray:
-    """Return the side lengths ``upper - lower`` of a box, or raise if one is not finite.
+def box_measure(
+    box: Box,
+    *,
+    factor: float = 1.0,
+    weights: float | ArrayLike = 1.0,
+    reference_box: Box | None = None,
+) -> float:
+    """Return a scaled, weighted product of box side lengths without intermediate overflow.
 
-    Finite opposite-sign bounds farther apart than the float64 maximum, about 1.8e308, give an
-    infinite side length. The plain formulas that divide by or multiply side lengths then
-    return wrong finite values, such as a unit coordinate of zero, or NaN.
+    The measure is ``factor * prod((length_i / reference_length_i) ** weight_i)``. Each side
+    length is ``upper_i - lower_i``. Without ``reference_box``, every reference length is one,
+    so the measure has physical units. The result is zero for a zero factor or a zero side
+    length. It is infinite only when the final measure exceeds the float64 range, and zero
+    when a positive final measure falls below that range. Intermediate products never
+    overflow or underflow.
 
     Parameters
     ----------
     box : Box
-        Box whose side lengths the caller uses.
-    name : str
-        Argument name for the error message, such as ``"box"`` or ``"design_space"``.
+        Box to measure. Every finite box is valid.
+    factor : float, default=1.0
+        Nonnegative finite scale, such as a useful sample fraction.
+    weights : float or array_like, default=1.0
+        Positive finite exponent of each side length: one scalar for every dimension or one
+        value per dimension.
+    reference_box : Box, optional
+        Box of equal dimension with positive side lengths. Each side length of ``box`` is
+        divided by the matching reference side length, which gives a dimensionless relative
+        measure. ``None`` keeps physical units.
 
     Returns
     -------
-    numpy.ndarray
-        Finite, nonnegative side lengths, one per dimension.
+    float
+        Nonnegative measure in ``[0, +inf]``. A box without dimensions returns ``factor``,
+        the factor times the empty product one.
 
     Raises
     ------
+    TypeError
+        If ``box`` or ``reference_box`` is not a :class:`Box`.
     ValueError
-        If a side length is not finite. The message names the first such dimension.
+        If ``factor`` is negative or not finite, a weight is not positive and finite, the
+        weights do not broadcast to one value per dimension, ``reference_box`` has another
+        dimension or a zero side length, or a weighted binary exponent is not finite.
+
+    Notes
+    -----
+    Each positive side length splits into a binary fraction ``f`` in ``[0.5, 1)`` and an
+    integer exponent ``e``, so that ``length = f * 2**e`` (:func:`math.frexp`). The function
+    multiplies the fractions and adds the exponents. After each product it splits the
+    fraction again, so the running fraction stays in ``[0.5, 1)``. Wide and thin side lengths,
+    such as 1e-200 and 1e200, therefore compensate each other without an intermediate
+    overflow or underflow. The final :func:`math.ldexp` is exact unless the result is
+    subnormal or out of range. For ordinary boxes and unit weights, every step is exact except
+    the fraction product, which rounds as the plain product does. The result then equals the
+    sequential plain product ``factor * length_0 * length_1 * ...`` bit for bit.
+
+    A side length of opposite-sign bounds can overflow. Its bounds are then first divided by
+    ``s = max(|lower|, |upper|)``: ``length = (upper / s - lower / s) * s``, and the factor
+    ``s`` joins the binary split. A weight other than one acts on the exponent:
+    ``w * (log2(f) + e)`` splits into an integer part and a fraction ``2**(fractional part)``.
+    This step changes the result at about 1e-15 relative to the plain power. A reference
+    length divides the fraction and subtracts its exponent. Fixed reference scaling changes
+    units; it preserves the order of measures where both remain representable.
     """
 
-    lengths = box.lengths
-    overflowing = np.flatnonzero(~np.isfinite(lengths))
-    if overflowing.size:
-        raise ValueError(
-            f"{name} side length {int(overflowing[0])} is not finite, outside the supported domain"
+    if not isinstance(box, Box):
+        raise TypeError("box must be a Box")
+    factor_value = float(factor)
+    if not math.isfinite(factor_value) or factor_value < 0.0:
+        raise ValueError("factor must be nonnegative and finite")
+    try:
+        weight_values = np.broadcast_to(np.asarray(weights, dtype=np.float64), (box.dimension,))
+    except ValueError as error:
+        raise ValueError("weights must be a scalar or have one value per dimension") from error
+    if np.any(~np.isfinite(weight_values)) or np.any(weight_values <= 0.0):
+        raise ValueError("weights must be positive and finite")
+    if reference_box is not None:
+        if not isinstance(reference_box, Box):
+            raise TypeError("reference_box must be a Box or None")
+        if reference_box.dimension != box.dimension:
+            raise ValueError("reference_box dimension must match box dimension")
+        if np.any(reference_box.upper <= reference_box.lower):
+            raise ValueError("reference_box side lengths must be positive")
+    if factor_value == 0.0 or np.any(box.lower == box.upper):
+        return 0.0
+    fraction, exponent = math.frexp(factor_value)
+    for dimension in range(box.dimension):
+        width_fraction, width_exponent = _binary_side_length(
+            float(box.lower[dimension]), float(box.upper[dimension])
         )
-    return lengths
+        if reference_box is not None:
+            reference_fraction, reference_exponent = _binary_side_length(
+                float(reference_box.lower[dimension]), float(reference_box.upper[dimension])
+            )
+            width_fraction, correction = math.frexp(width_fraction / reference_fraction)
+            width_exponent += correction - reference_exponent
+        weight = float(weight_values[dimension])
+        if weight != 1.0:
+            # Keep the exponent separate before the fractional power.
+            weighted_exponent = weight * (math.log2(width_fraction) + width_exponent)
+            if not math.isfinite(weighted_exponent):
+                raise ValueError("a weighted side-length exponent is outside the float64 range")
+            integer_exponent = math.floor(weighted_exponent)
+            width_fraction = 2.0 ** (weighted_exponent - integer_exponent)
+            width_exponent = integer_exponent
+        # Renormalize the running fraction into [0.5, 1) and collect its exponent.
+        fraction, correction = math.frexp(fraction * width_fraction)
+        exponent += width_exponent + correction
+    try:
+        # A measure below the float64 range returns a subnormal number or zero.
+        return math.ldexp(fraction, exponent)
+    except OverflowError:
+        return math.inf
+
+
+def _binary_side_length(lower: float, upper: float) -> tuple[float, int]:
+    """Split the positive side length ``upper - lower`` into a binary fraction and exponent.
+
+    Parameters
+    ----------
+    lower, upper : float
+        Finite bounds with ``lower < upper``.
+
+    Returns
+    -------
+    fraction : float
+        Binary fraction in ``[0.5, 1)``.
+    exponent : int
+        Integer exponent, so that ``upper - lower == fraction * 2**exponent`` up to one
+        rounding of the side length.
+
+    Notes
+    -----
+    Opposite-sign bounds farther apart than about 1.8e308 give an infinite difference. Then
+    both bounds are divided by ``s = max(|lower|, |upper|)`` first. The scaled width
+    ``upper / s - lower / s`` lies in ``(0, 2]``, and the exponent of ``s`` is added.
+    """
+    width = upper - lower
+    if math.isfinite(width):
+        return math.frexp(width)
+    scale = max(abs(lower), abs(upper))
+    scaled_width = upper / scale - lower / scale
+    scale_fraction, scale_exponent = math.frexp(scale)
+    width_fraction, width_exponent = math.frexp(scaled_width * scale_fraction)
+    return width_fraction, width_exponent + scale_exponent

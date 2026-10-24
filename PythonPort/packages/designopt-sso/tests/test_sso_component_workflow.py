@@ -34,6 +34,7 @@ from designopt.sso import (
     CornerRemovalRegion,
     CornerTrimmingOptions,
     GeometryWorkPolicy,
+    GrowthRateUpdate,
     LeannessPolicy,
     MappingEvaluator,
     PlanarCut,
@@ -202,6 +203,31 @@ def test_numeric_component_initial_points_use_the_box_contract(value: object) ->
     np.testing.assert_allclose(
         result.candidate_regions[0].sampling_box.as_array(), [[0.3, 0.4], [0.3, 0.4]], atol=1e-12
     )
+
+
+def test_point_seed_with_zero_growth_raises_before_sampling() -> None:
+    """Zero growth keeps a point seed a point, so exploration cannot start."""
+    evaluated: list[int] = []
+
+    def model(designs: FloatArray) -> DesignEvaluation:
+        """Record each evaluated batch."""
+        evaluated.append(len(designs))
+        return accepted(designs)
+
+    with pytest.raises(ValueError, match="zero-width interval"):
+        optimize_components(
+            model,
+            [0.5, 0.5],
+            _UNIT_SQUARE,
+            ComponentLayout((np.array([0, 1]),), 2),
+            options=ComponentSsoOptions(
+                maximum_exploration_iterations=2,
+                maximum_consolidation_iterations=0,
+                growth_rate=0.0,
+                adaptive_growth=False,
+            ),
+        )
+    assert evaluated == []
 
 
 def test_mixed_numeric_and_region_initialization_is_rejected() -> None:
@@ -388,17 +414,44 @@ def test_component_run_with_default_options_runs_to_its_iteration_limit(
 ) -> None:
     """Updates keep only the coordinate extrema of earlier evidence, so evidence stays bounded.
 
-    Measure estimates then stay within their sample budget for every iteration.
+    Measure estimates then stay within their sample budget for every iteration. Fixed
+    iterations do not stop on purity, so the run ends at its limit. Its status is
+    ``consolidation-complete`` when the last consolidation batch met the default purity one,
+    and ``iteration-limit`` otherwise.
     """
-    assert default_component_run.termination_reason is SsoTerminationReason.ITERATION_LIMIT
+    last = default_component_run.iterations[-1]
+    expected = (
+        SsoTerminationReason.CONSOLIDATION_COMPLETE
+        if last.purity >= 1.0
+        else SsoTerminationReason.ITERATION_LIMIT
+    )
+    assert default_component_run.termination_reason is expected
     # The default total is 40 iterations.
     assert len(default_component_run.iterations) == 40
 
 
-def test_component_run_stops_with_work_limit_when_a_region_cannot_be_measured() -> None:
-    """Measure estimates with 200,000 samples exceed the 100,000-sample estimate budget.
+@dataclass(frozen=True, slots=True, eq=False)
+class _UnmeasurableCornerRegion(CornerRemovalRegion):
+    """Corner region whose measure exceeds a work limit once it holds evidence."""
 
-    No trimmed region can then be measured, so the run keeps the initial point regions.
+    @property
+    def measure(self) -> float | None:
+        """Return the pending box measure, or raise a work-limit error for evidence."""
+        if self.definition is None:
+            return None if self.sampling_bounds is None else self.sampling_bounds.measure
+        raise GeometryUnavailableError("measure exceeds the test budget", status="work-limit")
+
+
+def test_unmeasurable_regions_keep_the_seed_and_report_work_limit() -> None:
+    """Every region with evidence reports that its measure exceeds a work limit.
+
+    No trimmed region can then be measured, so the run keeps the initial point regions and
+    records the work-limit evidence of every incomplete trim. Consolidation samples these
+    point regions, so its rows are the acceptable seed (0, 0). They are witnesses inside the
+    returned regions, so ``no-valid-sample`` does not apply (sso-search:SSO-16). The last
+    consolidation batch is pure, so the termination priority names
+    ``consolidation-complete`` first; the incomplete trims keep ``work-limit`` second, ahead of
+    the iteration limit (sso-search:SSO-07).
     """
 
     evaluator = MappingEvaluator(
@@ -408,7 +461,7 @@ def test_component_run_stops_with_work_limit_when_a_region_cannot_be_measured() 
     domain = Box(np.array([-2.0, -1.0]), np.array([2.0, 1.0]))
     layout = ComponentLayout((np.array([0]), np.array([1])), dimension=2)
     options = ComponentSsoOptions(
-        candidate_factories=(partial(CornerRemovalRegion, measure_samples=200_000),) * 2,
+        candidate_factories=(_UnmeasurableCornerRegion,) * 2,
         number_samples=50,
         maximum_iterations=6,
     )
@@ -420,8 +473,13 @@ def test_component_run_stops_with_work_limit_when_a_region_cannot_be_measured() 
         options=options,
         rng=np.random.default_rng(3),
     )
-    assert result.termination_reason == SsoTerminationReason.WORK_LIMIT
+    assert result.termination_reasons == (
+        SsoTerminationReason.CONSOLIDATION_COMPLETE,
+        SsoTerminationReason.WORK_LIMIT,
+    )
+    assert result.has_useful_retained_evidence
     assert not result.iterations[-1].trimming_search_complete
+    assert "work-limit" in {item.status for item in result.trimming_geometry_evidence}
     assert result.final_component_measure is not None
     np.testing.assert_allclose(result.final_component_measure, [0.0, 0.0], atol=1e-12)
 
@@ -463,7 +521,8 @@ def test_growth_that_cannot_refit_a_hull_stops_with_the_supplied_region() -> Non
     """A plain fit of the thin triangle passes the facet consistency check.
 
     Zero growth refits the same vertices in unit coordinates, where the check fails.
-    The run therefore stops before it evaluates a design.
+    The run therefore stops before it evaluates a design: it is ``not-run``, and the
+    unavailable geometry that stopped it follows in ``termination_reasons``.
     """
     domain = Box([-2.0, -1.5], [2.0, 1.5])
     plain = ConvexHullRegion.fit(domain, [[-1.0, 0.0], [0.0, 0.0001], [1.0, 0.0]], [True] * 3)
@@ -489,7 +548,10 @@ def test_growth_that_cannot_refit_a_hull_stops_with_the_supplied_region() -> Non
         ),
         rng=np.random.default_rng(1),
     )
-    assert result.termination_reason is SsoTerminationReason.GEOMETRY_UNAVAILABLE
+    assert result.termination_reasons == (
+        SsoTerminationReason.NOT_RUN,
+        SsoTerminationReason.GEOMETRY_UNAVAILABLE,
+    )
     assert evaluated == []
     assert result.iterations == ()
     assert result.candidate_regions == (region,)
@@ -563,7 +625,11 @@ def test_padding_is_bounded_supplemented_and_passed_to_trimming() -> None:
 
 
 def test_component_adaptive_growth_uses_the_supplied_factor() -> None:
-    """The supplied half-factor reduces the next exploration growth rate from 0.1 to 0.05."""
+    """The supplied half-factor reduces the next exploration growth rate from 0.1 to 0.05.
+
+    The seed [0.25, 0.75]**2 grows to [0.15, 0.85]**2, so the product measure increases from
+    0.25 to 0.49 and the accepted batch adapts the rate. Half of the rows are acceptable.
+    """
 
     adaptation_calls: list[float] = []
 
@@ -592,13 +658,13 @@ def test_component_adaptive_growth_uses_the_supplied_factor() -> None:
     )
     result = optimize_components(
         CountingThresholdEvaluator(),
-        _UNIT_SQUARE,
+        Box([0.25, 0.25], [0.75, 0.75]),
         _UNIT_SQUARE,
         _TWO_COMPONENTS,
         options=options,
     )
-    assert adaptation_calls
-    assert all(0 <= value <= 1 for value in adaptation_calls)
+    assert adaptation_calls == [pytest.approx(0.5), pytest.approx(0.5)]
+    assert result.iterations[0].growth_rate_update is GrowthRateUpdate.ADAPTED
     assert result.iterations[1].growth_rate == pytest.approx(0.05, abs=1e-7)
 
 
@@ -626,9 +692,14 @@ def _left_half_acceptable(samples: np.ndarray) -> DesignEvaluation:
 @pytest.mark.parametrize(
     ("tolerance", "geometry_work", "iterations", "reason"),
     [
-        (1e9, GeometryWorkPolicy(), 1, SsoTerminationReason.CONVERGED),
+        (1e9, GeometryWorkPolicy(), 1, SsoTerminationReason.EXPLORATION_CONVERGED),
         (1e-12, GeometryWorkPolicy(), 3, SsoTerminationReason.ITERATION_LIMIT),
-        (1e9, GeometryWorkPolicy(maximum_cells=1), 3, SsoTerminationReason.ITERATION_LIMIT),
+        (
+            1e9,
+            GeometryWorkPolicy(maximum_cells=1, maximum_combinations=1),
+            3,
+            SsoTerminationReason.ITERATION_LIMIT,
+        ),
     ],
 )
 def test_component_exploration_converges_only_within_its_geometry_tolerance(
@@ -640,7 +711,8 @@ def test_component_exploration_converges_only_within_its_geometry_tolerance(
     """Exploration stops when the region moves less than its tolerance and purity is met.
 
     Each trim moves the first component boundary, so a near-zero tolerance never converges.
-    A one-cell geometry work cap leaves the change unavailable, so it cannot certify convergence.
+    A one-cell, one-combination geometry work cap leaves the change unavailable, so it cannot
+    certify convergence.
     Both of those runs use all three iterations.
     """
     result = optimize_components(
@@ -692,7 +764,7 @@ def test_component_consolidation_converges_only_after_purity_meets_its_target(
         ),
     )
     assert len(result.iterations) == iterations
-    assert result.termination_reason is SsoTerminationReason.CONVERGED
+    assert result.termination_reason is SsoTerminationReason.CONSOLIDATION_COMPLETE
     assert result.iterations[-1].purity >= target
     assert all(record.purity < target for record in result.iterations[:-1])
 
@@ -749,7 +821,12 @@ def test_shape_flags_and_final_component_leanness_are_effective() -> None:
 
 
 def test_minimum_purity_rolls_back_and_factory_is_injected() -> None:
-    """Discard low-purity growth and retain the factory's configured seed geometry."""
+    """Discard low-purity growth and retain the factory's configured seed geometry.
+
+    The rollback reduces the next rate by the default factor 0.2, from 0.1 to 0.02. No batch
+    is accepted, so the returned regions keep no evaluated witness, and the run reports
+    ``no-valid-sample``.
+    """
 
     class EnvelopeRegion(PlanarRegion):
         """Initialize a starting region with explicit bounds for the rollback test."""
@@ -794,15 +871,23 @@ def test_minimum_purity_rolls_back_and_factory_is_injected() -> None:
         ),
     )
     assert result.iterations[0].purity == pytest.approx(0.1, abs=1e-7)
+    assert result.iterations[0].growth_rate_update is GrowthRateUpdate.REDUCED_AFTER_ROLLBACK
+    assert result.iterations[0].growth_rate_after_rollback == pytest.approx(0.02, rel=1e-12)
     for region in result.candidate_regions:
         np.testing.assert_allclose(region.sampling_box.as_array(), [[0.4], [0.6]], atol=1e-12)
+    assert not result.has_useful_retained_evidence
+    assert result.termination_reason is SsoTerminationReason.NO_VALID_SAMPLE
 
 
 @pytest.mark.parametrize("leanness", [LeannessPolicy.ALWAYS, LeannessPolicy.END_ONLY])
 def test_final_leanness_after_a_pure_consolidation_sample_keeps_only_the_useful_row(
     leanness: LeannessPolicy,
 ) -> None:
-    """Final leanness uses the evidence of a consolidation sample that needed no main trim."""
+    """Final leanness uses the evidence of a consolidation sample that needed no main trim.
+
+    Both rows have good performance, so the sample meets the purity 0.5 and the run reports
+    ``consolidation-complete``.
+    """
     points = np.array([[0.2, 0.2], [0.8, 0.8]])
     domain = Box([0, 0], [1, 1])
     result = optimize_components(
@@ -821,7 +906,7 @@ def test_final_leanness_after_a_pure_consolidation_sample_keeps_only_the_useful_
             candidate_sampler=_fixed_candidate_sampler(points),
         ),
     )
-    assert result.termination_reason is SsoTerminationReason.ITERATION_LIMIT
+    assert result.termination_reason is SsoTerminationReason.CONSOLIDATION_COMPLETE
     np.testing.assert_array_equal(
         result.candidate_regions[0].classify(points).is_inside, [True, False]
     )
@@ -848,7 +933,7 @@ def test_optimizer_retains_region_and_reports_unavailable_boundary_work() -> Non
             adaptive_growth=False,
             exploration_purity=0.6,
             fixed_exploration_iterations=False,
-            geometry_work=GeometryWorkPolicy(1),
+            geometry_work=GeometryWorkPolicy(1, maximum_combinations=1),
             apply_leanness=LeannessPolicy.NEVER,
             use_padding=False,
             use_shape_samples_exploration=False,
@@ -1025,8 +1110,10 @@ def test_sampler_exhaustion_ends_the_run_with_work_limit_and_keeps_completed_rec
 
     The first consolidation iteration accepts its one proposal and completes. In the second,
     every proposal lies outside the triangular region, so the sampler stops after the cap of
-    three proposals. The run returns work-limit with the completed record, and its sampler
-    total also charges the three attempted proposals of the stopped iteration.
+    three proposals. The run keeps the completed record, and its sampler total also charges
+    the three attempted proposals of the stopped iteration. The last evaluated consolidation
+    batch was pure, so the termination priority names ``consolidation-complete`` first;
+    the sampler work limit that stopped the run follows.
     """
     generated = []
 
@@ -1068,7 +1155,10 @@ def test_sampler_exhaustion_ends_the_run_with_work_limit_and_keeps_completed_rec
         options=config,
         rng=np.random.default_rng(2),
     )
-    assert result.termination_reason is SsoTerminationReason.WORK_LIMIT
+    assert result.termination_reasons == (
+        SsoTerminationReason.CONSOLIDATION_COMPLETE,
+        SsoTerminationReason.WORK_LIMIT,
+    )
     assert len(result.iterations) == 1
     assert result.iterations[0].sampler_proposals == 1
     assert sum(len(rows) for rows in generated) == 4
@@ -1125,7 +1215,10 @@ def test_sampler_wrapping_does_not_change_a_capped_run() -> None:
 
 @pytest.mark.parametrize("wrapping", ["plain", "partial", "lambda"])
 def test_sampler_cap_below_component_minimum_stops_before_sampling(wrapping: str) -> None:
-    """Two components need four local rows; a three-proposal cap cannot supply them."""
+    """Two components need four local rows; a three-proposal cap cannot supply them.
+
+    The run evaluates no batch, so it is ``not-run``, with the work limit second.
+    """
     evaluated = []
 
     def model(samples: FloatArray) -> DesignEvaluation:
@@ -1151,7 +1244,10 @@ def test_sampler_cap_below_component_minimum_stops_before_sampling(wrapping: str
     )
     assert not result.iterations
     assert not evaluated
-    assert result.termination_reason is SsoTerminationReason.WORK_LIMIT
+    assert result.termination_reasons == (
+        SsoTerminationReason.NOT_RUN,
+        SsoTerminationReason.WORK_LIMIT,
+    )
     assert generator.bit_generator.state == initial_state
 
 
@@ -1218,6 +1314,9 @@ def test_component_geometry_unavailable_preserves_evidence_and_reports_truthfull
 
     No trim can complete, so the run uses every scheduled iteration: 3 + 2, or 1 for the
     final-leanness stage. It then reports the incomplete trims instead of the iteration limit.
+    In the final-leanness stage, both rows have good performance, so the consolidation batch is
+    pure. The ``SsoTerminationReason`` priority names ``consolidation-complete`` first, then the
+    unavailable leanness, then the reached two-row evaluation cap.
     """
 
     @dataclass(frozen=True, slots=True, eq=False)
@@ -1315,7 +1414,16 @@ def test_component_geometry_unavailable_preserves_evidence_and_reports_truthfull
         options=config,
         rng=np.random.default_rng(2),
     )
-    assert result.termination_reason is reason
+    expected = (
+        (
+            SsoTerminationReason.CONSOLIDATION_COMPLETE,
+            reason,
+            SsoTerminationReason.EVALUATION_LIMIT,
+        )
+        if stage == "final"
+        else (reason,)
+    )
+    assert result.termination_reasons == expected
     assert len(result.iterations) == (1 if stage == "final" else 5)
     assert sum(observed) == 2 * len(result.iterations)
     assert all(record.trimming_search_complete is False for record in result.iterations)

@@ -22,6 +22,7 @@ from designopt.core.geometry import Box
 from designopt.sso import (
     BoxSsoOptions,
     BoxTrimmingControls,
+    GrowthRateUpdate,
     LeannessPolicy,
     MappingEvaluator,
     SsoTerminationReason,
@@ -258,8 +259,13 @@ def test_capped_custom_trimmer_must_report_its_completed_passes() -> None:
         )
 
 
-def test_box_reports_evaluation_budget_termination() -> None:
-    """Stopping before a requested batch exposes the exhausted budget."""
+def test_cap_that_refuses_the_first_batch_reports_not_run() -> None:
+    """A run without an evaluated batch is not-run; the refusing cap stays in the reasons.
+
+    The one-row cap cannot fund a two-row batch, so the run returns its seed without
+    evidence. The termination priority puts not-run first, and termination_reasons keeps
+    the evaluation limit that stopped the work.
+    """
 
     def forbidden(samples: np.ndarray) -> DesignEvaluation:
         """Fail if the unfunded batch reaches the evaluator."""
@@ -271,7 +277,11 @@ def test_box_reports_evaluation_budget_termination() -> None:
         Box([0], [1]),
         options=BoxSsoOptions(number_samples=2, maximum_function_evaluations=1),
     )
-    assert result.termination_reason is SsoTerminationReason.EVALUATION_LIMIT
+    assert result.termination_reason is SsoTerminationReason.NOT_RUN
+    assert result.termination_reasons == (
+        SsoTerminationReason.NOT_RUN,
+        SsoTerminationReason.EVALUATION_LIMIT,
+    )
     assert result.final_measure == pytest.approx(1.0)
     assert not result.iterations
 
@@ -301,25 +311,36 @@ _CAPPED_BOX_RUNS = {
 
 
 @pytest.mark.parametrize(
-    ("run", "reason", "rows"),
+    ("run", "reasons", "rows"),
     [
-        ("budget", SsoTerminationReason.EVALUATION_LIMIT, 4),
-        ("converged", SsoTerminationReason.CONVERGED, 2),
-        ("invalid", SsoTerminationReason.INVALID_SAMPLE, 2),
+        ("budget", (SsoTerminationReason.EVALUATION_LIMIT,), 4),
+        (
+            "converged",
+            (SsoTerminationReason.CONSOLIDATION_COMPLETE, SsoTerminationReason.EVALUATION_LIMIT),
+            2,
+        ),
+        (
+            "invalid",
+            (SsoTerminationReason.NO_VALID_SAMPLE, SsoTerminationReason.EVALUATION_LIMIT),
+            2,
+        ),
     ],
 )
 def test_exact_evaluation_cap_keeps_specific_termination_reasons(
-    run: str, reason: SsoTerminationReason, rows: int
+    run: str, reasons: tuple[SsoTerminationReason, ...], rows: int
 ) -> None:
     """A cap reached at the last iteration is an evaluation limit; specific outcomes persist.
 
-    Two-row batches under a four-row cap allow one exploration and one consolidation iteration.
-    Under a two-row cap, the only funded consolidation iteration either converges on purity or
-    rejects every sample. Those specific outcomes take precedence over the exhausted budget.
+    The cap never sets the iteration limits, so exploration keeps its 20 iterations. Two-row
+    batches under a four-row cap fund two exploration iterations; the next whole batch does
+    not fit, and consolidation cannot start. Under a two-row cap, the only funded
+    consolidation iteration either meets its purity or rejects every sample. Those specific
+    outcomes take precedence over the exhausted cap, which stays second in the reasons.
     """
     evaluator, options = _CAPPED_BOX_RUNS[run]
     result = optimize_box(evaluator, Box([0.4], [0.6]), Box([0.0], [1.0]), options=options)
-    assert result.termination_reason is reason
+    assert result.termination_reasons == reasons
+    assert result.termination_reason is reasons[0]
     assert sum(item.number_evaluated_samples for item in result.iterations) == rows
 
 
@@ -330,11 +351,13 @@ def test_custom_growth_factor_is_clipped_to_the_configured_range(
     """A custom growth policy cannot leave the default factor range [0.2, 1.5].
 
     The first rate 0.1 becomes 0.1 * 1.5 = 0.15 for factor two and 0.1 * 0.2 = 0.02 for zero.
-    Half of the two controlled rows are acceptable, so the full-purity exception does not apply.
+    The box [0.25, 0.75] grows to [0.15, 0.85], so the measured size increases and the policy
+    runs. Half of the two controlled rows are acceptable, so the full-purity exception does not
+    apply.
     """
     result = optimize_box(
         lambda samples: DesignEvaluation(samples - 0.5, np.empty((len(samples), 0))),
-        Box([0.0], [1.0]),
+        Box([0.25], [0.75]),
         Box([0.0], [1.0]),
         options=BoxSsoOptions(
             number_samples=2,
@@ -367,11 +390,13 @@ def test_each_built_in_growth_policy_sets_the_second_exploration_rate(
     """Each built-in policy works as ``growth_adaptation`` and gives the hand-calculated rate.
 
     The initial box [1, 2]**2 grows by 0.125 of the domain width 4 to [0.5, 2.5]**2.
-    Its measure is Vg = 4; the prior measure is Vp = 1. Three of the four controlled rows
-    have x0 <= 2, so purity is p = 0.75; the default target is t = 0.7. The acceptable fraction
-    of added volume is a = (Vg * p - Vp) / (Vg - Vp) = 2 / 3. In d = 2 dimensions with the
-    minimum exponent m = 1, the exponent is e = d - (d - m) * a = 4 / 3. The second rate is
-    0.125 times the policy factor; every factor and rate lies inside the default clip ranges.
+    Relative to the domain volume 16, the grown volume is Vg = 0.25 and the prior volume is
+    Vp = 0.0625. Three of the four controlled rows have x0 <= 2, so purity is p = 0.75; the
+    default target is t = 0.7. The acceptable fraction of added volume is
+    a = (Vg * p - Vp) / (Vg - Vp) = 2 / 3; it does not depend on the volume unit. In d = 2
+    dimensions with the minimum exponent m = 1, the exponent is e = d - (d - m) * a = 4 / 3.
+    The second rate is 0.125 times the policy factor; every factor and rate lies inside the
+    default clip ranges.
     """
     result = optimize_box(
         lambda samples: DesignEvaluation(samples[:, :1] - 2.0, np.empty((len(samples), 0))),
@@ -391,6 +416,195 @@ def test_each_built_in_growth_policy_sets_the_second_exploration_rate(
     )
     assert result.iterations[0].purity == pytest.approx(0.75, abs=1e-12)
     assert result.iterations[1].growth_rate == pytest.approx(0.125 * expected_factor, abs=1e-12)
+
+
+def test_rollback_reduces_the_next_growth_rate_also_at_full_purity() -> None:
+    """Every rolled-back batch multiplies the next rate by min(0.5, minimum_growth_factor).
+
+    Every row has good performance but is physically infeasible. In requirement space Omega2,
+    purity is then one, but no row is useful, so each batch rolls back. The default minimum
+    growth factor 0.2 gives the rates 0.1, 0.02, and 0.004. No batch is accepted, so the
+    returned box keeps no evaluated witness and the run reports ``no-valid-sample``.
+    """
+    result = optimize_box(
+        lambda samples: DesignEvaluation(-np.ones((len(samples), 1)), np.ones((len(samples), 1))),
+        Box([0.4], [0.6]),
+        Box([0.0], [1.0]),
+        options=BoxSsoOptions(
+            number_samples=2,
+            maximum_exploration_iterations=3,
+            maximum_consolidation_iterations=0,
+        ),
+        rng=0,
+    )
+    assert [record.purity for record in result.iterations] == [1.0, 1.0, 1.0]
+    assert [record.growth_rate for record in result.iterations] == pytest.approx(
+        [0.1, 0.02, 0.004], rel=1e-12
+    )
+    assert all(
+        record.growth_rate_update is GrowthRateUpdate.REDUCED_AFTER_ROLLBACK
+        for record in result.iterations
+    )
+    assert [record.growth_rate_after_rollback for record in result.iterations] == pytest.approx(
+        [0.02, 0.004, 0.0008], rel=1e-12
+    )
+    np.testing.assert_allclose(result.candidate_box.as_array(), [[0.4], [0.6]], atol=1e-12)
+    assert result.termination_reason is SsoTerminationReason.NO_VALID_SAMPLE
+
+
+def test_custom_box_measure_does_not_change_the_growth_rate() -> None:
+    """Growth adaptation compares geometric volumes, not the configured box measure.
+
+    The squared volume is a valid trimming objective, but its ratios are not volume ratios.
+    Both runs see the same first batch, so the second rate equals the volume-policy rate of
+    ``test_each_built_in_growth_policy_sets_the_second_exploration_rate``.
+    """
+    expected = 0.125 * ((0.75 * 0.3) / (0.7 * 0.25)) ** 0.75
+    rates = []
+    for measure in (None, lambda box, fraction: fraction * float(np.prod(box.lengths)) ** 2):
+        result = optimize_box(
+            lambda samples: DesignEvaluation(samples[:, :1] - 2.0, np.empty((len(samples), 0))),
+            Box([1.0, 1.0], [2.0, 2.0]),
+            Box([0.0, 0.0], [4.0, 4.0]),
+            options=BoxSsoOptions(
+                number_samples=4,
+                growth_rate=0.125,
+                maximum_exploration_iterations=2,
+                maximum_consolidation_iterations=0,
+                measure=measure,
+                apply_leanness=LeannessPolicy.NEVER,
+                sampler=lambda box, count, rng: box.interpolate(
+                    np.array([[0.0, 0.0], [0.25, 1.0], [0.5, 0.5], [1.0, 1.0]])
+                ),
+            ),
+        )
+        assert result.iterations[0].growth_rate_update is GrowthRateUpdate.ADAPTED
+        rates.append(result.iterations[1].growth_rate)
+    assert rates == pytest.approx([expected, expected], abs=1e-12)
+
+
+def test_pure_consolidation_batch_still_applies_iteration_leanness() -> None:
+    """Purity skips ordinary trimming, not leanness, under ``LeannessPolicy.ALWAYS``.
+
+    Every row has good performance, so purity is one and trimming is skipped. The first row
+    of each batch is physically infeasible, so it is not useful, and leanness moves the lower
+    bound halfway to the nearest kept row: (0.1 + 0.2) / 2 = 0.15 in the unit box, then
+    (0.235 + 0.32) / 2 = 0.2775 in the box [0.15, 1].
+    """
+
+    def evaluator(samples: np.ndarray) -> DesignEvaluation:
+        """Return good performance and an infeasible first row."""
+        physical = np.where(np.arange(len(samples)) == 0, 1.0, -1.0)[:, None]
+        return DesignEvaluation(-np.ones((len(samples), 1)), physical)
+
+    result = optimize_box(
+        evaluator,
+        Box([0.0], [1.0]),
+        Box([0.0], [1.0]),
+        options=BoxSsoOptions(
+            number_samples=3,
+            maximum_exploration_iterations=0,
+            maximum_consolidation_iterations=2,
+            sampler=lambda box, count, rng: box.interpolate(np.array([[0.1], [0.2], [0.9]])),
+            save_candidate_box_after_trim=True,
+        ),
+    )
+    boxes = [record.box_after_trim for record in result.iterations]
+    assert [box.lower[0] for box in boxes if box is not None] == pytest.approx(
+        [0.15, 0.2775], abs=1e-12
+    )
+    assert all(record.trimming_passes_completed is None for record in result.iterations)
+    assert result.candidate_box.lower[0] == pytest.approx(0.2775, abs=1e-12)
+    assert result.has_useful_retained_evidence
+
+
+@pytest.mark.parametrize(
+    ("metric", "reason", "count"),
+    [
+        (None, SsoTerminationReason.ITERATION_LIMIT, 3),
+        (lambda previous, current: 0.0, SsoTerminationReason.EXPLORATION_CONVERGED, 1),
+    ],
+    ids=["normalized-endpoint-change", "custom-zero-change"],
+)
+def test_custom_geometry_change_controls_exploration_convergence(
+    metric: Callable[[Box, Box], float] | None, reason: SsoTerminationReason, count: int
+) -> None:
+    """A custom metric replaces the normalized endpoint change of the convergence test.
+
+    Every row is acceptable, so each batch keeps its grown box. Growth by 0.1 moves each
+    endpoint by 0.1 in unit coordinates, above the default tolerance 0.01, so the default metric
+    never converges. A metric that returns zero converges after the first batch.
+    """
+    result = optimize_box(
+        _good,
+        Box([0.4], [0.6]),
+        Box([0.0], [1.0]),
+        options=BoxSsoOptions(
+            number_samples=2,
+            maximum_exploration_iterations=3,
+            maximum_consolidation_iterations=0,
+            fixed_exploration_iterations=False,
+            adaptive_growth=False,
+            geometry_change=metric,
+        ),
+        rng=0,
+    )
+    assert result.termination_reason is reason
+    assert len(result.iterations) == count
+    expected_change = 0.1 if metric is None else 0.0
+    assert result.iterations[0].geometry_change == pytest.approx(expected_change, abs=1e-12)
+
+
+@pytest.mark.parametrize("bad", [-1.0, np.nan, np.inf, [0.0, 0.0], "small"])
+def test_invalid_custom_geometry_change_is_rejected(bad: object) -> None:
+    """A custom convergence metric must return a finite nonnegative real scalar."""
+    with pytest.raises(ValueError, match="geometry_change"):
+        optimize_box(
+            _good,
+            Box([0.4], [0.6]),
+            Box([0.0], [1.0]),
+            options=BoxSsoOptions(
+                number_samples=2,
+                maximum_exploration_iterations=1,
+                maximum_consolidation_iterations=0,
+                fixed_exploration_iterations=False,
+                geometry_change=lambda previous, current: bad,  # type: ignore[arg-type,return-value]
+            ),
+            rng=0,
+        )
+
+
+def test_saved_geometry_change_is_recorded_under_fixed_iterations() -> None:
+    """The save_geometry_change diagnostic records the comparison without convergence.
+
+    Fixed iterations disable exploration convergence, so the comparison runs only on request.
+    Growth by 0.1 moves each endpoint by 0.1 in unit coordinates, and every row is acceptable,
+    so each accepted batch changes the box by 0.1. The diagnostic changes no decision: both
+    runs evaluate both batches and return the same box.
+    """
+    results = [
+        optimize_box(
+            _good,
+            Box([0.4], [0.6]),
+            Box([0.0], [1.0]),
+            options=BoxSsoOptions(
+                number_samples=2,
+                maximum_exploration_iterations=2,
+                maximum_consolidation_iterations=0,
+                adaptive_growth=False,
+                save_geometry_change=save,
+            ),
+            rng=0,
+        )
+        for save in (False, True)
+    ]
+    assert all(record.geometry_change is None for record in results[0].iterations)
+    saved = [record.geometry_change for record in results[1].iterations]
+    assert saved == pytest.approx([0.1, 0.1], abs=1e-12)
+    for result in results:
+        assert len(result.iterations) == 2
+        assert result.candidate_box.lower[0] == pytest.approx(0.2, abs=1e-12)
+        assert result.candidate_box.upper[0] == pytest.approx(0.8, abs=1e-12)
 
 
 def test_budget_does_not_evaluate_a_partial_final_batch() -> None:
@@ -597,11 +811,15 @@ def test_consolidation_accepts_pure_enough_box_before_trim() -> None:
         ),
     )
     np.testing.assert_allclose(result.candidate_box.as_array(), [[0], [1]], atol=1e-12)
-    assert result.termination_reason.value == "converged"
+    assert result.termination_reason.value == "consolidation-complete"
 
 
 def test_failed_exploration_never_claims_convergence() -> None:
-    """A rolled-back all-bad sample does not prove successful stabilization."""
+    """A rolled-back all-bad sample does not prove successful stabilization.
+
+    Every batch rolls back, so the returned box keeps no evaluated acceptable and useful row.
+    The run reports ``no-valid-sample`` instead of a limit.
+    """
     result = optimize_box(
         lambda points: DesignEvaluation(np.ones_like(points), -np.ones_like(points)),
         Box([0.4], [0.6]),
@@ -613,7 +831,8 @@ def test_failed_exploration_never_claims_convergence() -> None:
             number_samples=2,
         ),
     )
-    assert result.termination_reason.value == "iteration-limit"
+    assert result.termination_reason.value == "no-valid-sample"
+    assert not result.has_useful_retained_evidence
     assert len(result.iterations) == 3
 
 
@@ -668,7 +887,7 @@ def test_disabled_adaptation_supports_purity_endpoint_and_zero_geometry_toleranc
         ),
     )
     np.testing.assert_allclose(result.candidate_box.as_array(), [[0.4], [0.6]], atol=1e-12)
-    assert result.termination_reason.value == "converged"
+    assert result.termination_reason.value == "exploration-converged"
     with pytest.raises(ValueError, match="maximum_purity_for_adaptation"):
         BoxSsoOptions(maximum_purity_for_adaptation=1)
 

@@ -1,7 +1,8 @@
 """Check finite-difference coefficients, gradients, Hessians, and signal derivatives.
 
 Derivative arrays use the axes sample, output, and variable. Polynomials with known derivatives
-supply the expected values. Steps whose products leave the normal float64 range must raise.
+supply the expected values. Sequential division by each step keeps steps usable whose products
+leave the normal float64 range. Unrepresentable stencil nodes must raise before the callback.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -14,7 +15,7 @@ from collections.abc import Callable
 
 import numpy as np
 import pytest
-from numpy.testing import assert_allclose
+from numpy.testing import assert_allclose, assert_array_equal
 
 from designopt.core.numdiff import (
     finite_difference_coefficients,
@@ -57,6 +58,78 @@ def test_extreme_stencil_retains_linear_derivative_support() -> None:
     assert_allclose(result.values, [[[1]]], rtol=1e-12)
 
 
+def test_gradient_keeps_a_small_far_weight_for_polynomial_exactness() -> None:
+    """The offsets (0, 1, 1e8) have the weights (-1.00000001, 1.00000001, -1.00000001e-16).
+
+    The far weight is small, but it cancels the term 1e16 of x**2 at the far node. The slope
+    of x**2 at 0 is therefore 0; without the far node it would be 1.00000001.
+    """
+    with pytest.warns(RuntimeWarning, match="ill-conditioned"):
+        result = gradient(
+            lambda rows: rows[:, 0] ** 2, [[0.0]], step_size=1.0, relative_points=[0, 1, 1e8]
+        )
+    assert not isinstance(result, tuple)
+    assert_allclose(result.evaluation_points[:, 0], [0.0, 1.0, 1e8])
+    assert_allclose(result.values, [[[0.0]]], atol=1e-6)
+
+
+def test_bounded_five_point_stencil_recovers_derivatives_at_the_lower_bound() -> None:
+    """At the bound x = 0, the stencil (-2, ..., 2) shifts to (0, ..., 4) and stays inside.
+
+    The shifted weights reproduce the slope 0 and the curvature 2 of x**2.
+    """
+    relative_points = (-2, -1, 0, 1, 2)
+    first = gradient(
+        lambda rows: rows[:, 0] ** 2, [[0.0]], relative_points=relative_points, lower_bound=0.0
+    )
+    second = hessian(
+        lambda rows: rows[:, 0] ** 2, [[0.0]], relative_points=relative_points, lower_bound=0.0
+    )
+    assert not isinstance(first, tuple)
+    assert not isinstance(second, tuple)
+    assert np.all(first.evaluation_points >= 0.0)
+    assert np.all(second.evaluation_points >= 0.0)
+    assert_allclose(first.values, [[[0.0]]], atol=1e-10)
+    assert second.gradient_values is not None
+    assert_allclose(second.gradient_values, [[[0.0]]], atol=1e-10)
+    assert_allclose(second.values, [[[[2.0]]]], rtol=1e-6)
+
+
+@pytest.mark.parametrize("differentiate", [gradient, hessian])
+def test_fixed_coordinate_has_zero_derivatives_without_probes(differentiate: Callable) -> None:
+    """Equal bounds fix x; y**2 + x*y keeps the slope 2*y + x = 5 and curvature 2 along y."""
+    result = differentiate(
+        lambda rows: rows[:, 0] * rows[:, 1] + rows[:, 1] ** 2,
+        [[1.0, 2.0]],
+        lower_bound=[1.0, -np.inf],
+        upper_bound=[1.0, np.inf],
+    )
+    assert_array_equal(result.evaluation_points[:, 0], 1.0)
+    if differentiate is gradient:
+        assert_allclose(result.values, [[[0.0, 5.0]]], atol=1e-8)
+    else:
+        assert_allclose(result.values, [[[[0.0, 0.0], [0.0, 2.0]]]], atol=1e-6)
+        assert_allclose(result.gradient_values, [[[0.0, 5.0]]], atol=1e-6)
+
+
+def test_fixed_coordinates_apply_no_stencil() -> None:
+    """Equal bounds fix both coordinates, so no stencil is fitted and no weight is checked.
+
+    The stencil (0, 1) is too short for a second derivative. A fixed coordinate applies no
+    weights, so the call returns the exact zero Hessian and evaluates no rows.
+    """
+    result = hessian(
+        lambda rows: rows[:, 0] ** 2,
+        [[1.0, 2.0]],
+        relative_points=(0, 1),
+        lower_bound=[1.0, 2.0],
+        upper_bound=[1.0, 2.0],
+    )
+    assert not isinstance(result, tuple)
+    assert_array_equal(result.values, np.zeros((1, 1, 2, 2)))
+    assert result.evaluation_points.shape[0] == 0
+
+
 def test_gradient_vector_outputs() -> None:
     """For f1 = x**2 + y the gradient is [2x, 1]; for f2 = x*y it is [y, x].
 
@@ -73,14 +146,27 @@ def test_gradient_vector_outputs() -> None:
 
 
 def test_gradient_values_can_be_reused() -> None:
-    """The forward difference of x + y with weights [-1, 1] / 0.1 gives the gradient [1, 1]."""
+    """The forward difference of x + y with weights [-1, 1] gives the gradient [1, 1].
+
+    The default relative step 0.1 * max(abs(x), 1) is 0.2 and 0.3 at (2, 3).
+    """
     result = gradient(
         lambda points: np.sum(points, axis=1), [[2.0, 3.0]], step_size=0.1, relative_points=[0, 1]
     )
     assert not isinstance(result, tuple)
     assert_allclose(result.values, [[[1.0, 1.0]]])
-    reused = gradient_from_function_values(result.function_values, True, [-1.0, 1.0], [[0.1, 0.1]])
+    assert_allclose(result.step_sizes, [[0.2, 0.3]])
+    reused = gradient_from_function_values(
+        result.function_values, True, [-1.0, 1.0], result.step_sizes
+    )
     assert_allclose(reused, result.values)
+
+
+def test_typical_x_sets_the_relative_step_below_its_magnitude() -> None:
+    """The relative step is h * max(abs(x), typical_x): 1e-2 * 1e-3 at 0 and 1e-2 * 5 at 5."""
+    result = gradient(lambda rows: rows[:, 0] ** 2, [[0.0, 5.0]], step_size=1e-2, typical_x=1e-3)
+    assert not isinstance(result, tuple)
+    assert_allclose(result.step_sizes, [[1e-5, 5e-2]], rtol=1e-15)
 
 
 def test_reused_nonzero_sum_weights_keep_the_constant_contribution() -> None:
@@ -215,58 +301,72 @@ def test_large_finite_constant_has_zero_axial_and_mixed_derivatives(retain_trace
 
 
 def test_representable_scaled_stencils_differentiate_translated_functions() -> None:
-    """The slope of x - 1e20 is 1, and the curvature of (x - 1e10)**2 is 2."""
-    first = gradient(lambda rows: rows[:, 0] - 1e20, [[1e20]], use_relative_step_size=True)
-    second = hessian(lambda rows: (rows[:, 0] - 1e10) ** 2, [[1e10]], step_size=2.0**-10)
+    """The slope of x - 1e20 is 1, and the curvature of (x - 1e10)**2 is 2.
+
+    The default relative step scales with 1e20. The absolute binary step 2**-10 is exactly
+    representable at 1e10.
+    """
+    first = gradient(lambda rows: rows[:, 0] - 1e20, [[1e20]])
+    second = hessian(
+        lambda rows: (rows[:, 0] - 1e10) ** 2,
+        [[1e10]],
+        step_size=2.0**-10,
+        use_relative_step_size=False,
+    )
     assert_allclose(first.values, [[[1.0]]], rtol=1e-8, atol=1e-8)
     assert_allclose(second.values, [[[[2.0]]]], atol=1e-10)
 
 
 @pytest.mark.parametrize("differentiate", [gradient, hessian])
 def test_unrepresentable_derivative_steps_fail_before_callback(differentiate: Callable) -> None:
-    """The offset 1e-6 vanishes when added to 1e20 in float64."""
+    """The absolute offset 1e-6 vanishes when added to 1e20 in float64."""
 
     def unavailable(_: np.ndarray) -> object:
         pytest.fail("callback called with an unrepresentable stencil")
 
     with pytest.raises(ValueError, match="step_size"):
-        differentiate(unavailable, [[1e20]], step_size=1e-6)
+        differentiate(unavailable, [[1e20]], step_size=1e-6, use_relative_step_size=False)
 
 
-def test_large_origin_default_gradient_reports_material_step_rounding() -> None:
-    with pytest.raises(ValueError, match="step_size"):
-        gradient(lambda rows: rows[:, 0] - 1e10, [[1e10]])
+def test_coincident_stencil_nodes_fail_before_callback() -> None:
+    """At 1e16 the float64 spacing is 2, so the offsets 1e6 and 1e6 + 1 give one node.
 
+    The rounding changes the second offset by 1, within its tolerance 1e-6 * (1e6 + 1). Only
+    the distinct-node check detects that the two probe rows are identical. The node check runs
+    before the weights of the fitted stencil are solved.
+    """
 
-def _forbidden(points: np.ndarray) -> np.ndarray:
-    raise RuntimeError("callback reached")
+    def unavailable(_: np.ndarray) -> object:
+        pytest.fail("callback called with coincident stencil nodes")
+
+    with pytest.raises(ValueError, match=r"step_size.*distinct"):
+        gradient(
+            unavailable,
+            [[1e16]],
+            step_size=1.0,
+            use_relative_step_size=False,
+            relative_points=[1e6, 1e6 + 1],
+        )
 
 
 def _step_of_two_e308(points: np.ndarray) -> np.ndarray:
     return np.where(points[:, 0] < 0.0, -1e308, 1e308)
 
 
-@pytest.mark.parametrize(
-    "differentiate",
-    [
-        lambda: gradient(_forbidden, [[0.0]], step_size=1e-310),
-        lambda: hessian(_forbidden, [[0.0]], step_size=1e155),
-        lambda: hessian(_forbidden, [[0.0]], step_size=1e-160),
-        lambda: gradient_from_function_values([[0.0], [1.0]], False, [-0.5, 0.5], [[1e-310]]),
-        lambda: signal_derivative(np.arange(7.0), 1e-200, 2),
-    ],
-    ids=["gradient", "hessian-large", "hessian-small", "reuse", "signal"],
-)
-def test_step_product_outside_normal_range_raises_value_error(
-    differentiate: Callable[[], object],
-) -> None:
-    """Each step product leaves the normal float64 range [2.2e-308, 1.8e308].
+def _tiny_scale_parabola(rows: np.ndarray) -> np.ndarray:
+    return 1e-300 * (rows[:, 0] / 1e-160) ** 2
 
-    The gradient step 1e-310 is subnormal. The Hessian squares are 1e310 and 1e-320.
-    The signal square 1e-400 underflows to zero.
+
+def test_step_with_subnormal_square_gives_the_analytic_second_derivative() -> None:
+    """The samples 1e-300 * (t / h)**2 with h = 1e-160 have the second derivative 2e20.
+
+    The square h**2 = 1e-320 is subnormal. Two divisions by h keep every quotient normal.
     """
-    with pytest.raises(ValueError, match=r"step.*not a normal float64 number"):
-        differentiate()
+    second = hessian(_tiny_scale_parabola, [[0.0]], step_size=1e-160)
+    assert not isinstance(second, tuple)
+    assert_allclose(second.values, [[[[2e20]]]], rtol=1e-12)
+    signal = signal_derivative([0.0, 1e-300, 4e-300], 1e-160, 2, 3)
+    assert_allclose(signal, [2e20, 2e20, 2e20], rtol=1e-12)
 
 
 @pytest.mark.parametrize(
@@ -359,8 +459,9 @@ def test_signal_derivative_of_a_cubic_matches_its_analytic_derivative(
 
 
 def test_large_constant_signal_has_zero_derivatives() -> None:
-    """Without the subtraction of the first value, seven-point second-derivative weights give up
-    to about 3e-9 for a constant of 1e6, above the tolerance 1e-12.
+    """Without the subtraction of the value at each derivative sample, seven-point
+    second-derivative weights give up to about 3e-9 for a constant of 1e6, above the tolerance
+    1e-12.
     """
     assert_allclose(signal_derivative(np.full(7, 1e6), derivative_order=2), np.zeros(7), atol=1e-12)
 

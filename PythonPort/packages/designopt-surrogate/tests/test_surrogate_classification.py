@@ -3,7 +3,7 @@
 Classifier labels state whether physical responses satisfy their response limits.
 A controlled classifier with its decision boundary at x = 0.5 isolates candidate ranking
 from classifier fitting. Controlled samplers propose known, novel, and repeated designs,
-and a coordinate ledger excludes past observations without inventing their responses.
+and the in-run ledger excludes past observations without inventing their responses.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,15 +23,20 @@ from designopt.core import MappingResult
 from designopt.core.arrays import BoolArray, FloatArray
 from designopt.core.geometry import Box
 from designopt.surrogate import (
+    ActiveLearningSnapshotPolicy,
+    ClassificationPredicate,
     ClassificationPrediction,
+    SnapshotMode,
     SvmActiveLearningOptions,
     classify_designs,
     train_svm_active,
     train_svm_classifier,
 )
-from designopt.surrogate.classification import validate_classification_batch
+from designopt.surrogate.classification import _stratified_folds, validate_classification_batch
 
 UNIT_BOX = Box([0.0], [1.0])
+# Labels of the controlled resumed classifiers: feasible when the response is <= 0.
+AT_MOST_ZERO = ClassificationPredicate("performance", -np.inf, 0.0)
 
 
 @dataclass
@@ -66,15 +71,26 @@ def forbidden(*args: object, **kwargs: object) -> object:
 
 
 def test_optional_svm_training_handles_two_and_one_class_data() -> None:
-    """Two-class labels and one-class inlier/outlier decisions retain their meaning."""
+    """Two-class labels and one-class inlier/outlier decisions retain their meaning.
+
+    The one-class estimator works on standardized designs, so its ``gamma`` acts in units of
+    the sample standard deviation. The five one-class rows have the sample variance 5/32, so
+    ``gamma = 5/32`` is the kernel ``exp(-(u - v)**2)`` in the original units. That kernel is
+    wide enough that the middle row lies clearly inside the fitted region. With ``gamma = 1``
+    the kernel scale is about 2.5 times smaller, the middle row becomes a support vector, and
+    its score lies within the solver tolerance of the boundary.
+    """
     designs = np.array([[-2.0], [-1.0], [1.0], [2.0]])
     labels = np.array([False, False, True, True])
-    two_class = train_svm_classifier(designs, labels, two_class_options={"C": 10.0})
+    two_class = train_svm_classifier(
+        designs, labels, two_class_options={"C": 10.0}, hyperparameter_trials=None
+    )
     assert_array_equal(two_class.predict(designs).labels, labels)
+    assert two_class.box_constraint == 10.0
     one_class = train_svm_classifier(
         np.array([[-2.0], [-1.75], [-1.5], [-1.25], [-1.0]]),
         np.zeros(5, dtype=bool),
-        one_class_options={"nu": 0.1, "gamma": 1.0},
+        one_class_options={"nu": 0.1, "gamma": 5.0 / 32.0},
     )
     assert one_class.is_one_class
     one_prediction = one_class.predict(np.array([[-1.5], [10.0]]))
@@ -83,15 +99,127 @@ def test_optional_svm_training_handles_two_and_one_class_data() -> None:
     assert one_prediction.boundary_distance[1] < 0.0
 
 
-def test_svm_sample_weights_change_the_fitted_label() -> None:
-    """A tenfold weight on the true label decides two observations at one coordinate."""
-    classifier = train_svm_classifier(
-        [[0.0], [0.0]],
-        [False, True],
-        sample_weight=np.array([1.0, 10.0]),
-        two_class_options={"kernel": "linear", "class_weight": None},
+def test_imbalanced_labels_use_class_prior_standardization_and_keep_the_rare_class() -> None:
+    """Three False rows at 0, 1, 2 and one True row at 10 get equal class weight.
+
+    The uniform class prior gives the weights 1/6, 1/6, 1/6, and 1/2. The weighted mean is
+    (0 + 1 + 2) / 6 + 10 / 2 = 5.5, not the plain mean 3.25. The weighted squared deviations
+    sum to 20.58333; divided by 1 - sum(w**2) = 2/3 they give the variance 30.875.
+    One True row is too few for stratified folds, so the fixed C = 1 and
+    kernel scale sqrt(1) = 1 apply. A tenfold weight on the third False row moves the
+    center within its class only: the False weights become 1/12, 1/12, and 10/12 of 1/2.
+    """
+    designs = np.array([[0.0], [1.0], [2.0], [10.0]])
+    labels = np.array([False, False, False, True])
+    classifier = train_svm_classifier(designs, labels)
+    assert classifier.center is not None and classifier.scale is not None
+    assert_allclose(classifier.center, [5.5], rtol=1e-12)
+    assert_allclose(classifier.scale, [np.sqrt(30.875)], rtol=1e-12)
+    assert (classifier.box_constraint, classifier.kernel_scale) == (1.0, 1.0)
+    assert classifier.search_score is None
+    assert_array_equal(classifier.predict([[0.0], [10.0]]).labels, [False, True])
+    weighted = train_svm_classifier(designs, labels, sample_weight=np.array([1.0, 1.0, 10.0, 1.0]))
+    assert weighted.center is not None
+    assert_allclose(weighted.center, [(2.0 * 10.0 / 12.0 + 1.0 / 12.0) / 2.0 + 5.0], rtol=1e-12)
+
+
+def test_constant_coordinate_is_centered_and_counts_in_the_kernel_scale() -> None:
+    """A design column without spread keeps scale 1, and d = 2 gives kernel scale sqrt(2).
+
+    The balanced labels give equal weights 1/4. The first column has mean 1.5 and the
+    variance 1.25 / 0.75 = 5/3. The constant second column is only centered. Counting it
+    in d keeps gamma = 1 / d = 1/2, from the kernel scale s = sqrt(d).
+    """
+    designs = np.array([[0.0, 5.0], [1.0, 5.0], [2.0, 5.0], [3.0, 5.0]])
+    labels = np.array([False, False, True, True])
+    classifier = train_svm_classifier(designs, labels, hyperparameter_trials=None)
+    assert classifier.center is not None and classifier.scale is not None
+    assert_allclose(classifier.center, [1.5, 5.0], rtol=1e-12)
+    assert_allclose(classifier.scale, [np.sqrt(5.0 / 3.0), 1.0], rtol=1e-12)
+    assert classifier.kernel_scale == pytest.approx(np.sqrt(2.0))
+    assert_array_equal(classifier.predict([[0.0, 5.0], [3.0, 5.0]]).labels, [False, True])
+
+
+def test_constant_coordinate_keeps_unit_scale_under_imbalanced_class_weights() -> None:
+    """An exactly constant coordinate gets center 7 and scale 1 with six False rows and one True.
+
+    The class-prior weights are 1/12 for each False row and 1/2 for the True row. Their
+    weighted sum of the constant 7 can round to 6.999999999999999. Dividing by that
+    rounding residual would give a scale near 1e-15, so the query change 7 -> 7.1 would
+    move about 1e14 standardized units and flip the label. The constant-coordinate rule
+    keeps the label True at both queries next to the True row.
+    """
+    designs = np.column_stack((np.arange(7.0), np.full(7, 7.0)))
+    labels = np.arange(7) == 6
+    classifier = train_svm_classifier(designs, labels, hyperparameter_trials=None)
+    assert classifier.center is not None and classifier.scale is not None
+    assert classifier.center[1] == 7.0
+    assert classifier.scale[1] == 1.0
+    assert_array_equal(classifier.predict([[6.0, 7.0], [6.0, 7.1]]).labels, [True, True])
+
+
+def test_svm_search_selects_reproducible_hyperparameters_in_the_search_range() -> None:
+    """The default 50-trial search repeats its choice and stays in [1e-3, 1e3].
+
+    Two rows per class give min(5, 4) = 4 stratified folds. The fixed default seed
+    repeats the trials and the fold shuffle, so two default fits select the same box
+    constraint and kernel scale.
+    """
+    designs = np.array([[0.0], [0.1], [0.9], [1.0]])
+    labels = np.array([False, False, True, True])
+    first = train_svm_classifier(designs, labels)
+    second = train_svm_classifier(designs, labels)
+    assert first.box_constraint is not None and first.kernel_scale is not None
+    assert 1e-3 <= first.box_constraint <= 1e3
+    assert 1e-3 <= first.kernel_scale <= 1e3
+    assert first.search_score is not None and 0.0 <= first.search_score <= 1.0
+    assert (first.box_constraint, first.kernel_scale) == (
+        second.box_constraint,
+        second.kernel_scale,
     )
-    assert_array_equal(classifier.predict([[0.0]]).labels, [True])
+    with pytest.raises(ValueError, match="hyperparameter_trials=None"):
+        train_svm_classifier(designs, labels, two_class_options={"C": 2.0})
+
+
+def test_svm_search_score_ignores_a_zero_weight_row() -> None:
+    """A zero observation weight removes a row from the fits and from the search score.
+
+    Five False rows at 0, ..., 4 and ten True rows at 10, ..., 19 are separable. One more
+    True row at 2.5 lies among the False rows, so a classifier trained without it predicts
+    False there. Unweighted, that row lowers the pooled True recall, so no trial reaches
+    the balanced accuracy 1. With weight zero, the row counts neither in the fold fits
+    nor in the weighted pooled balanced accuracy, so the best trial scores 1.
+    """
+    designs = np.concatenate((np.arange(5.0), np.arange(10.0, 20.0), [2.5]))[:, None]
+    labels = np.arange(16) >= 5
+    unweighted = train_svm_classifier(designs, labels)
+    weighted = train_svm_classifier(
+        designs, labels, sample_weight=np.concatenate((np.ones(15), [0.0]))
+    )
+    assert unweighted.search_score is not None and unweighted.search_score < 1.0
+    assert weighted.search_score == 1.0
+
+
+@pytest.mark.parametrize(("per_label", "fold_count"), [(2, 4), (3, 5)])
+def test_svm_search_folds_follow_a_stratified_partition(
+    per_label: int, fold_count: int
+) -> None:
+    """2+2 and 3+3 rows give min(5, n) nonempty folds with both labels in every training part.
+
+    The rows of each label are shuffled, the label groups follow each other, and one
+    continuous modulo-K sequence deals them to the folds.
+    Three rows per label with five folds is a partition that scikit-learn
+    StratifiedKFold rejects; the search then still runs and records its score.
+    """
+    labels = np.repeat([False, True], per_label)
+    folds = _stratified_folds(labels, np.random.default_rng(0))
+    assert sorted(set(folds.tolist())) == list(range(fold_count))
+    for fold in range(fold_count):
+        training = labels[folds != fold]
+        assert np.any(training) and not np.all(training)
+    designs = np.linspace(0.0, 1.0, 2 * per_label)[:, None]
+    classifier = train_svm_classifier(designs, labels)
+    assert classifier.search_score is not None and 0.0 <= classifier.search_score <= 1.0
 
 
 def test_fitted_svm_returns_no_labels_for_an_empty_query() -> None:
@@ -224,7 +352,10 @@ def test_completion_log_reports_actual_budget_limited_round(
     result = train_svm_active(
         lambda x: x,
         UNIT_BOX,
+        None,
+        0.0,
         initial_model=BoundaryClassifier(np.array([[0.25]]), np.array([True])),
+        resume_predicate=AT_MOST_ZERO,
         classifier_trainer=fit_boundary_classifier,
         iterations=4,
         candidate_count=2,
@@ -238,7 +369,7 @@ def test_completion_log_reports_actual_budget_limited_round(
 
 
 def test_resumed_multioutput_svm_broadcasts_scalar_limits_without_copying_model() -> None:
-    """Resuming accepts the same scalar limits and need not copy a live classifier."""
+    """Resuming accepts the same scalar limits; metrics-only history need not copy a model."""
     fitted = train_svm_classifier(np.array([[0.0], [1.0]]), np.array([True, False]))
 
     class LiveClassifier:
@@ -254,12 +385,15 @@ def test_resumed_multioutput_svm_broadcasts_scalar_limits_without_copying_model(
     result = train_svm_active(
         lambda x: np.column_stack((x[:, 0], x[:, 0] ** 2)),
         UNIT_BOX,
-        upper_limits=0.75,
+        None,
+        0.75,
         initial_model=LiveClassifier(),
+        resume_predicate=ClassificationPredicate("performance", -np.inf, [0.75, 0.75]),
         iterations=1,
         candidate_count=3,
         sampling_function=lambda box, count, rng: np.linspace(0.2, 0.8, count)[:, None],
         retain_candidates=False,
+        snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.METRICS_ONLY),
         logging_level="off",
     )
     assert result.iterations[0].performance.shape[1] == 2
@@ -283,92 +417,68 @@ def test_classifier_query_boundary_precedes_expensive_evaluation(retry: bool) ->
         train_svm_active(
             forbidden,
             UNIT_BOX,
+            None,
+            0.0,
             initial_model=MalformedClassifier(np.array([[0.25]]), np.array([True])),
+            resume_predicate=AT_MOST_ZERO,
             iterations=1,
             candidate_count=2,
-            duplicate_retry_multiplier=2,
             sampling_function=lambda box, count, rng: np.full((count, 1), 0.25),
             logging_level="off",
         )
 
 
-def test_initial_ledger_filters_known_and_duplicate_rows_before_evaluation() -> None:
-    """Only the novel middle design supplies an initial training observation."""
-    evaluated: list[np.ndarray] = []
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        None,
+        ClassificationPredicate("physical-feasibility", -np.inf, 0.0),
+        ClassificationPredicate("performance", -np.inf, 0.1),
+        ClassificationPredicate("performance", [-np.inf, -np.inf, -np.inf], 0.0),
+    ],
+    ids=["missing", "other-channel", "other-limit", "other-width"],
+)
+def test_resume_requires_the_predicate_of_the_earlier_labels(
+    predicate: ClassificationPredicate | None,
+) -> None:
+    """A resumed run without the same labeling rule fails before sampling or evaluation.
 
-    def measure(designs: np.ndarray) -> np.ndarray:
-        """Record evaluated coordinates and return an analytic signed response."""
-        evaluated.extend(designs.copy())
-        return designs[:, :1] - 0.6
+    The current rule is "performance <= 0" with one output. A missing predicate, another
+    channel, another limit, or limits that cannot broadcast to a common width fail.
+    """
+    with pytest.raises(ValueError, match="resume_predicate"):
+        train_svm_active(
+            forbidden,
+            UNIT_BOX,
+            [-np.inf, -np.inf],
+            0.0,
+            initial_model=BoundaryClassifier(np.array([[0.5]]), np.array([True])),
+            resume_predicate=predicate,
+            classifier_trainer=forbidden,
+            sampling_function=forbidden,
+            logging_level="off",
+        )
 
+
+def test_resume_accepts_a_matching_predicate_and_returns_the_current_one() -> None:
+    """NaN means no limit, and a scalar limit equals a vector of the same values.
+
+    The result predicate holds the normalized rule, ready for the next resume.
+    """
     result = train_svm_active(
-        measure,
+        lambda designs: designs[:, :1],
         UNIT_BOX,
-        iterations=0,
-        number_initial_evaluations=4,
-        initial_sampling_function=lambda box, count, rng: np.array([[0.0], [0.5], [0.5], [1.0]]),
-        initial_evaluation_ledger=np.array([[0.0], [1.0]]),
-        classifier_trainer=fit_boundary_classifier,
-        logging_level="off",
-    )
-    assert_allclose(evaluated, [[0.5]], atol=1e-12)
-    assert_allclose(result.design_samples, [[0.5]], atol=1e-12)
-    assert_allclose(result.performance_measures, [[-0.1]], atol=1e-12)
-    assert_array_equal(result.labels, [True])
-    assert result.evaluated_rows == 1
-    assert result.model_fits == 1
-    assert_allclose(np.sort(result.evaluation_ledger[:, 0]), [0.0, 0.5, 1.0], atol=1e-12)
-
-
-def test_exhausted_initial_ledger_returns_unavailable_model_without_labels() -> None:
-    """Known coordinates alone cannot create responses or a fitted classifier."""
-    result = train_svm_active(
-        forbidden,
-        UNIT_BOX,
-        iterations=2,
-        number_initial_evaluations=2,
-        initial_sampling_function=lambda box, count, rng: np.array([[0.0], [1.0]]),
-        initial_evaluation_ledger=np.array([[0.0], [1.0]]),
-        classifier_trainer=forbidden,
-        logging_level="off",
-    )
-    assert result.model is None
-    assert result.stop_reason == "no_novel_designs"
-    assert result.design_samples.shape == (0, 1)
-    assert result.labels.size == 0
-    assert result.performance_measures is None
-    assert result.physical_feasibility_measures is None
-    assert result.initial_evaluation.performance is None
-    assert result.initial_evaluation.physical_feasibility is None
-    assert result.evaluated_rows == 0
-    assert result.model_fits == 0
-    assert result.completed_rounds == 0
-    assert_allclose(result.evaluation_ledger, [[0.0], [1.0]], atol=1e-12)
-
-
-def test_resumed_ledger_excludes_rows_absent_from_classifier_training_data() -> None:
-    """Past evaluations remain ineligible even when the model does not retain them."""
-    evaluated: list[np.ndarray] = []
-
-    def measure(designs: np.ndarray) -> np.ndarray:
-        """Record only physical observations selected from the eligible candidates."""
-        evaluated.extend(designs.copy())
-        return designs[:, :1]
-
-    result = train_svm_active(
-        measure,
-        UNIT_BOX,
+        np.nan,
+        0.0,
         initial_model=BoundaryClassifier(np.array([[0.5]]), np.array([False])),
-        initial_evaluation_ledger=np.array([[0.6]]),
+        resume_predicate=ClassificationPredicate(1, [-np.inf], [0.0]),
         classifier_trainer=fit_boundary_classifier,
-        candidate_count=3,
-        sampling_function=lambda box, count, rng: np.array([[0.5], [0.6], [0.7]]),
-        iterations=1,
+        iterations=0,
         logging_level="off",
     )
-    assert_allclose(evaluated, [[0.7]], atol=1e-12)
-    assert result.evaluated_rows == 1
-    assert_allclose(np.sort(result.evaluation_ledger[:, 0]), [0.5, 0.6, 0.7], atol=1e-12)
+    assert result.predicate is not None
+    assert result.predicate.matches(AT_MOST_ZERO)
+    assert_allclose(result.predicate.lower_limits, [-np.inf])
 
 
 @pytest.mark.parametrize("iterations", [0, 1])
@@ -376,7 +486,7 @@ def test_classifier_resume_accepts_history_outside_narrower_proposal_box(iterati
     """Retain old labels while a narrow proposal box bounds new physical observations.
 
     Proposal bounds preserve the response limits that define historical labels.
-    The ledger excludes a previously evaluated point absent from fitted data.
+    The ledger starts from the retained training rows 0 and 1, outside the new box.
     Zero iterations check passive resume. One iteration checks new bounded evaluation.
     """
     evaluated: list[np.ndarray] = []
@@ -389,11 +499,13 @@ def test_classifier_resume_accepts_history_outside_narrower_proposal_box(iterati
     result = train_svm_active(
         measure,
         Box([0.25], [0.75]),
+        None,
+        0.0,
         initial_model=BoundaryClassifier(np.array([[0.0], [1.0]]), np.array([True, False])),
-        initial_evaluation_ledger=np.array([[-1.0], [0.5], [2.0]]),
+        resume_predicate=AT_MOST_ZERO,
         classifier_trainer=fit_boundary_classifier,
-        candidate_count=2,
-        sampling_function=lambda box, count, rng: np.array([[0.5], [0.6]]),
+        candidate_count=1,
+        sampling_function=lambda box, count, rng: np.array([[0.6]]),
         iterations=iterations,
         logging_level="off",
     )
@@ -420,7 +532,10 @@ def test_classifier_resume_rejects_new_candidates_outside_narrower_box() -> None
         train_svm_active(
             forbidden,
             Box([0.25], [0.75]),
+            None,
+            0.0,
             initial_model=BoundaryClassifier(np.array([[0.0], [1.0]]), np.array([True, False])),
+            resume_predicate=AT_MOST_ZERO,
             candidate_count=1,
             sampling_function=lambda box, count, rng: np.array([[0.9]]),
             iterations=1,
@@ -434,8 +549,10 @@ def test_repeat_control_preserves_multiple_observations_at_one_coordinate(initia
     result = train_svm_active(
         lambda designs: np.array([[-0.1], [0.1]]),
         UNIT_BOX,
+        None,
+        0.0,
         initial_model=None if initial else BoundaryClassifier(np.array([[0.5]]), np.array([False])),
-        initial_evaluation_ledger=np.array([[0.5]]),
+        resume_predicate=None if initial else AT_MOST_ZERO,
         classifier_trainer=fit_boundary_classifier,
         initial_sampling_function=lambda box, count, rng: np.full((count, 1), 0.5),
         sampling_function=lambda box, count, rng: np.full((count, 1), 0.5),
@@ -452,8 +569,12 @@ def test_repeat_control_preserves_multiple_observations_at_one_coordinate(initia
     assert_allclose(result.evaluation_ledger, [[0.5]], atol=1e-12)
 
 
-def test_duplicate_retry_pool_multiplies_the_candidate_count_and_finds_a_novel_design() -> None:
-    """A retry draws candidate_count times the multiplier and can recover a novel design."""
+def test_duplicate_retry_pool_is_ten_times_the_candidate_count_and_finds_a_novel_design() -> None:
+    """A retry draws ten times the candidate count and can recover a novel design.
+
+    The retry pool has max(C, min(10 * C, 2_000_000, floor(67_108_864 / (3 * d + 8)))) rows,
+    so C = 2 and d = 1 give 20 rows.
+    """
 
     def sample(box: Box, count: int, rng: np.random.Generator) -> np.ndarray:
         """Offer a novel row only in a pool larger than the standard request."""
@@ -465,37 +586,42 @@ def test_duplicate_retry_pool_multiplies_the_candidate_count_and_finds_a_novel_d
     result = train_svm_active(
         lambda designs: designs[:, :1],
         UNIT_BOX,
+        None,
+        0.0,
         initial_model=BoundaryClassifier(np.array([[0.5]]), np.array([False])),
+        resume_predicate=AT_MOST_ZERO,
         classifier_trainer=fit_boundary_classifier,
         candidate_count=2,
-        duplicate_retry_multiplier=10,
         sampling_function=sample,
         iterations=1,
         logging_level="off",
     )
     assert result.iterations[0].used_duplicate_retry
-    # The retry pool holds candidate_count * duplicate_retry_multiplier = 2 * 10 rows.
     assert result.iterations[0].candidate_designs.shape == (20, 1)
     assert_allclose(result.iterations[0].evaluated_designs, [[0.6]], atol=1e-12)
     assert result.evaluated_rows == 1
 
 
 def test_svm_duplicate_retry_leaves_known_rows_unevaluated() -> None:
-    """A duplicate retry that finds only known rows evaluates no design."""
+    """A duplicate retry that finds only known rows evaluates no design and stops the run."""
     result = train_svm_active(
         forbidden,
         UNIT_BOX,
+        None,
+        0.0,
         initial_model=BoundaryClassifier(np.array([[0.5]]), np.array([True])),
+        resume_predicate=AT_MOST_ZERO,
         classifier_trainer=fit_boundary_classifier,
         candidate_count=2,
         sampling_function=lambda box, count, rng: np.full((count, 1), 0.5),
-        duplicate_retry_multiplier=3,
-        iterations=1,
+        iterations=2,
         logging_level="off",
     )
     assert result.evaluated_rows == 0
     assert result.iterations[0].used_duplicate_retry
     assert result.iterations[0].evaluated_designs.shape == (0, 1)
+    assert result.stop_reason == "no_novel_designs"
+    assert len(result.iterations) == 1
 
 
 def test_svm_resume_selects_novel_ranked_rows_before_batch_truncation() -> None:
@@ -509,7 +635,10 @@ def test_svm_resume_selects_novel_ranked_rows_before_batch_truncation() -> None:
     result = train_svm_active(
         measure,
         UNIT_BOX,
+        None,
+        0.0,
         initial_model=BoundaryClassifier(np.array([[0.5]]), np.array([True])),
+        resume_predicate=AT_MOST_ZERO,
         classifier_trainer=fit_boundary_classifier,
         candidate_count=3,
         sampling_function=lambda box, count, rng: np.array([[0.5], [0.6], [0.7]]),
@@ -521,19 +650,6 @@ def test_svm_resume_selects_novel_ranked_rows_before_batch_truncation() -> None:
     assert_allclose(evaluated[0], [[0.6]], atol=1e-12)
     assert result.evaluated_rows == 1
     assert result.stop_reason == "evaluation_budget"
-
-
-@pytest.mark.parametrize("known", [[[np.inf]], [[0.2, 0.3]]])
-def test_invalid_initial_evaluation_ledger_fails_before_physical_evaluation(known: object) -> None:
-    """Ledger coordinates must be finite (infinity fails) and match the design width."""
-    with pytest.raises(ValueError, match="initial_evaluation_ledger"):
-        train_svm_active(
-            forbidden,
-            UNIT_BOX,
-            initial_evaluation_ledger=np.asarray(known),
-            classifier_trainer=forbidden,
-            logging_level="off",
-        )
 
 
 def test_classifier_limits_must_broadcast_to_the_initial_measure_width() -> None:
@@ -574,6 +690,7 @@ def test_svm_physical_truth_preserves_requirement_signals_and_fits_boolean_label
         lower_limits=-np.inf,
         upper_limits=np.inf,
         initial_model=None if initial else BoundaryClassifier(np.array([[0.1]]), np.array([False])),
+        resume_predicate=None if initial else ClassificationPredicate(choice, -np.inf, np.inf),
         classifier_trainer=fit_boundary_classifier,
         initial_sampling_function=lambda box, count, rng: np.array([[0.25], [0.5], [0.75]]),
         sampling_function=lambda box, count, rng: np.array([[0.25], [0.5], [0.75]]),
@@ -616,6 +733,8 @@ def test_unselected_positive_infinity_does_not_change_classifier_labels(choice: 
     result = train_svm_active(
         truth,
         UNIT_BOX,
+        None,
+        0.0,
         classifier_trainer=fit_boundary_classifier,
         measure_choice=choice,
         number_initial_evaluations=1,
@@ -633,9 +752,12 @@ def test_svm_nan_truth_still_fails_before_training(initial: bool) -> None:
         train_svm_active(
             lambda designs: np.full_like(designs, np.nan),
             UNIT_BOX,
+            None,
+            0.0,
             initial_model=None
             if initial
             else BoundaryClassifier(np.array([[0.1]]), np.array([False])),
+            resume_predicate=None if initial else AT_MOST_ZERO,
             classifier_trainer=forbidden,
             number_initial_evaluations=1,
             candidate_count=1,

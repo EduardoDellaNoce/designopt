@@ -3,6 +3,8 @@
 Analytic polynomials give known constants, linear terms, and symmetric cross terms.
 Independent validation samples compare variations, so a large constant cannot hide a wrong degree.
 Callbacks receive bounded batches inside their domain. Reported counts include every callback row.
+Rounded probe offsets raise before a callback runs. Recovered models are finite and symmetric, or
+extraction raises; a dependence below the response resolution gives a warning.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,19 +20,22 @@ from numpy.testing import assert_allclose
 
 from designopt.core.arrays import FloatArray
 from designopt.point.coefficients import (
+    AffineCoefficients,
     CoefficientProbeOptions,
     FunctionEvaluation,
+    QuadraticCoefficients,
     extract_affine_coefficients,
     extract_program_coefficients,
     extract_quadratic_coefficients,
 )
 from designopt.point.methods.active_set import ActiveSetOptions, QuadraticProgrammingResult
+from designopt.point.methods.simplex import SimplexOptions
 from designopt.point.problem import Bounds
 from designopt.point.programming import (
     optimization_linear_programming,
     optimization_quadratic_programming,
 )
-from designopt.point.results import LinearProgrammingResult
+from designopt.point.results import LinearProgrammingResult, OptimizationStatus
 
 
 def test_affine_recovery_returns_every_output_column() -> None:
@@ -152,6 +157,75 @@ def test_coefficient_probes_reject_a_changing_output_schema(change: str) -> None
         )
 
 
+@pytest.mark.parametrize("extract", [extract_affine_coefficients, extract_quadratic_coefficients])
+def test_materially_rounded_probe_offsets_raise_before_any_callback(
+    extract: Callable[..., object],
+) -> None:
+    """Center 1e16 with scale 3 stores the probe 1e16 + 4, a realized offset of 4/3 scales.
+
+    Recovery divides by the nominal offset 3, so f(x) = x would get the slope 4/3. The offset
+    differs from one scale by far more than 1e-6, so extraction raises before any callback.
+    """
+    calls: list[int] = []
+
+    def function(points: FloatArray) -> FloatArray:
+        """Record each submitted batch and return the identity response."""
+        calls.append(len(points))
+        return points[:, 0]
+
+    with pytest.raises(ValueError, match="rounding materially changed probe spacing"):
+        extract(function, 1, probe_options=CoefficientProbeOptions(center=[1e16], scale=[3.0]))
+    assert calls == []
+
+
+@pytest.mark.parametrize("extract", [extract_affine_coefficients, extract_quadratic_coefficients])
+def test_constant_beyond_probe_resolution_returns_its_model_with_a_warning(
+    extract: Callable[..., AffineCoefficients | tuple[AffineCoefficients, ...]],
+) -> None:
+    """f = 1e20 is a valid constant, but its value spacing 16384 exceeds the unit probe scale.
+
+    A slope below 16384 cannot change a probe value, so the zero slope is exact or unresolved.
+    Extraction returns the model with a RuntimeWarning instead of raising.
+    """
+    with pytest.warns(RuntimeWarning, match="unresolved"):
+        model = extract(lambda points: np.full(len(points), 1e20), 1)
+    assert isinstance(model, AffineCoefficients)
+    assert_allclose(model.linear, [[0.0]], rtol=0.0, atol=0.0)
+    assert_allclose(model.constant, [1e20], rtol=0.0, atol=0.0)
+
+
+@pytest.mark.parametrize(
+    ("function", "scale", "error"),
+    [
+        (lambda points: np.full(len(points), 1e308), [1.0], None),
+        (lambda points: (points[:, 0] / 1e-200) ** 2, [1e-200], "leaves the float64 range"),
+        (lambda points: 1e-250 * (points[:, 0] * points[:, 1]), [1e-100, 1e100], "underflows"),
+    ],
+)
+def test_quadratic_recovery_returns_finite_symmetric_models_or_raises(
+    function: Callable[[FloatArray], FloatArray], scale: list[float], error: str | None
+) -> None:
+    """Finite probe values never give a NaN, infinite, or asymmetric quadratic model.
+
+    The constant 1e308 has finite coefficients, because the diagonal difference subtracts the
+    center value before the two probe values are added. Its value spacing exceeds the probe scale,
+    so it also warns. The curvature 1e400 of (x / 1e-200)**2 is not representable. For
+    1e-250 * x1 * x2 with scales 1e-100 and 1e100, the row division of the scaled entry 5e-251 by
+    1e100 underflows, so the two halves of the symmetric pair would differ (5e-251 and 0).
+    """
+    options = CoefficientProbeOptions(scale=scale)
+    if error is not None:
+        with pytest.raises(ValueError, match=error):
+            extract_quadratic_coefficients(function, len(scale), probe_options=options)
+        return
+    with pytest.warns(RuntimeWarning, match="unresolved"):
+        model = extract_quadratic_coefficients(function, len(scale), probe_options=options)
+    assert isinstance(model, QuadraticCoefficients)
+    assert_allclose(model.quadratic, [[[0.0]]], rtol=0.0, atol=0.0)
+    assert_allclose(model.linear, [[0.0]], rtol=0.0, atol=0.0)
+    assert_allclose(model.constant, [1e308], rtol=0.0, atol=0.0)
+
+
 def test_tuple_constraint_groups_survive_bounded_validation_batches() -> None:
     """Two inequality groups keep their rows when every callback receives one design."""
 
@@ -256,12 +330,13 @@ def test_standard_form_program_extraction_and_validation() -> None:
 
 
 def test_offset_independent_validation_detects_hidden_nonaffinity() -> None:
-    """A large constant cannot permit unresolved or nonlinear coefficient recovery.
+    """A large constant cannot permit nonlinear coefficient recovery.
 
     Validation compares variations so a large constant offset cannot conceal a nonlinear
-    response.
+    response. The probe scale 10 exceeds the value spacing 2 of 1e16, so recovery resolves the
+    slope and validation rejects the curvature.
     """
-    with pytest.raises(ValueError, match=r"polynomial degree|resolution"):
+    with pytest.raises(ValueError, match="polynomial degree"):
         extract_program_coefficients(
             lambda points: 1e16 + 2 * points[:, 0] ** 2,
             None,
@@ -297,6 +372,23 @@ def test_large_constant_cannot_hide_the_objective_degree(
     assert_allclose(result.point, [0.25], atol=1e-7, rtol=0.0)
 
 
+def test_large_constant_cannot_hide_a_nonlinear_constraint() -> None:
+    """Constraint validation also compares changes, so 1e10 + x**2 is not accepted as affine.
+
+    Recovery at x = 0 and x = 1 gives the model 1e10 + x. At the validation designs, its error
+    is at most 1.3, below the level tolerance of about 100 for values near 1e10. The change
+    tolerance is about 5e-6, so the change comparison rejects the curvature.
+    """
+    with pytest.raises(ValueError, match="inequality constraint is not affine"):
+        extract_program_coefficients(
+            lambda points: points[:, 0],
+            lambda points: 1e10 + points[:, 0] ** 2,
+            None,
+            1,
+            probe_options=CoefficientProbeOptions(bounds=Bounds([-1.0], [1.0])),
+        )
+
+
 def test_large_constant_affine_model_keeps_analytic_endpoint() -> None:
     """Callback rounding at a large constant does not reject a valid wide-domain slope."""
     result = optimization_linear_programming(
@@ -305,6 +397,77 @@ def test_large_constant_affine_model_keeps_analytic_endpoint() -> None:
     assert result.success
     assert_allclose(result.point, [1000.0], atol=1e-7, rtol=0.0)
     assert_allclose(result.objective_value - 1e16, -1000.0, atol=2.0, rtol=0.0)
+
+
+def test_callback_lp_reaches_the_vertex_of_a_small_slope_with_simplex_evidence() -> None:
+    """The dense simplex keeps the slope -1e-8 material, so it moves from x = 0 to x = 1.
+
+    HiGHS treats this reduced cost as zero under its absolute tolerance 1e-7 and reports the
+    start vertex x = 0 as optimal. The callback LP returns every pivot and its Phase II status.
+    """
+    result = optimization_linear_programming(
+        lambda points: -1e-8 * points[:, 0],
+        [0.5],
+        [0.0],
+        [1.0],
+        options=SimplexOptions(max_iterations=10),
+    )
+    assert result.success
+    assert_allclose(result.point, [1.0], atol=1e-12, rtol=0.0)
+    assert result.history
+    assert result.phase_two_status is result.status
+
+
+@pytest.mark.parametrize("quadratic", [False, True])
+def test_callback_program_rejects_a_candidate_that_the_true_constraint_violates(
+    quadratic: bool,
+) -> None:
+    """The concave c(x) = 0.1 - (x - 1)**2 looks affine to its two probes, x <= 0.8.
+
+    Without model validation the coefficient solver stops at x = 0.8, where the true c is 0.06.
+    The final callback check rejects that design: INFEASIBLE, not a success, and infeasible.
+    It costs one more constraint row than the two recovery probes.
+    """
+    solve = optimization_quadratic_programming if quadratic else optimization_linear_programming
+    result = solve(
+        (lambda x: (x[:, 0] - 2.0) ** 2) if quadratic else (lambda x: -x[:, 0]),
+        [0.5],
+        [0.0],
+        [1.0],
+        lambda x: 0.1 - (x[:, [0]] - 1.0) ** 2,
+        validate_model=False,
+    )
+    assert_allclose(result.point, [0.8], atol=1e-9, rtol=0.0)
+    assert result.status is OptimizationStatus.INFEASIBLE
+    assert result.solver_status is OptimizationStatus.INFEASIBLE
+    assert not result.success
+    assert result.feasible is False
+    assert result.counts.constraints == 3
+
+
+@pytest.mark.parametrize("validate", [False, True])
+def test_zero_model_validation_tolerance_is_rejected_before_any_callback(validate: bool) -> None:
+    """A zero tolerance would demand bit-exact agreement, so it is an invalid option."""
+    calls = {"rows": 0}
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Count callback rows; the option check must reject the call before any row."""
+        calls["rows"] += len(points)
+        return -0.1 * points[:, 0] - 0.2 * points[:, 0]
+
+    for solve in (optimization_linear_programming, optimization_quadratic_programming):
+        with pytest.raises(ValueError, match="validation_tolerance"):
+            solve(
+                objective,
+                [0.5],
+                [0.0],
+                [1.0],
+                validate_model=validate,
+                validation_tolerance=0.0,
+            )
+    with pytest.raises(ValueError, match="tolerance"):
+        extract_program_coefficients(objective, None, None, 1, validate=validate, tolerance=0.0)
+    assert calls["rows"] == 0
 
 
 def test_numeric_affine_validation_rejects_a_deliberate_nonpolynomial_callback() -> None:

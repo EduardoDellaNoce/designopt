@@ -21,6 +21,7 @@ from numpy.typing import ArrayLike
 from scipy.interpolate import PchipInterpolator
 
 from designopt.core.arrays import (
+    BoolArray,
     FloatArray,
     ImmutableArrayRecord,
     IntArray,
@@ -29,6 +30,7 @@ from designopt.core.arrays import (
     as_output_group,
     as_samples,
     as_vector,
+    read_only_array,
 )
 from designopt.core.configuration import clone_configuration
 from designopt.core.geometry.box import Box
@@ -692,17 +694,25 @@ class Predictor(Protocol):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SurrogateMappingOutput(ImmutableArrayRecord):
-    """Store auxiliary prediction results from performance and physical-feasibility models.
+    """Store auxiliary prediction results and skipped-prediction masks of a surrogate mapping.
 
     Parameters
     ----------
     performance_output, physical_feasibility_output : object or None
-        Caller-owned model results stored alongside their converted mean arrays. The record
-        does not inspect or copy them. Each result compares by identity.
+        Caller-owned model results for the predicted designs only, stored alongside their
+        converted mean arrays. ``None`` for an absent model, or when the trusted range of the
+        model skipped every design. The record does not inspect or copy them. Each result
+        compares by identity.
+    performance_prediction_skipped, physical_feasibility_prediction_skipped : BoolArray or None
+        One entry per design: true where the design lies outside the trusted range of that
+        model, so the model did not predict it. Every entry is false when the model has no
+        trusted range. ``None`` for an absent model.
     """
 
     performance_output: object | None = field(metadata={"immutable": "opaque"})
     physical_feasibility_output: object | None = field(metadata={"immutable": "opaque"})
+    performance_prediction_skipped: BoolArray | None = None
+    physical_feasibility_prediction_skipped: BoolArray | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -711,30 +721,80 @@ class SurrogateMapping:
 
     A missing model uses its configured default. Prediction means become measure matrices. A
     surrogate estimates system responses instead of evaluating the original system calculation.
-    Each matrix preserves one response row per design.
+    Each matrix preserves one response row per design. Optionally, each model applies only
+    inside a trusted design range. A design outside that range is not predicted. It gets
+    ``+inf`` in every measure column of that group, the mapping rejection signal, and a
+    skipped-prediction mask marks it.
 
     Parameters
     ----------
     performance_model, feasibility_model : predictor or callable, optional
         Model exposing ``predict(samples)`` or function/object called with ``samples``.
+        With a trusted range, the model can receive a zero-row query. It must then return a
+        zero-row measure matrix of its width.
     default_performance, default_feasibility : array_like, optional
         Finite rows repeated across samples when the corresponding model is absent. None or
         an empty value leaves that measure group absent.
+    performance_trusted_range, feasibility_trusted_range : array_like or None, optional
+        Design box ``[lower; upper]`` of shape ``(2, n_dimensions)`` where each model
+        applies. Only designs inside the box, bounds included, reach that model. Infinite
+        bounds are allowed; NaN is not. A box with a lower bound above its upper bound, such
+        as ``[inf; -inf]``, contains no design. ``None`` (default) predicts every design.
+        The range applies only to a response group that has a model.
+
+    Raises
+    ------
+    ValueError
+        If a trusted range is not a real ``(2, n)`` matrix without NaN.
 
     Notes
     -----
     The mapping is frozen: assigning a field after construction raises
     ``dataclasses.FrozenInstanceError``. It does not copy the models or defaults, so a model
-    that is refitted in place changes later predictions.
+    that is refitted in place changes later predictions. Each trusted range is stored as a
+    read-only copy.
+
+    A surrogate fitted to observations is supported only near them. The trusted range records
+    where the caller accepts that support. A common choice is the bounding box of the
+    training rows that meet every requirement::
+
+        deficit, _ = measure_to_deficit(model.measures, lower_limit, upper_limit)
+        strict_box, _ = bounding_boxes(model.design_samples, np.all(deficit <= 0.0, axis=1))
+        trusted_range = np.vstack((strict_box.lower, strict_box.upper))
+
+    ``measure_to_deficit`` comes from :mod:`designopt.core` and ``bounding_boxes`` from
+    :mod:`designopt.core.geometry`. ``bounding_boxes`` raises ``ValueError`` when no row
+    qualifies. Use ``np.vstack((np.full(n, np.inf), np.full(n, -np.inf)))`` to reject every
+    design in that case instead. The box is a range heuristic. Good rows at ``x = -1`` and
+    ``x = 1`` enclose ``x = 0``, which can still violate a nonlinear requirement, so the box
+    does not certify predictions.
     """
 
     performance_model: Predictor | Callable[[FloatArray], object] | None = None
     feasibility_model: Predictor | Callable[[FloatArray], object] | None = None
     default_performance: object | None = None
     default_feasibility: object | None = None
+    performance_trusted_range: FloatArray | None = None
+    feasibility_trusted_range: FloatArray | None = None
+
+    def __post_init__(self) -> None:
+        """Validate each trusted range and store it as a read-only ``(2, n)`` array."""
+        for name in ("performance_trusted_range", "feasibility_trusted_range"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, _trusted_range(value, name))
 
     def response(self, design_sample: FloatArray) -> MappingResult:
         """Return predicted or default performance and feasibility measures for each design sample.
+
+        For each response group with a model, the mapping runs four steps:
+
+        1. Mark the designs inside the trusted range of the model, or every design without a
+           range. This step uses only the design coordinates.
+        2. Predict the marked designs only. When none is marked, predict a zero-row query, so
+           that the model declares its measure width.
+        3. Require finite real predictions with one row per predicted design.
+        4. Give each design outside the range ``+inf`` in every measure column.
 
         Parameters
         ----------
@@ -744,43 +804,72 @@ class SurrogateMapping:
         Returns
         -------
         MappingResult
-            Finite predicted or default measures plus original model outputs as metadata.
-            An absent model with an absent default leaves its measure group unavailable.
+            Finite predicted or default measures, with ``+inf`` rows for designs outside a
+            trusted range. The metadata is a :class:`SurrogateMappingOutput` with the model
+            outputs and the skipped-prediction masks. An absent model with an absent default
+            leaves its measure group unavailable.
 
         Raises
         ------
         ValueError
-            If prediction values are nonreal or nonfinite, or row counts differ from samples.
+            If prediction values are nonreal or nonfinite, row counts differ from the predicted
+            designs, or a trusted range does not have one column per design variable.
+
+        Notes
+        -----
+        Deciding applicability before prediction means that a design outside the range never
+        reaches the model. Its prediction can fail to exist; for example, a quadratic feature
+        of ``1e200`` overflows float64. A model error for a design inside the range is not
+        caught. ``+inf`` is the mapping rejection signal: :class:`designopt.sso.MappingEvaluator`
+        turns it into ``+inf`` deficits, and :class:`designopt.sso.MultiFidelityEvaluator` then
+        evaluates the design with high fidelity.
         """
         samples = as_samples(design_sample)
-        performance, performance_output = self._prediction_or_default(
-            self.performance_model, self.default_performance, samples, "performance"
+        performance, performance_output, performance_skipped = self._prediction_or_default(
+            self.performance_model,
+            self.default_performance,
+            self.performance_trusted_range,
+            samples,
+            "performance",
         )
-        feasibility, feasibility_output = self._prediction_or_default(
-            self.feasibility_model, self.default_feasibility, samples, "physical_feasibility"
+        feasibility, feasibility_output, feasibility_skipped = self._prediction_or_default(
+            self.feasibility_model,
+            self.default_feasibility,
+            self.feasibility_trusted_range,
+            samples,
+            "physical_feasibility",
         )
         return MappingResult(
             performance,
             feasibility,
-            SurrogateMappingOutput(performance_output, feasibility_output),
+            SurrogateMappingOutput(
+                performance_output,
+                feasibility_output,
+                performance_skipped,
+                feasibility_skipped,
+            ),
         )
 
     @staticmethod
     def _prediction_or_default(
         model: Predictor | Callable[[FloatArray], object] | None,
         default: object | None,
+        trusted_range: FloatArray | None,
         samples: FloatArray,
         name: str,
-    ) -> tuple[FloatArray | None, object | None]:
-        """Return finite model predictions, or repeat a configured default when the model is absent.
+    ) -> tuple[FloatArray | None, object | None, BoolArray | None]:
+        """Predict one response group inside its trusted range, or repeat its default.
 
         Parameters
         ----------
         model : predictor, callable, or None
-            Model called with ``samples``, or through ``predict(samples)``. Tuple results
+            Model called with the predicted rows, or through ``predict(rows)``. Tuple results
             contain value and metadata. A noncallable ``mean`` field supplies prediction data.
         default : array_like or None
             Finite values repeated per sample, or no measure group when absent or empty.
+        trusted_range : numpy.ndarray or None
+            Validated ``(2, n_dimensions)`` box ``[lower; upper]``, or None to predict every
+            design.
         samples : numpy.ndarray
             Validated design matrix with one sample per row.
         name : str
@@ -789,35 +878,92 @@ class SurrogateMapping:
         Returns
         -------
         measure : numpy.ndarray or None
-            Finite response matrix with one row per design. An absent model and default
-            produce no measure matrix.
+            Response matrix with one row per design: finite predictions inside the range and
+            ``+inf`` rows outside it. An absent model and default produce no measure matrix.
         metadata : object
-            Original model output, or None when no model is configured.
+            Original model output for the predicted rows. None when no model is configured,
+            or when the range skipped every design.
+        skipped : numpy.ndarray or None
+            Boolean vector, true for each design outside the range. All false without a range.
+            None when no model is configured.
 
         Raises
         ------
         ValueError
-            If a prediction tuple has the wrong length or numeric values/rows are invalid.
+            If a prediction tuple has the wrong length, numeric values or rows are invalid, or
+            the range width differs from the design width.
 
         Notes
         -----
         Inspect a prediction's ``mean`` data field without invoking numeric ``mean`` methods.
         This distinguishes a structured prediction result from an ordinary NumPy value.
         """
-        if model is not None:
-            prediction = model(samples) if callable(model) else model.predict(samples)
-            prediction_output = prediction
-            if isinstance(prediction, tuple):
-                if len(prediction) != 2:
-                    raise ValueError("a surrogate prediction tuple must contain value and output")
-                prediction, prediction_output = prediction
-            mean_value = getattr(prediction, "mean", None)
-            if mean_value is not None and not callable(mean_value):
-                prediction = mean_value
-            return as_output_group(
-                prediction, samples.shape[0], name=name, finite=True
-            ), prediction_output
-        return _repeat_default(default, samples.shape[0], f"default_{name}", finite=True), None
+        if model is None:
+            measure = _repeat_default(default, samples.shape[0], f"default_{name}", finite=True)
+            return measure, None, None
+        # Step 1: decide applicability from the design coordinates only.
+        is_predicted = np.ones(samples.shape[0], dtype=np.bool_)
+        query = samples
+        if trusted_range is not None:
+            if trusted_range.shape[1] != samples.shape[1]:
+                raise ValueError(f"the {name} trusted range must have one column per variable")
+            is_predicted = np.all(
+                (samples >= trusted_range[0]) & (samples <= trusted_range[1]), axis=1
+            )
+            query = samples[is_predicted]
+        # Steps 2 and 3: predict the designs inside the range and require finite rows.
+        prediction = model(query) if callable(model) else model.predict(query)
+        prediction_output = prediction
+        if isinstance(prediction, tuple):
+            if len(prediction) != 2:
+                raise ValueError("a surrogate prediction tuple must contain value and output")
+            prediction, prediction_output = prediction
+        mean_value = getattr(prediction, "mean", None)
+        if mean_value is not None and not callable(mean_value):
+            prediction = mean_value
+        predicted_measure = as_output_group(prediction, query.shape[0], name=name, finite=True)
+        if trusted_range is None:
+            return predicted_measure, prediction_output, ~is_predicted
+        # Step 4: a design outside the range keeps the +inf rejection signal.
+        measure = np.full((samples.shape[0], predicted_measure.shape[1]), np.inf)
+        measure[is_predicted] = predicted_measure
+        if not np.any(is_predicted):
+            prediction_output = None
+        return measure, prediction_output, ~is_predicted
+
+
+def _trusted_range(value: object, name: str) -> FloatArray:
+    """Validate a trusted design range and return a read-only copy.
+
+    Parameters
+    ----------
+    value : array_like
+        Candidate box ``[lower; upper]`` with shape ``(2, n_dimensions)``. Infinite bounds
+        are allowed. A lower bound above its upper bound gives a box that contains no design.
+    name : str
+        Field name used in errors.
+
+    Returns
+    -------
+    numpy.ndarray
+        Read-only ``float64`` copy of shape ``(2, n_dimensions)``.
+
+    Raises
+    ------
+    ValueError
+        If the value is not real, not two-dimensional, does not have two rows, or contains
+        NaN.
+
+    Notes
+    -----
+    The design-box test ``lower <= x <= upper`` is false for every comparison with NaN, so a
+    NaN bound would silently skip its designs. The check rejects it instead.
+    """
+
+    box = as_float_array(value, name=name, ndim=2)
+    if box.shape[0] != 2 or np.any(np.isnan(box)):
+        raise ValueError(f"{name} must be a (2, n_dimensions) [lower; upper] box without NaN")
+    return cast(FloatArray, read_only_array(box, dtype=np.float64))
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -1352,8 +1498,9 @@ class ContinuousVariableMapping:
             row per design in each supplied output group, as described by
             :class:`FunctionalDesignMapping`.
         base_variable_bounds : array_like
-            Finite, strictly ordered location bounds of shape ``(2,
-            n_functional_variables)``.
+            Finite, ordered location bounds (lower <= upper) of shape ``(2,
+            n_functional_variables)``. Equal endpoints are a valid degenerate domain for a
+            variable with one free node.
         functional_bounds : array_like
             Lower/upper value bounds with the same shape.
         initial_design : array_like
@@ -1379,25 +1526,29 @@ class ContinuousVariableMapping:
         ------
         ValueError
             If a bound matrix does not have shape ``(2, n_functional_variables)``, the
-            location bounds are not finite and strictly ordered, the value bounds are
-            reversed or contain NaN, the initial design lies outside the value bounds, a node
-            count is not a positive integer, the fixed points are invalid, or a component
-            index lies outside the functional variables.
+            location bounds are not finite and ordered, an equal-endpoint location domain
+            requests more than one free node, the value bounds are reversed or contain NaN,
+            the initial design lies outside the value bounds, a node count is not a positive
+            integer, the fixed points are invalid, or a component index lies outside the
+            functional variables.
 
         Notes
         -----
         Two or more free nodes are equally spaced over each location interval, including both
-        bounds; one free node lies at the midpoint. A fixed point at a node location replaces
-        that free node. The value bounds and the initial value of a variable are repeated at
-        each of its remaining free nodes.
+        bounds; one free node lies at the midpoint. The midpoint is the symmetric one-node grid:
+        it minimizes the largest distance to any domain point and never coincides with a fixed
+        point at an endpoint. For an equal-endpoint domain, the midpoint is the endpoint itself.
+        More nodes would coincide there, so that case raises. A fixed point at a node location
+        replaces that free node. The value bounds and the initial value of a variable are
+        repeated at each of its remaining free nodes.
         """
 
         base_bounds = _as_two_by_n(base_variable_bounds, "base_variable_bounds")
         value_bounds = _as_two_by_n(functional_bounds, "functional_bounds")
         if value_bounds.shape != base_bounds.shape:
             raise ValueError("base-variable and functional bounds must have equal shapes")
-        if np.any(~np.isfinite(base_bounds)) or np.any(base_bounds[0] >= base_bounds[1]):
-            raise ValueError("base-variable bounds must be finite and strictly ordered")
+        if np.any(~np.isfinite(base_bounds)) or np.any(base_bounds[0] > base_bounds[1]):
+            raise ValueError("base-variable bounds must be finite and ordered")
         if np.any(np.isnan(value_bounds)) or np.any(value_bounds[0] > value_bounds[1]):
             raise ValueError("functional_bounds must be ordered and contain no NaN")
         initial = as_vector(initial_design, name="initial_design", size=base_bounds.shape[1])
@@ -1407,6 +1558,13 @@ class ContinuousVariableMapping:
             number_of_free_interpolation_nodes,
             base_bounds.shape[1],
         )
+        # An equal-endpoint location domain holds one distinct node: its midpoint is the endpoint.
+        # Two or more nodes would coincide, so the interpolation grid would be degenerate.
+        degenerate_domain = base_bounds[0] == base_bounds[1]
+        if np.any(degenerate_domain & (np.asarray(free_node_count) > 1)):
+            raise ValueError(
+                "an equal-endpoint base-variable domain accepts only one free interpolation node"
+            )
         parameter_points = tuple(
             Box(base_bounds[0, [index]], base_bounds[1, [index]]).interpolate(
                 (

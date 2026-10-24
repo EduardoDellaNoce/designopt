@@ -33,10 +33,13 @@ Pickle and joblib can reconstruct Python objects and execute code while loading.
   The `io` extra, an optional dependency group, uses OpenPyXL in read-only mode and defusedxml for workbook-theme XML.
 - The X-Ray workbook reader applies `InputLimits` (file, archive, expansion, worksheet, text, and literal limits)
   and the X-Ray sheet-count and theme-size limits before it reads worksheet data.
-  `XRayResourceLimits`, `XRayWorkPlan`, and `XRayOptimizationWorkPlan` check planned projection and optimization work
-  before the evaluator is called or owned arrays are allocated. Exports check their row and byte limits before
-  they publish a file, and the background job stops at its next check after its wall-time deadline.
-  A caller sets a larger X-Ray limit directly; no confirmation text, trusted destination, or absolute cap applies.
+  These input limits are input-security validation of untrusted files, not resource caps on the work.
+  An X-Ray projection request admits at most 2,000,000 total samples (pairs times samples per pair), checked before
+  the evaluator is called. `XRayWorkPlan` and `XRayOptimizationWorkPlan` record exact counts of the planned work for
+  inspection; no memory, row, panel, raster, or byte limit rejects work, rendering, or exports, and an
+  oversized request raises `MemoryError`. The background job stops at its next check after its wall-time deadline.
+  A caller sets a larger X-Ray workbook or deadline limit directly; no confirmation text or trusted destination
+  applies.
 - Comma-separated values (CSV) exports prefix formula-like text so spreadsheet applications do not run it as a formula by default.
 - Run archives require source and destination paths contained within their permitted roots.
   They reject path collisions, nested links, and reparse points.

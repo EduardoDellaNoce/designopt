@@ -24,8 +24,10 @@ from designopt.core.arrays import FloatArray
 from designopt.core.geometry import Box
 from designopt.sso import (
     BatchCase,
+    BatchCaseLimits,
     BatchSsoResult,
     BoxSsoOptions,
+    CaseLimitsWarning,
     ComponentLayout,
     ComponentSsoOptions,
     CutDiagnostics,
@@ -594,6 +596,107 @@ def test_typed_blank_and_explicit_infinite_caps_preserve_intent() -> None:
         box_postprocessor=lambda result: result.cap,
     )
     assert result.metrics == (7, None)
+
+
+def _recording_box_optimizer(seen: list[object]) -> object:
+    """Return a box optimizer stand-in that records its options and performs no model work."""
+
+    def optimizer(
+        evaluator: object,
+        initial: object,
+        bounds: Box,
+        *,
+        options: object,
+        rng: np.random.Generator,
+    ) -> SimpleNamespace:
+        """Record the executed options and return the bounds as the solution box."""
+        del evaluator, initial, rng
+        seen.append(options)
+        return SimpleNamespace(candidate_box=bounds)
+
+    return optimizer
+
+
+def test_case_limits_scale_schedules_cap_limits_and_record_executed_options() -> None:
+    """One common factor scales every phase sample count; caps bound iterations and rows.
+
+    The largest declared count is 400, so the sample limit 100 gives the factor 0.25 for every
+    case: 400 becomes 100, 200 becomes 50, 10 becomes 2, and 40 becomes 10. The iteration cap
+    3 limits each resolved phase limit of 20. The evaluation cap 500 limits the declared 1000
+    and the unlimited case. Both cases change, so one warning names them. Metrics-only
+    streaming still records the executed options.
+    """
+    seen: list[object] = []
+    cases = (
+        BatchCase("large", "", {"exploration_samples": 400, "consolidation_samples": (200, 10)}),
+        BatchCase("small", "", {"number_samples": 40, "maximum_function_evaluations": 1000}),
+    )
+    with pytest.warns(CaseLimitsWarning, match="executed settings of cases large, small"):
+        runs = tuple(
+            iter_batch_sso_stochastic_analysis(
+                cases,
+                AcceptedEvaluator(),
+                [0.5],
+                [0],
+                [1],
+                box_optimizer=_recording_box_optimizer(seen),  # type: ignore[arg-type]
+                box_postprocessor=lambda result: None,  # type: ignore[arg-type,return-value]
+                retain_optimization_results=False,
+                case_limits=BatchCaseLimits(
+                    sample_count=100, maximum_iterations=3, maximum_function_evaluations=500
+                ),
+            )
+        )
+    large, small = (run.executed_options for run in runs)
+    assert large.exploration_samples == 100
+    assert large.consolidation_samples == (50, 2)
+    assert small.exploration_samples == small.consolidation_samples == 10
+    assert [options.phase_iterations() for options in (large, small)] == [(3, 3), (3, 3)]
+    assert (large.maximum_function_evaluations, small.maximum_function_evaluations) == (500, 500)
+    assert seen == [large, small]
+
+
+def test_case_limits_warn_when_different_cases_execute_equal_settings() -> None:
+    """A sample limit of one makes the 2-row and 4-row cases execute one row per batch."""
+    cases = (
+        BatchCase("two", "", {"number_samples": 2}),
+        BatchCase("four", "", {"number_samples": 4}),
+    )
+    with pytest.warns(CaseLimitsWarning) as caught:
+        runs = tuple(
+            iter_batch_sso_stochastic_analysis(
+                cases,
+                AcceptedEvaluator(),
+                [0.5],
+                [0],
+                [1],
+                box_optimizer=_recording_box_optimizer([]),  # type: ignore[arg-type]
+                box_postprocessor=lambda result: None,  # type: ignore[arg-type,return-value]
+                case_limits=BatchCaseLimits(sample_count=1),
+            )
+        )
+    messages = [str(item.message) for item in caught]
+    assert any("execute equal settings: two and four" in message for message in messages)
+    assert runs[0].executed_options == runs[1].executed_options
+
+
+def test_case_limits_reject_invalid_limits() -> None:
+    """Limits are typed records with a positive sample count and nonnegative caps."""
+    with pytest.raises(ValueError, match="sample_count"):
+        BatchCaseLimits(sample_count=0)
+    with pytest.raises(ValueError, match="maximum_iterations"):
+        BatchCaseLimits(maximum_iterations=-1)
+    with pytest.raises(TypeError, match="case_limits"):
+        next(
+            iter_batch_sso_stochastic_analysis(
+                (BatchCase("only", "", {}),),
+                AcceptedEvaluator(),
+                [0.5],
+                [0],
+                [1],
+                case_limits={"sample_count": 1},  # type: ignore[arg-type]
+            )
+        )
 
 
 def test_empty_typed_batch_preserves_empty_result_channels_without_work() -> None:

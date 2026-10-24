@@ -180,7 +180,8 @@ class PatternSearchIteration(IterationRecord):
     poll_objectives : FloatArray
         Evaluator scalar at each evaluated poll point.
     poll_violations : FloatArray
-        Constraint-violation measure at each evaluated poll point.
+        Summed overall constraint violation at each evaluated poll point, the sum of positive
+        inequality and absolute equality residuals (:meth:`ConstraintValues.total_violation`).
     accepted : BoolArray
         Mask selecting the accepted poll point; all false when the incumbent (best candidate so far)
         is kept.
@@ -294,7 +295,7 @@ def pattern_search(
             candidate_constraints = _constraints(records[0].constraints)
             poll_objectives.append(candidate_fun)
             poll_constraints.append(candidate_constraints)
-            poll_violations.append(float(candidate_constraints.violation()[0]))
+            poll_violations.append(float(candidate_constraints.total_violation()[0]))
             if _improves(
                 candidate_fun,
                 candidate_constraints,
@@ -452,8 +453,13 @@ def _improves(
 
     A feasible candidate beats an infeasible current design. If both are feasible, require an
     objective decrease larger than objective_tolerance. If both are infeasible, prefer lower
-    violation beyond machine epsilon. When violations are close, an objective improvement can also
-    qualify. Feasibility and violation use the tolerance of each constraint source.
+    overall violation beyond machine epsilon. When violations are close, an objective improvement
+    can also qualify. Feasibility and violation use the tolerance of each constraint source.
+
+    The overall violation of this ranking rule is the sum of the positive inequality and absolute
+    equality excesses (:meth:`ConstraintValues.total_violation`). Every violated constraint adds
+    to it, so a candidate that repairs one of several violations ranks better even when the
+    largest violation stays the same.
 
     Parameters
     ----------
@@ -476,9 +482,9 @@ def _improves(
         return candidate_feasible
     if candidate_feasible:
         return candidate_fun < current_objective_value - objective_tolerance
-    # None measures the violation beyond each source tolerance.
-    candidate_violation = float(candidate_constraints.violation(None)[0])
-    current_violation = float(current_constraints.violation(None)[0])
+    # None measures the summed overall violation beyond each source tolerance.
+    candidate_violation = float(candidate_constraints.total_violation(None)[0])
+    current_violation = float(current_constraints.total_violation(None)[0])
     if candidate_violation < current_violation - np.finfo(np.float64).eps:
         return True
     return bool(

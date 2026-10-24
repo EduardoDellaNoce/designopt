@@ -5,12 +5,15 @@ Negative curvature, poor models, and active bounds exercise step rejection and d
 Secant pairs expose inverse-curvature learning without requiring a particular intermediate
 trajectory.
 Callbacks and independent counters check sparse retention and actual evaluation work.
+A narrow box and infinite bounds check the shared projected-gradient stationarity test and the
+outward infinite bounds of the local methods.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from collections.abc import Callable
+from functools import partial
 
 import numpy as np
 import pytest
@@ -474,7 +477,7 @@ def test_near_active_bound_does_not_block_other_coordinates(
     assert result.objective_value == pytest.approx(9.0)
 
 
-def test_lbfgs_restarts_when_bound_projection_leaves_an_ineffective_direction() -> None:
+def test_lbfgs_reaches_the_free_optimum_with_two_active_bounds() -> None:
     """A convex quadratic with two active bounds reaches its remaining free optimum."""
     matrix = np.array(
         [
@@ -499,14 +502,90 @@ def test_lbfgs_restarts_when_bound_projection_leaves_an_ineffective_direction() 
     # The other gradient signs satisfy the Karush-Kuhn-Tucker (KKT) bound conditions.
     assert_allclose(result.point, [0.075817975082476, 1.0, -1.0], atol=1e-6)
     assert np.all(np.diff(result.objective_history) <= 1e-12)
-    restarted = [record for record in result.history if record.discarded_line_search is not None]
-    assert restarted
-    for record in restarted:
-        assert record.memory_reset
-        assert not record.discarded_line_search.converged
-        assert record.line_search.converged
+    for record in result.history:
         assert_allclose(
             record.point,
-            record.starting_point + record.step_size * record.search_direction,
+            np.clip(record.starting_point + record.step_size * record.search_direction, -1, 1),
             atol=1e-12,
         )
+
+
+def test_lbfgs_retries_steepest_descent_after_a_rejected_memory_search() -> None:
+    """A rejected memory-based search clears the pairs, and one projected-gradient search follows.
+
+    On ``sqrt(1 + x**2)`` from x = 3 with one trial per search, the first unit step along
+    ``-g(3) = -3 / sqrt(10)`` is accepted. The function flattens away from zero, so the stored
+    pair gives the inverse curvature ``s / y``, about 19. Its direction reaches the bound -5 at the
+    first trial, where the value rises, so that search is rejected. The retry along the negative
+    gradient is accepted at the unit step.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda points: np.sqrt(1.0 + points[:, 0] ** 2),
+        initial_design=[3.0],
+        lower=[-5.0],
+        upper=[5.0],
+    )
+    result = limited_memory_bfgs(
+        problem,
+        options=LimitedMemoryBFGSOptions(max_iterations=2, max_line_search_iterations=1),
+        gradient_function=lambda scalar, point: point / np.sqrt(1.0 + point**2),
+    )
+    first, second = result.history
+    assert first.update_applied
+    assert second.memory_reset
+    assert second.discarded_line_search is not None
+    assert not second.discarded_line_search.converged
+    assert second.discarded_search_direction is not None
+    assert second.discarded_search_direction[0] < -10.0
+    assert second.memory_steps.shape == (0, 1)
+    assert second.line_search.converged
+    assert_allclose(second.point, second.starting_point - second.gradient, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "solver",
+    [
+        partial(trust_region, hessian_function=lambda scalar, point: np.zeros((1, 1))),
+        limited_memory_bfgs,
+    ],
+    ids=["trust_region", "limited_memory_bfgs"],
+)
+def test_narrow_box_start_is_certified_only_at_the_box_minimizer(
+    solver: Callable[..., GradientOptimizationResult],
+) -> None:
+    """A box narrower than the tolerance cannot certify a design with gradient one.
+
+    ``-x`` on ``[0, 1e-8]`` from ``2.5e-9`` has the projected gradient one until x reaches the
+    upper bound. The former mapping ``x - clip(x - g)`` was ``7.5e-9`` there and passed the
+    absolute tolerance ``1e-6`` at the start. The projected-gradient test passes only at the
+    bound, where the component is blocked.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda points: -points[:, 0],
+        initial_design=[2.5e-9],
+        lower=[0.0],
+        upper=[1e-8],
+    )
+    result = solver(problem, gradient_function=lambda scalar, point: np.array([-1.0]))
+    assert result.success
+    assert result.n_iterations >= 1
+    assert_allclose(result.point, [1e-8], atol=0.0)
+
+
+@pytest.mark.parametrize("solver", [trust_region, limited_memory_bfgs])
+def test_local_methods_accept_outward_infinite_bounds(
+    solver: Callable[..., GradientOptimizationResult],
+) -> None:
+    """Both methods solve an unbounded bowl; the radius or the unit first trial limits each step."""
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda points: (points[:, 0] - 3.0) ** 2 + (points[:, 1] + 1.0) ** 2,
+        initial_design=[0.0, 0.0],
+        lower=[-np.inf, -np.inf],
+        upper=[np.inf, np.inf],
+    )
+    result = solver(
+        problem,
+        gradient_function=lambda scalar, point: 2.0 * (point - np.array([3.0, -1.0])),
+    )
+    assert result.success
+    assert_allclose(result.point, [3.0, -1.0], atol=1e-6)

@@ -122,9 +122,10 @@ def test_bayesian_uncertainty_selects_one_optimized_design_per_output() -> None:
     )
     assert len(result.iterations) == 1
     assert len(result.iterations[0].selections) == 2
-    assert result.iterations[0].model_before_update is None
+    # The default policy keeps the pre-update model of every round (full models, cadence 1).
+    assert result.iterations[0].model_before_update is not None
     assert result.iterations[0].model_parameters_before_update is None
-    assert result.options.snapshot_policy.mode is SnapshotMode.METRICS_ONLY
+    assert result.options.snapshot_policy.mode is SnapshotMode.FULL_MODELS
     assert_allclose(result.iterations[0].evaluated_designs, [[1.0], [0.0]], rtol=1e-12, atol=1e-12)
     assert result.design_samples.shape == (4, 1)
     assert_allclose(

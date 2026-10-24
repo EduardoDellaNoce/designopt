@@ -110,7 +110,7 @@ Compression gives nonnegative buckling demand; tension gives zero buckling deman
 Tube models return dimensionless `stress_to_yield_ratio[index]` columns.
 An upper acceptance limit of one represents the yield-strength condition.
 Their layout is `truss_performance_names(definition, normalized_stress=True)`.
-Their physical-feasibility group holds one `thickness - radius` deficit per bar.
+Their physical-feasibility group holds one geometry deficit per bar: `thickness - radius`, or `+inf` when a radius, thickness, or material value of that bar is not positive.
 A deficit is nonpositive when its condition is satisfied.
 A supplied `material_feasibility_estimator` appends one material score per bar.
 The group ends with one structural-rejection column (see the next section).
@@ -163,6 +163,13 @@ This value is a model rejection signal. The other rows of the batch remain usabl
   The evaluator skips the section formulas and the solve for this design.
   Its positive `thickness - radius` deficit and its `+inf` performance report it as infeasible.
   A wall equal to the radius is a solid bar and is evaluated.
+- A finite nonpositive radius, thickness, modulus, density, or yield strength in a design row is a physically impossible design.
+  That bar gets the geometry deficit `+inf`, and the row skips the solve like a wall thicker than its radius.
+  The other rows continue, so a design-space bound at zero cannot abort a batch.
+  NaN or infinity in a design row is a caller error, not a design, so it raises `ValueError`.
+  Fixed `density` and `yield_strength` of `evaluate_truss_bar_properties_fixed_material` are model parameters: a nonpositive value raises.
+- A positive material score does not skip the solve.
+  The structure is still well defined, so the row keeps true structural predictions, and the material column reports the violation.
 - A known geometry or equilibrium failure, identified by `TrussDesignRejectedError` in the analysis, rejects only its design.
   In movable-node models, a collapsed node or a mechanism is such a failure.
 - Every rejected design has `+inf` in the structural-rejection column, the last physical-feasibility column.
@@ -222,6 +229,14 @@ The formulas use their plain form, for example `E*A/L` for axial stiffness.
 They do not rescale products that leave the double-precision range.
 A response that is not finite raises `ValueError` that names the quantity, such as stiffness, displacement, mass, or stress.
 This error is not a `TrussDesignRejectedError`, so a range failure never appears as a structural rejection.
+The tube section area and the second moment of area of every bar with a valid section (positive radius and thickness, wall no thicker than the radius) must also be positive and finite.
+The same holds for the Euler load of an evaluated design.
+Otherwise the evaluator raises `ValueError` that names the quantity.
+The section check also applies in a row that another value rejects.
+For example, radius `1e155` and thickness `1e-155` overflow the second moment of area.
+An infinite value would give a compressed bar zero buckling demand, which is a false "safe" signal.
+The load-direction displacement divides the forces by their largest magnitude before it normalizes them.
+This scaling keeps the load norm inside the double range, so extreme load scales such as `1e-200` or `1e200` give the correct projection instead of zero.
 
 ## Plotting on caller axes
 

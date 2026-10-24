@@ -275,11 +275,12 @@ def plot_population_progress(
 
     The generic view uses every ordered coordinate pair, so swapped axes receive separate panels.
 
-    Differential evolution: saved donor indices and vectors show mutation. Each recombination mask
-    entry selects a whole trial row. True selects the donor row; false selects the target row.
-    Coordinates are not selected independently. This saved decision distinguishes the Python
-    whole-row variant from coordinate-wise crossover. Survivor decisions distinguish retained
-    population members from accepted or rejected trials.
+    Differential evolution: saved donor indices and vectors show mutation. Binomial crossover
+    takes each trial coordinate from the donor or from the target, so the recombination panel
+    draws each target, its donor, and its saved trial vector, joined by a line from target to
+    trial. The saved coordinate mask and forced coordinates
+    hold the per-coordinate decisions. Survivor decisions distinguish retained targets from
+    accepted or rejected trials.
 
     Genetic algorithm: saved parent indices show selection. Offspring show crossover and mutation.
     Survivor evidence identifies which original and mutated candidates remain in the next

@@ -53,6 +53,9 @@ It does not label every design as rejected by the model.
 A row is good when every deficit is at or below zero.
 By default, a good row scores the negative weighted geometric mean of its margins.
 A bad row scores the weighted Euclidean norm of its positive violations.
+The named `"worst-case"` and `"max"` scorers use the largest weighted active deficit.
+They weight like `measure_to_deficit`: a positive deficit is multiplied by its weight, and a non-positive margin is divided by it.
+A heavier requirement therefore looks closer to violation on both sides of its limit.
 
 ```python
 import numpy as np
@@ -89,6 +92,7 @@ Adapters must also keep an unweighted rejection inequality and independently qua
 `measure_normalization_factor` returns one positive factor per measure column.
 An explicit factor takes precedence. Otherwise, the order is the finite limit span, the absolute upper limit, and the absolute lower limit.
 With `normalize_with_measure=True`, the observed range and then the absolute mean follow.
+Use this switch for a fixed data set only. The `designopt.sso` evaluators do not offer it, because batch statistics would make the deficit of a design depend on the other rows of its batch.
 The final fallback is one. Observed statistics ignore nonfinite response signals.
 Positive scaling changes deficit magnitude without changing its satisfaction sign.
 
@@ -171,11 +175,16 @@ Each function has its own parameter payload, and metadata from both calls is ret
 `FixedVariableMapping.from_mask` accepts a Boolean mask of the fixed variables.
 `transform_design_data` converts full bounds, an initial design, and component indices to the free-variable representation.
 `SurrogateMapping` presents fitted surrogate models as a mapping and retains each model's prediction details.
+`performance_trusted_range` and `feasibility_trusted_range` restrict each model to a `(2, n)` design box `[lower; upper]`.
+A design outside the box never reaches that model; it gets `+inf` in every measure column, and `SurrogateMappingOutput` marks it in a skipped-prediction mask.
+The class documentation gives the recipe for the box of the training rows that meet every requirement. The box screens prediction range; it does not certify accuracy.
 `CallableMapping` and `SurrogateMapping` are frozen: a field cannot be reassigned after construction, so the construction checks hold for every call.
 They do not copy supplied functions, models, or parameter objects. A change to such a mutable object changes later responses.
 
 `ContinuousVariableMapping.from_design_spaces` describes functional variables, such as a stiffness profile along a bar.
 It expands functional bounds, initial values, and component indices over a configurable number of free interpolation nodes.
+Two or more free nodes are equally spaced and include both location bounds. One free node lies at the domain midpoint.
+Location bounds must be finite with lower <= upper. An equal-endpoint location domain accepts only one free node, which lies at that endpoint.
 Interpolation estimates values between support locations. Extrapolation evaluates beyond the outer support locations.
 The default interpolator is the shape-preserving piecewise cubic Hermite interpolating polynomial (PCHIP), with extrapolation.
 One support point gives a constant function. `interpolator_factory` and `interpolation_options` replace the default.
@@ -206,6 +215,12 @@ The call form `(samples, parameter_vector)` is not accepted.
 `Box.interpolate` maps unit coordinates to points between the bounds.
 For opposite-sign bounds, it uses the convex combination `(1 - u) * lower + u * upper`.
 This combination stays finite for any finite bounds, even when the full width `upper - lower` overflows.
+`Box.unit_coordinates` is its exact inverse. For opposite-sign bounds, it first divides the bounds and the point by `s = max(|lower|, |upper|)`: `(x/s - lower/s) / (upper/s - lower/s)`.
+`grow_box` moves the faces by `growth_rate` in unit coordinates of the design space, clips them to `[0, 1]`, and maps them back.
+`box_measure(box, *, factor=1.0, weights=1.0, reference_box=None)` returns `factor * prod((length / reference_length) ** weight)`.
+It splits each side length into a binary fraction and an exponent, multiplies the fractions, and adds the exponents.
+Wide and thin sides, such as 1e-200 and 1e200, then compensate without an intermediate overflow or underflow.
+For ordinary boxes with unit weights, the result equals the plain product bit for bit. A weight other than one changes it at about 1e-15 relative.
 Scaling each unit coordinate and adding its lower bound forms an affine transformation.
 Per-coordinate bounds apply across sample rows through NumPy broadcasting, which expands compatible shapes during arithmetic.
 An axis with one entry is a singleton dimension; NumPy can expand it to match a longer compatible axis.
@@ -226,6 +241,23 @@ Each plane then passes through the outermost point, and every point satisfies ev
 Membership changes only for points within this rounding distance of a facet.
 `ConvexPolytope.classify` places each plane at the stored offset or at the outermost stored point, whichever lies farther out.
 It measures projections from a facet vertex, so a common translation of all coordinates does not change the rounding.
+Each facet deficit is the projection minus the plane position minus the facet tolerance.
+The score is the largest deficit, so a nonpositive score means inside for an inferred and an explicit tolerance alike.
+The inferred tolerance of a facet is `10 * spacing(max(|q - p| @ |n|, |n| @ ptp(points)))`, the rounding bound of its dot product.
+Each facet uses its own projected scale, so a long facet of an anisotropic hull does not relax the test of a short facet.
+`is_in_convex_hull_with_facet_normal` uses the same tolerance.
+Each projection adds its coordinate products in a fixed order, so a point gets the same rounded projection in every batch.
+`find_convex_hull_facet_normal_inside` also returns `facet_offsets`, which place each facet plane at the outermost input point.
+Pass them as `facet_offset` to `is_in_convex_hull_with_facet_normal`; every input point then classifies inside for any nonnegative tolerance.
+These offsets are at the rounding level for a valid hull.
+`ConvexPolytope.facet_deficits` returns the full sample-by-facet deficit matrix.
+With `compute_variant_score=True`, `is_in_convex_hull_with_facet_normal` scores that matrix with `variant_score_policy`, a `DeficitScoringPolicy` with weights and named or custom scorers; `None` selects `DeficitScoringPolicy()`.
+The labels do not change. The score then combines every facet instead of the closest one.
+A facet projection or tolerance that is not finite raises `ValueError`, for example when a query-to-facet difference overflows.
+An explicit `tolerance` returns labels also when the hull extent or `|q - p| @ |n|` overflows.
+`find_facet_reference_point_normal` divides each facet edge by its length before the rank test and the singular value decomposition.
+The rank test then measures the angles between the edges, so a valid facet with edge lengths 1e10 and 1e-10 is not degenerate.
+Facet centers and the hull center are computed as `sum(x / n)`, which stays finite for points near the float64 limit.
 `convex_hull` also raises `HullConsistencyError` when Qhull fails. For nearly degenerate points, the rounded normal
 can also leave a facet vertex farther inside its plane than the allowance.
 A caller that computes a hull from its own points can therefore report this error as unavailable geometry.
@@ -240,12 +272,15 @@ Distance selection, boundary extraction, and path traversal estimate missing var
 Variance measures squared spread along one coordinate. Covariance measures how coordinates vary together.
 Mahalanobis distance uses inverse covariance to account for their joint variation.
 Reusing those parameters keeps distance comparisons consistent across rows, blocks, and selection steps.
-By default, a singular estimate raises `ValueError`.
-To use Euclidean distance after a singular estimate, select `degenerate_distance_policy="euclidean"` explicitly.
-The `"pseudoinverse"` policy also permits Mahalanobis distance with a singular covariance matrix.
+A singular, nonfinite, or ill-conditioned estimate raises `ValueError` that names the metric. Choose an explicit metric, such as `"euclidean"`, in that case.
 A singular matrix has an unresolved zero direction and no ordinary inverse.
-A pseudoinverse inverts its nonzero directions and leaves unresolved directions zero.
+A covariance, and a supplied inverse covariance `VI`, must be finite and symmetric within `100 * spacing(max|matrix|)`.
+It must also have a Cholesky factorization, which exists exactly for a positive-definite matrix.
+Its reciprocal 1-norm condition number `1 / cond(matrix, 1)` must exceed `100 * eps`.
+A nonsingular but ill-conditioned covariance has an inverse with a large relative error, so distances along its weak direction would be dominated by rounding.
 Supplied variance and inverse-covariance arrays must pass validation. The functions do not repair invalid parameters.
+Every distance function forwards the variance `V` only to `"seuclidean"` and the inverse covariance `VI` only to `"mahalanobis"`; other metrics ignore them.
+`boundary_samples` can therefore accept one shared `distance_options` mapping for its default list of metrics.
 `designopt.core.regions.prepare_distance_metric` exposes the same pooled parameters to consumers that process one row or block at a time.
 
 Successful distance rankings use finite nonnegative distances.
@@ -262,16 +297,12 @@ Comparing starts improves the heuristic but does not guarantee a globally optima
 
 `region_limit_line_search` returns a sampled and refined bracket of different membership states along each bounded ray.
 The default `first_search="bracketing"` probes exponentially increasing steps before repeated interval halving, called bisection.
+Bracketing starts at the box-boundary step divided by `2**min(max_iterations, 52)`. Smaller steps are not resolvable relative to the boundary step.
+Bisection stops early when every midpoint equals one of its endpoints, because no further halving can change a bracket.
 The `"linear"` policy probes equally spaced steps; `"none"` probes only the box boundary before refinement.
+A distance to a box face, a box-boundary step, or a ray point that is not finite raises `ValueError`, for example for a direction of 1e-320.
 A nearest-boundary interpretation requires one membership transition along the ray.
 Multiple transitions or narrow intervals can fall between probes. No sampled change does not prove that no transition exists.
-
-`grow_positive_label_region` normalizes radial directions by the sum of absolute coordinates, the L1 or Manhattan norm.
-Before box truncation, a nonzero ray move has L1 length `growth_rate`.
-For direction `[0.5, 0.5]` and rate `0.2`, the move is `[0.1, 0.1]`.
-Box truncation can shorten a move; a zero offset produces no radial displacement.
-Labeling separately compares nearest-positive-sample distances under the selected metric, which defaults to Euclidean distance.
-The same `growth_rate` supplies that distance threshold. Changing the metric can change labels without changing radial moves.
 
 ## Numerical differentiation
 
@@ -295,7 +326,9 @@ Empty batches with a known output width keep these axes.
 A design with no free dimensions has an empty derivative tensor with the required shape.
 Declare an empty output width with an `(0, n_outputs)` matrix and the dimensions with an `(0, n_dimensions)` step matrix.
 
-`hessian` uses the default absolute step `1e-4`.
+Both functions use relative steps by default (`use_relative_step_size=True`).
+The physical step at a coordinate `x` is `h * max(abs(x), typical_x)`, the relative-step rule of Dennis and Schnabel, with `typical_x=1.0` by default.
+`hessian` uses the default base step `h = 1e-4`.
 `gradient` infers its default base step from its stencil as `epsilon**(1/m)`, where `epsilon` is float64 machine precision.
 The degree `m` identifies the first uncancelled stencil moment beyond the reproduced polynomial degrees.
 A stencil moment sums each weight times its offset raised to that degree.
@@ -307,29 +340,55 @@ The two-point forward stencil `(0, 1)` has `m=2` and a square-root scale.
 This heuristic omits unknown derivative magnitudes, response scale, and function noise.
 It does not guarantee an accurate derivative or an optimal step.
 
+A relative step keeps the perturbation proportional to the coordinate, so it stays representable at a large coordinate.
+Below `typical_x`, the step stays `h * typical_x`, which can be a large relative change; set `typical_x` to the characteristic size of a small variable.
+Tradeoff: for a function whose curvature does not grow with `x`, the relative step increases the truncation error at large `abs(x)`.
+For example, the derivative of `sin` at `x = 1e3` has the error `3.4e-6` with the relative step and `3.6e-9` with the absolute step.
+Set `typical_x` or `use_relative_step_size=False` for such coordinates.
+
 A small absolute step can disappear or round substantially at a large coordinate.
-Both functions check the realized offsets before calling the function.
+Both functions check the stencil nodes `x + h * offsets` before calling the function.
+The nodes must be finite and distinct, and rounding may change each relative offset by at most `1e-6` of its size.
+The weights must satisfy their polynomial moment equations within `1e-6` of the summed term magnitudes.
 The section "Supported numeric domain" states the resulting `ValueError` signals.
 The checks detect loss from numeric representation. They cannot certify derivatives from noisy or poorly scaled callbacks.
-Use relative steps or nondimensional coordinates when a physical coordinate has a large origin:
+Every node with a nonzero weight is evaluated; only exactly zero weights are skipped, because a small weight at a far offset can carry polynomial exactness.
 
 ```python
 from designopt.core.numdiff import gradient, hessian
 
-linear = gradient(lambda rows: rows[:, 0] - 1e20, [[1e20]], use_relative_step_size=True)
+linear = gradient(lambda rows: rows[:, 0] - 1e20, [[1e20]])
 print(linear.values)  # [[[1.]]]
 
-# This binary step is exactly representable at the chosen large origin.
-quadratic = hessian(lambda rows: (rows[:, 0] - 1e10) ** 2, [[1e10]], step_size=2**-10)
+# This absolute binary step is exactly representable at the chosen large origin.
+quadratic = hessian(
+    lambda rows: (rows[:, 0] - 1e10) ** 2, [[1e10]], step_size=2**-10, use_relative_step_size=False
+)
 print(quadratic.values)  # [[[[2.]]]]
 ```
 
-Relative scaling multiplies the base step by the coordinate's absolute magnitude.
-It keeps the base step as a minimum near zero.
-The default absolute step fails for the first example, because `1e20 + h` rounds back to `1e20`.
+An absolute step fails for the first example, because `1e20 + h` rounds back to `1e20` for an ordinary `h`.
 Alternatively, differentiate a function of a dimensionless coordinate and convert the derivatives with the declared physical scale.
+
+`lower_bound` and `upper_bound` keep every evaluation point inside the domain of the callback.
+Each accepts `None` (unbounded), a scalar, or one value per dimension; the bounds must contain every design sample.
+Near a bound, the stencil of a coordinate shifts to the open side, its step shrinks until every node fits, and its weights are recomputed for the shifted offsets.
+More precisely, when an end of the stencil crosses a bound, the whole stencil shifts to the side with more room (ties use the upper side).
+In an interval narrower than the stencil both ends can cross; a shift toward the upper side at the upper bound would then leave no room for the step.
+Equal bounds fix a coordinate: it gets no probes, a zero gradient entry, and a zero Hessian row and column.
+`relative_points` and `step_sizes` of the result describe the requested stencil; `evaluation_points` records the fitted nodes.
+`gradient_from_function_values` reuses unbounded results, whose sample blocks share one stencil layout.
 The bounded point algorithms use their own relative-step stencils; see the
 [point README](../designopt-point/README.md#finite-difference-derivatives).
+
+`signal_derivative` differentiates a uniformly sampled signal with a centered stencil, shifted near either end.
+Signal values must be finite and real; complex values raise `ValueError`.
+At each sample, it subtracts that sample's value from its stencil values before weighting.
+The weights sum to zero, so the exact result does not change, and a constant signal of `1e20` gives exact zeros.
+A coordinate vector `t` must be uniform within the deviation that float64 rounding can explain:
+every interval must match the first one within `min(10 * spacing(max(max(abs(t)), 1)), 1e-6 * (t[1] - t[0]))`.
+For example, `[0, 1, 2 + 1e-8]` raises `ValueError`.
+For timestamps stored more coarsely, for example rounded to milliseconds, pass the nominal scalar step instead.
 
 ## Sampling, grids, integration, and signals
 
@@ -348,6 +407,12 @@ Restoring only that bit state therefore does not replay a Latin-hypercube design
 Some generators have no seed sequence: a Philox built with an explicit key, such as `Generator(Philox(key=42))`, and an MT19937 from legacy `RandomState` seeding.
 They cannot spawn children, so a Latin-hypercube call raises an error for them. `copy_generator` gives their copies no seed sequence too, so a copy fails in the same way and never spawns from fresh entropy.
 Another seed source, such as a user-defined `ISeedSequence`, makes `copy_generator` raise `TypeError`.
+
+Rejection sampling with `random_sample` and `latin_hypercube_sample` draws batches until the region criterion accepts `n_sample` rows.
+`max_iterations` bounds the batch count, so it bounds the criterion evaluations only in multiples of `n_sample`.
+The optional `max_proposals` bounds the proposed rows, and so the criterion evaluations, exactly. Each batch draws `min(n_sample, max_proposals - proposed)` rows.
+A spent budget raises `RuntimeError` with the message `proposal limit reached`. The default `None` sets no limit.
+`HitAndRunOptions.max_steps` is a hard chain-step budget. `point_hit_and_run_sample` raises `ValueError` before the chain starts when `burn_in_steps + n_sample * thinning_steps` exceeds it.
 
 `compute_design_space_grid_value` evaluates a callback on a structured grid with one to three free dimensions.
 NaN entries of `fixed_variables` mark free dimensions; finite entries fix the others.
@@ -372,11 +437,19 @@ For a single-time state query, `integrate_runge_kutta` returns the initial state
 To request validated auxiliary data at that time, set `evaluate_auxiliary_outputs=True`.
 For multiple times, the default `None` collects available auxiliary output groups and requires consistent output-group presence and shape.
 The value `False` returns states alone.
+Each stage state and the final update scale every tableau coefficient by the step `h` before it weights a stage derivative.
+Partial sums then stay near the size of the state change, so a large derivative over a short interval does not overflow.
 
 `designopt.core.signal` provides a first-order low-pass filter, a low-pass filtered derivative, and Spencer smoothing.
-Both filters use the time constant `max(filter_time_constant, largest sample interval)`, so a smaller requested value has no effect.
+With the default `time_constant_policy="clamp"`, both filters use the time constant `max(filter_time_constant, largest sample interval)`, so a smaller requested value has no effect.
 This clamp keeps the weight of the previous output nonnegative. It so prevents a homogeneous transient, the part of the output set by the initial value, that alternates sign from sample to sample. For a constant input, such a transient makes the output alternate around the input.
 The trapezoidal recurrence is stable for every positive time constant; the clamp does not serve stability.
+`time_constant_policy="error"` raises `ValueError` instead of changing the requested constant.
+`initial_value` (low-pass filter) and `initial_derivative` (derivative filter) replace the default start: the first signal value and the derivative of the polynomial through the first samples.
+That startup derivative subtracts the first sample value before its weights apply, so a large constant offset does not distort it.
+`return_state=True` also returns a `FilterState` with the last output, signal value, time, and effective time constant.
+Pass it as `continuation` to filter the next chunk of the same signal: the call continues from the saved sample and keeps the saved time constant.
+A continued interval larger than that constant raises `ValueError`.
 Spencer smoothing preserves the first and last three values, including at the minimum supported length of nine.
 Its interior weights and polynomial edge filters smooth the remaining signal.
 
@@ -399,6 +472,8 @@ Closures and external handles are not portable; archive values and their provena
 Workbook readers, the spreadsheet literal parser, and the `designopt.sso` batch-table reader take one `InputLimits` object.
 Each reader applies the given limits as they are, including limits raised above the defaults.
 A reader rejects input that exceeds a limit before it creates the related data.
+These limits are input-security validation of untrusted files, not resource caps on the work.
+The readers keep `InputLimits` deliberately, because they parse untrusted files with OpenPyXL and `defusedxml`.
 The spreadsheet literal parser reads data values only; it never executes input expressions.
 Numerical and plotting functions take no input limits.
 Their method options, such as sample counts, iteration budgets, and grid sizes, set their work.
@@ -424,6 +499,10 @@ These are renderer, content type, page layout, paper-position mode, EPS language
 Archive requests are relative paths resolved inside the search roots; links that leave a root are rejected.
 An active instance cannot be entered again. After exit, the instance can be reused.
 
+`designopt.core.plotting.marching_tetrahedra(first, second, third, scores, level)` returns the triangles of a level set of a three-dimensional grid score, and `crosses_level(scores, level)` tests whether the grid scores reach the level.
+Marching tetrahedra splits each grid cube into six tetrahedra and interpolates linearly along the edges that cross the level, so the triangles lie exactly on the plane of an affine score.
+The surrogate boundary plots and the SSO candidate-region plots share these functions.
+
 `colormap_viridis` and `colormap_cmocean` return ordered red, green, and blue (RGB) rows with shape `(n_levels, 3)`, normalized to [0, 1].
 Both preserve the source table when `number_levels=None` and use linear interpolation by default for requested levels.
 Their function help lists constant, polynomial, and slope-based interpolation choices and the accepted SciPy options.
@@ -440,14 +519,19 @@ Outside the domain, a local check raises `ValueError` that names the quantity.
 A normal float64 number is finite and at least about 2.2e-308 in magnitude.
 A subnormal number is smaller and has fewer significant bits.
 
-- Finite differences in [`numdiff.py`](src/designopt/core/numdiff.py) divide a weighted response sum by a step product.
-  The product is `h` for a gradient, `h_i*h_j` for a Hessian, and `h**k` for a k-th signal derivative.
-  A step product that is not a normal float64 number raises before the function is called.
-  A step that collapses, overflows, or rounds by more than `1e-4` of its size at the base coordinate also raises before the call.
+- Finite differences in [`numdiff.py`](src/designopt/core/numdiff.py) divide a weighted response sum by the step once per derivative order.
+  A gradient divides by `h`, a Hessian diagonal by `h` and then `h`, a mixed Hessian entry by the smaller and then the larger step, and a k-th signal derivative k times by `h`.
+  No step product such as `h*h` is formed, so a step whose square is subnormal or overflows stays usable.
+  Stencil nodes that are not finite and distinct, or whose rounding changes a relative offset by more than `1e-6` of its size, raise before the function is called.
   That error names `step_size`.
+  The weights of a fitted stencil that miss their polynomial moment equations raise before the call and name `relative_points`.
+  A fixed coordinate fits no stencil, so a call whose coordinates are all fixed checks no weights and returns zero derivatives.
   A derivative that is not finite raises and names its sample, output, and dimensions.
-  Derivative weights sum to zero, so the weighted sum first subtracts the first response.
+  Derivative weights sum to zero, so each weighted sum first subtracts one stencil response: the first response of a gradient or Hessian stencil (the base response when the stencil uses offset zero), or the value at the derivative sample of a signal.
   This keeps a large constant response offset out of the sum and reduces cancellation error.
+- `low_pass_filter_first_order` and `derivative_with_low_pass_filter` in [`signal.py`](src/designopt/core/signal.py) use the ratio `(h / tau) / 2`, which never forms the product `2 * tau`.
+  `spencer_smoothing` applies the predivided weight vectors to the individual samples.
+  A filtered value, filtered derivative, or smoothed value that is not finite raises and names its sample.
 - Ellipsoid membership in [`ellipsoid.py`](src/designopt/core/geometry/ellipsoid.py) uses `sum(((x - center) @ rotation / semi_axes)**2)`.
   A squared normalized radius that is not finite raises and names its sample.
   `quadratic_form` raises when an inverse squared semi-axis underflows to zero or the matrix is not finite.
@@ -459,11 +543,17 @@ A subnormal number is smaller and has fewer significant bits.
 - Classification ratios divide plain count sums. For example, precision is the true-positive count divided by the sum of true-positive and false-positive counts.
   These count ratios return `NaN` when their denominator is zero.
   A count sum that is not finite raises `ValueError` that names the metric.
-- `Box` in [`box.py`](src/designopt/core/geometry/box.py) uses the side length `upper - lower`.
-  `Box.measure` multiplies the side lengths. `Box.unit_coordinates` uses `(x - lower) / (upper - lower)`.
-  `grow_box` moves each face by `growth_rate` times the design-space side length.
-  A side length, a measure, or a unit coordinate of a nonfixed dimension that is not finite raises.
-  `points_in_box` and `Box.classify` use unit coordinates, so they raise for such a box too.
-  `Box.lengths` returns an infinite side length when `upper - lower` overflows.
+- Facet classification in [`convex_hull.py`](src/designopt/core/geometry/convex_hull.py) uses the plain difference `q - p` and its dot product with the facet normal.
+  A facet projection that is not finite raises and names its facet and query row.
+  With an omitted tolerance, a rounding tolerance that is not finite raises with its own message; an explicit tolerance does not form it.
+  Each facet edge is divided by its largest entry before its Euclidean norm, so edge lengths such as 1e200 and 1e-200 give unit directions.
+  An edge that is zero or not finite raises as a degenerate facet.
+- `region_limit_line_search` in [`regions.py`](src/designopt/core/regions.py) uses the plain face distances and the quotient by the direction.
+  A face distance on a nonzero direction component, a box-boundary step, or a ray point that is not finite raises.
 
-`Box.interpolate` and the default violation norm keep the scale-aware forms described above.
+`Box.interpolate`, `Box.unit_coordinates`, `grow_box`, `box_measure`, and the default violation norm keep the scale-aware forms described above.
+These box forms accept every finite box, also when `upper - lower` overflows; box measures are range-safe because a high-dimensional volume leaves the float64 range for ordinary widths.
+A unit coordinate that is not finite, for a point far outside its box, raises and names its sample and dimension.
+`points_in_box` and `Box.classify` use unit coordinates, so they raise for such a point too.
+`Box.measure` raises when the final product exceeds the float64 range. `box_measure` returns `inf` then, and zero for a positive final product below the range.
+`Box.lengths` returns an infinite side length when `upper - lower` overflows.

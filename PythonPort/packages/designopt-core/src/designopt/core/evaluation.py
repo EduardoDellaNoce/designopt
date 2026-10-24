@@ -454,7 +454,11 @@ class DeficitScoringPolicy(ImmutableArrayRecord):
         Positive finite scalar or per-requirement ranking weights.
     score_good, score_bad : callable, str or None, optional
         Custom scorer or ``"worst-case"``/``"max"``. None retains geometric good scores and
-        Euclidean violation scores. Supplied function objects retain their identity.
+        Euclidean violation scores. Supplied function objects retain their identity. The named
+        modes return the largest weighted active deficit: a positive deficit is multiplied by
+        its weight and a non-positive margin is divided by it, as in
+        :func:`measure_to_deficit`. For example, margins ``[-0.5, -1]`` with weights
+        ``[2, 1]`` give ``-0.25``.
     score_good_options, score_bad_options : sequence, mapping or None, optional
         Independent copies passed to the matching scorer. A sequence supplies ordered
         positional arguments. A mapping supplies keyword/value pairs.
@@ -901,7 +905,13 @@ def deficit_to_label_score(
     a negative weighted geometric mean of the margins ``|d_i|``. The exponents ``e_i`` are the
     active weights divided by their row sum, so they sum to one. A row with an active zero
     deficit scores zero: it lies on a requirement limit. The ``"worst-case"`` and ``"max"``
-    scorers return the largest weighted active deficit of the row.
+    scorers return the largest weighted active deficit of the row. They weight deficits with
+    the sign rule of :func:`measure_to_deficit`: a positive deficit is multiplied by its weight
+    and a non-positive margin is divided by it. A heavier requirement therefore looks closer to
+    violation on both sides of its limit. For example, the satisfying margins ``[-0.5, -1]``
+    with weights ``[2, 1]`` give the worst-case score ``max(-0.25, -1) = -0.25``. Multiplying a
+    margin by its weight would make a heavier satisfied requirement look safer and could
+    reverse the ranking of satisfying designs.
     """
 
     # Validate both scorer configurations and the supplied weights once, before any data branch.
@@ -933,8 +943,10 @@ def deficit_to_label_score(
                 int(np.sum(bad)),
             )
         else:
-            # "worst-case" or "max": the largest weighted deficit of the row.
-            score[bad] = np.nanmax(deficits[bad] * weights, axis=1)
+            # "worst-case" or "max": the largest sign-weighted deficit of the row. A violating
+            # row always holds a positive deficit, so the maximum is a deficit times its weight.
+            with np.errstate(over="ignore"):
+                score[bad] = np.nanmax(_weighted_deficit(deficits[bad], weights), axis=1)
 
     if np.any(label):
         if score_good is None:
@@ -957,10 +969,13 @@ def deficit_to_label_score(
                 int(np.sum(label)),
             )
         else:
-            # "worst-case" or "max": the largest weighted active deficit of the row.
+            # "worst-case" or "max": the largest sign-weighted active deficit of the row. A
+            # satisfying margin is divided by its weight, so a heavier requirement scores
+            # closer to its limit. Inactive NaN entries are ignored; all-inactive rows get -1.
             with np.errstate(over="ignore"):
+                weighted_good = _weighted_deficit(deficits[label], weights)
                 score[label] = np.max(
-                    np.where(np.isnan(deficits[label]), -np.inf, deficits[label]) * weights,
+                    np.where(np.isnan(weighted_good), -np.inf, weighted_good),
                     axis=1,
                     initial=-np.inf,
                 )
@@ -968,6 +983,33 @@ def deficit_to_label_score(
     if np.any(~np.isfinite(score[~rejected])):
         raise ValueError("score calculation produced a nonfinite value")
     return label, score
+
+
+def _weighted_deficit(deficit: FloatArray, weight: FloatArray) -> FloatArray:
+    """Apply requirement weights with the sign rule of :func:`measure_to_deficit`.
+
+    Multiply positive deficits by their weight and divide non-positive margins by it. NaN
+    entries mark inactive requirements and stay NaN. A larger weight then moves both a violation
+    and a satisfying margin toward larger values, so the weighted requirement always looks more
+    restrictive. Multiplying a negative margin by the weight would invert that meaning.
+
+    Parameters
+    ----------
+    deficit : numpy.ndarray, shape (n_samples, n_requirements)
+        Signed real deficits with NaN at inactive requirements.
+    weight : numpy.ndarray, shape (n_requirements,)
+        Positive finite weights.
+
+    Returns
+    -------
+    numpy.ndarray
+        Weighted deficits with the input shape. An overflow gives an infinite entry; the caller
+        reports it as a nonfinite score.
+    """
+    with np.errstate(over="ignore", invalid="ignore"):
+        weighted = deficit / weight
+        np.multiply(deficit, weight, out=weighted, where=deficit > 0.0)
+    return np.asarray(weighted, dtype=np.float64)
 
 
 def _validate_custom_score(value: object, expected_size: int) -> FloatArray:

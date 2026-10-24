@@ -178,12 +178,17 @@ def test_all_references_can_define_a_plane_toward_nonkept_evidence() -> None:
 
 
 def test_corner_normalization_uses_nonkept_sample_spans() -> None:
-    """Additional nonkept span evidence changes the retained corner boundary."""
+    """Additional nonkept span evidence changes the retained corner boundary.
+
+    The region starts as its whole domain, so the envelope is the domain and an update keeps
+    it (candidate-regions:CR03). Membership then differs only by the cut.
+    """
     points = np.array([[2.0, 4.0], [4.0, 2.0], [8.0, 8.0], [100.0, 10.0]])
+    domain = Box([0.0, 0.0], [100.0, 10.0])
     region = CornerRemovalRegion(
-        Box([0.0, 0.0], [100.0, 10.0]),
+        domain,
         trimming_options=CornerTrimmingOptions(corners_to_test="away"),
-    )
+    ).initialize_from_box(domain)
     removal, information = region.propose_trimming(points, 2, [True, True, False, False])
     full_trial = region.apply_trimming(points, ~removal[:, 0], information)
     reduced = points[:3]
@@ -221,13 +226,18 @@ def test_tiny_nonzero_evidence_can_separate_a_rejected_row(
 
 
 def test_tiny_nonzero_span_preserves_the_normalized_plane_geometry() -> None:
-    """The center plane uses the finite x span instead of replacing it by one."""
+    """The center plane uses the finite x span instead of replacing it by one.
+
+    The region starts as its whole domain, so the envelope is the domain and an update keeps
+    it (candidate-regions:CR03). Membership then differs only by the cut.
+    """
     points = np.array([[0.0, 0.0], [1e-18, 1.0], [2e-18, 1.5]])
+    domain = Box([-1e-17, -2.0], [1e-17, 2.0])
     region = PlanarRegion(
-        Box([-1e-17, -2.0], [1e-17, 2.0]),
+        domain,
         tolerance=0.0,
         trimming_options=PlanarTrimmingOptions(reference_designs="center", tolerance=0.0),
-    )
+    ).initialize_from_box(domain)
     removal, information = region.propose_trimming(points, 2, [True, True, False])
     trial = region.apply_trimming(points, ~removal[:, 0], information)
     # In normalized coordinates the retained half-space is 1.5*x + y <= 3.5.
@@ -400,3 +410,37 @@ def test_one_dimensional_planar_slack_changes_the_retained_interval() -> None:
         np.testing.assert_array_equal(
             probe.classify([[0.0], [0.75]], include_bounding_box=False).is_inside, expected
         )
+
+
+@pytest.mark.parametrize("propose", [planar_trimming_candidates, corner_removal_candidates])
+def test_empty_keep_set_returns_zero_proposals(propose: Callable[..., object]) -> None:
+    """Without a keep reference no cut exists, which zero proposals state without an error."""
+    removal, cuts = propose([[0.1, 0.1], [0.9, 0.9]], 0, [False, False])  # type: ignore[misc]
+    assert removal.shape == (2, 0)
+    assert cuts == ()
+
+
+@pytest.mark.parametrize("stored_tolerance", [None, 0.8])
+def test_proposal_tolerance_and_stored_tolerance_keep_masks_equal_to_applied_membership(
+    stored_tolerance: float | None,
+) -> None:
+    """Rows 0, 0.55, and 1 with target 0 and keep row 1: the anchor lies at the raw midpoint 0.5.
+
+    The proposal tolerance 0.2 only makes rows eligible as references; it does not move the
+    anchor to 0.6. The mask replays the region's membership tolerance. With tolerance 0.8 the
+    cut x >= 0.5 accepts the target, so the mask removes no row, as the applied cut does.
+    """
+    samples = np.array([[0.0], [0.55], [1.0]])
+    region = PlanarRegion(
+        Box([0.0], [1.0]),
+        tolerance=stored_tolerance,
+        trimming_options=PlanarTrimmingOptions(tolerance=0.2),
+    ).generated(samples)
+    inside = region.classify(samples).is_inside
+    masks, cuts = region.propose_trimming(samples, 0, [False, False, True])
+    assert len(cuts) == 1
+    np.testing.assert_allclose(cuts[0].anchor, [0.5], rtol=0, atol=1e-12)
+    expected = [True, False, False] if stored_tolerance is None else [False, False, False]
+    np.testing.assert_array_equal(masks[:, 0], expected)
+    trial = region.apply_trimming(samples, inside & ~masks[:, 0], cuts)
+    np.testing.assert_array_equal(inside & trial.classify(samples).is_inside, ~masks[:, 0])

@@ -98,6 +98,18 @@ class LinearSurrogate:
         minimizes ``r^T W r`` for each output residual ``r``. When the weighted design matrix is
         rank deficient, :func:`numpy.linalg.lstsq` returns the minimum-norm solution.
 
+        Matrix weights pass two tolerance checks after the division by the largest
+        magnitude. The symmetry check accepts ``||W - W^T||_F <= 1e-12 * max(1, ||W||_F)``
+        (Frobenius norms). The fit then uses the symmetric part ``(W + W^T) / 2``. This
+        loses nothing, because ``r^T W r`` equals ``r^T ((W + W^T) / 2) r`` for every
+        residual ``r``. The definiteness check rejects an eigenvalue below
+        ``-n * eps * max|lambda|``, where ``n`` is the retained row count and ``eps`` is
+        the float64 machine epsilon. This tolerance is the standard rank tolerance of
+        :func:`numpy.linalg.matrix_rank`. It is of the order of the eigensolver
+        roundoff, so a larger negative eigenvalue is a genuine negative weight direction.
+        Eigenvalues inside the tolerance are set to zero. The vector path rejects every
+        negative weight, so both paths reject genuine negative weights.
+
         The intercept is the constant response term. Least squares minimizes squared
         differences between predictions and observations.
         A residual is a prediction minus its observed response in this fit. A
@@ -143,8 +155,13 @@ class LinearSurrogate:
                 if magnitude == 0.0:
                     raise ValueError("sample_weight matrix must be nonzero")
                 weights = weights / magnitude
-                if not np.allclose(weights, weights.T, rtol=1e-12, atol=1e-14):
+                # The quadratic form r^T W r depends only on the symmetric part of W.
+                # Accept roundoff asymmetry relative to the Frobenius norm, then fit
+                # that symmetric part, so both triangles of W enter the fit.
+                asymmetry = np.linalg.norm(weights - weights.T)
+                if asymmetry > 1e-12 * max(1.0, float(np.linalg.norm(weights))):
                     raise ValueError("sample_weight matrix must be symmetric")
+                weights = 0.5 * (weights + weights.T)
                 eigenvalues, eigenvectors = np.linalg.eigh(weights)
                 tolerance = (
                     np.finfo(float).eps
@@ -250,12 +267,15 @@ class LinearSurrogate:
         RuntimeError
             If the model has not been fitted.
         ValueError
-            If the queries are not finite or their width differs from the fitted width.
+            If the queries are not finite, their width differs from the fitted width, or
+            the product overflows float64 (``"prediction mean is not finite: ..."``).
 
         Notes
         -----
         Multiply the query design matrix, including any fitted intercept column, by the
-        fitted coefficient matrix. Linear predictions do not supply uncertainty.
+        fitted coefficient matrix. Linear predictions do not supply uncertainty. The
+        NumPy overflow warning of the product is suppressed, so the owned error of
+        :class:`Prediction` is the only overflow signal.
         """
         if self.coefficients is None or self.design_samples is None:
             raise RuntimeError("the surrogate has not been fitted")
@@ -263,7 +283,10 @@ class LinearSurrogate:
         if x.shape[1] != self.design_samples.shape[1]:
             raise ValueError("design dimension does not match the fitted model")
         design = np.column_stack((np.ones(x.shape[0]), x)) if self._fitted_include_intercept else x
-        return Prediction(design @ self.coefficients)
+        # Prediction raises the owned nonfinite-mean error when the product overflows.
+        with np.errstate(over="ignore", invalid="ignore"):
+            mean = design @ self.coefficients
+        return Prediction(mean)
 
 
 __all__ = ["LinearSurrogate"]

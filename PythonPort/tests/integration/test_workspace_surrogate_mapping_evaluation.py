@@ -3,7 +3,8 @@
 A surrogate model from designopt.surrogate predicts measures. designopt.core wraps it as a
 mapping, and designopt.sso converts the predictions into normalized deficits. The fitted
 response is y = 2x, so its normalized deficits have independent analytic values. The fast-forward
-evaluator reads the fitted training range from the model to reject extrapolated designs.
+evaluator rejects extrapolated designs outside a trusted range built from the model's training
+rows.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -16,8 +17,15 @@ from typing import cast
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
-from designopt.core import SurrogateMapping, SurrogateMappingOutput
-from designopt.sso import FastForwardEvaluator, MappingEvaluationOutput, MappingEvaluator
+from designopt.core import SurrogateMapping, SurrogateMappingOutput, measure_to_deficit
+from designopt.core.arrays import FloatArray
+from designopt.core.geometry import bounding_boxes
+from designopt.sso import (
+    FastForwardEvaluationOutput,
+    FastForwardEvaluator,
+    MappingEvaluationOutput,
+    MappingEvaluator,
+)
 from designopt.surrogate import LinearSurrogate, Prediction
 
 
@@ -39,17 +47,23 @@ def test_surrogate_mapping_retains_prediction_details_through_mapping_evaluator(
 
 
 def test_fast_forward_evaluator_rejects_an_extrapolated_good_prediction() -> None:
-    """Predictions 2 and -2 against the upper limit 4 give raw deficits -0.5 and -1.5.
+    """The prediction 2 against the upper limit 4 gives the deficit (2 - 4)/4 = -0.5.
 
-    The design -1 lies outside the training range [0, 2]. Range rejection keeps its raw deficit
-    in the metadata and gives the row the rejection deficit +inf, so the good prediction is
-    not trusted.
+    The training measures 0, 2, and 4 all satisfy the limit 4, so the documented
+    satisfying-training-box recipe gives the trusted range [0, 2]. The design -1 lies outside
+    it. It is not predicted and gets the rejection deficit +inf, so its good extrapolated
+    prediction -2 is not trusted.
     """
+    model = _doubling_model()
+    deficit, _ = measure_to_deficit(cast(FloatArray, model.measures), -np.inf, 4.0)
+    strict_box, _ = bounding_boxes(model.design_samples, np.all(deficit <= 0.0, axis=1))
+    trusted_range = np.vstack((strict_box.lower, strict_box.upper))
+    assert_allclose(trusted_range, [[0.0], [2.0]], atol=0)
     evaluation = FastForwardEvaluator(
-        performance_model=_doubling_model(),
+        performance_model=model,
         performance_upper=4.0,
-        treat_designs_outside_prediction_range_as_bad=True,
+        performance_trusted_range=trusted_range,
     ).evaluate(np.array([[1.0], [-1.0]]))
-    assert_allclose(evaluation.metadata.raw_performance_deficit, [[-0.5], [-1.5]], atol=1e-12)
-    assert_array_equal(evaluation.metadata.performance_prediction_range_valid, [True, False])
+    metadata = cast(FastForwardEvaluationOutput, evaluation.metadata)
+    assert_array_equal(metadata.performance_prediction_range_valid, [True, False])
     assert_allclose(evaluation.performance_deficit, [[-0.5], [np.inf]], atol=1e-12)

@@ -10,6 +10,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal
 
@@ -131,7 +132,11 @@ def test_projection_rejects_complex_sampler_output_without_discarding_imaginary_
 
 
 def test_custom_sampler_and_active_status_control_projection_labels() -> None:
-    """Sampler results and independent requirement masks control projection labels."""
+    """Sampler results and the performance mask control the labels; physical stays mandatory.
+
+    Every sample is 0.2, so the physical deficit 0.2 is a violation, and only the second
+    performance column, with deficit 0.2, takes part in the performance label.
+    """
 
     def sampler(
         box: Box,
@@ -153,15 +158,32 @@ def test_custom_sampler_and_active_status_control_projection_labels() -> None:
         sampling_method=sampler,
         sampling_options={"value": 0.2},
         performance_active=np.array([False, True]),
-        physical_feasibility_active=np.array([False]),
         marker_colors_criterion="worst",
         rng=np.random.default_rng(2),
     )
 
     np.testing.assert_allclose(projection.samples, 0.2, rtol=1e-12, atol=1e-12)
     np.testing.assert_array_equal(projection.is_good, False)
-    np.testing.assert_array_equal(projection.is_feasible, True)
+    np.testing.assert_array_equal(projection.is_feasible, False)
     np.testing.assert_array_equal(projection.requirement_violated, 2)
+
+
+def test_positive_physical_deficit_always_gives_an_infeasible_row() -> None:
+    """A finite physical deficit of 0.5 is a violation even when no performance column is active."""
+
+    def evaluate(samples: np.ndarray) -> DesignEvaluation:
+        """Return one disabled performance violation and one physical violation of 0.5."""
+        count = len(samples)
+        return DesignEvaluation(np.ones((count, 1)), np.full((count, 1), 0.5))
+
+    box = Box([0, 0], [1, 1])
+    (projection,) = evaluate_selective_projection(
+        evaluate, box, box, number_samples=2, performance_active=[False]
+    )
+    np.testing.assert_array_equal(projection.is_good, True)
+    np.testing.assert_array_equal(projection.is_feasible, False)
+    np.testing.assert_array_equal(projection.model_rejected, False)
+    np.testing.assert_allclose(projection.physical_feasibility_deficit, 0.5, atol=1e-12)
 
 
 def test_projection_sampler_receives_the_generator_as_third_positional_argument() -> None:
@@ -255,7 +277,6 @@ def test_bottom_up_mapping_requires_and_applies_measure_limits() -> None:
     assert projection.performance_deficit is not None
     assert projection.physical_feasibility_deficit is not None
     assert projection.performance_active is not None
-    assert projection.physical_feasibility_active is not None
     for array in (
         projection.samples,
         projection.performance_measure,
@@ -295,7 +316,7 @@ def test_projection_scores_obey_inactive_requirement_masks() -> None:
 def test_projection_masks_preserve_active_margins_and_raw_deficits(
     performance: list[list[float]], physical: list[list[float]], mask: list[bool], expected: float
 ) -> None:
-    """Inactive performance and physical requirements are neutral while raw evidence survives."""
+    """Inactive performance requirements are neutral while the raw deficits survive."""
 
     class Evaluator:
         """Return controlled requirements in two output columns independent of random samples."""
@@ -313,7 +334,6 @@ def test_projection_masks_preserve_active_margins_and_raw_deficits(
         Box([0, 0], [1, 1]),
         number_samples=2,
         performance_active=mask,
-        physical_feasibility_active=mask,
     )
     np.testing.assert_allclose(projection.score, [expected, expected], atol=1e-12)
     assert np.all(projection.is_good) and np.all(projection.is_feasible)
@@ -352,21 +372,21 @@ def test_projection_scoring_policy_changes_score_and_preserves_violation_identit
 
 @pytest.mark.parametrize("size", [0, 1])
 def test_projection_empty_and_fully_disabled_channels_keep_neutral_score(size: int) -> None:
-    """Absent requirements and disabled physical requirements keep the neutral good score."""
+    """Absent or fully disabled performance requirements keep the neutral good score -1."""
 
     class Evaluator:
-        """Expose no performance requirements and optionally one disabled physical violation."""
+        """Expose zero or one disabled performance violation and no physical requirement."""
 
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Return an empty performance array and a controlled physical-deficit column."""
-            return DesignEvaluation(np.empty((len(samples), 0)), np.full((len(samples), size), 9.0))
+            """Return a controlled performance-deficit column and an empty physical array."""
+            return DesignEvaluation(np.full((len(samples), size), 9.0), np.empty((len(samples), 0)))
 
     (projection,) = evaluate_selective_projection(
         Evaluator(),
         Box([0, 0], [1, 1]),
         Box([0, 0], [1, 1]),
         number_samples=2,
-        physical_feasibility_active=np.zeros(size, dtype=bool),
+        performance_active=np.zeros(size, dtype=bool),
     )
     np.testing.assert_allclose(projection.score, [-1, -1], atol=1e-12)
     assert np.all(projection.is_good) and np.all(projection.is_feasible)
@@ -377,7 +397,11 @@ def test_projection_empty_and_fully_disabled_channels_keep_neutral_score(size: i
 def test_inactive_requirements_preserve_explicit_model_rejection(
     retain_full_evidence: bool, marker_colors_criterion: Literal["worst", "random"]
 ) -> None:
-    """Both deficit groups retain rejection while finite masked violations become neutral."""
+    """Both deficit groups retain rejection while a finite masked performance violation is neutral.
+
+    The third row has the finite physical deficit 2, which stays a violation: physical
+    feasibility has no mask.
+    """
 
     class Evaluator:
         """Return independent performance and physical rejection in controlled rows."""
@@ -395,12 +419,11 @@ def test_inactive_requirements_preserve_explicit_model_rejection(
         number_samples=3,
         sampling_method=lambda *args, **kwargs: points,
         performance_active=[False],
-        physical_feasibility_active=[False],
         retain_full_evidence=retain_full_evidence,
         marker_colors_criterion=marker_colors_criterion,
     )
     np.testing.assert_array_equal(projection.is_good, [False, True, True])
-    np.testing.assert_array_equal(projection.is_feasible, [True, False, True])
+    np.testing.assert_array_equal(projection.is_feasible, [True, False, False])
     np.testing.assert_array_equal(projection.model_rejected, [True, True, False])
     np.testing.assert_array_equal(projection.requirement_violated, [0, 0, 0])
     assert np.isposinf(projection.score[0])
@@ -422,7 +445,7 @@ def test_inactive_requirements_preserve_explicit_model_rejection(
 
 
 def test_rejected_physical_prediction_has_no_ordinary_requirement_category() -> None:
-    """A physical ``+inf`` rejection stays active under a mask and adds no violation index."""
+    """A physical ``+inf`` rejection makes the row infeasible and adds no violation index."""
 
     def evaluate(samples: np.ndarray) -> DesignEvaluation:
         """Reject the physical prediction of every controlled design."""
@@ -430,9 +453,7 @@ def test_rejected_physical_prediction_has_no_ordinary_requirement_category() -> 
         return DesignEvaluation(-np.ones((count, 1)), np.full((count, 1), np.inf))
 
     box = Box([0, 0], [1, 1])
-    (projection,) = evaluate_selective_projection(
-        evaluate, box, box, number_samples=2, physical_feasibility_active=[False]
-    )
+    (projection,) = evaluate_selective_projection(evaluate, box, box, number_samples=2)
     assert np.all(projection.model_rejected)
     assert np.all(projection.is_good)
     assert not np.any(projection.is_feasible)
@@ -562,7 +583,6 @@ def test_projection_plot_exposes_requirement_colors_intervals_and_navigation() -
         sampling_method=lambda box, count, rng, **options: np.array(
             [[0.5, -0.5], [-0.5, 0.5], [-0.5, -0.5]]
         ),
-        physical_feasibility_active=np.array([False]),
         rng=np.random.default_rng(3),
     )
     figure, axes = plt.subplots()
@@ -730,6 +750,60 @@ def test_canceling_raw_channel_rows_fail_before_aggregation() -> None:
             number_samples=3,
             maximum_evaluation_batch_size=2,
         )
+
+
+def test_projection_batches_keep_every_evaluator_metadata_field() -> None:
+    """Batch size 1 keeps the custom uncertainty array of each of the three rows, in order."""
+
+    def evaluate(samples: np.ndarray) -> DesignEvaluation:
+        """Return a custom metadata field that the projection has no concatenation rule for."""
+        return DesignEvaluation(
+            samples[:, :1] - 0.5,
+            np.empty((len(samples), 0)),
+            {"prediction_standard_deviation": 10 * samples[:, :1]},
+        )
+
+    (projection,) = evaluate_selective_projection(
+        evaluate,
+        Box([0, 0], [1, 1]),
+        Box([0, 0], [1, 1]),
+        number_samples=3,
+        maximum_evaluation_batch_size=1,
+        rng=np.random.default_rng(8),
+    )
+    metadata = projection.evaluator_output
+    assert isinstance(metadata, Mapping)
+    assert metadata["chunk_lengths"] == (1, 1, 1)
+    batches = metadata["batch_metadata"]
+    assert len(batches) == 3
+    for row, batch in enumerate(batches):
+        np.testing.assert_allclose(
+            batch["prediction_standard_deviation"], 10 * projection.samples[row : row + 1, :1]
+        )
+
+
+@pytest.mark.parametrize("function", [evaluate_selective_projection, plot_selective_projection])
+def test_projection_total_sample_cap_rejects_before_sampling(
+    function: Callable[..., object],
+) -> None:
+    """Three pairs of 5 samples, 15 in total, exceed the cap 14 before any sample is drawn."""
+
+    def forbidden(*args: object, **kwargs: object) -> np.ndarray:
+        """Fail if a rejected request reaches sampling or evaluation."""
+        raise AssertionError("a rejected request must not sample or evaluate")
+
+    box = Box(np.zeros(3), np.ones(3))
+    prior = set(plt.get_fignums())
+    with pytest.raises(ValueError, match="maximum_total_samples"):
+        function(
+            forbidden,
+            box,
+            box,
+            number_samples=5,
+            maximum_total_samples=14,
+            sampling_method=forbidden,
+        )
+    assert set(plt.get_fignums()) == prior
 
 
 def test_reduced_evidence_is_honest_and_renders_nonfirst_pair() -> None:

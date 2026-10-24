@@ -4,7 +4,8 @@ An anisotropic quadratic separates the gradient direction from the curvature-sca
 Controlled step lengths expose the conjugate-gradient recurrence and quasi-Newton curvature updates.
 Active bounds remove only outward direction components. Sparse records keep their own start point.
 Status values must distinguish a stationary result from stalled or rejected progress.
-Each record shows when an uphill method direction was replaced by the negative gradient.
+Each record shows when an uphill method direction was replaced by the negative gradient, and
+modified Newton records show the identity shift that repairs indefinite curvature.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,17 +19,13 @@ import pytest
 from numpy.testing import assert_allclose
 
 from designopt.core.arrays import FloatArray
-from designopt.point import LocalOptions, ModifiedNewtonOptions, OptimizationProblem
+from designopt.point import LocalOptions, OptimizationProblem
 from designopt.point.methods.conjugate_gradient import (
     conjugate_gradient,
     fletcher_reeves_coefficient,
 )
 from designopt.point.methods.modified_newton import modified_newton
 from designopt.point.methods.quasi_newton import quasi_newton
-from designopt.point.methods.sequential_quadratic_programming import (
-    SqpOptions,
-    sequential_quadratic_programming,
-)
 from designopt.point.methods.steepest_descent import steepest_descent
 from designopt.point.problem import Bounds, NonlinearConstraints
 from designopt.point.results import (
@@ -103,7 +100,7 @@ def test_local_methods_reach_the_bounded_quadratic_minimum() -> None:
         (steepest_descent, LocalOptions(max_iterations=8, objective_tolerance=1e-8)),
         (conjugate_gradient, LocalOptions(max_iterations=8, objective_tolerance=1e-8)),
         (quasi_newton, LocalOptions(max_iterations=8, objective_tolerance=1e-8)),
-        (modified_newton, ModifiedNewtonOptions(max_iterations=8, objective_tolerance=1e-8)),
+        (modified_newton, LocalOptions(max_iterations=8, objective_tolerance=1e-8)),
     )
     for optimizer, options in cases:
         result = optimizer(_shifted_bowl(), options=options)
@@ -178,10 +175,13 @@ def test_first_gradient_step_records_both_endpoints(
 
 
 def test_newton_step_uses_curvature_to_scale_the_direction() -> None:
-    """The exact bowl Hessian gives direction (-2, -1), distinct from its gradient."""
+    """The exact bowl Hessian gives direction (-2, -1), distinct from its gradient.
+
+    The Hessian is positive definite, so the identity shift stays zero.
+    """
     result = modified_newton(
         _bowl(),
-        options=ModifiedNewtonOptions(max_iterations=1),
+        options=LocalOptions(max_iterations=1),
         gradient_function=_bowl_gradient,
         hessian_function=_bowl_hessian,
         line_search=_quarter_step,
@@ -191,13 +191,16 @@ def test_newton_step_uses_curvature_to_scale_the_direction() -> None:
     assert_allclose(record.search_direction, [-2.0, -1.0], atol=1e-12)
     assert_allclose(record.point, [1.5, 0.75], atol=1e-12)
     assert_allclose(record.objective_value, 2.25, atol=1e-12)
-    assert not record.used_gradient_fallback
+    assert record.hessian_shift == 0.0
 
 
 def test_conjugate_gradient_reports_a_non_descent_restart() -> None:
     """A caller-supplied negative beta produces ascent and restarts with the current gradient.
 
-    A restart removes the ascent recurrence term and restores negative-gradient descent.
+    At (1.5, 0) the direction -(1.5, 0) - 100 * (-2, -4) ascends, so the descent fallback
+    replaces it by -(1.5, 0). The record keeps the raw coefficient -100 and the effective
+    coefficient zero. The first step also receives the raw value, computed against a zero
+    previous projected gradient, and always uses the effective coefficient zero.
     """
     result = conjugate_gradient(
         _bowl(),
@@ -206,12 +209,43 @@ def test_conjugate_gradient_reports_a_non_descent_restart() -> None:
         line_search=_quarter_step,
         conjugacy_coefficient_function=lambda current, previous: -100.0,
     )
+    assert result.history[0].conjugacy_coefficient == -100.0
+    assert result.history[0].effective_coefficient == 0.0
     assert not result.history[0].restarted
     restarted = result.history[1]
     assert restarted.restarted
-    assert_allclose(restarted.conjugacy_coefficient, 0.0, atol=1e-12)
+    assert restarted.descent_fallback
+    assert_allclose(restarted.conjugacy_coefficient, -100.0, atol=1e-12)
+    assert_allclose(restarted.effective_coefficient, 0.0, atol=1e-12)
     assert_allclose(restarted.search_direction, [-1.5, 0.0], atol=1e-12)
     assert_allclose(restarted.point, [1.125, 0.0], atol=1e-12)
+
+
+def test_conjugate_gradient_restarts_when_the_blocked_set_changes() -> None:
+    """A newly blocked coordinate restarts the recurrence on the new free subspace.
+
+    For f = (x + 1)**2 + y**2 / 2 from (1, 1) in [0, 3] x [-3, 3], the first quarter step moves
+    (1, 1) along -(4, 1) to the bound x = 0. There x is blocked, the previous direction is not
+    conjugate on the free y axis, and the second direction is -pg = (0, -0.75).
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: (points[:, 0] + 1.0) ** 2 + 0.5 * points[:, 1] ** 2,
+        [1.0, 1.0],
+        [0.0, -3.0],
+        [3.0, 3.0],
+    )
+    result = conjugate_gradient(
+        problem,
+        options=LocalOptions(max_iterations=2),
+        gradient_function=lambda objective, point: np.array([2.0 * (point[0] + 1.0), point[1]]),
+        line_search=_quarter_step,
+    )
+    record = result.history[1]
+    assert_allclose(record.starting_point, [0.0, 0.75], atol=1e-12)
+    assert record.restarted
+    assert not record.descent_fallback
+    assert record.effective_coefficient == 0.0
+    assert_allclose(record.search_direction, [0.0, -0.75], atol=1e-12)
 
 
 def test_conjugate_gradient_retains_a_descent_recurrence() -> None:
@@ -268,12 +302,22 @@ def test_conjugate_gradient_exact_line_search_reaches_a_quadratic_minimum_in_two
 
 @pytest.mark.parametrize(
     ("current", "previous", "expected"),
-    [([3.0, 4.0], [6.0, 8.0], 0.25), ([2.0, 0.0], [1.0, 0.0], 4.0), ([1.0, 1.0], [0.0, 0.0], 0.0)],
+    [
+        ([3.0, 4.0], [6.0, 8.0], 0.25),
+        ([2.0, 0.0], [1.0, 0.0], 4.0),
+        ([1.0, 1.0], [0.0, 0.0], 0.0),
+        ([1e-9], [2e-9], 0.25),
+        ([1e200], [2e200], 0.25),
+    ],
 )
 def test_fletcher_reeves_coefficient_is_the_squared_gradient_norm_ratio(
     current: list[float], previous: list[float], expected: float
 ) -> None:
-    """The coefficient is |g_k|**2 / |g_(k-1)|**2, and a zero previous gradient gives zero."""
+    """The coefficient is (|g_k| / |g_(k-1)|)**2, and a zero previous gradient gives zero.
+
+    The ratio is dimensionless, so small gradient norms keep their conjugacy and components
+    above 1e154 do not overflow.
+    """
     coefficient = fletcher_reeves_coefficient(np.array(current), np.array(previous))
     assert coefficient == pytest.approx(expected, abs=1e-12)
 
@@ -299,7 +343,6 @@ def test_bfgs_history_distinguishes_initialization_from_a_curvature_update() -> 
     assert result.history[0].update_applied is None
     record = result.history[1]
     assert record.update_applied
-    assert not record.reset_to_identity
     assert_allclose(record.inverse_hessian, [[0.5]], atol=1e-12)
     assert_allclose(record.starting_point, [1.0], atol=1e-12)
     assert_allclose(record.point, [0.75], atol=1e-12)
@@ -326,7 +369,6 @@ def test_bfgs_history_explains_a_skipped_zero_curvature_update() -> None:
     assert result.history[0].update_applied is None
     record = result.history[1]
     assert record.update_applied is False
-    assert not record.reset_to_identity
     assert_allclose(record.inverse_hessian, [[1.0]], atol=1e-12)
     assert_allclose(record.point, [1.5], atol=1e-12)
 
@@ -358,9 +400,12 @@ def test_bfgs_stops_at_an_analytic_stationary_endpoint() -> None:
     assert result.converged
 
 
-@pytest.mark.parametrize("solver", ["quasi_newton", "sqp"])
-def test_selected_bfgs_guard_changes_weak_curvature_steps(solver: str) -> None:
-    """A stronger curvature guard changes accepted steps on a literal quadratic."""
+def test_selected_bfgs_guard_changes_weak_curvature_steps() -> None:
+    """A stronger quasi-Newton curvature guard changes accepted steps on a literal quadratic.
+
+    Sequential quadratic programming has no such guard: its damped update applies every step
+    with positive model curvature (see test_point_differentiation.py).
+    """
     problem = replace(
         _bounded_problem(
             lambda points: 0.005 * points[:, 0] ** 2,
@@ -370,35 +415,26 @@ def test_selected_bfgs_guard_changes_weak_curvature_steps(solver: str) -> None:
     )
     results = []
     for tolerance in (1e-12, 1.1):
-        if solver == "quasi_newton":
-            result = quasi_newton(
-                problem,
-                options=LocalOptions(max_iterations=2, curvature_tolerance=tolerance),
-                gradient_function=lambda objective, point: 0.01 * point,
-                line_search=lambda *args: LineSearchResult(
-                    step_size=0.5,
-                    iterations=(),
-                    converged=True,
-                ),
-            )
-        else:
-            result = sequential_quadratic_programming(
-                problem,
-                options=SqpOptions(max_iterations=2, use_bfgs=True, curvature_tolerance=tolerance),
-                gradient_function=lambda objective, point: 0.01 * point,
-                line_search_function=lambda *args: LineSearchResult(
-                    step_size=1.0,
-                    iterations=(),
-                    converged=True,
-                ),
-            )
+        result = quasi_newton(
+            problem,
+            options=LocalOptions(max_iterations=2, curvature_tolerance=tolerance),
+            gradient_function=lambda objective, point: 0.01 * point,
+            line_search=lambda *args: LineSearchResult(
+                step_size=0.5,
+                iterations=(),
+                converged=True,
+            ),
+        )
         results.append(result.point[0])
-    expected = [0.4975, 0.990025] if solver == "quasi_newton" else [0.0, 0.9801]
-    np.testing.assert_allclose(results, expected, atol=1e-9)
+    np.testing.assert_allclose(results, [0.4975, 0.990025], atol=1e-9)
 
 
-def test_modified_newton_indefinite_hessian_falls_back_with_normalized_bounded_step() -> None:
-    """A caller-supplied indefinite Hessian produces a normalized bounded gradient fallback."""
+def test_modified_newton_shifts_an_indefinite_hessian_into_a_descent_direction() -> None:
+    """The Hessian -1 of a caller callback gets the shift 1e-3 - (-1) = 1.001.
+
+    The shifted value 0.001 is positive definite, so the Newton direction -g / 0.001 descends.
+    The normalized step stays inside the bounds and lowers x**2 from x = 0.75.
+    """
 
     problem = OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2,
@@ -406,18 +442,25 @@ def test_modified_newton_indefinite_hessian_falls_back_with_normalized_bounded_s
         np.array([0.0]),
         np.array([1.0]),
     )
-    fallback = modified_newton(
+    shifted = modified_newton(
         problem,
-        options=ModifiedNewtonOptions(max_iterations=1, normalize_direction=True),
+        options=LocalOptions(max_iterations=1, normalize_direction=True),
         hessian_function=lambda _objective, point: -np.eye(point.size),
     )
-    assert fallback.history[0].used_gradient_fallback
-    assert np.linalg.norm(fallback.history[0].search_direction) == pytest.approx(1.0, abs=5e-8)
-    assert bool(problem.bounds.contains(fallback.point)[0])
+    record = shifted.history[0]
+    assert record.hessian_shift == pytest.approx(1.001, abs=1e-12)
+    assert not record.descent_fallback
+    assert_allclose(record.search_direction, [-1.0], atol=1e-12)
+    assert bool(problem.bounds.contains(shifted.point)[0])
+    assert shifted.objective_value < shifted.initial_objective_value
 
 
-def test_modified_newton_rejects_wrong_hessian_width() -> None:
-    """A caller-supplied Hessian with the wrong problem dimension is rejected."""
+def test_modified_newton_rejects_a_hessian_of_wrong_width_or_asymmetry() -> None:
+    """A caller-supplied Hessian with the wrong problem dimension is rejected.
+
+    The matrix [[2, 1], [0, 2]] is not a Hessian either: its asymmetry 1 exceeds 1e-8 times its
+    largest entry 2.
+    """
 
     problem = OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2, [0.75], [0.0], [1.0]
@@ -425,20 +468,31 @@ def test_modified_newton_rejects_wrong_hessian_width() -> None:
     with pytest.raises(ValueError, match="hessian_function"):
         modified_newton(
             problem,
-            options=ModifiedNewtonOptions(max_iterations=1),
+            options=LocalOptions(max_iterations=1),
             hessian_function=lambda _objective, _point: np.eye(2),
+        )
+    with pytest.raises(ValueError, match="symmetric"):
+        modified_newton(
+            _bowl(),
+            options=LocalOptions(max_iterations=1),
+            gradient_function=_bowl_gradient,
+            hessian_function=lambda _objective, _point: np.array([[2.0, 1.0], [0.0, 2.0]]),
         )
 
 
 @pytest.mark.parametrize("scale", [1.0, 1e-16, 1e-200, 1e150])
 def test_positive_objective_scale_preserves_normalized_motion(scale: float) -> None:
-    """Multiplying x squared by a positive constant preserves the normalized half-unit move."""
+    """Multiplying x squared by a positive constant preserves the normalized half-unit move.
+
+    ``gradient_tolerance=0`` disables the stationarity stop. With the default, the absolute
+    threshold 1e-6 below an initial gradient norm of one stops the small scales at the start.
+    """
     problem = OptimizationProblem.from_bounds(
         lambda points: scale * points[:, 0] ** 2, [1.0], [-2.0], [2.0]
     )
     result = quasi_newton(
         problem,
-        options=LocalOptions(max_iterations=1, normalize_direction=True),
+        options=LocalOptions(max_iterations=1, normalize_direction=True, gradient_tolerance=0.0),
         gradient_function=lambda objective, point: 2.0 * scale * point,
         line_search=lambda objective, point, direction, maximum: LineSearchResult(
             step_size=0.5, iterations=(), converged=True
@@ -453,7 +507,8 @@ def test_normalized_direction_has_unit_length_at_extreme_scales(scale: float) ->
     """The gradient scale * (3, 4) normalizes to the direction (-0.6, -0.8) at every scale.
 
     Scaling by the largest component before the norm avoids overflow and underflow.
-    A half-unit step then moves (1, 1) to (0.7, 0.6).
+    A half-unit step then moves (1, 1) to (0.7, 0.6). ``gradient_tolerance=0`` keeps the
+    stationarity stop from ending the tiny scale at the start.
     """
     problem = OptimizationProblem.from_bounds(
         lambda points: scale * (3.0 * points[:, 0] + 4.0 * points[:, 1]),
@@ -463,7 +518,7 @@ def test_normalized_direction_has_unit_length_at_extreme_scales(scale: float) ->
     )
     result = quasi_newton(
         problem,
-        options=LocalOptions(max_iterations=1, normalize_direction=True),
+        options=LocalOptions(max_iterations=1, normalize_direction=True, gradient_tolerance=0.0),
         gradient_function=lambda objective, point: scale * np.array([3.0, 4.0]),
         line_search=lambda objective, point, direction, maximum: LineSearchResult(
             step_size=0.5, iterations=(), converged=True
@@ -479,7 +534,7 @@ def test_normalized_direction_has_unit_length_at_extreme_scales(scale: float) ->
         (steepest_descent, LocalOptions(normalize_direction=True)),
         (conjugate_gradient, LocalOptions(normalize_direction=True)),
         (quasi_newton, LocalOptions(normalize_direction=True)),
-        (modified_newton, ModifiedNewtonOptions(normalize_direction=True)),
+        (modified_newton, LocalOptions(normalize_direction=True)),
     ],
 )
 def test_accepted_unrepresentable_step_does_not_certify_convergence(
@@ -528,33 +583,43 @@ def test_rosenbrock_success_requires_a_small_projected_gradient(
     """A small objective change alone does not certify the Rosenbrock minimum.
 
     In the curved Rosenbrock valley, the objective can change little far from x* = (1, 1).
-    Success therefore requires the projected gradient max|x - clip(x - g)| at the returned
-    design to be within gradient_tolerance; otherwise the stop is STALLED. The default
-    objective tolerance stops early, and a tight one reaches a certified minimum.
-    The stationarity check costs one gradient beyond the completed iterations.
+    Success therefore requires the projected gradient at the returned design to be within
+    gradient_tolerance * max(1, ||pg_0||_inf); otherwise the stop is STALLED. No bound is active
+    at the start (-1.2, 1), so pg_0 is the gradient (-215.6, -88). The default objective
+    tolerance stops early, and a tight one reaches a certified minimum. The stationarity pass
+    after the stop rule costs one gradient beyond the completed iterations.
     """
     lower, upper = np.array([-2.0, -2.0]), np.array([2.0, 2.0])
-    problem = OptimizationProblem.from_bounds(_rosenbrock, [-1.2, 1.0], lower, upper)
+    start = np.array([-1.2, 1.0])
+    problem = OptimizationProblem.from_bounds(_rosenbrock, start, lower, upper)
     options = LocalOptions(objective_tolerance=objective_tolerance)
     result = solver(problem, options=options)
     point = result.point
-    stationarity = float(
-        np.max(np.abs(point - np.clip(point - _rosenbrock_gradient(point), lower, upper)))
+    gradient = _rosenbrock_gradient(point)
+    blocked = ((point <= lower) & (gradient > 0.0)) | ((point >= upper) & (gradient < 0.0))
+    stationarity = float(np.max(np.abs(np.where(blocked, 0.0, gradient))))
+    threshold = options.gradient_tolerance * max(
+        1.0, float(np.max(np.abs(_rosenbrock_gradient(start))))
     )
     assert result.status in (OptimizationStatus.CONVERGED, OptimizationStatus.STALLED)
     assert result.success is (result.status is OptimizationStatus.CONVERGED)
-    assert result.success is (stationarity <= options.gradient_tolerance)
+    # Finite differences differ from the analytic gradient by about 1e-9 here.
+    assert result.success is (stationarity <= threshold * (1.0 + 1e-3))
     assert result.counts.gradient == result.n_iterations + 1
 
 
 def test_rejected_small_scale_step_does_not_certify_convergence() -> None:
-    """An unchanged tiny objective cannot turn a rejected line search into successful stopping."""
+    """An unchanged tiny objective cannot turn a rejected line search into successful stopping.
+
+    ``gradient_tolerance=0`` keeps the nonzero gradient 2e-200 from passing the stationarity
+    test, so only the rejected search decides the status.
+    """
     problem = OptimizationProblem.from_bounds(
         lambda points: 1e-200 * points[:, 0] ** 2, [1.0], [-2.0], [2.0]
     )
     result = quasi_newton(
         problem,
-        options=LocalOptions(normalize_direction=True),
+        options=LocalOptions(normalize_direction=True, gradient_tolerance=0.0),
         gradient_function=lambda objective, point: 2e-200 * point,
         line_search=lambda objective, point, direction, maximum: LineSearchResult(
             step_size=0.0, iterations=(), converged=False
@@ -562,6 +627,41 @@ def test_rejected_small_scale_step_does_not_certify_convergence() -> None:
     )
     assert result.status is OptimizationStatus.NO_FEASIBLE_STEP
     assert not result.success
+
+
+@pytest.mark.parametrize(
+    "solver", [steepest_descent, conjugate_gradient, quasi_newton, modified_newton]
+)
+def test_rejected_positive_step_keeps_the_current_design(
+    solver: Callable[..., OptimizationResult],
+) -> None:
+    """A search that rejects its positive step leaves x = 1 and its value unchanged.
+
+    The rejected multiplier 0.5 would reach the minimum of x**2, but a rejection carries no
+    accepted evidence, so the solver commits nothing and stops with NO_FEASIBLE_STEP. Exact
+    derivative callbacks leave the initial evaluation as the only objective row, so no row is
+    spent at the rejected design.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: points[:, 0] ** 2, [1.0], [-2.0], [2.0]
+    )
+    derivatives: dict[str, Callable[[Callable[[FloatArray], float], FloatArray], FloatArray]] = {
+        "gradient_function": lambda objective, point: 2.0 * point
+    }
+    if solver is modified_newton:
+        derivatives["hessian_function"] = lambda objective, point: np.array([[2.0]])
+    result = solver(
+        problem,
+        line_search=lambda objective, point, direction, maximum: LineSearchResult(
+            step_size=0.5, iterations=(), converged=False
+        ),
+        **derivatives,
+    )
+    assert result.status is OptimizationStatus.NO_FEASIBLE_STEP
+    assert_allclose(result.point, [1.0], atol=0.0)
+    assert result.objective_value == 1.0
+    assert result.history[-1].step_size == 0.0
+    assert result.counts.objective == 1
 
 
 @pytest.mark.parametrize("stationary", [True, False])
@@ -592,7 +692,7 @@ def test_stationary_and_bound_minima_stop_without_search(stationary: bool) -> No
     [
         (steepest_descent, LocalOptions(normalize_direction=True)),
         (conjugate_gradient, LocalOptions(normalize_direction=True)),
-        (modified_newton, ModifiedNewtonOptions(normalize_direction=True)),
+        (modified_newton, LocalOptions(normalize_direction=True)),
     ],
 )
 def test_gradient_methods_converge_without_a_step_at_a_stationary_start(
@@ -628,31 +728,68 @@ def test_local_line_search_rejects_invalid_accepted_multiplier(step: float) -> N
         )
 
 
-def test_descent_fallback_is_recorded_when_the_newton_direction_ascends() -> None:
-    """A Newton direction of a concave objective points uphill; the record shows the fallback.
+def test_newton_step_at_an_active_bound_solves_the_free_coordinate_system() -> None:
+    """The reduced Newton step keeps the blocked coordinate and uses free curvature only.
 
-    For f = -x**2 at x = 0.5 the gradient is -1 and the Hessian is -2, so the Newton direction
-    -g/H = -0.5 increases f. With the Hessian check off, the solver keeps that direction until
-    the descent check after bound projection replaces it by the negative gradient +1. The
-    Hessian-check flag stays False, because the linear solve succeeded.
+    For f = x**2 + x*y + y**2 + 2x at (0, 1) with x >= 0, the gradient is (3, 2), and x is
+    blocked. The free system H_yy * d_y = -g_y gives d = (0, -1). The full solve gives
+    (-4/3, -1/3), whose projection (0, -1/3) carries the blocked gradient into y.
     """
     problem = OptimizationProblem.from_bounds(
-        objective=lambda points: -(points[:, 0] ** 2),
-        initial_design=[0.5],
-        lower=[-1.0],
-        upper=[1.0],
+        lambda points: (
+            points[:, 0] ** 2 + points[:, 0] * points[:, 1] + points[:, 1] ** 2 + 2.0 * points[:, 0]
+        ),
+        [0.0, 1.0],
+        [0.0, -3.0],
+        [3.0, 3.0],
     )
     result = modified_newton(
         problem,
-        options=ModifiedNewtonOptions(check_positive_definite=False, max_iterations=1),
-        gradient_function=lambda objective, point: -2.0 * point,
-        hessian_function=lambda objective, point: np.array([[-2.0]]),
+        options=LocalOptions(max_iterations=1),
+        gradient_function=lambda objective, point: np.array(
+            [2.0 * point[0] + point[1] + 2.0, point[0] + 2.0 * point[1]]
+        ),
+        hessian_function=lambda objective, point: np.array([[2.0, 1.0], [1.0, 2.0]]),
+        line_search=_quarter_step,
     )
     record = result.history[0]
-    assert record.descent_fallback
-    assert not record.used_gradient_fallback
-    assert record.search_direction[0] > 0.0
-    assert result.objective_value < result.initial_objective_value
+    assert record.hessian_shift == 0.0
+    assert not record.descent_fallback
+    assert_allclose(record.search_direction, [0.0, -1.0], atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "solver", [steepest_descent, conjugate_gradient, quasi_newton, modified_newton]
+)
+def test_local_methods_accept_infinite_bounds(
+    solver: Callable[..., OptimizationResult],
+) -> None:
+    """The ray minimum x = 3 of (x - 3)**2 is reached without any finite bound.
+
+    The infinite step limit leaves the first trial at the unit step, and bracketing expands
+    from there, so no finite box is needed.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: (points[:, 0] - 3.0) ** 2, [0.0], [-np.inf], [np.inf]
+    )
+    result = solver(problem)
+    assert result.success
+    assert_allclose(result.point, [3.0], atol=1e-5)
+
+
+def test_small_initial_projected_gradient_converges_before_any_step() -> None:
+    """The start x = 1 of 1e-8 * x**2 on [0, 2] is accepted as stationary.
+
+    Its projected gradient 2e-8 lies below the threshold gradient_tolerance * max(1, 2e-8) =
+    1e-6. Below an initial norm of one the threshold is absolute.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: 1e-8 * points[:, 0] ** 2, [1.0], [0.0], [2.0]
+    )
+    result = steepest_descent(problem, gradient_function=lambda objective, point: 2e-8 * point)
+    assert result.status is OptimizationStatus.CONVERGED
+    assert result.n_iterations == 0
+    assert_allclose(result.point, [1.0], atol=0.0)
 
 
 @pytest.mark.parametrize(
@@ -670,7 +807,7 @@ def test_sparse_history_keeps_its_own_starting_point(
     )
     # The analytic minimum is zero, but this finite run need not reach it.
     # Reconstruct each retained transition from its own origin and direction.
-    options = (ModifiedNewtonOptions if solver is modified_newton else LocalOptions)(
+    options = LocalOptions(
         max_iterations=5,
         history_stride=3,
         objective_tolerance=0.0,

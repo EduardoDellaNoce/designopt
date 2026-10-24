@@ -2,6 +2,205 @@
 
 ## Unreleased
 
+- Behavior change (default): `plot_classifier_decision_boundary_3d` defaults to `resolution=41` instead of 25.
+  Tradeoff: 4.4 times as many classifier scores and about 2.6 times the extraction time; pass
+  `resolution=25` for the old cost. (xray-projection:XRP-05)
+- Internal change: the private module `designopt.surrogate.plotting_geometry` is removed; the plots import the
+  level-set functions from `designopt.core.plotting.level_sets`. Drawn surfaces do not change.
+  (xray-projection:XRP-08)
+- Breaking behavior change: `train_svm_classifier` uses class-balanced weights (a uniform class prior), weighted
+  standardization, and the kernel scale `sqrt(d)`. A two-class fit
+  tunes `C` and the scale by random search (new `hyperparameter_trials=50`, and `rng` with a fixed default seed).
+  The search assigns the rows once to `K = min(5, n_rows)` stratified folds by one stratified K-fold rule (shuffle
+  the rows of each label with the generator, place the label groups one after the other, and deal the sequence to the
+  folds in one continuous modulo-K order). Every trial scores the balanced accuracy of all its out-of-fold predictions
+  once (pooled, weighted by `sample_weight`), and the first best trial wins. The objective is the pooled
+  class-balanced out-of-fold error. Labels with fewer rows than folds are accepted. The search draws random trials,
+  because scikit-learn has no Bayesian optimization (SL-01 resolution). (R2-030, amendment T1-01; an
+  interim rule used scikit-learn `StratifiedKFold(min(5, minority count))` and the mean of the per-fold balanced
+  accuracies.) `hyperparameter_trials=None` gives the fixed fit. An exactly
+  constant design column gets its constant as the center and the scale 1 in every fold and in the final fit. Before
+  this rule, the rounding of the weighted mean (for example `6.999999999999999` for the value 7 with six `False` rows
+  and one `True` row) could give a scale near `1e-15`, which magnified a query change of 0.1 into a label change.
+  A `gamma` in `two_class_options` or `one_class_options` now acts on the standardized designs, in units of the
+  column standard deviation; before, it acted in design units. For one design column, multiply an old value by the
+  weighted column variance to keep its kernel; for example, a one-class `gamma=1` on rows with sample variance `5/32`
+  becomes `gamma=5/32`.
+  Tradeoff: about 251 SVC fits per model update instead of one (also with 2 to 4 minority rows, which now use up to 5
+  folds), and selected designs change. (surrogate-learning:SL-01)
+- Breaking interface change: resuming `train_svm_active` from `initial_model` requires `resume_predicate`, a
+  `ClassificationPredicate` with the same channel and limits; a mismatch raises `ValueError`. Before, labels of two
+  feasibility rules could mix silently. (surrogate-learning:SL-02)
+- Breaking behavior and interface change: an omitted top-down `upper_limits` is unrestricted; before, it
+  was zero. Pass `upper_limits=0` for the old target. `train_svm_active` requires both limits. An unscheduled round
+  logs a warning. (surrogate-learning:SL-04)
+- Breaking behavior change: default candidate pools use the count `default_candidate_count(d)` (1,000,000 up to
+  15 variables); before, 1000 or an explicit count. `duplicate_retry_multiplier` is removed, and the retry pool
+  follows the memory rule of that count. Tradeoff: finer boundary resolution, but up to 1000 times more predictions per route
+  and about 546 MiB per pool; pass a smaller count for a cheaper search. (surrogate-learning:SL-05)
+- Breaking behavior and interface change: a top-down round without a novel design no longer stops the run; the run
+  ends by `iterations` or `max_evaluations`. Removed: `maximum_no_progress_rounds`, `maximum_model_fits`
+  with `LearningStopReason.FIT_BUDGET`, `initial_evaluation_ledger`, and the top-down acquisition-state options and
+  sampler argument. Tradeoff: stalled runs do more acquisition work. (surrogate-learning:SL-06)
+- Behavior change: `sample_exploration_optimal_acquisition` ranks and reports region membership with the strict rule
+  of the other samplers; a request without limits raises `ValueError`. Selections change only at exact equality.
+  (surrogate-learning:SL-08)
+- Documentation: the internal acquisition optimizers state that each start is one plain bounded local solve.
+  (surrogate-learning:SL-09)
+- Behavior change: `regression_metrics` computes RMSE, R-squared, explained variance, and the residual standard
+  deviation from per-column scaled root mean squares, and divides the positive weights by their largest value before
+  their sum. Before, plain sums raised `ValueError` for data near
+  `1e-200` or `1e200` (for example "mse is not finite") and for weights whose sum overflows, such as `[1e308, 1e308]`;
+  these inputs now return the textbook metrics. `mse` is `rmse**2` and can be `+inf` above an RMSE of about
+  `1.34e154`; R-squared and explained variance can be `-inf`. A residual, the maximum error, a centered residual, a
+  centered observation, or an SMAPE denominator that is not finite still raises `ValueError` that names it; the
+  finiteness checks of the other metrics are removed. Ordinary magnitudes change only at rounding. This reverses the
+  plain-sum part of the earlier `regression_metrics` entry in this section. Reason: the range-safe formula returns
+  the textbook metrics where plain sums overflow or underflow. (surrogate-learning:SL-10)
+- Behavior change: `find_uncertainty_score` checks the ranks `round(linspace(1, n, m))`; before,
+  truncation favored smaller scores. Thresholds and `NoErrorsObserved` can change. (surrogate-learning:SL-14)
+- New option: `find_uncertainty_score(validation_region=...)` replaces the training-derived sampling box.
+  (surrogate-learning:SL-15)
+- Breaking change: `gaussian_misclassification_probability` is removed; `gaussian_misclassification_acquisition`
+  remains. (surrogate-learning:SL-17)
+- Behavior change (default): `ActiveLearningSnapshotPolicy` defaults to `SnapshotMode.FULL_MODELS`, so default
+  traces can be plotted. Tradeoff: one deep model copy per model update; pass
+  `SnapshotMode.METRICS_ONLY` for long runs. (surrogate-learning:SL-18)
+- Behavior change and interface change (no alias): `ActiveLearningSnapshotPolicy` counts its `cadence` in completed
+  model updates. The trainers capture a snapshot only in a round that updates the model
+  and pass the one-based update number. `retains_iteration(iteration, ...)` is replaced by
+  `retains_update(update_number, ...)`. `CHECKPOINTS` and `PARAMETERS` also keep the first update, whose pre-update
+  model is the initial model;
+  `retain_final` keeps the final update. A record of a round without an update holds no snapshot, and
+  `final_checkpoint` is the record of the final model update. Before, the cadence tested the one-based round number,
+  `FULL_MODELS` copied an unchanged model into the record of every empty round, `CHECKPOINTS` kept other rounds than
+  the cadence whenever rounds were skipped or empty, and with a cadence above 1 no initial model was kept. Reason: each
+  retained copy belongs to one model change, and a round without an update copies no unchanged model (R3-05).
+  Tradeoff: `FULL_MODELS` uses less memory in runs with empty rounds; `CHECKPOINTS`
+  keeps the initial model, the models before updates k, 2k, ..., and the final update (about `k / cadence + 2`
+  copies). Rounds without a novel design can end the run after any update, and the trainer cannot know this before the
+  update. With `retain_final=True`, the trainers therefore hold the pre-update state of each update that the cadence
+  skips as one pending snapshot until the next update. When the run ends, `final_checkpoint` is a copy of the record
+  of the final update with that snapshot; the record in `iterations` and the streamed event keep the cadence decision.
+  Cost: `CHECKPOINTS` then copies the model at every update and `PARAMETERS` calls its snapshotter at every update,
+  with at most one pending copy at a time; pass `retain_final=False` to copy only on the cadence. (An interim rule
+  kept the final update only when it was on the cadence or known in advance as final.) Fitted models and selected
+  designs do not change. (R2-033, surrogate-learning:SL-18)
+- Behavior change: `train_top_down_mapping` and `train_bayesian_uncertainty` check only the selected channel; the
+  unused channel may keep signed infinite signals, because the model never uses it. (surrogate-learning:SL-19)
+- Behavior change: `train_top_down`, `train_top_down_mapping`, `train_bayesian_uncertainty`, and `train_active` accept
+  a selected response of `+inf` or `-inf` as a rejected design. Such a row is evaluated, counted, recorded (the round
+  records keep the raw value), and added to the evaluation ledger, and the complete-row filter of the model fit or
+  update leaves it out. `_chosen_measure` loses its `require_finite` option,
+  and the measure callback check (`_evaluate_measure`) rejects only `NaN`. The result `design_samples` and `measures`
+  of `train_top_down` and `train_top_down_mapping` are now read from the model after each update, as
+  `train_bayesian_uncertainty` already did, so they no longer contain rows that the model dropped. Before, the first
+  infinite selected response raised `ValueError` ("the selected ... measures must be finite for regression
+  learning", or "measure_function returned an invalid sample-major measure matrix") and ended the run. Reason: a
+  mapping returns signed infinity for a design that it rejects, for example after a failed analysis; the model still
+  trains on the other rows. A fit or an update batch without any finite selected row still raises ("no finite
+  training samples are available"), so one round whose every design is rejected ends the run (round-2
+  resolution: no change to that SR10 rule). `NaN` still raises. (R2-029, surrogate-learning:SL-19,
+  surrogate-regression:SR10)
+- Behavior change: `LinearSurrogate.fit` accepts a weight matrix within `1e-12` relative Frobenius asymmetry and fits
+  its symmetric part; before, a roundoff asymmetry was rejected and only one triangle entered the fit.
+  (surrogate-regression:SR02)
+- New option and behavior change: `PolynomialSurrogate(maximum_feature_bytes=536870912)` bounds the estimated
+  model-owned feature arrays of each fit and each prediction call, `8 * ((2 * n_rows + 3 * d + 2) * (n_terms - 1) +
+  n_rows)` bytes. Before, no byte limit applied, and an
+  oversized request allocated until NumPy raised `MemoryError`. Now an estimate above the budget raises `ValueError`
+  that names `maximum_feature_bytes` before allocation, for example for 100,000 query rows with a 1,000-term basis
+  (about 800 MB of features). Tradeoff: a default candidate pool of 1,000,000 rows passes in one prediction call only
+  for a basis of at most 34 terms; split larger queries into row batches or raise the budget. The docstring and
+  README also state that degree 0 is the constant mean model and that `maximum_terms` counts the intercept. This
+  reverses the removal of the 512 MiB feature-matrix cap in the earlier entry in this section. Reason: the owner kept
+  the cap, because the row-dependent feature storage, not the term count, exhausts memory.
+  (surrogate-regression:SR03)
+- Breaking behavior change: the default `GaussianProcessSurrogate` changes: for each output it scores 20 kernel
+  and basis pairs (`kernel_candidates`, `basis_candidates`) by 5-fold held-out error, then fits the selected pair by
+  maximum marginal likelihood with a fitted signal deviation, generalized least-squares trend, and the noise floor
+  `max(1e-3, 0.01 * std(y))`. New options `signal_standard_deviation`, `noise_standard_deviation`,
+  `noise_standard_deviation_lower_bound`, and `rng`; `optimizer_starts` defaults to 1 instead of 5. Removed without
+  alias: `noise`, `length_scale_bounds`, `noise_bounds`, and `gaussian_process_search_surrogate`. `standardize=True`
+  now applies one standardization rule in primary, scoring, and recovery fits: the sample standard
+  deviation (divisor `n - 1`), and a column whose deviation is below `sqrt(eps)` stays unchanged. A design in tiny
+  units, such as `1e-20`, is therefore no longer rescaled; rescale it before fitting. Before, the
+  population deviation and centering of every column; for example, the fixed zero-basis fit on the designs 0 and 2
+  predicted 0.529566 at 1 instead of 0.565217. A design mean or deviation outside the float64
+  range raises `ValueError`. Other surrogate families keep their scaling. Tradeoff: about 100 times the work of one fit in every `fit` and `update`; predictions change.
+  (surrogate-regression:SR04)
+- Breaking behavior change: each response column is an independent Gaussian process with its own selection,
+  hyperparameters, and factor. Before, one shared covariance let a rough output distort a smooth one. Fitted
+  attributes are per output; `fitted_noise` and `ModelSelectionPolicy.output_weights` are removed. Cost grows with the
+  output count. (surrogate-regression:SR05)
+- Breaking behavior change and new option: Gaussian-process recovery refits only the failed output with
+  `fallback_options` (one marginal-likelihood fit), and a failed recovery raises `RuntimeError` naming both failures.
+  Before, a fixed unfitted recovery marked every output. (surrogate-regression:SR06)
+- Fix and behavior change: for a native kernel, `GaussianProcessSurrogate` gives the optimizer the analytic gradient
+  of the negative profiled log marginal likelihood. Before, SciPy used
+  forward differences with step `1e-8`. Their error, about 0.2 per entry on 20 rows of the Booth function, was as
+  large as the gradient near the maximum. L-BFGS-B then stopped early or failed its line search (`ABNORMAL`), and in
+  `benchmarking_surrogate.py` the primary and recovery fits both raised. A start also counts as converged when
+  L-BFGS-B ends with an `ABNORMAL` line-search stop at an iterate that improved on its start, because that iterate
+  cannot be improved at the available precision; an iteration or evaluation limit still counts as nonconvergence.
+  A custom `optimizer` now
+  receives `jac` (None for a callable kernel or a gradient-free method). Fitted settings move closer to the
+  likelihood maximum, so predictions change slightly. A noiseless response can now reach its noise lower bound, so
+  `hyperparameters_at_bounds` reports it. Cost: each likelihood evaluation also forms the inverse covariance, but a
+  fit needs fewer evaluations; the 20-row Booth fit needs 37 evaluations instead of 250.
+  (surrogate-regression:SR04, S1-04 follow-up)
+- Documentation: the `GaussianProcessSurrogate` Notes, the `_fit_single_output` Notes, and the README state the
+  shared convergence rule (optimizer success and a line-search stop are converged; an iteration or evaluation limit is
+  a recognized nonconvergence failure). (R2-025, surrogate-regression:SR04, SR06)
+- Documentation: the `_profile_fit` Notes, the `_design_standardization` Notes, and the README state that
+  a rank-deficient whitened basis gets the minimum-norm coefficients (SR01). Fitted values at the training rows do not
+  depend on this choice; only extrapolation along an unidentified direction does. (R2-026, surrogate-regression:SR01,
+  SR04)
+- Documentation: the `_select_output_family` Notes, the `GaussianProcessSurrogate.fit` Raises section, and the README
+  state that a nonfinite held-out prediction or selection loss raises `ValueError` outside ordinary magnitudes
+  (P1). (R2-027, surrogate-regression:SR04)
+- Behavior change: `Prediction` checks its mean before the array-format check and raises `ValueError("prediction mean
+  is not finite: the fitted response overflowed float64 or the model has nonfinite coefficients; scale the design
+  variables or query closer to the training data")`. `PolynomialSurrogate.fit` and `.predict` compute their monomial
+  features with NumPy overflow warnings suppressed and raise `ValueError("polynomial features overflow float64; scale
+  the design coordinates before polynomial expansion")` for a nonfinite feature, before the least-squares solve or the
+  product; the public `polynomial_features` keeps its documented infinite result. The products of
+  `LinearSurrogate.predict`, `PolynomialSurrogate.predict`, and `GaussianProcessSurrogate.predict` run with NumPy
+  overflow warnings suppressed, so the owned error is the only signal. Before, the generic "mean must be a finite one-
+  or two-dimensional array" message came with a NumPy `RuntimeWarning`, and a polynomial fit at `1e200` raised
+  `numpy.linalg.LinAlgError` ("SVD did not converge"), which named the wrong cause. Reason: policy P1 asks for owned
+  errors that name the cause and the remedy. The exception class stays `ValueError`. Finite results do not change.
+  (R2-077)
+- Breaking behavior change: the tree, ensemble, kernel, network, and SVM factories default to
+  `parameter_space="auto"`, a 50-trial randomized search over preset hyperparameter spaces; explicit random
+  searches also try 50 instead of 20. Tradeoff: about 251 fits per output instead of one, and at least 5 training
+  rows; pass `parameter_space=None` for the single untuned fit. (surrogate-regression:SR07)
+- Breaking behavior change: `NonlinearSurrogate` with a custom `model_function` and no `initial_parameters` raises
+  `ValueError` at construction; before, at `fit`. (surrogate-regression:SR09)
+- Breaking behavior change: `stepwise_linear_surrogate(*, p_enter=0.05, p_remove=0.10, upper="interactions")` runs
+  stepwise regression by partial F-tests (Efroymson's method). Before, the selector kept half of the
+  columns whatever their scores. The selector options are removed. (surrogate-regression:SR11)
+- Breaking behavior change: `kernel_surrogate` fits a random-feature kernel model: random Fourier features with a
+  linear epsilon-insensitive regression; before, exact kernel ridge regression. Tradeoff: a seeded approximation that
+  ignores residuals inside `epsilon`, with cost near `O(n * n_components)` instead of `O(n**3)`.
+  (surrogate-regression:SR12)
+- Behavior change: the `kernel_surrogate` learner now applies its preprocessing itself. It
+  removes zero-weight rows, normalizes the weights, and standardizes with the weighted mean and the weighted sample
+  standard deviation (divisor `n - 1` for equal weights). Before, a `StandardScaler` pipeline step used the unweighted
+  population deviation, zero-weight rows set the defaults `lambda = 1 / n` and `epsilon = iqr(y) / 13.49`, and a
+  common weight factor such as 3 multiplied the effective box constraint by 3. The verified kernel convention is
+  unchanged: `exp(-||u - u'||**2 / kernel_scale**2)` on standardized designs, `gamma = 1 / kernel_scale**2`.
+  `fitted_models` entries are the learner itself instead of a pipeline. Unweighted predictions change slightly,
+  because the kernel scale now acts on designs divided by the sample instead of the population deviation.
+  (surrogate-regression:SR12 follow-up)
+- Documentation: the stepwise docstrings state the hierarchy rule, the strict entry and removal tests, the
+  candidate order, and three numerical rules (zero-weight rows in the residual degrees of freedom, the rank test
+  of a candidate, and the handling of a term with an undefined test).
+  (surrogate-regression:SR11 follow-up)
+- Behavior change (default): `CascadeForwardSurrogate.l2_regularization` defaults to 0.0 instead of `1e-6`, the plain
+  unregularized objective. Tradeoff: a slightly higher overfitting risk on noisy data. (surrogate-regression:SR-U03)
+- Documentation: the README states that optimizer nonconvergence of `NonlinearSurrogate`, such as the iteration
+  limit, is a fitting failure. (surrogate-regression:SR-U04)
 - Behavior change: integer controls use the core rule `designopt.core.validation.validate_integer`. A Boolean, a
   float, text, or another non-integer raises `TypeError` instead of `ValueError`. An integer below the minimum raises
   `ValueError`. The rule applies to `GaussianProcessSurrogate` (`maximum_model_selection_fits`, `optimizer_starts`,
@@ -42,7 +241,8 @@
   `sample_exploration_line_search`, `sample_limit_optimal_acquisition`, and `sample_exploration_optimal_acquisition`.
   A supplied Generator gives the same draws as before.
   `cross_validate` keeps its fixed fallback seed `CROSS_VALIDATION_PARTITION_SEED` for `rng=None`.
-- Behavior change: every trainer applies `maximum_no_progress_rounds` in every round, including the last one. A run
+- Behavior change, superseded by surrogate-learning:SL-06, which removes `maximum_no_progress_rounds`: every trainer
+  applies `maximum_no_progress_rounds` in every round, including the last one. A run
   whose last round evaluates no new design and reaches the allowance now reports `no_novel_designs` in
   `train_top_down` and `train_top_down_mapping` too. Before, top-down training reported `iterations_completed` in that
   case, unlike the Bayesian, classifier, and basic trainers. This removes the top-down no-progress exception of the
@@ -68,8 +268,9 @@
   `snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.FULL_MODELS)` and read `snapshot_policy.mode` instead.
 - Removal: the module `designopt.surrogate.models`, which only re-exported the model families and loaded all of them.
   Import the names from `designopt.surrogate` or from their defining modules: `cascade_models`
-  (`CascadeForwardSurrogate`), `gaussian_process` (`GaussianProcessSurrogate`, `gaussian_process_search_surrogate`,
-  and the `GaussianKernel*` and `GaussianBasis*` types), `linear_models`, `nonlinear_models`
+  (`CascadeForwardSurrogate`), `gaussian_process` (`GaussianProcessSurrogate` and the `GaussianKernel*` and
+  `GaussianBasis*` types; surrogate-regression:SR04 removes `gaussian_process_search_surrogate`), `linear_models`,
+  `nonlinear_models`
   (`NonlinearSurrogate`, `NonlinearModelFunction`, `quadratic_response`), `polynomial_models` (`PolynomialSurrogate`,
   `polynomial_exponents`, `polynomial_features`), and `model_protocols` (`FitFailureKind`, `Prediction`,
   `SurrogateModel`, `predict_measures`, `select_prediction`).
@@ -100,12 +301,12 @@
 - Packaging: the scikit-learn imports no longer wrap a missing dependency in a custom `ImportError` message.
   scikit-learn is a required dependency, so a broken installation raises Python's own `ModuleNotFoundError`.
 - Behavior change: `train_top_down` and `train_top_down_mapping` skip a round for which the cadences schedule no
-  candidate request, because no strategy was asked for a design. Such a round makes no record and does not count toward
-  `maximum_no_progress_rounds`. Before, it was recorded as an empty round and, with the default allowance of one,
-  stopped the run with `no_novel_designs`. For example, limit sampling off with exploration every third round now
-  runs rounds 3 and 6 of 6 instead of stopping after round 1. The last round that requests proposals is the final
-  round for snapshots. The acquisition-state update still runs on skipped rounds.
-  Seeded runs with unscheduled rounds can therefore evaluate more designs.
+  candidate request. Such a round makes no record. Before, it was recorded as an empty round and,
+  with the default no-progress allowance of one, stopped the run with `no_novel_designs`. For example, limit sampling
+  off with exploration every third round now runs rounds 3 and 6 of 6 instead of stopping after round 1. The last
+  round that requests proposals is the final round for snapshots. Seeded runs with unscheduled rounds can therefore
+  evaluate more designs. (surrogate-learning:SL-06 later removes the no-progress allowance and the acquisition-state
+  options.)
 - Behavior change (interface): the six regional samplers (`sample_limit_random`, `sample_exploration_random`,
   `sample_limit_line_search`, `sample_exploration_line_search`, `sample_limit_optimal_acquisition`, and
   `sample_exploration_optimal_acquisition`) return a `CandidateSelection` instead of a design matrix. Read the
@@ -150,9 +351,6 @@
 - Behavior change: `scipy_internal_acquisition_optimizer` rejects a constraint with a SciPy method that ignores
   constraints, such as L-BFGS-B. It accepts SLSQP (the default), trust-constr, COBYLA, and COBYQA. The check runs
   before any acquisition call. Before, SciPy only warned and the constraint had no effect.
-- Fix: `gaussian_misclassification_probability` divides by every positive deviation, including subnormal ones. Before,
-  deviations below the smallest normal float64 were raised to it, which changed the probability. Scaling the mean,
-  limits, and deviation by a power of two now leaves the probability unchanged.
 - Behavior change: `validate_uncertainty_threshold` and `find_uncertainty_score` use and record a `conversion_policy`
   with `reject_positive_infinity=True`. Both already rejected an evaluated `+inf` measure in every column, by
   patching the deficits after the conversion. The recorded policy did not contain that rule, so converting the
@@ -255,7 +453,8 @@
   Remove `LearningWorkPolicy`, `LearningWorkEvidence`, and the `learning_work` module.
   `LearningRunOptions` moves to `learning_boundaries` and stays exported from `designopt.surrogate`.
   Its `resource_policy` and `work_policy` fields become `maximum_no_progress_rounds` and `retain_trace`.
-  `maximum_no_progress_rounds` (default 1) and `retain_trace` (default `True`) become keyword options of every trainer.
+  `maximum_no_progress_rounds` (default 1) and `retain_trace` (default `True`) become keyword options of every trainer
+  (surrogate-learning:SL-06 later removes `maximum_no_progress_rounds`).
   The removed caps were 2,000,000 candidate or grid rows, a 512 MiB memory estimate, 512 progress figures,
   and the optional predictor-row, proposal-round, retained-training-row, and retained-byte caps.
   An explicit `resource_policy` also lowered `max_evaluations` to its `maximum_evaluations`. These limits no longer raise `OverflowError`.
@@ -268,6 +467,7 @@
   `cross_validate` keeps fold records unless `save_only_performance_metrics=True`; `find_uncertainty_score` always keeps its batch records.
   The automatic point-model pool is now always 1000 candidates; the caps reduced it only above 13,419 design dimensions.
   The classifier retry pool is now `candidate_count * duplicate_retry_multiplier`; the caps reduced the default only above 2,234 dimensions.
+  (surrogate-learning:SL-05 later replaces both pool rules with a count rule bounded by an estimated memory budget.)
   Candidate strategies receive an `AcquisitionModel` as `request.model` instead of a counting adapter.
   Its `predict` still returns latent uncertainty from models that support `uncertainty_kind`.
   An unavailable-model `train_top_down` result now records its route options in `effective_options`.

@@ -3,6 +3,10 @@
 Kernel fixtures check interpolation and analytic prior limits far from the data.
 Small two-point fits give closed-form posterior means and variances, and
 scikit-learn's Gaussian process gives an independent posterior reference.
+Fixed-covariance fits check the profiled (generalized least-squares) trend coefficient,
+the zero-basis prior mean, the noise lower bound in response units, and the
+design standardization.
+Each output is an independent GP, so adding an output must not change another output.
 Injected kernels and optimizers expose numerical failures and configuration errors.
 A failed replacement fit must leave the earlier fitted predictions usable.
 
@@ -14,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from types import SimpleNamespace
+from typing import cast
 
 import numpy as np
 import pytest
@@ -22,11 +27,7 @@ from scipy.optimize import OptimizeResult, minimize
 from sklearn.gaussian_process import GaussianProcessRegressor
 from sklearn.gaussian_process.kernels import RBF, Kernel, Matern, RationalQuadratic
 
-from designopt.surrogate import (
-    GaussianProcessSurrogate,
-    gaussian_process_search_surrogate,
-    predict_measures,
-)
+from designopt.surrogate import GaussianProcessSurrogate, predict_measures
 
 NATIVE_KERNELS = (
     "squared_exponential",
@@ -38,8 +39,24 @@ NATIVE_KERNELS = (
 
 
 def fixed_gp(**options: object) -> GaussianProcessSurrogate:
-    """Create a GP test model with fixed covariance settings."""
-    return GaussianProcessSurrogate(optimize_hyperparameters=False, **options)  # type: ignore[arg-type]
+    """Create a GP test model with one family and fixed covariance settings.
+
+    The defaults switch off the family selection and the continuous optimization. They
+    set a unit signal standard deviation, so a native kernel has prior variance 1, and
+    a noise standard deviation of 1e-4 (noise variance 1e-8) with a lower bound of 1e-12.
+    The closed-form expectations of the tests assume these values. Keyword options
+    replace them.
+    """
+    settings: dict[str, object] = {
+        "optimize_hyperparameters": False,
+        "kernel_candidates": None,
+        "basis_candidates": None,
+        "signal_standard_deviation": 1.0,
+        "noise_standard_deviation": 1e-4,
+        "noise_standard_deviation_lower_bound": 1e-12,
+    }
+    settings.update(options)
+    return GaussianProcessSurrogate(**settings)  # type: ignore[arg-type]
 
 
 def oscillating_quadratic() -> tuple[np.ndarray, np.ndarray]:
@@ -56,7 +73,7 @@ def test_gaussian_process_interpolates_and_exposes_uncertainty() -> None:
     """
     x = np.linspace(-1, 1, 7)[:, None]
     y = np.sin(x)
-    model = GaussianProcessSurrogate(length_scale=0.5, optimize_hyperparameters=False).fit(x, y)
+    model = fixed_gp(length_scale=0.5).fit(x, y)
     prediction = model.predict(x)
     assert_allclose(prediction.mean, y, atol=1e-5)
     assert prediction.standard_deviation is not None
@@ -70,7 +87,7 @@ def test_native_kernels_interpolate_multi_output_training_observations(kernel: s
     measures = np.column_stack(
         (np.sin(samples[:, 0]) + samples[:, 1], samples[:, 0] * samples[:, 2])
     )
-    model = fixed_gp(kernel=kernel, noise=1e-10).fit(samples, measures)
+    model = fixed_gp(kernel=kernel, noise_standard_deviation=1e-5).fit(samples, measures)
     prediction = model.predict(samples)
     assert np.all(np.isfinite(prediction.mean))
     assert_allclose(prediction.mean, measures, rtol=1e-5, atol=1e-5)
@@ -83,7 +100,8 @@ def test_native_kernels_keep_a_fixed_length_scale_and_selected_outputs(kernel: s
     y = np.column_stack((2.0 * x[:, 0] + 1.0, x[:, 0] ** 2))
     model = fixed_gp(kernel=kernel, basis="linear", length_scale=[0.4]).fit(x, y)
     assert model.used_fallback == (False, False)
-    assert_allclose(model.fitted_length_scale, [0.4])
+    # Each output keeps its own row of length scales.
+    assert_allclose(model.fitted_length_scale, [[0.4], [0.4]])
     selected = predict_measures(model, x[:2], 1)
     assert selected.mean.shape == (2, 1)
     assert_allclose(selected.mean[:, 0], [1.0, 4.0 / 9.0], atol=1e-5)
@@ -93,13 +111,89 @@ def test_native_kernels_keep_a_fixed_length_scale_and_selected_outputs(kernel: s
 
 
 def test_constant_response_preserves_mean_outside_training_range() -> None:
-    """Response centering leaves zero residuals, so the predicted mean stays at 5."""
+    """The profiled constant coefficient is 5 and leaves zero residuals, so the mean stays 5."""
     model = fixed_gp().fit(np.array([[-1.0], [0.0], [1.0]]), np.array([5.0, 5.0, 5.0]))
     prediction = model.predict(np.array([[-2.0], [-0.5], [2.0]]))
     assert_allclose(prediction.mean, np.full((3, 1), 5.0), rtol=1e-12, atol=1e-12)
     assert prediction.standard_deviation is not None
     assert np.all(np.isfinite(prediction.standard_deviation))
     assert np.all(prediction.standard_deviation >= 0.0)
+
+
+def test_constant_basis_coefficient_is_the_generalized_least_squares_mean() -> None:
+    """Far from the data the mean equals the profiled constant 1' C^-1 y / (1' C^-1 1).
+
+    Two close designs are strongly correlated, so together they count about as one
+    observation. The generalized least-squares (GLS) constant therefore differs from the
+    plain response mean. Far from the data the cross-covariance vanishes, so the
+    prediction equals that constant. The test builds the covariance ``C = K + 0.01 I`` of
+    the squared-exponential kernel with length scale 1 independently.
+    """
+    x = np.array([[0.0], [0.1], [3.0]])
+    y = np.array([0.0, 0.2, 3.0])
+    model = fixed_gp(standardize=False, length_scale=1.0, noise_standard_deviation=0.1).fit(x, y)
+    covariance = np.exp(-0.5 * (x - x.T) ** 2) + 0.01 * np.eye(3)
+    ones = np.ones(3)
+    expected = ones @ np.linalg.solve(covariance, y) / (ones @ np.linalg.solve(covariance, ones))
+    assert abs(expected - np.mean(y)) > 0.1
+    assert_allclose(model.predict(np.array([[1e3]])).mean, [[expected]], rtol=1e-10)
+
+
+def test_zero_basis_prior_mean_is_zero_in_response_units() -> None:
+    """With the zero basis, a far prediction returns the prior mean 0, not the data mean.
+
+    The responses near 10 are not centered, so no hidden intercept enters the model.
+    Far from the data the latent deviation returns to the signal standard deviation 2.
+    """
+    model = fixed_gp(basis="zero", length_scale=1.0, signal_standard_deviation=2.0).fit(
+        np.array([[0.0], [1.0]]), np.array([10.0, 12.0])
+    )
+    far = model.predict(np.array([[1e6]]), uncertainty_kind="latent")
+    assert_allclose(far.mean, [[0.0]], atol=1e-12)
+    assert_allclose(far.standard_deviation, [[2.0]], rtol=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("upper_design", "expected_mean"),
+    [(2.0, 0.565217), (2e-9, 0.497512)],
+)
+def test_design_standardization_uses_the_sample_standard_deviation(
+    upper_design: float, expected_mean: float
+) -> None:
+    """Standardized designs use the sample deviation and the ``sqrt(eps)`` rule.
+
+    The fixed zero-basis GP has length scale 1, signal deviation 1, and noise deviation
+    0.1, and it predicts at the midpoint of the designs 0 and ``upper_design``. For
+    ``upper_design = 2`` the sample standard deviation ``sqrt(2)`` maps the designs to
+    ``-1/sqrt(2)`` and ``1/sqrt(2)``, which gives the mean 0.565217. For
+    ``upper_design = 2e-9`` the deviation is below ``sqrt(eps)``, so the column stays
+    unchanged and the mean is 0.497512. A population deviation would give 0.529566 for
+    both.
+    """
+    model = fixed_gp(basis="zero", length_scale=1.0, noise_standard_deviation=0.1).fit(
+        np.array([[0.0], [upper_design]]), np.array([0.0, 1.0])
+    )
+    prediction = model.predict(np.array([[0.5 * upper_design]]))
+    assert_allclose(prediction.mean, [[expected_mean]], atol=1e-6)
+
+
+def test_default_noise_lower_bound_is_set_in_response_units() -> None:
+    """Each output gets the bound max(1e-3, 0.01 * std(y)) of its own responses.
+
+    The responses of the first output vary by about 1e-4, so the absolute part 1e-3
+    dominates and the fixed noise standard deviation 1e-5 rises to it. The second output
+    varies by about 1e4, so its bound is 0.01 * std(y), the documented default lower bound
+    ``max(1e-3, 0.01 * std(y))`` in response units.
+    """
+    x = np.linspace(0.0, 1.0, 5)[:, None]
+    pattern = np.array([0.0, 1.0, 0.0, -1.0, 0.0])
+    y = np.column_stack((1e-4 * pattern, 1e4 * pattern))
+    model = fixed_gp(noise_standard_deviation=1e-5, noise_standard_deviation_lower_bound=None).fit(
+        x, y
+    )
+    expected_bounds = [1e-3, 0.01 * np.std(y[:, 1], ddof=1)]
+    assert_allclose(model.fitted_noise_standard_deviation_lower_bound, expected_bounds, rtol=1e-12)
+    assert_allclose(model.fitted_noise_standard_deviation, expected_bounds, rtol=1e-12)
 
 
 def test_callable_kernel_returns_its_prior_variance_far_from_training() -> None:
@@ -115,7 +209,11 @@ def test_callable_kernel_returns_its_prior_variance_far_from_training() -> None:
         return 2.5 * np.exp(-0.5 * squared)
 
     model = fixed_gp(
-        kernel=kernel, basis="zero", standardize=False, noise=0.1, length_scale=1.0
+        kernel=kernel,
+        basis="zero",
+        standardize=False,
+        noise_standard_deviation=np.sqrt(0.1),
+        length_scale=1.0,
     ).fit(np.array([[0.0], [1.0]]), np.array([[1.0], [2.0]]))
     query = np.array([[1000.0], [-1000.0]])
     latent = model.predict(query, uncertainty_kind="latent")
@@ -143,7 +241,7 @@ def test_callable_kernel_uses_its_nonstationary_self_diagonal() -> None:
         kernel=scaled_kernel,
         basis="zero",
         length_scale=0.25,
-        noise=1e-10,
+        noise_standard_deviation=1e-5,
         standardize=False,
         fit_failure_action="error",
     ).fit(np.array([[0.0], [1.0]]), np.array([0.0, 1.0]))
@@ -159,9 +257,9 @@ def test_response_variance_adds_modeled_noise_to_latent_variance() -> None:
     Independent observation noise adds its variance to latent variance.
     At the single observation, the manual latent posterior variance is 1 - 1 / 1.25 = 0.2.
     """
-    model = fixed_gp(basis="zero", standardize=False, length_scale=1.0, noise=0.25).fit(
-        np.array([[0.0]]), np.array([[0.0]])
-    )
+    model = fixed_gp(
+        basis="zero", standardize=False, length_scale=1.0, noise_standard_deviation=0.5
+    ).fit(np.array([[0.0]]), np.array([[0.0]]))
     response = model.predict(np.array([[0.0], [1.0]]))
     latent = model.predict(np.array([[0.0], [1.0]]), uncertainty_kind="latent")
     assert response.uncertainty_kind == "response"
@@ -174,13 +272,17 @@ def test_response_variance_adds_modeled_noise_to_latent_variance() -> None:
 @pytest.mark.parametrize("kernel", ["matern32", "matern52"])
 @pytest.mark.parametrize("length_scale", [1.0, 1e-100])
 def test_matern_far_finite_query_reaches_the_prior_limit(kernel: str, length_scale: float) -> None:
-    """Vanishing far covariance gives a finite prior mean and uncertainty."""
+    """Vanishing far covariance gives a finite prior mean and uncertainty.
+
+    By symmetry, the profiled constant of the two responses 0 and 1 is 0.5. The far
+    response deviation is the unit signal standard deviation, plus negligible noise.
+    """
     model = fixed_gp(kernel=kernel, length_scale=length_scale).fit(
         np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]])
     )
     prediction = model.predict(np.array([[1e200]]))
     assert_allclose(prediction.mean, [[0.5]], atol=1e-12)
-    assert_allclose(prediction.standard_deviation, [[0.5]], atol=1e-7)
+    assert_allclose(prediction.standard_deviation, [[1.0]], atol=1e-7)
 
 
 @pytest.mark.parametrize("alpha", [1e20, 1e308])
@@ -191,7 +293,8 @@ def test_rational_quadratic_large_shape_has_the_squared_exponential_limit(alpha:
         rational_quadratic_alpha=alpha,
         standardize=False,
         basis="zero",
-        noise=0.1,
+        length_scale=1.0,
+        noise_standard_deviation=np.sqrt(0.1),
     ).fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
     prediction = model.predict(np.array([[0.0], [1.0], [2.0]]))
     assert_allclose(
@@ -210,7 +313,7 @@ def test_rational_quadratic_extreme_distance_preserves_the_heavy_tail() -> None:
         standardize=False,
         basis="zero",
         length_scale=1.0,
-        noise=0.1,
+        noise_standard_deviation=np.sqrt(0.1),
     ).fit(np.array([[0.0], [1.0]]), np.array([[1.0], [1.0]]))
     prediction = model.predict(np.array([[1e200]]))
     # The closed-form mean is 2*k_far/(1.1+k_between_observations).
@@ -222,7 +325,11 @@ def test_rational_quadratic_extreme_distance_preserves_the_heavy_tail() -> None:
 def test_tiny_length_scale_preserves_coincident_covariance(kernel: str) -> None:
     """Uncorrelated observations keep unit self covariance, so the mean at y = 1 is 1/1.1."""
     model = fixed_gp(
-        kernel=kernel, standardize=False, basis="zero", length_scale=1e-320, noise=0.1
+        kernel=kernel,
+        standardize=False,
+        basis="zero",
+        length_scale=1e-320,
+        noise_standard_deviation=np.sqrt(0.1),
     ).fit(np.array([[1.0], [2.0]]), np.array([[0.0], [1.0]]))
     prediction = model.predict(np.array([[1.0], [2.0]]))
     assert_allclose(prediction.mean, [[0.0], [0.9090909090909091]], rtol=1e-10, atol=1e-12)
@@ -232,28 +339,36 @@ def test_tiny_length_scale_preserves_coincident_covariance(kernel: str) -> None:
 def test_multistart_fit_keeps_the_start_with_the_best_likelihood() -> None:
     """Each start ends at its own optimum; the fit keeps the lowest negative log likelihood.
 
-    The injected optimizer runs SciPy from every start and records each converged result.
-    The optimized vector holds the log length scale and then the log noise. On this
-    response, different starts reach different optima, so the choice matters.
+    The injected optimizer runs SciPy from every start and records each result. The
+    optimized vector of the squared-exponential kernel holds the log length scale, the
+    log signal standard deviation, and ``log(sigma - lower_bound)`` of the noise. The
+    first start uses the data-based values; four more starts are drawn from the
+    start ranges with the default seed.
     """
     samples, measures = oscillating_quadratic()
-    outcomes: list[tuple[float, float]] = []
+    outcomes: list[tuple[bool, float, float]] = []
 
     def recording_minimize(
         objective: Callable[[np.ndarray], float], initial: np.ndarray, **options: object
     ) -> OptimizeResult:
-        """Run SciPy from one start and record its likelihood and length scale."""
+        """Run SciPy from one start and record its status, likelihood, and length scale."""
         result = minimize(objective, initial, **options)
-        if result.success:
-            outcomes.append((float(result.fun), float(np.exp(result.x[0]))))
+        outcomes.append((bool(result.success), float(result.fun), float(np.exp(result.x[0]))))
         return result
 
-    model = GaussianProcessSurrogate(optimizer=recording_minimize).fit(samples, measures)
+    model = GaussianProcessSurrogate(
+        kernel_candidates=None,
+        basis_candidates=None,
+        optimizer_starts=5,
+        optimizer=recording_minimize,
+    ).fit(samples, measures)
     assert len(outcomes) == 5
-    best_value, best_length = min(outcomes)
-    assert max(value for value, _ in outcomes) > best_value + 1e-3
+    converged = [(value, length) for success, value, length in outcomes if success]
+    best_value, best_length = min(converged)
+    assert model.used_fallback == (False,)
     # Two starts can reach the same optimum within rounding, so compare loosely.
-    assert_allclose(model.fitted_length_scale, [best_length], rtol=1e-6)
+    assert_allclose(model.fitted_length_scale, [[best_length]], rtol=1e-6)
+    assert_allclose(model.fitted_log_marginal_likelihood, [-best_value], rtol=1e-10)
 
 
 @pytest.mark.parametrize(
@@ -271,8 +386,9 @@ def test_fixed_hyperparameter_posterior_matches_scikit_learn(
 ) -> None:
     """With fixed settings, each native kernel gives scikit-learn's posterior.
 
-    Both models use length scale 0.7, noise variance 0.01, a zero mean, and unscaled
-    data, so they condition the same Gaussian prior on the same observations.
+    Both models use length scale 0.7, unit signal variance, noise variance 0.01, a zero
+    mean, and unscaled data, so they condition the same Gaussian prior on the same
+    observations.
     scikit-learn returns the latent deviation, which excludes the noise.
     The comparison is an independent reference for the covariance formulas and the
     Cholesky-based conditioning.
@@ -286,7 +402,7 @@ def test_fixed_hyperparameter_posterior_matches_scikit_learn(
         basis="zero",
         standardize=False,
         length_scale=0.7,
-        noise=0.01,
+        noise_standard_deviation=0.1,
         rational_quadratic_alpha=2.0,
     ).fit(x, y)
     expected = GaussianProcessRegressor(reference, alpha=0.01, optimizer=None).fit(x, y)
@@ -311,7 +427,7 @@ def test_gp_rejects_undocumented_kernel_and_basis_names(option: dict[str, str]) 
 
 @pytest.mark.parametrize("value", ["basisfunction", "KernelFunction", ("noise", "basis_function")])
 def test_optimization_rejects_discrete_choice_names(value: object) -> None:
-    """Likelihood optimization changes only length scales and noise.
+    """Likelihood optimization changes only length scales, signal, noise, and shape.
 
     The names ``basisfunction`` and ``kernelfunction`` select discrete families,
     so the option rejects them instead of accepting a request that optimizes nothing.
@@ -329,13 +445,32 @@ def test_invalid_optimizer_configuration_is_rejected_at_construction() -> None:
 
 
 def test_optimizer_nonconvergence_uses_explicit_fallback_metadata() -> None:
-    """A completed optimizer failure keeps a usable fit and records a convergence failure."""
-    failed = SimpleNamespace(
-        success=False, x=np.zeros(2), fun=1.0, message="iteration limit reached"
-    )
-    model = GaussianProcessSurrogate(optimizer=lambda *args, **kwargs: failed).fit(
-        np.arange(5, dtype=float)[:, None], np.arange(5, dtype=float)
-    )
+    """A primary optimizer failure refits that output with the fitted default recovery.
+
+    The injected optimizer reports nonconvergence on its first call, the primary fit, and
+    runs SciPy afterward. The recovery fit therefore fits a squared-exponential kernel
+    with a constant basis by marginal likelihood and records a convergence failure.
+    """
+    calls: list[int] = []
+
+    def first_call_fails(
+        objective: Callable[[np.ndarray], float], initial: np.ndarray, **options: object
+    ) -> object:
+        """Report nonconvergence once, then optimize normally."""
+        calls.append(initial.size)
+        if len(calls) == 1:
+            return SimpleNamespace(
+                success=False, x=initial, fun=1.0, message="iteration limit reached"
+            )
+        return minimize(objective, initial, **options)
+
+    model = GaussianProcessSurrogate(
+        kernel="matern52",
+        kernel_candidates=None,
+        basis_candidates=None,
+        optimizer=first_call_fails,
+    ).fit(np.arange(5, dtype=float)[:, None], np.sin(np.arange(5, dtype=float)))
+    assert len(calls) == 2
     assert model.used_fallback == (True,)
     assert model.fit_failure_kinds == ("convergence",)
     assert model.fit_failures[0] is not None
@@ -343,28 +478,140 @@ def test_optimizer_nonconvergence_uses_explicit_fallback_metadata() -> None:
     assert np.all(np.isfinite(model.predict([[2.5]]).mean))
 
 
+def test_failed_recovery_after_nonconvergence_raises_with_both_failures() -> None:
+    """When the recovery fit also fails, the fit raises and names both failures."""
+    failed = SimpleNamespace(
+        success=False, x=np.zeros(3), fun=1.0, message="iteration limit reached"
+    )
+    model = GaussianProcessSurrogate(
+        kernel_candidates=None,
+        basis_candidates=None,
+        optimizer=lambda *args, **kwargs: failed,
+    )
+    with pytest.raises(RuntimeError, match=r"primary .*did not converge.*fallback"):
+        model.fit(np.arange(5, dtype=float)[:, None], np.arange(5, dtype=float))
+    assert model.design_samples is None
+
+
+@pytest.mark.parametrize("kernel", NATIVE_KERNELS)
+def test_native_kernel_optimizer_gets_the_likelihood_gradient(kernel: str) -> None:
+    """The ``jac`` callable of a native kernel is the gradient of the objective.
+
+    The check uses a linear basis, so the profiled trend coefficients change with the
+    covariance settings. Central differences with step 1e-5 on this well-conditioned
+    fit have truncation and rounding errors far below the tolerance 1e-6.
+    """
+    rng = np.random.default_rng(11)
+    x = rng.uniform(-1.0, 1.0, size=(10, 2))
+    y = np.sin(3.0 * x[:, 0]) + x[:, 1] ** 2 + 0.05 * rng.standard_normal(10)
+    checked: list[int] = []
+
+    def checking_minimize(
+        objective: Callable[[np.ndarray], float], initial: np.ndarray, **options: object
+    ) -> OptimizeResult:
+        """Compare the gradient with central differences away from the start, then optimize."""
+        jac = cast(Callable[[np.ndarray], np.ndarray], options["jac"])
+        point = initial + np.linspace(-0.3, 0.4, initial.size)
+        steps = 1e-5 * np.eye(initial.size)
+        central = [(objective(point + step) - objective(point - step)) / 2e-5 for step in steps]
+        assert_allclose(jac(point), central, rtol=1e-6, atol=1e-6)
+        checked.append(initial.size)
+        return minimize(objective, initial, **options)
+
+    GaussianProcessSurrogate(
+        kernel=kernel,  # type: ignore[arg-type]
+        basis="linear",
+        kernel_candidates=None,
+        basis_candidates=None,
+        optimizer=checking_minimize,
+    ).fit(x, y)
+    # Two length scales, the shape of the rational quadratic, the signal, and the noise.
+    assert checked == [5 if kernel == "rational_quadratic" else 4]
+
+
+@pytest.mark.parametrize("improved", [True, False])
+def test_line_search_stop_converges_only_after_an_improvement(improved: bool) -> None:
+    """An L-BFGS-B ``ABNORMAL`` line-search stop keeps its iterate only if it improved.
+
+    The injected optimizer reports the SciPy L-BFGS-B line-search stop. With an iterate
+    that lowered the objective, the fit keeps it. An iterate equal to the start is
+    nonconvergence, so the recovery fit runs.
+    The recovery fit uses the same optimizer; its call returns an improved iterate.
+    """
+    calls: list[int] = []
+
+    def line_search_stop(
+        objective: Callable[[np.ndarray], float], initial: np.ndarray, **options: object
+    ) -> OptimizeResult:
+        """Return the initial vector on a stalled first call, else the optimized vector."""
+        calls.append(initial.size)
+        stalled = not improved and len(calls) == 1
+        point = initial if stalled else minimize(objective, initial, **options).x
+        return OptimizeResult(
+            success=False, status=2, x=point, fun=objective(point), message="ABNORMAL: "
+        )
+
+    samples, measures = oscillating_quadratic()
+    model = GaussianProcessSurrogate(
+        kernel="matern52",
+        kernel_candidates=None,
+        basis_candidates=None,
+        optimizer=line_search_stop,
+    ).fit(samples, measures)
+    assert model.used_fallback == (not improved,)
+    expected_kinds = (None,) if improved else ("convergence",)
+    assert model.fit_failure_kinds == expected_kinds
+
+
 def test_native_gaussian_process_searches_discrete_families() -> None:
-    """GP search reports the kernel and basis with the lowest cross-validated score.
+    """GP selection reports the kernel and basis with the lowest cross-validated score.
 
     Cross-validation assesses predictions on observation groups withheld from the
-    corresponding fits.
+    corresponding fits. The selection runs separately for the single output.
     """
     x = np.linspace(-1.0, 1.0, 12)[:, None]
     y = np.sin(2.0 * x)
-    model = gaussian_process_search_surrogate(
+    model = fixed_gp(
         kernel_candidates=("squared_exponential", "matern32"),
         basis_candidates=("constant", "linear"),
         model_selection_folds=3,
-        optimize_hyperparameters=False,
     ).fit(x, y)
-    assert model.selected_kernel in {"squared_exponential", "matern32"}
-    assert model.selected_basis in {"constant", "linear"}
-    assert len(model.model_selection_scores) == 4
-    scores = {(kernel, basis): score for kernel, basis, score in model.model_selection_scores}
-    selected_score = scores[(model.selected_kernel, model.selected_basis)]
+    (selected_kernel,) = model.selected_kernel
+    (selected_basis,) = model.selected_basis
+    assert selected_kernel in {"squared_exponential", "matern32"}
+    assert selected_basis in {"constant", "linear"}
+    (output_scores,) = model.model_selection_scores
+    assert len(output_scores) == 4
+    scores = {(kernel, basis): score for kernel, basis, score in output_scores}
+    selected_score = scores[(selected_kernel, selected_basis)]
     assert np.isfinite(selected_score)
     assert selected_score == pytest.approx(min(scores.values()), abs=1e-12)
     assert_allclose(model.predict(x[:2]).mean, y[:2], atol=1e-5)
+
+
+def test_default_selection_scores_twenty_family_pairs_per_output() -> None:
+    """The default compares five kernels and four bases, in order.
+
+    Each output gets its own 20 scores in kernel-then-basis order and its own choice.
+    Fixed covariance settings keep the 100 scoring fits per output cheap.
+    """
+    x = np.linspace(-1.0, 1.0, 10)[:, None]
+    y = np.column_stack((1.0 + 2.0 * x[:, 0], np.sin(3.0 * x[:, 0])))
+    model = GaussianProcessSurrogate(
+        optimize_hyperparameters=False,
+        signal_standard_deviation=1.0,
+        noise_standard_deviation=1e-3,
+    ).fit(x, y)
+    kernels = ("exponential", "matern32", "matern52", "rational_quadratic", "squared_exponential")
+    bases = ("zero", "constant", "linear", "quadratic")
+    expected_pairs = [(kernel, basis) for kernel in kernels for basis in bases]
+    assert model.model_selection_fit_count == (100, 100)
+    for scores in model.model_selection_scores:
+        assert [(kernel, basis) for kernel, basis, _ in scores] == expected_pairs
+    # The affine output is exact with the linear or quadratic basis, so the first of
+    # them in kernel-then-basis order with a roundoff-level score wins.
+    assert model.selected_basis[0] in {"linear", "quadratic"}
+    assert_allclose(model.predict(np.array([[0.25]])).mean[:, 0], [1.5], atol=1e-6)
 
 
 @pytest.mark.parametrize("rows,budget,accepted", [(6, 13, True), (6, 12, False), (1, 1, True)])
@@ -385,7 +632,7 @@ def test_gp_model_selection_budget_counts_the_fits_that_run(
     x = np.arange(float(rows))[:, None]
     if accepted:
         model.fit(x, x)
-        assert model.model_selection_fit_count == (12 if rows > 1 else 0)
+        assert model.model_selection_fit_count == ((12,) if rows > 1 else (0,))
     else:
         with pytest.raises(ValueError, match="maximum_model_selection_fits"):
             model.fit(x, x)
@@ -395,11 +642,11 @@ def test_gp_search_scores_a_failing_candidate_as_infinite() -> None:
     """A kernel whose scoring fits fail cannot win under another kernel's score.
 
     The kernel 2 - [i == j] is indefinite, so its covariance factorization fails on every
-    fold. A fallback fit would use the squared-exponential kernel with length scale 1 and
-    noise 1e-8, which is exactly the second candidate, and the tie would select the
-    failing kernel. Each scoring fit must raise instead, so the failing kernel scores
-    infinity and the squared-exponential kernel is selected. The fit count includes the
-    failed first fold and the three folds of the second kernel.
+    fold. A fallback fit would use the squared-exponential kernel, which is the second
+    candidate, and a tie could select the failing kernel. Each scoring fit must raise
+    instead, so the failing kernel scores infinity and the squared-exponential kernel is
+    selected. The fit count includes the failed first fold and the three folds of the
+    second kernel.
     """
 
     def indefinite_covariance(
@@ -413,23 +660,62 @@ def test_gp_search_scores_a_failing_candidate_as_infinite() -> None:
     model = fixed_gp(
         kernel_candidates=(indefinite_covariance, "squared_exponential"),
         length_scale=1.0,
-        noise=1e-8,
         model_selection_folds=3,
     ).fit(x, np.sin(x))
-    scores = {kernel: score for kernel, _, score in model.model_selection_scores}
+    scores = {kernel: score for kernel, _, score in model.model_selection_scores[0]}
     assert scores[indefinite_covariance] == np.inf
     assert np.isfinite(scores["squared_exponential"])
-    assert model.selected_kernel == "squared_exponential"
+    assert model.selected_kernel == ("squared_exponential",)
     assert model.used_fallback == (False,)
-    assert model.model_selection_fit_count == 4
+    assert model.model_selection_fit_count == (4,)
+
+
+def test_gp_selection_keeps_the_first_pair_when_every_candidate_fails() -> None:
+    """When no candidate pair can be fitted, the first pair goes to the final fit.
+
+    The indefinite kernel fails the first scoring fold of both pairs, so both pairs score
+    infinity after one fit each. The selection keeps the first pair, and the final fit
+    with that pair fails
+    too. The default ``fit_failure_action="fallback"`` then uses the recovery fit. Its
+    squared-exponential kernel keeps the fixed settings of ``fixed_gp``, so no optimizer
+    runs. The record shows the infinite scores, the kept pair, and the recovery.
+    """
+
+    def indefinite_covariance(
+        left: np.ndarray, right: np.ndarray, length: np.ndarray
+    ) -> np.ndarray:
+        """Return an indefinite covariance that the real factorizer rejects."""
+        del length
+        return 2 * np.ones((left.shape[0], right.shape[0])) - np.eye(left.shape[0], right.shape[0])
+
+    x = np.linspace(-1.0, 1.0, 6)[:, None]
+    model = fixed_gp(
+        kernel_candidates=(indefinite_covariance,),
+        basis_candidates=("zero", "constant"),
+        model_selection_folds=3,
+        fallback_options={
+            "kernel": "squared_exponential",
+            "basis": "constant",
+            "kernel_candidates": None,
+            "basis_candidates": None,
+        },
+    ).fit(x, np.sin(x))
+    assert [score for _, _, score in model.model_selection_scores[0]] == [np.inf, np.inf]
+    assert model.model_selection_fit_count == (2,)
+    assert model.selected_kernel == (indefinite_covariance,)
+    assert model.selected_basis == ("zero",)
+    assert model.used_fallback == (True,)
+    assert model.fit_failure_kinds == ("numerical",)
+    assert np.all(np.isfinite(model.predict(x).mean))
 
 
 @pytest.mark.parametrize("writeable", [True, False])
 def test_gp_fit_leaves_a_cached_kernel_matrix_unchanged(writeable: bool) -> None:
     """A kernel callback can return one cached matrix for every call.
 
-    The fit adds noise 0.2 to the training covariance. It must add it to a copy, so the
-    cached matrix keeps its diagonal 1, and a second fit gives the same predictions.
+    The fit adds the noise variance 0.2 to the training covariance. It must add it to a
+    copy, so the cached matrix keeps its diagonal 1, and a second fit gives the same
+    predictions.
     """
     cached = np.array([[1.0, 0.5], [0.5, 1.0]])
     original = cached.copy()
@@ -444,7 +730,12 @@ def test_gp_fit_leaves_a_cached_kernel_matrix_unchanged(writeable: bool) -> None
 
     def fitted_mean() -> np.ndarray:
         """Fit a new model and predict at the training designs."""
-        model = fixed_gp(kernel=cached_kernel, basis="zero", standardize=False, noise=0.2)
+        model = fixed_gp(
+            kernel=cached_kernel,
+            basis="zero",
+            standardize=False,
+            noise_standard_deviation=np.sqrt(0.2),
+        )
         return model.fit(x, y).predict(x).mean
 
     first = fitted_mean()
@@ -454,14 +745,22 @@ def test_gp_fit_leaves_a_cached_kernel_matrix_unchanged(writeable: bool) -> None
 
 
 def test_gp_selection_preserves_output_order_and_uncertainty() -> None:
-    """Analytic affine responses retain requested means and output deviation scales."""
-    model = fixed_gp(basis="linear").fit(
-        np.array([[0.0], [1.0], [2.0]]), np.array([[1.0, 3.0], [3.0, 2.0], [5.0, 1.0]])
-    )
+    """Analytic affine responses retain requested means and output deviation scales.
+
+    Each output takes its data-based signal and noise standard deviations from its own
+    response spread. The first output has twice the spread of the second, so its whole
+    covariance is four times larger and its deviations are twice as large.
+    """
+    model = fixed_gp(
+        basis="linear",
+        signal_standard_deviation=None,
+        noise_standard_deviation=None,
+        noise_standard_deviation_lower_bound=None,
+    ).fit(np.array([[0.0], [1.0], [2.0]]), np.array([[1.0, 3.0], [3.0, 2.0], [5.0, 1.0]]))
     prediction = predict_measures(model, np.array([[0.5], [1.5]]), [1, 0, 1])
     assert_allclose(prediction.mean, [[2.5, 2.0, 2.5], [1.5, 4.0, 1.5]], atol=1e-9)
     assert prediction.standard_deviation is not None
-    # The first output has twice the response range of the second.
+    # The first output has twice the response spread of the second.
     assert_allclose(
         prediction.standard_deviation[:, 1], 2 * prediction.standard_deviation[:, 0], atol=1e-10
     )
@@ -499,11 +798,13 @@ def test_gp_empty_selection_and_query_bypass_covariance() -> None:
 
 
 def test_actual_covariance_failure_recovers_same_finite_rows_and_noise() -> None:
-    """Reduced fitting handles SciPy factorization failure without changing observations or noise.
+    """Each failed output is refitted with ``fallback_options`` on the same finite rows.
 
-    Two repeated observations have covariance 1 and noise variance 0.25.
-    Their posterior mean multiplier is 2 / 2.25 = 8 / 9.
-    Response variance is 1 - 2 / 2.25 + 0.25 = 13 / 36.
+    The overrides fix the recovery settings, so the result has a closed form: a
+    squared-exponential kernel with a zero basis, unit signal variance, and noise
+    variance 0.25. Two repeated observations have covariance 1, so their posterior mean
+    multiplier is 2 / 2.25 = 8 / 9 and the response variance is
+    1 - 2 / 2.25 + 0.25 = 13 / 36.
     """
 
     def indefinite_covariance(
@@ -513,13 +814,24 @@ def test_actual_covariance_failure_recovers_same_finite_rows_and_noise() -> None
         del length
         return 2 * np.ones((left.shape[0], right.shape[0])) - np.eye(left.shape[0], right.shape[0])
 
-    model = fixed_gp(kernel=indefinite_covariance, basis="zero", noise=0.25, standardize=False).fit(
+    model = fixed_gp(
+        kernel=indefinite_covariance,
+        basis="zero",
+        noise_standard_deviation=0.5,
+        standardize=False,
+        fallback_options={
+            "kernel": "squared_exponential",
+            "basis": "zero",
+            "length_scale": 1.0,
+            "optimize_hyperparameters": False,
+        },
+    ).fit(
         np.array([[np.nan], [0.0], [0.0], [1.0]]),
         np.array([[10.0, 20.0], [2.0, 4.0], [2.0, 4.0], [np.inf, 30.0]]),
     )
     assert_allclose(model.design_samples, [[0.0], [0.0]], atol=1e-12)
     assert_allclose(model.measures, [[2.0, 4.0], [2.0, 4.0]], atol=1e-12)
-    assert all(model.used_fallback)
+    assert model.used_fallback == (True, True)
     assert all(kind == "numerical" for kind in model.fit_failure_kinds)
     assert all(reason for reason in model.fit_failures)
     response = model.predict(np.array([[0.0]]))
@@ -573,30 +885,48 @@ def test_gp_strict_numerical_failure_keeps_primary_cause_and_prior_fit() -> None
 
 
 def test_gp_failed_recovery_keeps_both_failures_and_prior_fit() -> None:
-    """A numerical reduced-fit failure preserves its primary exception and the previous fit.
+    """A numerical recovery-fit failure raises with both causes and keeps the previous fit.
 
-    Raising underflow errors makes the reduced kernel reject distant designs.
-    The NumPy error-state context restores the earlier numeric policy on exit.
+    Raising underflow errors makes the fixed recovery kernel, with length scale 1,
+    reject designs 100 apart. The NumPy error-state context restores the earlier numeric
+    policy on exit.
     """
-    model = fixed_gp(basis="linear", standardize=False).fit(
-        np.array([[0.0], [1.0]]), np.array([1.0, 3.0])
-    )
+    model = fixed_gp(
+        basis="linear",
+        standardize=False,
+        fallback_options={
+            "kernel": "squared_exponential",
+            "length_scale": 1.0,
+            "optimize_hyperparameters": False,
+        },
+    ).fit(np.array([[0.0], [1.0]]), np.array([1.0, 3.0]))
 
     def rejected_covariance(*_: object) -> np.ndarray:
-        """Reject the primary fit before its reduced covariance attempt."""
+        """Reject the primary fit before its recovery attempt."""
         raise np.linalg.LinAlgError("controlled primary covariance failure")
 
     model.kernel = rejected_covariance
-    with np.errstate(under="raise"), pytest.raises(FloatingPointError, match="underflow") as caught:
+    with (
+        np.errstate(under="raise"),
+        pytest.raises(
+            RuntimeError, match=r"primary LinAlgError.*fallback FloatingPointError"
+        ) as caught,
+    ):
         model.fit(np.array([[0.0], [100.0]]), np.array([1.0, 201.0]))
-    assert isinstance(caught.value.__context__, np.linalg.LinAlgError)
+    assert isinstance(caught.value.__cause__.__cause__, FloatingPointError)
     assert_allclose(model.predict(np.array([[0.5]])).mean, [[2.0]], atol=1e-10)
     assert_allclose(model.measures, [[1.0], [3.0]], atol=1e-12)
 
 
 @pytest.mark.parametrize(
     "name,value",
-    [("kernel", "missing"), ("basis", "missing"), ("noise", -1.0), ("kernel", 17), ("basis", 17)],
+    [
+        ("kernel", "missing"),
+        ("basis", "missing"),
+        ("noise_standard_deviation", -1.0),
+        ("kernel", 17),
+        ("basis", 17),
+    ],
 )
 def test_invalid_pending_gp_configuration_preserves_prior_fit(name: str, value: object) -> None:
     """Rejected configuration is a diagnostic, not a fallback, and keeps earlier predictions."""
@@ -618,3 +948,90 @@ def test_gp_pending_basis_and_kernel_changes_survive_a_failed_refit() -> None:
     with pytest.raises(ValueError):
         gp.fit(np.empty((0, 1)), np.empty((0, 1)))
     assert_allclose(gp.predict(x).mean, baseline, atol=1e-12)
+
+
+def test_adding_an_output_leaves_the_first_output_unchanged() -> None:
+    """Outputs are independent GPs, so a rough second output cannot change the first.
+
+    The smooth first output is fitted alone and again next to a rapidly oscillating
+    second output. Its family selection, its fitted settings, and its predictions are
+    identical in both fits.
+    """
+    x = np.linspace(0.0, 1.0, 9)[:, None]
+    smooth = np.sin(2.0 * x[:, 0])
+    rough = np.sin(40.0 * x[:, 0])
+    options: dict[str, object] = dict(
+        kernel_candidates=("matern52", "squared_exponential"),
+        basis_candidates=("constant",),
+        model_selection_folds=3,
+    )
+    alone = GaussianProcessSurrogate(**options).fit(x, smooth)  # type: ignore[arg-type]
+    paired = GaussianProcessSurrogate(**options).fit(  # type: ignore[arg-type]
+        x, np.column_stack((smooth, rough))
+    )
+    query = np.linspace(0.05, 0.95, 7)[:, None]
+    first = predict_measures(paired, query, 0)
+    reference = alone.predict(query)
+    # A shared covariance would move these values by orders of magnitude; the tolerance
+    # only admits roundoff from the different memory layout of the response column.
+    assert paired.selected_kernel[0] == alone.selected_kernel[0]
+    assert_allclose(paired.fitted_length_scale[0], alone.fitted_length_scale[0], rtol=1e-8)
+    assert_allclose(first.mean, reference.mean, rtol=1e-8, atol=1e-10)
+    assert_allclose(first.standard_deviation, reference.standard_deviation, rtol=1e-8, atol=1e-10)
+
+
+def test_rational_quadratic_fit_optimizes_its_shape() -> None:
+    """The optimizer vector holds the shape of a rational-quadratic kernel.
+
+    The documented entry order is the log length scales, the log shape, the log signal
+    standard deviation, and ``log(sigma - lower_bound)`` of the noise. The injected
+    optimizer returns a chosen converged vector, so the fitted settings follow from it.
+    Excluding ``"shape"`` from the optimized settings removes that entry and keeps the
+    configured shape.
+    """
+    x = np.linspace(-1.0, 1.0, 6)[:, None]
+    y = np.sin(2.0 * x[:, 0])
+    sizes: list[int] = []
+
+    def returning(values: list[float]) -> Callable[..., OptimizeResult]:
+        """Build an optimizer that returns the logarithms of ``values`` as converged."""
+
+        def optimizer(
+            objective: Callable[[np.ndarray], float], initial: np.ndarray, **options: object
+        ) -> OptimizeResult:
+            """Record the start size and return the chosen vector."""
+            del options
+            sizes.append(initial.size)
+            solution = np.log(values)
+            return OptimizeResult(
+                success=True, x=solution, fun=objective(solution), message="converged"
+            )
+
+        return optimizer
+
+    common: dict[str, object] = dict(
+        kernel="rational_quadratic",
+        kernel_candidates=None,
+        basis_candidates=None,
+        standardize=False,
+        noise_standard_deviation_lower_bound=0.01,
+    )
+    shaped = GaussianProcessSurrogate(
+        **common,  # type: ignore[arg-type]
+        optimizer=returning([0.5, 3.0, 2.0, 0.1]),
+    ).fit(x, y)
+    assert sizes == [4]
+    (alpha,) = shaped.fitted_rational_quadratic_alpha
+    (signal,) = shaped.fitted_signal_standard_deviation
+    assert alpha == pytest.approx(3.0, rel=1e-12)
+    assert signal == pytest.approx(2.0, rel=1e-12)
+    assert_allclose(shaped.fitted_length_scale, [[0.5]], rtol=1e-12)
+    assert_allclose(shaped.fitted_noise_standard_deviation, [0.11], rtol=1e-12)
+    fixed_shape = GaussianProcessSurrogate(
+        **common,  # type: ignore[arg-type]
+        rational_quadratic_alpha=2.5,
+        optimize_hyperparameters=("length_scale", "signal", "noise"),
+        optimizer=returning([0.5, 2.0, 0.1]),
+    ).fit(x, y)
+    assert sizes == [4, 3]
+    assert fixed_shape.fitted_rational_quadratic_alpha == (2.5,)

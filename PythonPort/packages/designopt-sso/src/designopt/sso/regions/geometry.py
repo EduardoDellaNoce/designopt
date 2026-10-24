@@ -19,6 +19,7 @@ from scipy.optimize import linprog
 from scipy.spatial import ConvexHull, QhullError
 
 from designopt.core.arrays import FloatArray
+from designopt.core.geometry import Box
 from designopt.core.validation import validate_integer
 
 from ..geometry_policy import GeometryEvidence as GeometryEvidence
@@ -90,24 +91,59 @@ def _work_policy(policy: GeometryWorkPolicy, maximum_cells: int | None) -> Geome
     )
 
 
-def _sorted_rows(values: FloatArray) -> FloatArray:
+def _sorted_rows(values: FloatArray, precision_digits: int) -> FloatArray:
     """Return unique rows in canonical lexicographic coordinate order.
 
-    Each coordinate is first rounded to 12 decimal places, so rows that differ only by
-    rounding error usually become one row. Two values on opposite sides of a rounding
+    Each coordinate is first rounded to ``precision_digits`` decimal places, so rows that differ
+    only by rounding error usually become one row. Two values on opposite sides of a rounding
     boundary still differ after rounding.
 
     Parameters
     ----------
     values : FloatArray, shape (n_rows, n_columns)
         Finite rows.
+    precision_digits : int
+        Decimal places of the rounding, ``GeometryWorkPolicy.precision_digits``.
 
     Returns
     -------
     FloatArray, shape (n_unique, n_columns)
         Rounded unique rows in increasing lexicographic order.
     """
-    return np.unique(np.round(values, 12), axis=0)
+    return np.unique(np.round(values, precision_digits), axis=0)
+
+
+def _box_description(region: CandidateRegion) -> Box | None:
+    """Return the box that a box-kind region is exactly, or ``None`` for other geometry.
+
+    Three built-in regions classify by one box alone: a bounding-box region (its box, or the
+    domain without one), an unfitted convex hull (its pending box, or the domain when it is
+    uninitialized), and a planar region without cuts (its envelope).
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Candidate whose comparison description is requested.
+
+    Returns
+    -------
+    Box | None
+        The membership box in physical coordinates, or ``None`` when the region is not
+        box-kind.
+
+    Notes
+    -----
+    A box comparison needs no vertex enumeration and no linear program. Box-kind regions
+    therefore compare and prove containment by their endpoints, whatever their class, and a
+    box enters a comparison with convex geometry as its corners.
+    """
+    if isinstance(region, BoundingBoxRegion):
+        return region.box or region.bounds
+    if isinstance(region, ConvexHullRegion) and region.vertices is None:
+        return region.sampling_box
+    if isinstance(region, PlanarRegion) and not region.cuts:
+        return region.sampling_box
+    return None
 
 
 def _grid_rows(axes: tuple[np.ndarray, ...]) -> np.ndarray:
@@ -175,7 +211,7 @@ def _merge_touching_faces(rows: FloatArray, coordinate: int) -> FloatArray:
     return merged
 
 
-def _corner_faces(region: CandidateRegion, maximum_cells: int) -> FloatArray:
+def _corner_faces(region: CandidateRegion, policy: GeometryWorkPolicy) -> FloatArray:
     """Represent a rectilinear region by merged, exposed coordinate faces.
 
     A face row contains its axis, normalized plane coordinate, and normalized
@@ -186,8 +222,9 @@ def _corner_faces(region: CandidateRegion, maximum_cells: int) -> FloatArray:
     ----------
     region : CandidateRegion
         Corner-removal region with an axis-aligned proposal box.
-    maximum_cells : int
-        Positive cap on cell interiors plus boundary partition points.
+    policy : GeometryWorkPolicy
+        ``maximum_cells`` caps cell interiors plus boundary partition points;
+        ``precision_digits`` sets the rounding of the face rows.
 
     Returns
     -------
@@ -205,7 +242,8 @@ def _corner_faces(region: CandidateRegion, maximum_cells: int) -> FloatArray:
     -----
     Corner anchors partition coordinates into intervals and fixed-coordinate faces.
     Membership is constant within each piece. Representatives identify exposed boundaries,
-    including isolated retained faces, edges, and points. Merged rows use twelve decimal places.
+    including isolated retained faces, edges, and points. Merged rows use ``precision_digits``
+    decimal places.
 
     The merge joins faces along the in-plane coordinates in order, with one sort-and-sweep
     pass per coordinate (:func:`_merge_touching_faces`). Before its pass, each limit of a
@@ -215,8 +253,9 @@ def _corner_faces(region: CandidateRegion, maximum_cells: int) -> FloatArray:
     merged interval would also touch there, and the earlier pass would have joined them.
     One pass per coordinate therefore gives the same rows as repeated pairwise merging that
     always joins the first touching pair in the lowest coordinate. Each pass costs one sort,
-    ``O(F log F)`` for ``F`` face rows. Limits are compared after twelve-decimal rounding.
+    ``O(F log F)`` for ``F`` face rows. Limits are compared after ``precision_digits`` rounding.
     """
+    maximum_cells = policy.maximum_cells
     box = region.sampling_box
     domain = region.bounds
     dimension = domain.dimension
@@ -317,28 +356,30 @@ def _corner_faces(region: CandidateRegion, maximum_cells: int) -> FloatArray:
                 )
             )
         )
-    rows = _sorted_rows(np.vstack(faces).reshape(-1, 2 * dimension))
+    digits = policy.precision_digits
+    rows = _sorted_rows(np.vstack(faces).reshape(-1, 2 * dimension), digits)
     for coordinate in range(dimension - 1):
         rows = _merge_touching_faces(rows, coordinate)
-    return _sorted_rows(rows)
+    return _sorted_rows(rows, digits)
 
 
-def _convex_vertices(region: CandidateRegion, maximum_cells: int) -> FloatArray:
+def _convex_vertices(region: CandidateRegion, policy: GeometryWorkPolicy) -> FloatArray:
     """Return canonical normalized boundary vertices for convex candidates.
 
     Parameters
     ----------
     region : CandidateRegion
-        Box, fitted hull, or planar candidate.
-    maximum_cells : int
-        Positive cap on box vertices or planar intersection candidates.
-        Stored fitted-hull vertices do not require enumeration.
+        Box, fitted or pending hull, or planar candidate.
+    policy : GeometryWorkPolicy
+        ``maximum_cells`` caps box corners, ``maximum_combinations`` caps planar intersection
+        candidates, and ``precision_digits`` sets the rounding. Stored fitted-hull vertices do
+        not require enumeration.
 
     Returns
     -------
     FloatArray
-        Distinct boundary rows in domain unit coordinates, rounded to twelve decimal places.
-        Empty rows describe completed empty geometry.
+        Distinct boundary rows in domain unit coordinates, rounded to ``precision_digits``
+        decimal places. Empty rows describe completed empty geometry.
 
     Raises
     ------
@@ -352,31 +393,38 @@ def _convex_vertices(region: CandidateRegion, maximum_cells: int) -> FloatArray:
     Notes
     -----
     Convex sets are determined by their vertices. Redundant points can be removed without
-    changing the represented set. An unfitted hull uses its initial proposal box.
+    changing the represented set. A box-kind region (see :func:`_box_description`), such as an
+    unfitted hull or a planar region without cuts, enters as the corners of its box. A box with
+    ``k`` positive-width coordinates has ``2**k`` distinct corners; ``maximum_cells`` limits
+    that count. A planar region with cuts and without
+    evidence reconstructs its envelope with its cuts.
     The rank check uses NumPy's singular-value tolerance. Qhull, the convex-hull library that
     SciPy calls, uses its own roundoff estimate. A nearly flat vertex set can pass the rank
     check and still make Qhull report a flat initial simplex. The canonical vertex set is then
     not established, so the comparison reports unavailable geometry instead of a key or a change.
     """
-    if isinstance(region, BoundingBoxRegion):
-        box = region.box or region.bounds
-        if 2**box.dimension > maximum_cells:
+    box = _box_description(region)
+    if box is not None:
+        # A zero-width coordinate contributes one value, so a flat box has fewer corners.
+        if 2 ** int(np.count_nonzero(box.lower < box.upper)) > policy.maximum_cells:
             raise GeometryUnavailableError("geometry exceeds maximum_cells", status="work-limit")
-        points = _grid_rows(
-            tuple(np.array(pair) for pair in zip(box.lower, box.upper, strict=True))
-        )
-    elif isinstance(region, ConvexHullRegion):
-        vertices = region.vertices
-        if vertices is None:
-            return _convex_vertices(
-                BoundingBoxRegion(region.bounds, region.sampling_box), maximum_cells
+        unit_box = region.bounds.unit_coordinates(box.as_array())
+        if np.any(~np.isfinite(unit_box)):
+            raise GeometryUnavailableError(
+                "normalized candidate geometry is unavailable", status="arithmetic-unavailable"
             )
+        # Every corner of a box is a vertex, so no hull reduction is needed.
+        return _sorted_rows(
+            _grid_rows(tuple(np.unique(pair) for pair in zip(*unit_box, strict=True))),
+            policy.precision_digits,
+        )
+    if isinstance(region, ConvexHullRegion) and region.vertices is not None:
         if region.classification_tolerance is not None and region.classification_tolerance > 0.0:
             raise GeometryUnavailableError(
                 "configured membership tolerance cannot be certified from nominal hull vertices",
                 status="membership-tolerance",
             )
-        points = vertices
+        points = region.vertices
     elif isinstance(region, PlanarRegion):
         if region.cuts and region.tolerance is not None and region.tolerance > 0.0:
             raise GeometryUnavailableError(
@@ -384,12 +432,11 @@ def _convex_vertices(region: CandidateRegion, maximum_cells: int) -> FloatArray:
                 status="membership-tolerance",
             )
         if region.definition is None:
-            envelope = region.sampling_box
-            region = replace(
-                region.generated(np.vstack((envelope.lower, envelope.upper)), region.cuts),
-                sampling_bounds=envelope,
+            # A region without evidence is its envelope cut by its cuts; pass that envelope.
+            region = region.generated(
+                np.empty((0, region.bounds.dimension)), region.cuts, envelope=region.sampling_box
             )
-        points, _, _ = region.convex_hull(maximum_candidates=maximum_cells)
+        points, _, _ = region.convex_hull(maximum_candidates=policy.maximum_combinations)
     else:
         raise ValueError("unsupported candidate geometry comparison")
     normalized = region.bounds.unit_coordinates(points)
@@ -399,7 +446,8 @@ def _convex_vertices(region: CandidateRegion, maximum_cells: int) -> FloatArray:
         )
     if normalized.shape[0] > normalized.shape[1] and normalized.shape[1] > 1:
         span = np.ptp(normalized, axis=0)
-        active = span > 1e-12
+        # A coordinate narrower than the comparison resolution adds no vertex after rounding.
+        active = span > 10.0**-policy.precision_digits
         if np.count_nonzero(active) > 1:
             reduced = normalized[:, active]
             if np.linalg.matrix_rank(reduced - reduced[0]) == reduced.shape[1]:
@@ -411,7 +459,7 @@ def _convex_vertices(region: CandidateRegion, maximum_cells: int) -> FloatArray:
                         status="arithmetic-unavailable",
                     ) from error
                 normalized = normalized[hull.vertices]
-    return _sorted_rows(normalized)
+    return _sorted_rows(normalized, policy.precision_digits)
 
 
 def _directed_convex_distance(source: FloatArray, target: FloatArray) -> float:
@@ -511,8 +559,9 @@ def geometry_change(
 ) -> float:
     """Compare bounded sets in normalized domain coordinates.
 
-    Two boxes use the largest corresponding endpoint difference. Other convex
-    sets use symmetric L-infinity Hausdorff distance. Two corner-removal regions
+    Two boxes use the largest corresponding endpoint difference. A box is a bounding-box
+    region, an unfitted hull, or a planar region without cuts.
+    Other convex sets use symmetric L-infinity Hausdorff distance. Two corner-removal regions
     compare canonical exposed-face arrays. Return one if their array shapes or
     face-axis columns differ. Otherwise return the largest difference between
     corresponding face coordinates. Empty matching arrays return zero.
@@ -524,10 +573,12 @@ def geometry_change(
     point in the other set. The corner face rule is a representation-based
     surrogate, not an explicit connectivity test or a Hausdorff calculation.
     Matching row counts and axes do not establish matching face connections.
-    Canonical corner faces and convex vertices use twelve-decimal rounding in
-    normalized domain coordinates. Box-to-box comparison uses direct normalized
-    endpoints without that rounding. These paths therefore differ in metric
-    and precision.
+    Every description path, box endpoints, convex vertices, and corner faces, rounds to
+    ``policy.precision_digits`` decimal places, default twelve, in normalized domain
+    coordinates. Equal sets therefore compare as zero in every path, and a movement below
+    about half a unit of that last digit can round to zero. The paths differ in metric only.
+    A box compared with a hull or a planar region uses the convex distance, so equal sets in
+    different representations also compare as zero.
     Positive configured membership tolerance on cut or fitted-hull geometry is
     unavailable. The nominal boundary does not represent that accepted set.
     The optional linear-program budget applies to the whole comparison.
@@ -538,10 +589,12 @@ def geometry_change(
         Candidates with identical declared domains. Custom prior geometry can provide
         a ``geometry_change`` hook receiving the current region and policy.
     policy : GeometryWorkPolicy
-        Reconstruction-cell and linear-program count budgets.
-        The optional linear-program budget defaults to unrestricted.
+        Reconstruction-cell, planar-combination, and linear-program count budgets, and the
+        rounding precision. The optional linear-program budget defaults to unrestricted.
     maximum_cells : int or None
-        Optional positive override for the reconstruction cap.
+        Optional positive override of ``policy.maximum_cells``, the cap on corner cells and
+        on the corners of a box compared with convex geometry. Two boxes need no corners.
+        Planar reconstructions keep ``policy.maximum_combinations``.
 
     Returns
     -------
@@ -557,7 +610,6 @@ def geometry_change(
         Domains differ, custom output is invalid, or a representation combination is unsupported.
     """
     policy = _work_policy(policy, maximum_cells)
-    maximum_cells = policy.maximum_cells
     if not np.array_equal(prior.bounds.as_array(), current.bounds.as_array()):
         raise ValueError("geometry domains must match")
     custom_change = getattr(prior, "geometry_change", None)
@@ -566,23 +618,26 @@ def geometry_change(
         if value.ndim != 0 or np.iscomplexobj(value) or not np.isfinite(value) or value < 0:
             raise ValueError("geometry_change must return a finite nonnegative real scalar")
         return float(value)
-    if isinstance(prior, BoundingBoxRegion) and isinstance(current, BoundingBoxRegion):
+    prior_box, current_box = _box_description(prior), _box_description(current)
+    if prior_box is not None and current_box is not None:
+        # Two boxes compare their endpoints; no corner enumeration or solver is needed.
+        digits = policy.precision_digits
         return float(
             np.max(
                 np.abs(
-                    prior.bounds.unit_coordinates((prior.box or prior.bounds).as_array())
-                    - prior.bounds.unit_coordinates((current.box or current.bounds).as_array())
+                    np.round(prior.bounds.unit_coordinates(prior_box.as_array()), digits)
+                    - np.round(prior.bounds.unit_coordinates(current_box.as_array()), digits)
                 )
             )
         )
     if isinstance(prior, CornerRemovalRegion) and isinstance(current, CornerRemovalRegion):
-        first, second = _corner_faces(prior, maximum_cells), _corner_faces(current, maximum_cells)
+        first, second = _corner_faces(prior, policy), _corner_faces(current, policy)
         if first.shape != second.shape or not np.array_equal(first[:, 0], second[:, 0]):
             return 1.0
         return float(np.max(np.abs(first[:, 1:] - second[:, 1:]))) if first.size else 0.0
     if isinstance(prior, CornerRemovalRegion) or isinstance(current, CornerRemovalRegion):
         raise ValueError("unsupported mixed candidate geometry comparison")
-    first, second = _convex_vertices(prior, maximum_cells), _convex_vertices(current, maximum_cells)
+    first, second = _convex_vertices(prior, policy), _convex_vertices(current, policy)
     _preflight_convex_distance(first, second, policy, symmetric=True)
     return max(_directed_convex_distance(first, second), _directed_convex_distance(second, first))
 
@@ -633,14 +688,17 @@ def geometry_is_subset(
 ) -> bool:
     """Prove containment for convex or same-kind corner candidates.
 
-    Convex comparisons allow the normalized linear programming (LP) feasibility tolerance of 1e-9.
+    Two boxes (see :func:`geometry_change`) compare their endpoints after rounding to
+    ``policy.precision_digits``, without a tolerance. Other convex
+    comparisons allow the normalized linear programming (LP) feasibility tolerance of 1e-9.
     Corner comparisons check every cell and face in the common axis partition,
     within the explicit point-work cap. Mixed corner/convex containment raises an error instead of
     making an unproved containment claim.
     Positive configured membership tolerance on cut or fitted-hull geometry
     raises GeometryUnavailableError. Default and explicit zero tolerance use
     nominal geometry. Empty proposed convex geometry is contained in any
-    matching-domain convex container.
+    matching-domain convex container. The same region object as the container is contained
+    without a proof, because it describes the same set.
 
     Parameters
     ----------
@@ -648,9 +706,12 @@ def geometry_is_subset(
         Proposed geometry and its containing candidate. Different declared domains return false.
         A custom proposal can supply ``is_geometry_subset_of(container, policy=policy)``.
     policy : GeometryWorkPolicy
-        Reconstruction-cell and linear-program count budgets.
+        Reconstruction-cell, planar-combination, and linear-program count budgets, and the
+        rounding precision of the convex vertices.
     maximum_cells : int or None
-        Optional positive override for partition or reconstruction work.
+        Optional positive override of ``policy.maximum_cells``, the cap on partition cells and
+        on the corners of a box tested against convex geometry. Planar reconstructions keep
+        ``policy.maximum_combinations``.
 
     Returns
     -------
@@ -668,9 +729,11 @@ def geometry_is_subset(
         Inputs or the representation combination are unsupported.
     """
     policy = _work_policy(policy, maximum_cells)
-    maximum_cells = policy.maximum_cells
     if not np.array_equal(proposed.bounds.as_array(), container.bounds.as_array()):
         return False
+    if proposed is container:
+        # An unchanged region needs no proof, also when its tolerance or size prevents one.
+        return True
     custom_subset = getattr(proposed, "is_geometry_subset_of", None)
     if callable(custom_subset):
         value = custom_subset(container, policy=policy)
@@ -684,7 +747,7 @@ def geometry_is_subset(
             (*proposed.cuts, *container.cuts),
             np.vstack((proposed.sampling_box.as_array(), container.sampling_box.as_array())),
         )
-        if int(np.prod([axis.size for axis in axes], dtype=object)) > maximum_cells:
+        if int(np.prod([axis.size for axis in axes], dtype=object)) > policy.maximum_cells:
             raise GeometryUnavailableError(
                 "trimmer geometry exceeds maximum_cells", status="work-limit"
             )
@@ -694,8 +757,15 @@ def geometry_is_subset(
         )
     if isinstance(proposed, CornerRemovalRegion) or isinstance(container, CornerRemovalRegion):
         raise ValueError("unsupported mixed trimmer geometry containment")
-    source = _convex_vertices(proposed, maximum_cells)
-    target = _convex_vertices(container, maximum_cells)
+    proposed_box, container_box = _box_description(proposed), _box_description(container)
+    if proposed_box is not None and container_box is not None:
+        # A box lies in a box exactly when its rounded endpoints lie within the container's.
+        digits = policy.precision_digits
+        inner = np.round(proposed.bounds.unit_coordinates(proposed_box.as_array()), digits)
+        outer = np.round(proposed.bounds.unit_coordinates(container_box.as_array()), digits)
+        return bool(np.all(outer[0] <= inner[0]) and np.all(inner[1] <= outer[1]))
+    source = _convex_vertices(proposed, policy)
+    target = _convex_vertices(container, policy)
     if not source.shape[0]:
         return True
     if not target.shape[0]:

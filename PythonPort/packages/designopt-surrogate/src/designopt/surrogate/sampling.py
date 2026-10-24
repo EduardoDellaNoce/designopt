@@ -5,7 +5,9 @@ Each regional sampler returns a ``CandidateSelection``: the selected design and 
 of how it was chosen.
 Maximin selection prefers the candidate farthest from its nearest observed design.
 A random pool of ``n`` candidates in ``d`` dimensions stores about ``8 * n * (4 * d + 8)``
-bytes while it is ranked. Choose the candidate count with this cost in mind.
+bytes while it is ranked. Choose the candidate count with this cost in mind. Without an
+explicit count, the random and line-search samplers use :func:`default_candidate_count`,
+a pool size bounded by an estimated memory budget.
 
 An acquisition function assigns each design a score for choosing the next expensive
 evaluation.
@@ -362,6 +364,13 @@ def scipy_internal_acquisition_optimizer(
     believes the constraint held, so this function rejects that configuration first.
     On a fixed box SciPy skips the optimization and omits the iteration count and the
     status. The result reports them as unavailable instead of failing.
+
+    Each call is one plain bounded local solve from the given start. No feasibility
+    repair runs before it, and no best-feasible point replaces its endpoint. The returned
+    convergence flag, status, and work counts therefore describe the returned design. A
+    replacement point would carry the convergence evidence of another point. The callers
+    keep robustness through several independent trial starts, and the exploration sampler
+    applies a region check and a fallback after optimization.
     """
 
     del rng
@@ -451,14 +460,60 @@ def scipy_internal_acquisition_optimizer(
     )
 
 
-def _candidate_count(parameters: object) -> int:
+def default_candidate_count(n_dimensions: int) -> int:
+    """Return the default size of a random candidate pool.
+
+    Parameters
+    ----------
+    n_dimensions : int
+        Positive number of design variables ``d``.
+
+    Returns
+    -------
+    int
+        ``min(1_000_000, floor(53_687_091 / (3 * d + 8)))`` candidate rows. Up to 15
+        design variables this is 1,000,000; for example, 20 design variables give 789,516.
+
+    Raises
+    ------
+    TypeError
+        If ``n_dimensions`` is not an integer.
+    ValueError
+        If ``n_dimensions`` is below one, or the rule gives no candidate (more than about
+        17.9 million design variables).
+
+    Notes
+    -----
+    The random and line-search samplers use this count when their candidate count is
+    omitted. A larger pool resolves the predicted
+    response boundary more finely. Its prediction work and memory grow in proportion to the
+    count, so this default is a thorough, not a cheap, search.
+
+    The formula estimates ``3 * d + 8`` doubles of storage per candidate; ``53_687_091``
+    doubles are 80 percent of 512 MiB. The samplers store about ``4 * d + 8`` doubles per
+    candidate while they rank the pool, so a default pool can use up to one third more
+    memory than that estimate, about 546 MiB at most. Neither estimate includes model
+    or callback workspace. The count is a default, not a cap: an explicit count can be
+    larger.
+    """
+    dimension = validate_integer(n_dimensions, "n_dimensions", minimum=1)
+    count = min(1_000_000, 53_687_091 // (3 * dimension + 8))
+    if count < 1:
+        raise ValueError(f"the default candidate rule gives no candidate for {dimension} variables")
+    return count
+
+
+def _candidate_count(parameters: object, n_dimensions: int) -> int:
     """Resolve the requested positive number of candidate designs from acquisition options.
 
     Parameters
     ----------
-    parameters : int or mapping
+    parameters : int, mapping, or None
         Candidate count, or options containing ``NumberOfCandidates`` or
-        ``number_of_candidates``.
+        ``number_of_candidates``. None, or a mapping whose count is None, selects
+        :func:`default_candidate_count`.
+    n_dimensions : int
+        Positive design dimension used by the default count.
 
     Returns
     -------
@@ -480,6 +535,8 @@ def _candidate_count(parameters: object) -> int:
                 break
         else:
             raise ValueError("acquisition_parameters must contain NumberOfCandidates")
+    if value is None:
+        return default_candidate_count(n_dimensions)
     return validate_integer(value, "NumberOfCandidates", minimum=1)
 
 
@@ -488,8 +545,9 @@ def _exploration_factor(parameters: object) -> float:
 
     Parameters
     ----------
-    parameters : real scalar or mapping
+    parameters : real scalar, mapping, or None
         Factor, or options containing ``ExplorationFactor`` or ``exploration_factor``.
+        None selects the default factor 0.5.
 
     Returns
     -------
@@ -505,7 +563,11 @@ def _exploration_factor(parameters: object) -> float:
     -----
     Finite factors expand a predicted mean by its uncertainty before ranking candidates.
     Infinity requests uncertainty alone, avoiding multiplication by an infinite factor.
+    The default 0.5 weights the predictive deviation by one half against the distance to
+    the nearer response boundary.
     """
+    if parameters is None:
+        return 0.5
     value = parameters
     if isinstance(parameters, Mapping):
         for name in ("ExplorationFactor", "exploration_factor"):
@@ -707,10 +769,10 @@ def _region_membership_and_margin(
     asks for the rejected side of that boundary, so the boundary itself is excluded.
     The nearer boundary sets the signed margin.
 
-    The one exception is ``sample_exploration_optimal_acquisition``. It passes the region
-    to a constrained optimizer as the residual condition ``r(x) <= 0``, which also holds
-    on a one-sided boundary. A constrained optimizer needs a closed feasible set: on an
-    open set, the best point can lie on the excluded boundary, so no optimum exists.
+    ``sample_exploration_optimal_acquisition`` also applies this rule to its optimized
+    designs. Its optimizer works with the closed condition ``r(x) <= 0``, because a
+    constrained optimum need not exist on an open set, but the reported membership and
+    the ranking use this rule.
     """
     if lower_limit is None and upper_limit is None:
         raise ValueError("an exploration region requires at least one limit")
@@ -859,7 +921,7 @@ def sample_limit_random(
     measure_index: int,
     lower_limit: ArrayLike | None,
     upper_limit: ArrayLike | None,
-    acquisition_parameters: object,
+    acquisition_parameters: object = None,
     *,
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
     sampling_options: Mapping[str, object] | None = None,
@@ -884,8 +946,10 @@ def sample_limit_random(
         Zero-based predicted output column.
     lower_limit, upper_limit : array_like or None
         Scalar or per-measure interval bounds; omitted sides are unbounded.
-    acquisition_parameters : int or mapping
-        Positive candidate count or mapping containing ``NumberOfCandidates``.
+    acquisition_parameters : int, mapping, or None, default=None
+        Positive candidate count or mapping containing ``NumberOfCandidates``. None
+        selects :func:`default_candidate_count` of the design dimension.
+        default.
     sampling_function : callable
         Candidate sampler receiving a box, count, and generator.
     sampling_options : mapping, optional
@@ -951,7 +1015,7 @@ def sample_limit_random(
     intervals.
     """
 
-    count = _candidate_count(acquisition_parameters)
+    count = _candidate_count(acquisition_parameters, design_space.dimension)
     lower = _limit(lower_limit, measure_index, -np.inf)
     upper = _limit(upper_limit, measure_index, np.inf)
     if lower > upper:
@@ -984,7 +1048,7 @@ def sample_exploration_random(
     measure_index: int,
     lower_limit: ArrayLike | None,
     upper_limit: ArrayLike | None,
-    acquisition_parameters: object,
+    acquisition_parameters: object = None,
     *,
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
     sampling_options: Mapping[str, object] | None = None,
@@ -1010,8 +1074,10 @@ def sample_exploration_random(
         If both are supplied, target the interval, including both boundaries.
         If only upper is supplied, target predictions strictly above it.
         If only lower is supplied, target predictions strictly below it.
-    acquisition_parameters : int or mapping
-        Positive candidate count or mapping containing ``NumberOfCandidates``.
+    acquisition_parameters : int, mapping, or None, default=None
+        Positive candidate count or mapping containing ``NumberOfCandidates``. None
+        selects :func:`default_candidate_count` of the design dimension.
+        default.
     sampling_function : BoxSamplingFunction, optional
         Candidate sampler receiving the grown regional box.
     sampling_options : mapping, optional
@@ -1069,7 +1135,7 @@ def sample_exploration_random(
     responses, not confirmed new observations.
     """
 
-    count = _candidate_count(acquisition_parameters)
+    count = _candidate_count(acquisition_parameters, design_space.dimension)
     lower = None if lower_limit is None else _limit(lower_limit, measure_index, -np.inf)
     upper = None if upper_limit is None else _limit(upper_limit, measure_index, np.inf)
     training, training_measure = _training(model, design_space, measure_index)
@@ -1134,8 +1200,9 @@ def _line_inputs(
         Zero-based response column used to choose a training region.
     lower_limit, upper_limit : real scalar, array_like, or None
         Shared or output-specific limits. Exploration permits one absent side.
-    acquisition_parameters : real scalar or mapping
-        Requested number of rays, read from the candidate-count option.
+    acquisition_parameters : real scalar, mapping, or None
+        Requested number of rays, read from the candidate-count option. None selects
+        :func:`default_candidate_count` of the design dimension.
     vector_norm : float
         Direction norm order, at least one. Positive infinity selects the maximum norm.
     selector, direction_sampler : callable
@@ -1169,7 +1236,7 @@ def _line_inputs(
     This preserves the ray while avoiding overflow and underflow from finite scale extremes.
     New direction arrays preserve buffers owned by the sampling collaborator.
     """
-    count = _candidate_count(acquisition_parameters)
+    count = _candidate_count(acquisition_parameters, design_space.dimension)
     if np.isnan(vector_norm) or vector_norm < 1:
         raise ValueError("vector_norm must be at least one or positive infinity")
     lower = (
@@ -1228,7 +1295,7 @@ def sample_limit_line_search(
     measure_index: int,
     lower_limit: ArrayLike | None,
     upper_limit: ArrayLike | None,
-    acquisition_parameters: object,
+    acquisition_parameters: object = None,
     *,
     vector_norm: float = 2.0,
     max_line_search_iterations: int = 20,
@@ -1256,8 +1323,10 @@ def sample_limit_line_search(
         Zero-based predicted-output column used for limit classification.
     lower_limit, upper_limit : array_like
         Requested finite or infinite response interval.
-    acquisition_parameters : int or mapping
-        Number of start/direction pairs.
+    acquisition_parameters : int, mapping, or None, default=None
+        Number of start/direction pairs, or a mapping containing ``NumberOfCandidates``.
+        None selects :func:`default_candidate_count` of the design dimension.
+        default.
     vector_norm : float
         Norm used to normalize sampled directions; at least one.
     max_line_search_iterations : int
@@ -1405,7 +1474,7 @@ def sample_exploration_line_search(
     measure_index: int,
     lower_limit: ArrayLike | None,
     upper_limit: ArrayLike | None,
-    acquisition_parameters: object,
+    acquisition_parameters: object = None,
     *,
     vector_norm: float = 2.0,
     max_line_search_iterations: int = 20,
@@ -1434,8 +1503,10 @@ def sample_exploration_line_search(
         If both are supplied, target the interval, including both boundaries.
         If only upper is supplied, target predictions strictly above it.
         If only lower is supplied, target predictions strictly below it.
-    acquisition_parameters : int or mapping
-        Number of start/direction pairs.
+    acquisition_parameters : int, mapping, or None, default=None
+        Number of start/direction pairs, or a mapping containing ``NumberOfCandidates``.
+        None selects :func:`default_candidate_count` of the design dimension.
+        default.
     vector_norm : float, default=2.0
         Norm used to normalize sampled directions; must be at least one.
     max_line_search_iterations : int, default=20
@@ -1780,7 +1851,7 @@ def sample_limit_optimal_acquisition(
     measure_index: int,
     lower_limit: ArrayLike | None,
     upper_limit: ArrayLike | None,
-    acquisition_parameters: object,
+    acquisition_parameters: object = None,
     *,
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
     sampling_options: Mapping[str, object] | None = None,
@@ -1806,8 +1877,9 @@ def sample_limit_optimal_acquisition(
         Zero-based prediction column used by the limit acquisition.
     lower_limit, upper_limit : array_like or None
         Response limits used by the acquisition.
-    acquisition_parameters : float or mapping
-        Nonnegative exploration factor or mapping containing ``ExplorationFactor``.
+    acquisition_parameters : float, mapping, or None, default=None
+        Nonnegative exploration factor or mapping containing ``ExplorationFactor``. None
+        selects 0.5.
     sampling_function : BoxSamplingFunction, optional
         Trial-start sampler receiving ``design_space``.
     sampling_options : mapping, optional
@@ -1960,16 +2032,10 @@ def sample_exploration_optimal_acquisition(
     measure_index : int
         Zero-based prediction column defining uncertainty and feasibility.
     lower_limit, upper_limit : array_like or None
-        Scalar or per-measure region limits.
+        Scalar or per-measure region limits; at least one must be supplied.
         If both are supplied, target the interval, including both boundaries.
-        If only upper is supplied, target predictions at or above it.
-        If only lower is supplied, target predictions at or below it.
-        If both are None, the target region is empty: the exterior of the whole real
-        line. Every candidate then violates the region. If an eligible candidate
-        remains, the result reports ``used_region_fallback=True`` and
-        ``is_in_requested_region=[False]``. The optimizer receives an infinite
-        constraint residual and can warn. The random and line-search exploration
-        samplers raise ValueError for this input instead.
+        If only upper is supplied, target predictions strictly above it.
+        If only lower is supplied, target predictions strictly below it.
     acquisition_parameters : object, optional
         Accepted for the common strategy signature and otherwise ignored.
     sampling_function : BoxSamplingFunction, optional
@@ -2003,20 +2069,21 @@ def sample_exploration_optimal_acquisition(
     Returns
     -------
     CandidateSelection
-        ``designs`` of shape (0 or 1, n_dimensions): the best nonviolating optimized
-        candidate; if all violate, the optimizer's lowest-objective candidate.
+        ``designs`` of shape (0 or 1, n_dimensions): the best optimized candidate in the
+        requested region; if none is in it, the optimizer's lowest-objective candidate.
         ``acquisition`` holds its predictive uncertainty, ``is_in_requested_region`` labels
-        it with the closed constraint convention, and ``used_region_fallback`` is True when
-        every eligible candidate violated the region. ``optimizer_result`` combines the
-        evidence of every trial optimization. An empty eligible pool returns no design, no
-        labels, and no fallback.
+        it with the package membership rule (closed interval, open one-sided exterior), and
+        ``used_region_fallback`` is True when no eligible candidate was in the region.
+        ``optimizer_result`` combines the evidence of every trial optimization. An empty
+        eligible pool returns no design, no labels, and no fallback.
 
     Raises
     ------
     ValueError
-        If a limit, the trial count, the model data, the ledger, the sampler output, the
-        acquisition values, or the optimizer results are invalid, or the optimizer method
-        ignores constraints.
+        If both limits are None, or a limit, the trial count, the model data, the ledger,
+        the sampler output, the acquisition values, or the optimizer results are invalid,
+        or the optimizer method ignores constraints. The missing-region check runs before
+        any sampling or prediction, as in the random and line-search samplers.
     TypeError
         If ``measure_index`` or ``batch_trial_size`` is not an integer, or an optimizer
         option is unsupported.
@@ -2026,9 +2093,10 @@ def sample_exploration_optimal_acquisition(
     Notes
     -----
     Optimize acquisition with the requested predicted-region constraint.
-    If any eligible optimized candidate satisfies that constraint, rank only the satisfying
-    candidates by gain.
-    If all violate it, retain the eligible candidate with the lowest optimizer objective.
+    Then classify each eligible optimized candidate with the package membership rule of
+    ``_region_membership_and_margin``. If any candidate is in the region, rank only those
+    candidates by gain. If none is in it, retain the eligible candidate with the lowest
+    optimizer objective and report the fallback.
     This fallback can return a prediction outside the requested region.
     Retain optimizer status separately from candidate usefulness. A useful bounded candidate can
     exist before convergence.
@@ -2038,11 +2106,14 @@ def sample_exploration_optimal_acquisition(
     Learning these regions helps the surrogate distinguish acceptable and rejected designs.
     Membership uses predictions; new evaluations can disagree with them.
 
-    Acquisition assigns a score for the next evaluation. A constraint residual at or
-    below zero indicates predicted-region membership. This convention includes boundary points in
-    every regional case.
-    For one-sided requests, negate the interval deficit to constrain optimization to the
-    corresponding exterior.
+    Acquisition assigns a score for the next evaluation. The optimizer uses the closed
+    constraint residual ``r(x) <= 0``. For one-sided requests, negate the interval deficit
+    to constrain optimization to the corresponding exterior. The closed set lets a
+    constrained optimum exist: on an open set the best point can lie on the excluded
+    boundary. The closed condition also holds on a one-sided boundary, where the
+    prediction equals the limit and therefore satisfies it. Such a point is not in the
+    rejected side that a one-sided request asks for. The post-check therefore uses the
+    strict exterior, like every other exploration sampler.
     The first output index is zero. A mapping stores option names and their values.
     A stochastic optimizer uses random choices; its result depends on the supplied
     random generator state.
@@ -2052,6 +2123,8 @@ def sample_exploration_optimal_acquisition(
     _training(model, design_space, measure_index)
     lower = None if lower_limit is None else _limit(lower_limit, measure_index, -np.inf)
     upper = None if upper_limit is None else _limit(upper_limit, measure_index, np.inf)
+    # Validate the region before any sampling or prediction; this raises without a limit.
+    _region_membership_and_margin(np.empty(0), lower, upper)
     count = validate_integer(batch_trial_size, "batch_trial_size", minimum=1)
     known = _excluded_rows(evaluation_ledger, design_space, allow_repeated_evaluations)
     generator = np.random.default_rng(rng)
@@ -2120,16 +2193,19 @@ def sample_exploration_optimal_acquisition(
             used_region_fallback=False,
             optimizer_result=optimizer_result,
         )
-    violating = constraint(optimized) > 0
-    used_fallback = bool(np.all(violating))
-    # Rank only region members unless every candidate violates the region (the fallback).
-    ranking = objective if used_fallback else np.where(violating, np.inf, objective)
+    # The post-check uses the package membership rule: a one-sided boundary is outside.
+    in_region, _ = _region_membership_and_margin(
+        _predict_measure(model, optimized, measure_index), lower, upper
+    )
+    used_fallback = not bool(np.any(in_region))
+    # Rank only region members unless no candidate is in the region (the fallback).
+    ranking = objective if used_fallback else np.where(in_region, objective, np.inf)
     selected = int(np.argmin(ranking))
     # The objective is the negative acquisition, so its negation is the acquisition value.
     return CandidateSelection(
         optimized[selected : selected + 1],
         -objective[selected : selected + 1],
-        is_in_requested_region=~violating[selected : selected + 1],
+        is_in_requested_region=in_region[selected : selected + 1],
         used_region_fallback=used_fallback,
         optimizer_result=optimizer_result,
     )

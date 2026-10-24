@@ -19,7 +19,6 @@ from designopt.core.regions import (
     DistanceMetricError,
     boundary_samples,
     closest_points_with_different_labels,
-    grow_positive_label_region,
     prepare_distance_metric,
     region_limit_line_search,
     select_max_distance,
@@ -89,34 +88,32 @@ def test_pooled_boundary_metric_is_independent_of_block_size() -> None:
             samples, labels, metric="seuclidean", maximum_pairwise_distances=maximum
         )
         assert_array_equal(pooled, [True, True, True, True])
+
+
+def test_boundary_statistics_reach_only_the_metric_that_uses_them() -> None:
+    """Two rows have zero pooled variance in the second coordinate.
+
+    The explicit variance V reaches only standardized Euclidean distance, and the explicit
+    inverse covariance VI reaches only Mahalanobis distance. The other default metrics would
+    reject either keyword.
+    """
     assert_array_equal(
-        boundary_samples([[0, 0], [1, 0]], [True, False], degenerate_distance_policy="euclidean"),
+        boundary_samples(
+            [[0, 0], [1, 0]], [True, False], distance_options={"V": [1, 1], "VI": np.eye(2)}
+        ),
         [True, True],
     )
 
 
 @pytest.mark.parametrize("metric", ["seuclidean", "mahalanobis"])
-def test_singular_distance_estimation_requires_explicit_fallback(metric: str) -> None:
+def test_singular_distance_estimation_raises_and_names_an_explicit_metric(metric: str) -> None:
     """Collinear samples have zero variance in the second coordinate."""
     samples = np.array([[0, 0], [1, 0], [2, 0]])
     labels = np.array([True, False, False])
-    with pytest.raises(ValueError, match="singular"):
+    with pytest.raises(ValueError, match=r"singular.*'euclidean'"):
         closest_points_with_different_labels(samples, labels, metric=metric)
-    expected = closest_points_with_different_labels(samples, labels)
-    assert_array_equal(
-        closest_points_with_different_labels(
-            samples, labels, metric=metric, degenerate_distance_policy="euclidean"
-        ),
-        expected,
-    )
     with pytest.raises(ValueError, match="singular"):
         select_max_distance(samples[:1], samples[1:], metric=metric)
-    assert_array_equal(
-        select_max_distance(
-            samples[:1], samples[1:], metric=metric, degenerate_distance_policy="euclidean"
-        ),
-        [1, 0],
-    )
     with pytest.raises(ValueError, match="singular"):
         sort_min_distance(samples, metric=metric)
 
@@ -145,15 +142,16 @@ def test_public_metric_preparation_has_analytic_pooled_scale_and_covariance() ->
         ("seuclidean", {"V": [1 + 1j, 2]}, "V"),
         ("mahalanobis", {"VI": [[1, 1], [0, 1]]}, "VI"),
         ("mahalanobis", {"VI": [[1, 0], [0, -1]]}, "VI"),
+        ("mahalanobis", {"VI": [[1, 0], [0, 1e-14]]}, "ill-conditioned"),
     ],
+    ids=["zero-variance", "complex-variance", "asymmetric", "indefinite", "ill-conditioned"],
 )
 def test_distance_preparation_does_not_repair_invalid_supplied_parameters(
     metric: str, options: dict[str, object], token: str
 ) -> None:
+    """The matrix diag(1, 1e-14) has the reciprocal condition 1e-14, below 100 * eps."""
     with pytest.raises(ValueError, match=token):
-        prepare_distance_metric(
-            [[0, 0], [1, 1]], metric, options, degenerate_distance_policy="euclidean"
-        )
+        prepare_distance_metric([[0, 0], [1, 1]], metric, options)
 
 
 @pytest.mark.parametrize("operation", ["path", "selection", "boundary"])
@@ -241,20 +239,6 @@ def test_scaled_max_distance_uses_one_fixed_reference_population() -> None:
     )
 
 
-def test_max_distance_handles_singular_fixed_covariance() -> None:
-    """The pseudoinverse inverts only the nonzero covariance direction of collinear rows."""
-    selection = select_max_distance(
-        [[0.0, 0.0]],
-        [[1.0, 1.0], [2.0, 2.0], [3.0, 3.0], [4.0, 4.0]],
-        4,
-        normalize_dimensions=False,
-        metric="mahalanobis",
-        degenerate_distance_policy="pseudoinverse",
-    )
-    assert_array_equal(selection[:2], [3, 1])
-    assert_array_equal(np.sort(selection), [0, 1, 2, 3])
-
-
 @pytest.mark.parametrize("normalize", [True, False])
 def test_path_from_first_point_visits_line_points_in_nearest_order(normalize: bool) -> None:
     """Normalization divides the unit gaps by the range 3."""
@@ -285,29 +269,6 @@ def test_wide_point_path_segments_have_euclidean_length() -> None:
     order, distances = sort_min_distance(rows, n_initial_points=1, normalize_dimensions=False)
     assert set(order) == {0, 1, 2}
     assert_allclose(distances[1:], np.sqrt(1_000.0), atol=1e-12)
-
-
-def test_positive_region_growth_uses_normalized_nearest_distance() -> None:
-    expanded, labels = grow_positive_label_region(
-        [[0.5, 0.5], [0.8, 0.5]],
-        np.array([True, False]),
-        Box(np.zeros(2), np.ones(2)),
-        0.1,
-    )
-    assert_allclose(expanded, [[0.5, 0.5], [0.7, 0.5], [0.8, 0.5], [0.9, 0.5]])
-    assert_array_equal(labels, [True, False, False, False])
-
-
-def test_region_growth_is_invariant_to_coordinate_units() -> None:
-    samples = np.array([[0.2, 0.3], [0.7, 0.8]])
-    labels = np.array([True, False])
-    base, base_labels = grow_positive_label_region(samples, labels, Box([0, 0], [1, 1]), 0.1)
-    scale = np.array([1e4, 0.01])
-    transformed, transformed_labels = grow_positive_label_region(
-        samples * scale, labels, Box([0, 0], scale), 0.1
-    )
-    assert_allclose(transformed / scale, base, atol=1e-14)
-    assert_array_equal(transformed_labels, base_labels)
 
 
 @pytest.mark.parametrize(

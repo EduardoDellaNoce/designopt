@@ -1,9 +1,11 @@
-"""Check the quadrotor model physics, component catalogues, costs, and fleet scaling.
+"""Check the quadrotor model physics, component catalogues, costs, fleet scaling, and seeds.
 
 Hover power follows momentum theory, so it grows with weight to the power 1.5. Stored charge
-sets ideal hover time. Each component catalogue is a convex hull; a design inside the hull has
-a nonpositive signed distance. Fleet costs scale with the component count raised to the
-economies-of-scale exponent. Controlled catalogue files isolate these checks from shipped data.
+and the battery voltage set ideal hover time. The no-load speed ``Kv*V/60`` caps the propeller
+speed. Each component catalogue is a convex hull; a design inside the hull has a nonpositive
+signed distance. Fleet costs scale with the component count raised to the economies-of-scale
+exponent. Controlled catalogue files isolate these checks from shipped data. The seed search
+qualifies a start independently of its repair.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -21,8 +23,11 @@ import pytest
 from numpy.testing import assert_allclose
 from numpy.typing import ArrayLike
 
+from designopt.core import DesignEvaluation
+from designopt.sso import MappingEvaluationOutput
 from examples.application_examples.quadrotor_uav import (
     QuadrotorResult,
+    QuadrotorSpeedDiagnostics,
     battery_cost,
     drone_individual_design_model,
     esc_cost,
@@ -32,6 +37,13 @@ from examples.application_examples.quadrotor_uav import (
     quadrotor_uav_model,
     reference_design,
     run,
+)
+from examples.application_examples.uav_seed_search import (
+    SeedRepair,
+    bridged_deficits,
+    uav_problem,
+    uav_seed_search,
+    uav_variant_evaluator,
 )
 
 #: Catalogue file name and property names, in column order, of each component. These are the
@@ -310,12 +322,168 @@ def test_system_and_fleet_use_all_injected_component_catalogues(tmp_path: Path) 
 
 
 def test_quadrotor_result_snapshot_is_owned_equal_and_pickle_readonly() -> None:
-    """Mutating source arrays cannot rewrite a saved example result."""
+    """Mutating source arrays cannot rewrite a saved example result or its speed diagnostics."""
     source = np.array([[1.0, 2.0]])
-    result = QuadrotorResult(source, np.array([[-1.0, -2.0]]))
+    speeds = np.array([3.0])
+    diagnostics = QuadrotorSpeedDiagnostics(speeds, np.array([4.0]), np.array([False]), speeds)
+    result = QuadrotorResult(source, np.array([[-1.0, -2.0]]), diagnostics)
     source[:] = 7.0
+    speeds[:] = 7.0
     assert_allclose(result.performance, [[1.0, 2.0]], atol=1e-12)
+    assert_allclose(result.speed_diagnostics.accepted_rotational_speed, [3.0], atol=1e-12)
     restored = pickle.loads(pickle.dumps(result))
     assert restored == result
     with pytest.raises(ValueError):
         restored.performance[0, 0] = 9.0
+    with pytest.raises(ValueError):
+        restored.speed_diagnostics.accepted_rotational_speed[0] = 9.0
+
+
+def test_low_speed_constant_activates_the_voltage_speed_bound() -> None:
+    """A 1000 rpm/V motor reaches its no-load speed ``Kv*V/60`` before its torque limit.
+
+    The torque-limited speed of this design is about 1248 rev/s. The no-load bounds are
+    400 rev/s at 24 V and 200 rev/s at 12 V, so the voltage sets the speed in both cases. At
+    the no-load speed the motor back-EMF equals the supply voltage, so no torque remains.
+    Thrust grows with the squared speed, so halving the voltage quarters thrust-to-weight.
+    """
+    design = reference_design()
+    design[0, 0] = 1000.0
+    full = quadrotor_uav_model(design, 200.0)
+    half = quadrotor_uav_model(design, 200.0, battery_voltage=12.0)
+    for result, voltage in ((full, 24.0), (half, 12.0)):
+        speeds = result.speed_diagnostics
+        np.testing.assert_array_equal(speeds.voltage_bound_active, [True])
+        assert_allclose(speeds.no_load_speed_bound, [1000.0 * voltage / 60.0], rtol=1e-12)
+        assert_allclose(speeds.accepted_rotational_speed, speeds.no_load_speed_bound, rtol=1e-12)
+    assert_allclose(
+        half.speed_diagnostics.torque_limited_speed,
+        full.speed_diagnostics.torque_limited_speed,
+        rtol=1e-12,
+    )
+    assert_allclose(half.performance[0, 0] / full.performance[0, 0], 0.25, rtol=1e-12)
+
+
+def test_battery_voltage_scales_hover_time_while_the_speed_bound_is_inactive() -> None:
+    """Doubling the voltage doubles the battery energy and the ideal hover time.
+
+    The reference torque-limited speed, about 774 rev/s, stays below the no-load bound
+    2600*24/60 = 1040 rev/s. The bound is inactive at 24 V and 48 V, so thrust, speed, and the
+    geometry columns do not change.
+    """
+    baseline = quadrotor_uav_model(reference_design(), 200.0)
+    doubled = quadrotor_uav_model(reference_design(), 200.0, battery_voltage=48.0)
+    assert not np.any(baseline.speed_diagnostics.voltage_bound_active)
+    assert_allclose(doubled.performance[0, 1] / baseline.performance[0, 1], 2.0, rtol=1e-12)
+    assert_allclose(
+        doubled.performance[0, [0, 2, 3, 4]], baseline.performance[0, [0, 2, 3, 4]], atol=1e-12
+    )
+
+
+class _HalfSquareEvaluator:
+    """Return the deficits ``x - 0.5`` of two-variable designs with thrust-to-weight two."""
+
+    def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+        """Return performance deficits ``[x0 - 0.5, -1, x1 - 0.5]`` and physical deficit -1."""
+        designs = np.asarray(samples, dtype=np.float64)
+        count = len(designs)
+        performance = np.column_stack(
+            (designs[:, 0] - 0.5, np.full(count, -1.0), designs[:, 1] - 0.5)
+        )
+        output = MappingEvaluationOutput(
+            np.full((count, 1), 2.0), np.empty((count, 0)), None, np.ones(1), np.ones(0)
+        )
+        return DesignEvaluation(performance, np.full((count, 1), -1.0), output)
+
+
+def test_thrust_bridge_raises_only_positive_speed_deficits() -> None:
+    """The bridge adds ``1 - T/W`` to a positive speed deficit below hover thrust only.
+
+    Row 0 has T/W 0.5 and speed deficit 0.3, so the bridge gives 0.8. Row 1 has a satisfied
+    speed deficit and keeps it. Row 2 hovers (T/W 1.2) and keeps its speed deficit. Infinite
+    deficits become -1 and +1. Every sign is kept, so the set of qualified designs does not
+    change.
+    """
+    count = 3
+    evaluation = DesignEvaluation(
+        np.array([[0.0, -np.inf, 0.3], [0.0, -np.inf, -0.2], [0.0, -np.inf, 0.3]]),
+        np.array([[np.inf], [-1.0], [-2.0]]),
+        MappingEvaluationOutput(
+            np.array([[0.5], [0.5], [1.2]]), np.empty((count, 0)), None, np.ones(1), np.ones(0)
+        ),
+    )
+    assert_allclose(
+        bridged_deficits(evaluation),
+        [[0.0, -1.0, 0.8, 1.0], [0.0, -1.0, -0.2, -1.0], [0.0, -1.0, 0.3, -2.0]],
+        atol=1e-15,
+    )
+
+
+def test_qualified_start_skips_the_repair() -> None:
+    """A start whose deficits are all nonpositive becomes a seed without a repair call."""
+
+    def unusable_repair(*arguments: object) -> SeedRepair:
+        """Fail the test if the search calls the repair."""
+        raise AssertionError("a qualified start must not be repaired")
+
+    result = uav_seed_search(
+        _HalfSquareEvaluator(),
+        [0.0, 0.0],
+        [1.0, 1.0],
+        maximum_attempts=1,
+        number_seeds=1,
+        initial_samples=[[0.2, 0.1]],
+        repair=unusable_repair,
+    )
+    assert result.complete
+    assert result.repairs == (None,)
+    assert_allclose(result.seeds, [[0.2, 0.1]])
+    assert_allclose(result.best_candidate, [0.2, 0.1])
+
+
+@pytest.mark.parametrize("variant", [2, 4], ids=["racer", "spot-sprayer"])
+def test_stored_failing_start_is_repaired_and_checked_independently(variant: int) -> None:
+    """The default repair qualifies the stored racer and spot-sprayer starts.
+
+    With the voltage bound, the stored racer reaches thrust-to-weight of about 4.6, below its
+    requirement of five. The stored spot-sprayer has thrust below weight, so its modeled speed
+    is zero, a plateau without a speed gradient. The default phase I repair runs from each
+    start and must return a seed that passes the independent check: every deficit is
+    that passes the independent check: every deficit is nonpositive and the design lies
+    requires the same two repairs.
+    """
+    problem = uav_problem()
+    result = uav_seed_search(
+        uav_variant_evaluator(problem, variant),
+        problem.design_lower,
+        problem.design_upper,
+        maximum_attempts=1,
+        number_seeds=1,
+        initial_samples=problem.initial_designs[variant : variant + 1],
+    )
+    initial_residual = result.initial_residuals[0]
+    final_residual = result.residuals[0]
+    assert initial_residual is not None
+    assert np.max(initial_residual) > 0.0
+    assert result.attempts == 1
+    assert result.repairs[0] is not None
+    assert result.complete
+    assert result.seeds.shape == (1, 13)
+    seed = result.seeds[0]
+    assert final_residual is not None
+    assert np.all(final_residual <= 0.0)
+    assert np.all((problem.design_lower <= seed) & (seed <= problem.design_upper))
+
+
+@pytest.mark.parametrize("attempts,seeds", [(-1, 1), (1, 0), (1.5, 1), (True, 1)])
+def test_invalid_seed_search_budget_raises(attempts: object, seeds: object) -> None:
+    """A negative, fractional, or Boolean attempt count, or a zero seed target, raises."""
+    with pytest.raises(ValueError, match="budget"):
+        uav_seed_search(
+            _HalfSquareEvaluator(),
+            [0.0, 0.0],
+            [1.0, 1.0],
+            maximum_attempts=cast(int, attempts),
+            number_seeds=cast(int, seeds),
+            initial_samples=[[0.2, 0.1]],
+        )

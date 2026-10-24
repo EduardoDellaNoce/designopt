@@ -1,13 +1,15 @@
 """Optimize measures and scores derived from bottom-up mapping responses.
 
 Return a MappedOptimizationResult: the reconstructed full design, the free-coordinate solver result,
-and the retained ResponseRecord evidence of the mapping calls. Response output groups separate
+and the retained ResponseRecord evidence of the mapping calls. The Pareto entry point returns a
+MappedParetoResult with the reconstructed archive instead. Response output groups separate
 performance from physical-feasibility values. The mapping and evaluator interfaces are the core
 protocols ``designopt.core.BottomUpMapping`` and ``designopt.core.DesignEvaluator``. Restore fixed
 design coordinates before calling the mapping and reuse its latest response. The shared response
-cache avoids duplicate model work across objective and constraint requests. An identical request or
-a uniquely matched row subset reuses that response. Repeated coordinates with distinct observations
-do not permit ambiguous subset reuse.
+cache avoids duplicate model work across objective and constraint requests. Only a request with
+exactly the latest free-coordinate matrix reuses that response. This reuse assumes a
+deterministic mapping. ``noisy_repeat_evaluations=True`` disables it and qualifies the returned
+design with one fresh final observation.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -27,18 +29,21 @@ from designopt.core import (
     coerce_evaluation,
     coerce_mapping_result,
 )
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.core.evaluation import (
     ScoreFunction,
     ScoreOptions,
     deficit_to_label_score,
     finite_solver_residuals,
 )
+from designopt.point.evaluation import ObjectiveEvaluator
+from designopt.point.methods.pareto_search import ParetoSearchOptions
 from designopt.point.problem import (
     Bounds,
     EvaluationBudget,
     NonlinearConstraints,
     OptimizationProblem,
+    _as_real_scalar,
     as_points,
 )
 from designopt.point.results import (
@@ -92,24 +97,105 @@ class MappedOptimizationResult(ImmutableArrayRecord):
     design : FloatArray
         Full reconstructed selected design with fixed coordinates restored.
     objective : float
-        Selected scalar value copied from optimization.objective_value.
-        The solver scalarization and constraint terms determine its meaning.
+        Reported scalar objective of the selected design. It is positive infinity when the model
+        rejected the selected observation (raw ``+inf``), because the finite rejection
+        placeholder of the solver is not an objective value. In noisy mode it is the objective of
+        the fresh final observation on the solver's objective scale: the scalarization and
+        constraint terms of ``optimization.evaluation_options`` applied to the fresh mapped
+        values. Otherwise it equals
+        ``optimization.objective_value``. It is NaN (unavailable) when the evaluation budget
+        denied the initial batch, because the solver evaluated no design.
     optimization : OptimizationResult
-        Original solver result for the free coordinate problem.
+        Solver result for the free coordinate problem, with the final qualification applied to
+        ``feasible``, ``success``, ``status``, and ``message``. A failed qualification reports
+        status REJECTED_DESIGN, FINAL_FEASIBILITY_FAILED, or FINAL_OBJECTIVE_THRESHOLD_FAILED;
+        ``solver_status`` keeps the termination of the solver run. A non-Bayesian copy also
+        reports the qualified objective in ``objective_value``. A Bayesian copy reports positive
+        infinity for a rejected design (REJECTED_DESIGN) and otherwise keeps the objective of its
+        selected observation, because that record identifies the observation by index.
     evaluations : tuple[ResponseRecord, ...]
         Mapping response records selected by the configured retention policy.
     number_of_evaluations : int
-        Actual uncached model rows, independent of response retention.
+        Actual uncached model rows, independent of response retention. It includes the final
+        observation of noisy mode and any final observation of the selected design.
     response_retention : {"none", "metrics", "all"}
         Effective retained-response policy; metrics keeps first and final records.
     responses_truncated : bool
         Whether an explicit response-record cap discarded earlier records.
+    final_evaluation : ResponseRecord | None
+        Mapping record that qualified the returned design, the evidence behind ``feasible``,
+        ``status``, and the reported objective. In noisy mode it is the fresh final observation;
+        the returned objective and the final constraint check both come from it. In
+        deterministic mode it is the response of the returned design that final qualification
+        reused or observed once more. None after a denied initial batch. None also for a
+        deterministic Bayesian result: ``optimization.selected_observation_index`` identifies
+        its qualifying observation without a new model row, and ``response_retention="all"``
+        keeps the mapping record of the batch that holds it.
     """
 
     design: FloatArray
     objective: float
     optimization: OptimizationResult
     evaluations: tuple[ResponseRecord, ...]
+    number_of_evaluations: int = 0
+    response_retention: Literal["none", "metrics", "all"] = "metrics"
+    responses_truncated: bool = False
+    final_evaluation: ResponseRecord | None = None
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class MappedParetoResult(ImmutableArrayRecord):
+    """Mapped Pareto archive with reconstructed designs and per-row rejection evidence.
+
+    Return the nondominated archive of a mapped multiobjective search. A Pareto archive is a set
+    of feasible tradeoffs in which no design is no worse in every objective and strictly better in
+    at least one. Each archive row is reconstructed into a full design. Each row is qualified
+    against one model observation of its design: a raw ``+inf`` response rejects the row and
+    sets its objective row to positive infinity. In noisy mode the observation is fresh, and a
+    mapped residual above ``constraint_tolerance`` also fails the row.
+
+    Attributes
+    ----------
+    designs : FloatArray
+        Full archive designs with fixed coordinates restored, shape (n_archive, n_variables).
+    objectives : FloatArray
+        Objective rows aligned with ``designs``, shape (n_archive, n_objectives). In noisy mode
+        they come from the fresh archive observation. A rejected row holds positive infinity in
+        every column.
+    rejected : BoolArray
+        Boolean mask, shape (n_archive,). True marks an archive design that the model rejected.
+    final_feasible : BoolArray
+        Boolean mask, shape (n_archive,). True marks a row that passed the final check of its
+        observation. In deterministic mode it equals ``~rejected``. In noisy mode it also
+        requires mapped inequality residuals and absolute equality residuals within
+        ``constraint_tolerance``. ``optimization.feasible`` is True only when every row
+        passes.
+    optimization : MultiobjectiveOptimizationResult
+        Pareto-search result for the free-coordinate problem. When any archive row fails its
+        final check, it is a copy with ``feasible`` and ``success`` False and status
+        REJECTED_DESIGN (any rejected row) or FINAL_FEASIBILITY_FAILED. ``solver_status`` keeps
+        ``Feasible=false`` with 'RejectedDesign' or 'FinalFeasibilityFailed'. ``solver_status``
+        keeps the loop termination. Otherwise it is unchanged.
+    evaluations : tuple[ResponseRecord, ...]
+        Mapping response records selected by the configured retention policy.
+    final_evaluation : ResponseRecord | None
+        Observation of the archive designs used for the final check, or None for an empty
+        archive.
+    number_of_evaluations : int
+        Actual uncached model rows, including the archive observation.
+    response_retention : {"none", "metrics", "all"}
+        Effective retained-response policy; metrics keeps first and final records.
+    responses_truncated : bool
+        Whether an explicit response-record cap discarded earlier records.
+    """
+
+    designs: FloatArray
+    objectives: FloatArray
+    rejected: BoolArray
+    final_feasible: BoolArray
+    optimization: MultiobjectiveOptimizationResult
+    evaluations: tuple[ResponseRecord, ...]
+    final_evaluation: ResponseRecord | None = None
     number_of_evaluations: int = 0
     response_retention: Literal["none", "metrics", "all"] = "metrics"
     responses_truncated: bool = False
@@ -130,25 +216,34 @@ def optimize_quantities_of_interest(
     response_retention: Literal["none", "metrics", "all"] = "metrics",
     maximum_response_records: int | None = None,
     evaluation_budget: EvaluationBudget | None = None,
+    noisy_repeat_evaluations: bool = False,
+    constraint_tolerance: float = 1e-6,
 ) -> MappedOptimizationResult:
     """Optimize arbitrary quantities derived from one cached bottom-up response.
 
     Return a full reconstructed candidate from a solver that varies only free design coordinates.
     Map objective and constraint values from performance and physical response arrays.
-    Reuse an identical last response or its uniquely matched rows across callback output groups.
+    Reuse the last response only for an identical free-coordinate matrix.
     Retain records independently of that cache.
     Retain raw infinite requirement signals. A positive-infinity response rejects its row.
     Mappers receive only nonrejected rows. Multiple objective columns retain solver scalarization.
     Supplied mappers must handle an empty batch to establish unknown output widths.
     Once a width is known, an all-rejected batch does not call that mapper.
-    Rejected rows use finite objective placeholders and a permanent rejection inequality.
-    Inactive negative-infinity inequalities become finite satisfied solver residuals.
+    Rejected rows use the finite placeholders objective 1 and residual 0, and a permanent
+    rejection inequality. A rejected selected design reports the objective positive infinity.
+    An inequality mapper may return negative infinity only in a row whose raw response contains
+    negative infinity; it then becomes a finite satisfied solver residual.
     Ordinary mapper outputs remain finite; NaN always raises an error.
 
     Bottom-up mapping calculates model responses from design coordinates.
     The cache stores the last input and response so identical requests can reuse model work.
-    A unique row match lets final qualification reuse the selected batch observation.
-    Duplicate coordinates prevent row-subset reuse because their observations can differ.
+    Saving the response for identical requests is caching. It assumes a deterministic mapping.
+    A row subset of the latest batch is a new request, so it evaluates the mapping again. This
+    rule never pairs a row with the metadata of another batch.
+
+    With ``noisy_repeat_evaluations=True``, every solver request evaluates the mapping again.
+    After the solve, one fresh final observation of the returned design supplies the returned
+    objective and the final constraint evidence, so both describe the same model response.
 
     Parameters
     ----------
@@ -157,9 +252,12 @@ def optimize_quantities_of_interest(
         result that :func:`designopt.core.coerce_mapping_result` accepts. An absent output
         group becomes a zero-column matrix with one row per design.
     initial_design : object
-        Exactly one initial design, as a vector or a one-row sample-major matrix.
+        One initial design, as a vector or a one-row sample-major matrix, or an empty start
+        with zero rows (for example ``np.empty((0, n_variables))``).
         Population solvers generate candidates from this design and the bounds.
         Fixed coordinates retain this design's values for every candidate.
+        An empty start requires full ordered bounds and no fixed variable. The solver then
+        receives a ``(0, n_free)`` initial design; a solver that needs a start raises an error.
     lower : object
         Lower bounds for every design coordinate or only the nonfixed coordinates.
         For nonfixed-only bounds, use their original design coordinate order.
@@ -174,7 +272,9 @@ def optimize_quantities_of_interest(
         Rejected rows are omitted. An empty batch can establish an unknown output width.
     inequality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
         Optional mapper called with the same two response matrices as objective.
-        Return inequality residual columns; values <= 0 are feasible.
+        Return inequality residual columns; values <= 0 are feasible. Negative infinity marks
+        an inactive inequality and is valid only in a row whose raw performance or physical
+        response contains negative infinity; otherwise it raises ``ValueError``.
     equality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
         Optional mapper called with the same two response matrices as objective.
         Return equality residual columns; zero values are feasible.
@@ -182,7 +282,8 @@ def optimize_quantities_of_interest(
         Boolean mask with one entry per design variable; true entries stay at their initial values.
         None leaves every coordinate free. At least one coordinate must remain free.
     solver : str | SolverFunction
-        Optimization solver invoked by the workflow.
+        Optimization solver invoked by the workflow. ``"pareto-search"`` raises ``ValueError``;
+        use :func:`optimize_quantities_of_interest_pareto` for a mapped Pareto front.
     options : SolverOptions | None
         Options record of the selected solver, for example ``ScipyMinimizeOptions`` for the
         default ``"scipy-minimize"``. A custom solver receives the value unchanged. Solver
@@ -194,17 +295,61 @@ def optimize_quantities_of_interest(
         Optional hard cap on retained records in ``all`` mode; keep the newest
         records when full. Actual evaluated rows are always counted.
     evaluation_budget : EvaluationBudget | None
-        Optional solver callback row caps, including cache hits. Uncached model
-        rows are reported separately in ``number_of_evaluations``.
+        Optional total solver callback row cap, including cache hits. Uncached model
+        rows are reported separately in ``number_of_evaluations``. The final observation of
+        the returned design is not a solver callback, so the budget does not limit it.
+    noisy_repeat_evaluations : bool, default=False
+        Request independent mapping observations. True evaluates the mapping again for every
+        solver request and takes one fresh final observation of the returned design. The
+        returned objective and the final constraint check then come from that observation.
+        ``optimization.feasible`` is False when the final check fails, the solver verdict when
+        it passes, and None when the solver gave no verdict. An ``OBJECTIVE_THRESHOLD`` stop is
+        rechecked against the final objective; a failed recheck sets ``success`` False and the
+        status FINAL_OBJECTIVE_THRESHOLD_FAILED.
+    constraint_tolerance : float, default=1e-6
+        Finite nonnegative residual allowance of the final noisy-observation check, applied to
+        the mapped inequality residuals and to the absolute mapped equality residuals. The
+        solver's own check keeps the solver's tolerance; give both the same value to judge both
+        observations alike. Deterministic mode does not use it.
 
     Returns
     -------
     MappedOptimizationResult
-        Reconstructed full candidate, scalar objective, free-coordinate solver result, and
-        retained mapping response records.
+        Reconstructed full candidate, scalar objective, free-coordinate solver result, retained
+        mapping response records, and the mapping record that qualified the returned design.
+        The objective is positive infinity when the model rejected the selected design.
+
+    Raises
+    ------
+    ValueError
+        The inputs are invalid, ``solver`` is ``"pareto-search"``, a mapper returns a value that
+        its channel does not allow, or ``constraint_tolerance`` is negative or not finite.
+    TypeError
+        ``noisy_repeat_evaluations`` is not a boolean or ``fixed_variables`` is not a boolean
+        mask.
 
     Notes
     -----
+    Final qualification checks the selected observation, independently of solver completion
+    flags. In deterministic mode, the selected observation is the latest response when it
+    describes exactly the returned design; otherwise the workflow observes that design once
+    more. ``final_evaluation`` keeps that record. A Bayesian result supplies its selected
+    observation by index instead and needs no model row. A raw ``+inf`` rejection then sets
+    ``feasible`` and ``success`` False and the status REJECTED_DESIGN. A failed noisy residual
+    check reports FINAL_FEASIBILITY_FAILED. Each failure keeps ``solver_status``, the termination
+    of the solver run, because the qualification describes the returned design and not the run. When
+    the evaluation budget denied the initial batch, the solver evaluated no design and reports a
+    NaN objective. Then no final observation runs in either mode: ``objective`` stays NaN and
+    NaN and ``optimization.feasible`` stays None.
+
+    Noisy mode combines two checks of the returned design. The solver's own verdict covers
+    every requirement that the solver received, with the solver's tolerance; it includes the
+    bounds, linear constraints, and integer variables that this workflow does not see. The final
+    observation check requires no raw ``+inf`` rejection and mapped residuals within
+    ``constraint_tolerance``. ``feasible`` is True only when both pass. It is None when the final
+    check passes and the solver gave no verdict, because requirements that only the solver sees
+    stay unverified.
+
     For initial_design=[2, 5, 7] and fixed_variables=[False, True, False],
     lower=[0, 3] and upper=[4, 9] bound coordinates 0 and 2.
     Coordinate 1 stays at 5; both reconstructed bounds for that coordinate equal 5.
@@ -212,30 +357,8 @@ def optimize_quantities_of_interest(
     The mapping receives reconstructed full designs.
     """
 
-    def measures(designs: FloatArray) -> _ResponseParts:
-        """Return the mapping measures of full designs with absent groups as empty matrices.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Full design rows with fixed coordinates restored.
-
-        Returns
-        -------
-        _ResponseParts
-            Performance and physical-feasibility measure matrices with one row per design,
-            and the mapping metadata. An absent group has zero columns.
-        """
-        result = coerce_mapping_result(mapping.response(designs), designs.shape[0])
-        absent = np.empty((designs.shape[0], 0))
-        return (
-            absent if result.performance is None else result.performance,
-            absent if result.physical_feasibility is None else result.physical_feasibility,
-            result.metadata,
-        )
-
     return _optimize_mapped_quantities(
-        measures,
+        lambda designs: _mapping_measures(mapping, designs),
         initial_design,
         lower,
         upper,
@@ -248,6 +371,233 @@ def optimize_quantities_of_interest(
         response_retention=response_retention,
         maximum_response_records=maximum_response_records,
         evaluation_budget=evaluation_budget,
+        noisy_repeat_evaluations=noisy_repeat_evaluations,
+        constraint_tolerance=constraint_tolerance,
+    )
+
+
+def optimize_quantities_of_interest_pareto(
+    mapping: BottomUpMapping,
+    initial_design: object,
+    lower: object,
+    upper: object,
+    objective: Callable[[FloatArray, FloatArray], FloatArray],
+    *,
+    inequality: Callable[[FloatArray, FloatArray], FloatArray | float] | None = None,
+    equality: Callable[[FloatArray, FloatArray], FloatArray | float] | None = None,
+    fixed_variables: object | None = None,
+    options: ParetoSearchOptions | None = None,
+    response_retention: Literal["none", "metrics", "all"] = "metrics",
+    maximum_response_records: int | None = None,
+    evaluation_budget: EvaluationBudget | None = None,
+    noisy_repeat_evaluations: bool = False,
+    constraint_tolerance: float = 1e-6,
+) -> MappedParetoResult:
+    """Approximate the Pareto front of quantities derived from one cached bottom-up response.
+
+    Run ``pareto-search`` on the mapped objective columns and return the reconstructed archive.
+    The objective mapper returns two or more columns, one per minimized quantity, so the search
+    keeps the objectives separate instead of scalarizing them. Constraint mappers, raw rejection,
+    the latest-response cache, and response retention follow
+    :func:`optimize_quantities_of_interest`. The cache assumes a deterministic mapping, unless
+    ``noisy_repeat_evaluations`` is True.
+
+    After the search, the workflow observes the archive designs once and qualifies each row:
+
+    1. Observe the archive. Deterministic mode reuses the latest response when it holds exactly
+       these rows. Noisy mode observes every archive design once more.
+    2. Reject each row with a raw ``+inf`` response: ``rejected`` is True and its objective row
+       is positive infinity.
+    3. In noisy mode, take the returned objective rows from the mapped objective of the fresh
+       observation, and fail each row whose mapped inequality residual, or absolute mapped
+       equality residual, exceeds ``constraint_tolerance``.
+    4. ``final_feasible`` keeps the per-row verdict. When any row fails, ``optimization`` is a
+       copy with ``feasible`` and ``success`` False and the status REJECTED_DESIGN (any
+       rejected row) or FINAL_FEASIBILITY_FAILED. ``solver_status`` keeps the loop termination.
+       ``RejectedDesign`` or ``FinalFeasibilityFailed`` with cleared completion flags.
+       ``solver_status`` keeps the loop termination.
+
+    The permanent rejection inequality normally keeps rejected rows out of the archive already;
+    this check verifies the returned rows from the model evidence, independently of the solver
+    tolerance. It costs up to one model row per archive design.
+    Pareto objectives are not scalarized, so the fresh objective rows are already on the scale
+    of the archive objectives.
+
+    Parameters
+    ----------
+    mapping : BottomUpMapping
+        Bottom-up response provider for full design rows, as for
+        :func:`optimize_quantities_of_interest`.
+    initial_design : object
+        One initial design, as a vector or one-row matrix, or an empty start with zero rows.
+        The Pareto search adds generated members to complete its population. An empty start
+        requires full ordered bounds and no fixed variable.
+    lower, upper : object
+        Bounds for every design coordinate or only for the nonfixed coordinates, as for
+        :func:`optimize_quantities_of_interest`.
+    objective : Callable[[FloatArray, FloatArray], FloatArray]
+        Mapper called as objective(performance, physical_feasibility) on usable rows. Return one
+        row per input row and at least two objective columns.
+    inequality, equality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
+        Optional constraint mappers with the rules of :func:`optimize_quantities_of_interest`.
+    fixed_variables : object | None
+        Boolean mask with one entry per design variable; true entries stay at their initial
+        values. None leaves every coordinate free.
+    options : ParetoSearchOptions | None
+        Pareto-search controls. None uses the defaults of ``ParetoSearchOptions``.
+    response_retention : {"none", "metrics", "all"}, default="metrics"
+        Retain no responses, first/final responses, or every uncached response.
+    maximum_response_records : int or None
+        Optional hard cap on retained records in ``all`` mode.
+    evaluation_budget : EvaluationBudget | None
+        Optional total solver callback row cap. The archive observation is not a solver callback.
+    noisy_repeat_evaluations : bool, default=False
+        Request independent mapping observations, as for
+        :func:`optimize_quantities_of_interest`. True evaluates the mapping again for every
+        solver request and observes every archive design once more after the search. The
+        returned objective rows and the final residual check then come from that observation.
+    constraint_tolerance : float, default=1e-6
+        Finite nonnegative residual allowance of the final noisy-observation check, applied to
+        the mapped inequality residuals and to the absolute mapped equality residuals of each
+        archive row. Deterministic mode does not use it.
+
+    Returns
+    -------
+    MappedParetoResult
+        Reconstructed full archive designs, objective rows, per-row rejection and final
+        feasibility masks, the Pareto-search result, retained responses, the archive
+        observation, and actual model rows.
+
+    Raises
+    ------
+    ValueError
+        The inputs are invalid, the objective mapper returns fewer than two columns, a mapper
+        returns a value that its channel does not allow, or ``constraint_tolerance`` is negative
+        or not finite.
+    TypeError
+        ``noisy_repeat_evaluations`` is not a boolean.
+
+    Notes
+    -----
+    Pareto search ranks feasible members by nondominated fronts and crowding distance and ranks
+    infeasible members by their summed overall constraint violation. Success does not certify
+    that the complete Pareto front was found.
+    """
+    if not isinstance(noisy_repeat_evaluations, bool):
+        raise TypeError("noisy_repeat_evaluations must be a boolean.")
+    tolerance = _as_real_scalar(constraint_tolerance, name="constraint_tolerance")
+    if not np.isfinite(tolerance) or tolerance < 0.0:
+        raise ValueError("constraint_tolerance must be finite and nonnegative.")
+    initial, bounds, fixed = _workflow_inputs(initial_design, lower, upper, fixed_variables)
+    cache = _ResponseCache(
+        lambda designs: _mapping_measures(mapping, designs),
+        initial,
+        fixed,
+        response_retention,
+        maximum_response_records,
+        noisy=noisy_repeat_evaluations,
+    )
+
+    def mapped_objective(free_points: FloatArray) -> FloatArray:
+        """Return the mapped objective columns of free design rows.
+
+        Parameters
+        ----------
+        free_points : FloatArray
+            Free design coordinates, with samples in rows and coordinates in columns.
+
+        Returns
+        -------
+        FloatArray
+            Objective rows, shape (n_samples, n_objectives); rejected rows hold placeholders.
+        """
+        return _mapped_values(cache, cache.evaluate(free_points), objective, "objective")
+
+    free_problem = OptimizationProblem(
+        objective=mapped_objective,
+        initial_design=initial[:, ~fixed],
+        bounds=Bounds(bounds.lower[~fixed], bounds.upper[~fixed]),
+        constraints=_mapped_constraints(cache, inequality, equality),
+        evaluation_budget=evaluation_budget,
+    )
+    optimization = solve(free_problem, "pareto-search", options=options)
+    if not isinstance(optimization, MultiobjectiveOptimizationResult):
+        raise TypeError("pareto-search must return a MultiobjectiveOptimizationResult.")
+    # Step 1: observe the archive once. Noisy mode requests a fresh observation of every row.
+    archive = optimization.pareto_designs
+    final_evaluation: ResponseRecord | None = None
+    objectives = np.array(optimization.pareto_objectives, dtype=np.float64)
+    rejected = np.zeros(archive.shape[0], dtype=np.bool_)
+    final_feasible = np.zeros(archive.shape[0], dtype=np.bool_)
+    if archive.shape[0]:
+        final_evaluation = cache.evaluate(archive, fresh=noisy_repeat_evaluations)
+        # Step 2: a raw +inf response rejects its row.
+        rejected = _rejected_rows(final_evaluation)
+        final_feasible = ~rejected
+        if noisy_repeat_evaluations:
+            # Step 3: the fresh observation supplies the returned objective rows and the final
+            # residual check of each row. The last inequality column is the rejection signal,
+            # which step 2 already owns.
+            objectives = _mapped_values(cache, final_evaluation, objective, "objective")
+            final_inequality, final_equality = _constraint_values(
+                cache, final_evaluation, inequality, equality
+            )
+            residuals_violated = np.any(final_inequality[:, :-1] > tolerance, axis=1) | np.any(
+                np.abs(final_equality) > tolerance, axis=1
+            )
+            final_feasible = final_feasible & ~residuals_violated
+    objectives[rejected] = np.inf
+    if not np.all(final_feasible):
+        # Step 4: a failed archive row withdraws success. Both statuses (REJECTED_DESIGN and
+        # FINAL_FEASIBILITY_FAILED) also make the derived property optimization.feasible False.
+        # solver_status keeps the termination of the loop.
+        any_rejected = bool(np.any(rejected))
+        optimization = replace(
+            optimization,
+            success=False,
+            status=OptimizationStatus.REJECTED_DESIGN
+            if any_rejected
+            else OptimizationStatus.FINAL_FEASIBILITY_FAILED,
+            message="The model explicitly rejects an archive design."
+            if any_rejected
+            else "The final observation of an archive design violates a mapped constraint.",
+        )
+    return MappedParetoResult(
+        designs=cache.expand(archive),
+        objectives=objectives,
+        rejected=rejected,
+        final_feasible=final_feasible,
+        optimization=optimization,
+        evaluations=tuple(cache.history),
+        final_evaluation=final_evaluation,
+        number_of_evaluations=cache.number_of_evaluations,
+        response_retention=response_retention,
+        responses_truncated=cache.responses_truncated,
+    )
+
+
+def _mapping_measures(mapping: BottomUpMapping, designs: FloatArray) -> _ResponseParts:
+    """Return the mapping measures of full designs with absent groups as empty matrices.
+
+    Parameters
+    ----------
+    mapping : BottomUpMapping
+        Bottom-up response provider.
+    designs : FloatArray
+        Full design rows with fixed coordinates restored.
+
+    Returns
+    -------
+    _ResponseParts
+        Performance and physical-feasibility measure matrices with one row per design,
+        and the mapping metadata. An absent group has zero columns.
+    """
+    result = coerce_mapping_result(mapping.response(designs), designs.shape[0])
+    absent = np.empty((designs.shape[0], 0))
+    return (
+        absent if result.performance is None else result.performance,
+        absent if result.physical_feasibility is None else result.physical_feasibility,
+        result.metadata,
     )
 
 
@@ -267,6 +617,9 @@ def _optimize_mapped_quantities(
     maximum_response_records: int | None = None,
     evaluation_budget: EvaluationBudget | None = None,
     objective_width: int | None = None,
+    noisy_repeat_evaluations: bool = False,
+    constraint_tolerance: float = 1e-6,
+    physical_feasibility_check: bool = False,
 ) -> MappedOptimizationResult:
     """Run the shared mapped workflow with an optionally known objective width.
 
@@ -274,6 +627,20 @@ def _optimize_mapped_quantities(
     supplies width one, so entirely rejected rows never require its score callback.
     An unknown mapper width requires one empty usable batch to establish its output shape.
     Keep raw response evidence independent of the finite values supplied to solvers.
+
+    The workflow has four steps:
+
+    1. Validate the inputs and build the free-coordinate problem on a shared response cache.
+    2. Solve it with the selected solver.
+    3. Find the observation that qualifies the returned design: a fresh final observation in
+       noisy mode, otherwise the selected observation.
+    4. Qualify the solver result with that observation, report the objective, and keep the
+       qualifying mapping record in ``final_evaluation``.
+
+    A NaN solver objective marks a run without an evaluated design: the evaluation budget denied
+    the initial batch. Steps 3 and 4 then observe nothing, so no model row is added for a design
+    that the solver never evaluated. Feasibility stays unavailable (``None``) and the objective
+    stays NaN.
 
     Parameters
     ----------
@@ -289,15 +656,37 @@ def _optimize_mapped_quantities(
     response_retention, maximum_response_records
         Raw response retention policy and optional retained-record limit.
     evaluation_budget
-        Optional objective and constraint callback row limits.
+        Optional total cap on the solver callback rows, objective and constraint rows together.
     objective_width
         Known output columns or None when the quantity mapper must declare its width.
+    noisy_repeat_evaluations
+        True disables response reuse during the solve and qualifies the returned design with one
+        fresh final observation.
+    constraint_tolerance
+        Finite nonnegative residual allowance of the final noisy-observation check.
+    physical_feasibility_check
+        True (performance score) also requires every raw physical deficit of the qualifying
+        observation to be at most zero.
 
     Returns
     -------
     MappedOptimizationResult
-        Full candidate, solver result, raw response evidence, and actual model row count.
+        Full candidate, qualified solver result, reported objective, raw response evidence,
+        actual model row count, and the mapping record that qualified the returned design.
+
+    Raises
+    ------
+    ValueError
+        The solver returns a Pareto result, or ``constraint_tolerance`` is negative or not
+        finite.
+    TypeError
+        ``noisy_repeat_evaluations`` is not a boolean.
     """
+    if not isinstance(noisy_repeat_evaluations, bool):
+        raise TypeError("noisy_repeat_evaluations must be a boolean.")
+    tolerance = _as_real_scalar(constraint_tolerance, name="constraint_tolerance")
+    if not np.isfinite(tolerance) or tolerance < 0.0:
+        raise ValueError("constraint_tolerance must be finite and nonnegative.")
     initial, bounds, fixed = _workflow_inputs(initial_design, lower, upper, fixed_variables)
     cache = _ResponseCache(
         response,
@@ -306,6 +695,7 @@ def _optimize_mapped_quantities(
         response_retention,
         maximum_response_records,
         objective_width=objective_width,
+        noisy=noisy_repeat_evaluations,
     )
 
     def mapped_objective(free_points: FloatArray) -> FloatArray | float:
@@ -313,7 +703,7 @@ def _optimize_mapped_quantities(
 
         Restore fixed coordinates through the response cache and pass both measure channels to
         objective. The shared cache avoids reevaluating the mapping for repeated identical
-        free-coordinate matrices.
+        free-coordinate matrices, except in noisy mode.
 
         Parameters
         ----------
@@ -327,9 +717,9 @@ def _optimize_mapped_quantities(
             cached performance and physical-feasibility response.
         """
         response = cache.evaluate(free_points)
-        values = _mapped_values(cache, response, objective, "objective")
-        return values[:, 0] if values.shape[1] == 1 else values
+        return _solver_objective(_mapped_values(cache, response, objective, "objective"))
 
+    # Step 1: the free-coordinate problem shares one response cache across both channels.
     constraints = _mapped_constraints(cache, inequality, equality)
     free_problem = OptimizationProblem(
         objective=mapped_objective,
@@ -338,19 +728,60 @@ def _optimize_mapped_quantities(
         constraints=constraints,
         evaluation_budget=evaluation_budget,
     )
+    # Step 2: solve.
     optimization = solve(free_problem, solver, options=options)
     if isinstance(optimization, MultiobjectiveOptimizationResult):
-        raise ValueError("mapped scalar optimization cannot use pareto-search.")
-    optimization = _qualify_rejection_evidence(cache, optimization)
-    design = cache.expand(optimization.point.reshape(1, -1))[0]
+        raise ValueError(
+            "mapped scalar optimization cannot use pareto-search; "
+            "use optimize_quantities_of_interest_pareto."
+        )
+    point = optimization.point.reshape(1, -1)
+    final_evaluation: ResponseRecord | None = None
+    if np.isnan(optimization.objective_value):
+        # The budget denied the initial batch, so the solver evaluated no design. Observe
+        # nothing more: qualification stays unavailable (feasible None) and the objective NaN.
+        reported_objective = optimization.objective_value
+    elif noisy_repeat_evaluations:
+        # Steps 3 and 4, noisy mode: one fresh observation of the returned design supplies the
+        # returned objective and the final constraint evidence, so both describe one response.
+        final_evaluation = cache.evaluate(point, fresh=True)
+        final_constraints = _constraint_values(cache, final_evaluation, inequality, equality)
+        if bool(_rejected_rows(final_evaluation)[0]):
+            reported_objective = np.inf
+        else:
+            reported_objective = _final_objective(
+                free_problem,
+                optimization,
+                _mapped_values(cache, final_evaluation, objective, "objective"),
+                final_constraints,
+            )
+        optimization = _qualify_noisy_final_observation(
+            optimization,
+            final_evaluation,
+            reported_objective,
+            final_constraints,
+            constraint_tolerance=tolerance,
+            physical_feasibility_check=physical_feasibility_check,
+            objective_threshold=_objective_threshold(optimization, options),
+        )
+    else:
+        # Steps 3 and 4, deterministic mode: qualify the selected observation of the design and
+        # keep its mapping record (None for a Bayesian result, qualified by index).
+        optimization, final_evaluation = _qualify_rejection_evidence(
+            cache, optimization, physical_feasibility_check=physical_feasibility_check
+        )
+        # A rejected design reports positive infinity instead of the finite solver placeholder.
+        reported_objective = optimization.objective_value
+    design = cache.expand(point)[0]
     return MappedOptimizationResult(
         design=design,
-        objective=optimization.objective_value,
+        objective=float(reported_objective),
         optimization=optimization,
         evaluations=tuple(cache.history),
         number_of_evaluations=cache.number_of_evaluations,
         response_retention=response_retention,
         responses_truncated=cache.responses_truncated,
+        final_evaluation=final_evaluation,
     )
 
 
@@ -372,6 +803,7 @@ def optimize_performance_score(
     response_retention: Literal["none", "metrics", "all"] = "metrics",
     maximum_response_records: int | None = None,
     evaluation_budget: EvaluationBudget | None = None,
+    noisy_repeat_evaluations: bool = False,
 ) -> MappedOptimizationResult:
     """Minimize performance-deficit score subject to physical feasibility.
 
@@ -384,6 +816,13 @@ def optimize_performance_score(
     negative values give satisfaction margins.
     A sequence supplies arguments by order; a dictionary-like mapping supplies arguments by name.
 
+    The solver tolerance guides the search; final feasibility uses the requirement label
+    ``deficit <= 0``. After the solve, the workflow reads the raw physical deficits of the
+    selected observation. If any of them is positive, the result reports ``feasible`` and
+    ``success`` False and the status FINAL_FEASIBILITY_FAILED, whatever the solver reported. A
+    raw ``+inf`` deficit rejects the design: the status is REJECTED_DESIGN and the reported
+    objective is positive infinity. ``solver_status`` keeps the termination of the solver run.
+
     Parameters
     ----------
     evaluator : DesignEvaluator
@@ -391,9 +830,10 @@ def optimize_performance_score(
         Its ``evaluate`` method returns a result that :func:`designopt.core.coerce_evaluation`
         accepts. A measure result, such as ``MappingResult``, raises TypeError.
     initial_design : object
-        Exactly one initial design, as a vector or a one-row sample-major matrix.
-        Population solvers generate candidates from this design and the bounds.
-        Fixed coordinates retain this design's values for every candidate.
+        One initial design, as a vector or a one-row sample-major matrix, or an empty start
+        with zero rows. Population solvers generate candidates from this design and the bounds.
+        Fixed coordinates retain this design's values for every candidate. An empty start
+        requires full ordered bounds and no fixed variable.
     lower : object
         Lower bounds for every design coordinate or only the nonfixed coordinates.
         For nonfixed-only bounds, use their original design coordinate order.
@@ -426,16 +866,34 @@ def optimize_performance_score(
     maximum_response_records : int or None
         Optional bound on retained records in ``all`` mode.
     evaluation_budget : EvaluationBudget | None
-        Optional complete solver callback row caps, including cached requests.
+        Optional total solver callback row cap, including cached requests.
+    noisy_repeat_evaluations : bool, default=False
+        Request independent evaluator observations, as for
+        :func:`optimize_quantities_of_interest`. The final check of the fresh observation is
+        no raw ``+inf`` rejection and every raw physical deficit at most zero.
 
     Returns
     -------
     MappedOptimizationResult
-        Full selected candidate, weighted deficit score, original solver result, and retained
-        evaluator response records.
+        Full selected candidate, weighted deficit score, qualified solver result, retained
+        evaluator response records, and the evaluator record that qualified the returned
+        design. The score is positive infinity when the evaluator rejected the selected design.
 
     Notes
     -----
+    The weighted physical residuals that the solver receives are ``finite_solver_residuals``
+    of the raw deficits of the usable rows. Their signs equal the raw deficit signs, because the
+    weights are positive and ``-inf`` maps to -1. A rejected row (any raw ``+inf``) gets the
+    objective placeholder 1, the residual placeholder 0 in every physical column, and the
+    rejection column +1. Its partial
+    physical deficits are not trusted solver evidence, so all rejected rows rank equally in a
+    solver that ranks infeasible rows by summed violation. A solver tolerance ``t`` accepts a
+    residual up to ``t``, that is a raw deficit up to ``t / weight``. Such a design violates its
+    requirement label, so final qualification reports it as infeasible. A Bayesian result
+    supplies the selected observation through ``selected_constraints``; other results use the
+    response of the returned design. After a denied initial batch, the solver evaluated no
+    design, so no observation qualifies it: the score stays NaN and ``feasible`` stays None.
+
     For initial_design=[2, 5, 7] and fixed_variables=[False, True, False],
     lower=[0, 3] and upper=[4, 9] bound coordinates 0 and 2.
     Coordinate 1 stays at 5; both reconstructed bounds for that coordinate equal 5.
@@ -504,7 +962,9 @@ def optimize_performance_score(
 
         Multiply physical residual columns by positive weights and replace inactive -infinity values
         with -1. A finite negative residual marks a satisfied inactive solver constraint while
-        retained response evidence keeps its original output value.
+        retained response evidence keeps its original output value. The workflow calls this
+        mapper with the usable rows only, so it never receives a ``+inf`` deficit; rejected rows
+        get the residual placeholder 0.
 
         Parameters
         ----------
@@ -534,6 +994,8 @@ def optimize_performance_score(
         maximum_response_records=maximum_response_records,
         evaluation_budget=evaluation_budget,
         objective_width=1,
+        noisy_repeat_evaluations=noisy_repeat_evaluations,
+        physical_feasibility_check=True,
     )
 
 
@@ -541,9 +1003,12 @@ class _ResponseCache:
     """Latest-response cache shared by mapped objectives and constraints.
 
     Retain the latest exact free-coordinate matrix and its reconstructed mapping response.
-    Identical requests or unique row subsets reuse the cached response.
-    Ambiguous duplicate-row requests evaluate the mapping and increase model row counts.
-    Retention policy controls saved records separately from the live cache.
+    Only an identical request reuses the cached response. Any other request, including a row
+    subset or a reordering of the latest batch, evaluates the mapping and increases the model
+    row count. Exact-matrix reuse is correct under the deterministic-mapping assumption, and a
+    reused record always pairs its rows with the metadata of their own batch. In noisy mode the
+    cache never reuses a response. Retention policy controls saved records separately from the
+    live cache.
     """
 
     def __init__(
@@ -555,11 +1020,14 @@ class _ResponseCache:
         maximum_records: int | None,
         *,
         objective_width: int | None = None,
+        noisy: bool = False,
     ) -> None:
-        """Validate response retention and initialize the latest-response and row-index state.
+        """Validate response retention and initialize the latest-response state.
 
         Copy the fixed-coordinate reference design and store an optional known objective width.
-        Retained records and callback row totals remain separate from the reusable latest response.
+        An empty start (zero initial rows) has no fixed coordinate, so its reference row is a
+        placeholder that :meth:`expand` always overwrites. Retained records and callback row
+        totals remain separate from the reusable latest response. ``noisy`` True disables reuse.
         """
         if retention not in ("none", "metrics", "all"):
             raise ValueError("response_retention must be none, metrics, or all")
@@ -570,11 +1038,11 @@ class _ResponseCache:
         ):
             raise ValueError("maximum_response_records must be a positive integer or None")
         self.response = response
-        self.initial = initial[0].copy()
+        self.initial = initial[0].copy() if initial.shape[0] else np.zeros(fixed.shape[0])
         self.fixed = fixed
+        self.noisy = noisy
         self.last_free: FloatArray | None = None
         self.last_record: ResponseRecord | None = None
-        self.last_rows: dict[tuple[float, ...], int | None] = {}
         self.history: list[ResponseRecord] = []
         self.retention = retention
         self.maximum_records = maximum_records
@@ -583,8 +1051,6 @@ class _ResponseCache:
         self.mapper_widths: dict[str, int] = (
             {} if objective_width is None else {"objective": objective_width}
         )
-        self.last_served_record: ResponseRecord | None = None
-        self.last_served_free: FloatArray | None = None
 
     def expand(self, free_points: object) -> FloatArray:
         """Restore fixed coordinates for each free design row.
@@ -607,62 +1073,39 @@ class _ResponseCache:
         full[:, ~self.fixed] = free
         return full
 
-    def evaluate(self, free_points: object) -> ResponseRecord:
-        """Evaluate a full mapped response, reusing the latest unambiguous evidence.
+    def evaluate(self, free_points: object, *, fresh: bool = False) -> ResponseRecord:
+        """Evaluate a full mapped response, reusing the latest response for an identical request.
 
-        Return the cached response for an identical free-coordinate matrix or uniquely matched rows.
-        Otherwise evaluate and normalize a new full response.
-        Duplicate coordinates in the cached batch prevent ambiguous row-subset reuse.
-        Index exact coordinate tuples once per new batch, then look up requested rows.
-        Equal numeric tuples share a key, including positive and negative zero.
-        This hash-table lookup avoids comparing every requested row with every cached row.
-        Keep optional opaque metadata unchanged when selecting rows.
-        Count only uncached model rows and retain records under none, metrics, or all policy.
-        Metrics keeps the first and most recent records; a finite all-mode cap discards older
-        records.
+        Return the cached response when the free-coordinate matrix equals the latest evaluated
+        matrix exactly; equal values match, including positive and negative zero. Otherwise
+        evaluate and normalize a new full response. Noisy mode and ``fresh=True`` always
+        evaluate a new response. Count only uncached model rows and retain records under none,
+        metrics, or all policy. Metrics keeps the first and most recent records; a finite
+        all-mode cap discards older records.
 
         Parameters
         ----------
         free_points : object
             Free design coordinates, with samples in rows and coordinates in columns.
+        fresh : bool, default=False
+            True requests an independent new observation even for an identical request.
 
         Returns
         -------
         ResponseRecord
             Expanded full designs, normalized performance and physical arrays,
-            and optional metadata; repeated identical points return the cached record.
+            and optional metadata; a reused request returns the cached record itself.
         """
         free = as_points(free_points, dimension=int(np.count_nonzero(~self.fixed)))
-        if self.last_free is not None and np.array_equal(free, self.last_free):
+        reusable = not (fresh or self.noisy)
+        if reusable and self.last_free is not None and np.array_equal(free, self.last_free):
             assert self.last_record is not None
-            self.last_served_record = self.last_record
-            self.last_served_free = free.copy()
             return self.last_record
-        if self.last_free is not None and free.shape[0] > 0:
-            indices = [self.last_rows.get(tuple(row)) for row in free]
-            if all(index is not None for index in indices):
-                assert self.last_record is not None
-                selected = np.asarray(indices, dtype=np.intp)
-                record = ResponseRecord(
-                    self.last_record.designs[selected],
-                    self.last_record.performance[selected],
-                    self.last_record.physical_feasibility[selected],
-                    self.last_record.metadata,
-                )
-                self.last_served_record = record
-                self.last_served_free = free.copy()
-                return record
         designs = self.expand(free)
         performance, physical, metadata = self.response(designs)
         record = ResponseRecord(designs, performance, physical, metadata)
         self.last_free = free.copy()
         self.last_record = record
-        self.last_rows = {}
-        for index, row in enumerate(free):
-            key = tuple(row)
-            self.last_rows[key] = None if key in self.last_rows else index
-        self.last_served_record = record
-        self.last_served_free = free.copy()
         self.number_of_evaluations += designs.shape[0]
         if self.retention == "all":
             self.history.append(record)
@@ -721,21 +1164,51 @@ def _mapped_constraints(
             Inequality and equality outputs mapped from the cached response;
             absent groups are empty matrices with one sample per row.
         """
-        response = cache.evaluate(points)
-        inequality_values: FloatArray | float = (
-            np.empty((points.shape[0], 0))
-            if inequality is None
-            else _mapped_values(cache, response, inequality, "inequality")
-        )
-        equality_values: FloatArray | float = (
-            np.empty((points.shape[0], 0))
-            if equality is None
-            else _mapped_values(cache, response, equality, "equality")
-        )
-        rejection = np.where(_rejected_rows(response), 1.0, -1.0).reshape(-1, 1)
-        return np.hstack((inequality_values, rejection)), equality_values
+        return _constraint_values(cache, cache.evaluate(points), inequality, equality)
 
     return NonlinearConstraints(combined=combined)
+
+
+def _constraint_values(
+    cache: _ResponseCache,
+    response: ResponseRecord,
+    inequality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
+    equality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
+) -> tuple[FloatArray, FloatArray]:
+    """Map one response record to finite solver inequality and equality residuals.
+
+    Apply each supplied residual mapper to the usable rows of ``response`` and append the
+    unweighted rejection column: +1 for a rejected row and -1 otherwise. An absent group is a
+    zero-column matrix with one row per response row.
+
+    Parameters
+    ----------
+    cache : _ResponseCache
+        Shared response cache; it records the output width of each channel.
+    response : ResponseRecord
+        Mapping response whose rows the residuals describe.
+    inequality, equality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
+        Mappers ``(performance, physical_feasibility) -> residuals``, or None.
+
+    Returns
+    -------
+    inequality, equality : numpy.ndarray
+        Finite residual matrices with one row per response row. The last inequality column is
+        the rejection signal.
+    """
+    rows = response.designs.shape[0]
+    inequality_values = (
+        np.empty((rows, 0))
+        if inequality is None
+        else _mapped_values(cache, response, inequality, "inequality")
+    )
+    equality_values = (
+        np.empty((rows, 0))
+        if equality is None
+        else _mapped_values(cache, response, equality, "equality")
+    )
+    rejection = np.where(_rejected_rows(response), 1.0, -1.0).reshape(-1, 1)
+    return np.hstack((inequality_values, rejection)), equality_values
 
 
 def _rejected_rows(response: ResponseRecord) -> np.ndarray:
@@ -769,10 +1242,17 @@ def _mapped_values(
 
     Evaluate the mapper only on usable rows. The performance score has one output column.
     Infer any mapper's unknown output width from an empty batch.
-    Rejected rows use objective/inequality placeholders of one
-    and equality placeholders of zero; the separate rejection inequality remains authoritative.
-    Allow inactive negative infinity only in inequalities. Any other nonfinite mapper result
-    is an error rather than a model rejection signal.
+    Rejected rows use the objective placeholder one and the inequality and equality
+    placeholder zero. The separate
+    rejection inequality, +1 for a rejected row, remains authoritative, so a zero residual
+    placeholder never makes a rejected row feasible.
+    Allow inactive negative infinity only in inequalities, and only in a usable row whose raw
+    performance or physical response contains negative infinity. This is the row-level
+    provenance rule: an inequality is inactive only when the
+    model reports an inactive requirement. A negative infinity that a mapper derives from
+    finite measures, for example through ``log(0)``, is invalid arithmetic; treating it as
+    satisfied would accept a constraint that was never evaluated. Any other nonfinite mapper
+    result is an error rather than a model rejection signal.
 
     Inequality values pass through ``finite_solver_residuals``, which replaces negative
     infinity with -1, so every returned value is finite.
@@ -797,7 +1277,8 @@ def _mapped_values(
     ------
     ValueError
         The mapper output does not have one row per usable design, changes its width, or holds
-        a value that the channel does not allow.
+        a value that the channel does not allow, including an inequality negative infinity
+        without a raw negative infinity in the same row.
     """
     usable = ~_rejected_rows(response)
     count = int(np.count_nonzero(usable))
@@ -828,65 +1309,340 @@ def _mapped_values(
             or (channel != "inequality" and np.any(np.isneginf(values)))
         ):
             raise ValueError(f"mapped {channel} must return finite values for usable designs.")
+        if channel == "inequality":
+            # Row-level provenance: a mapped -inf needs a raw -inf response in the same row.
+            raw_inactive = np.any(np.isneginf(response.performance[usable]), axis=1) | np.any(
+                np.isneginf(response.physical_feasibility[usable]), axis=1
+            )
+            if np.any(np.any(np.isneginf(values), axis=1) & ~raw_inactive):
+                raise ValueError(
+                    "mapped inequality -inf requires a raw -inf response in the same row"
+                )
         if width is not None and values.shape[1] != width:
             raise ValueError(f"mapped {channel} must preserve its declared output width.")
         cache.mapper_widths[channel] = values.shape[1]
     if channel == "inequality":
         values = finite_solver_residuals(values)
-    result = np.full((len(usable), values.shape[1]), 0.0 if channel == "equality" else 1.0)
+    # Rejected rows: objective placeholder 1 and residual placeholder 0.
+    result = np.full((len(usable), values.shape[1]), 1.0 if channel == "objective" else 0.0)
     result[usable] = values
     return result
 
 
 def _qualify_rejection_evidence(
-    cache: _ResponseCache, result: OptimizationResult
-) -> OptimizationResult:
-    """Keep explicit rejection authoritative after callback-accounted solver qualification.
+    cache: _ResponseCache,
+    result: OptimizationResult,
+    *,
+    physical_feasibility_check: bool = False,
+) -> tuple[OptimizationResult, ResponseRecord | None]:
+    """Keep explicit rejection and physical requirements authoritative in deterministic mode.
 
     Ordinary routes already qualify their final domain and mapped constraints through callback
-    accounting. Bayesian routes reuse their selected observation's residuals. Inspect the
-    unweighted rejection column independently of a Bayesian tolerance override. Do not query a
-    noisy model again or combine a historical objective with a fresh constraint observation.
+    accounting, but with the solver tolerance. Recheck the selected observation of the returned
+    design independently of solver completion flags:
+
+    - A Bayesian result identifies its selected observation by index. Read its residuals in
+      ``selected_constraints``; do not evaluate the model again.
+    - Another result uses the response of the returned design. The cache reuses that response
+      when the latest request was exactly that design. Otherwise the deterministic mapping is
+      observed once more.
+
+    Inspect the unweighted rejection column independently of a Bayesian tolerance override.
+    With ``physical_feasibility_check`` (performance score), also require every raw physical
+    deficit to be at most zero, the requirement label of ``deficit_to_label_score``. A Bayesian
+    observation stores weighted residuals of the usable rows; their signs equal the raw deficit
+    signs, because the weights are positive and ``-inf`` maps to -1. A rejected Bayesian row
+    holds the residual placeholder 0, so only its rejection column is positive.
 
     Parameters
     ----------
     cache : _ResponseCache
-        Shared response cache; it holds the last served response.
+        Shared response cache of the workflow.
     result : OptimizationResult
-        Qualified solver result.
+        Accounted solver result.
+    physical_feasibility_check : bool, default=False
+        True requires every raw physical deficit of the selected observation to be at most
+        zero. Only ``optimize_performance_score`` enables it.
+
+    Returns
+    -------
+    result : OptimizationResult
+        ``result`` unchanged, or a qualified copy with ``feasible`` and ``success`` False. A
+        raw ``+inf`` rejection gives the status REJECTED_DESIGN and ``objective_value``
+        positive infinity, also for a Bayesian copy, whose index and point still identify the
+        observation. A positive raw physical deficit gives FINAL_FEASIBILITY_FAILED and keeps
+        the objective. ``solver_status`` keeps the termination of the solver run.
+    record : ResponseRecord | None
+        Mapping record that qualified the returned design, or None for a Bayesian result.
+    """
+    record: ResponseRecord | None = None
+    if isinstance(result, BayesianOptimizationResult):
+        if result.selected_observation_index is None:
+            # The budget denied the initial batch, so no observation exists to qualify.
+            return result, None
+        selected = result.selected_constraints.inequality[0]
+        rejected = bool(selected[-1] > 0.0)
+        physical_violated = bool(np.any(selected[:-1] > 0.0))
+    else:
+        record = cache.evaluate(result.point.reshape(1, -1))
+        rejected = bool(_rejected_rows(record)[0])
+        physical_violated = bool(np.any(record.physical_feasibility[0] > 0.0))
+    if rejected:
+        # A rejected design has no objective value; the solver value is a finite placeholder.
+        qualified = _withdraw_success(
+            result,
+            "The selected model observation explicitly rejects the design.",
+            status=OptimizationStatus.REJECTED_DESIGN,
+            objective_value=np.inf,
+        )
+        return qualified, record
+    if physical_feasibility_check and physical_violated:
+        qualified = _withdraw_success(
+            result,
+            "The selected observation violates a physical-feasibility requirement.",
+            status=OptimizationStatus.FINAL_FEASIBILITY_FAILED,
+            objective_value=result.objective_value,
+        )
+        return qualified, record
+    return result, record
+
+
+def _qualify_noisy_final_observation(
+    result: OptimizationResult,
+    final_evaluation: ResponseRecord,
+    final_objective: float,
+    final_constraints: tuple[FloatArray, FloatArray],
+    *,
+    constraint_tolerance: float,
+    physical_feasibility_check: bool,
+    objective_threshold: float | None,
+) -> OptimizationResult:
+    """Qualify a solver result with one fresh final observation of its returned design.
+
+    Combine two checks of the returned design. The solver's own verdict, ``result.feasible``,
+    covers every requirement the solver received with the solver's tolerance, including bounds,
+    linear constraints, and integer variables. The final observation check requires:
+
+    - no raw ``+inf`` rejection (otherwise status REJECTED_DESIGN);
+    - mapped inequality residuals at most ``constraint_tolerance``, mapped equality magnitudes
+      at most ``constraint_tolerance``, and, with ``physical_feasibility_check``, every raw
+      physical deficit at most zero (otherwise status FINAL_FEASIBILITY_FAILED).
+
+    A failed final check sets ``feasible`` and ``success`` False. A passing final check keeps the
+    solver verdict: True, False, or None when the solver gave none, because requirements that
+    only the solver sees stay unverified. The solver verdict also describes the solver's own
+    noisy observation, so a design whose solver observation failed stays infeasible:
+    ``feasible`` is True only when every check passes. An ``OBJECTIVE_THRESHOLD`` stop is
+    rechecked against the final objective; a failed recheck sets ``success`` False and the
+    status FINAL_OBJECTIVE_THRESHOLD_FAILED.
+    ``solver_status`` keeps the termination of the solver run in every case.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Accounted solver result.
+    final_evaluation : ResponseRecord
+        Fresh one-row observation of the returned design.
+    final_objective : float
+        Solver-scale objective of that observation; positive infinity when it is rejected.
+    final_constraints : tuple[FloatArray, FloatArray]
+        Mapped inequality residuals with the rejection column last, and mapped equality
+        residuals, of that observation.
+    constraint_tolerance : float
+        Finite nonnegative residual allowance of the final check.
+    physical_feasibility_check : bool
+        True requires every raw physical deficit to be at most zero.
+    objective_threshold : float | None
+        Objective target of an ``OBJECTIVE_THRESHOLD`` stop, or None when unavailable.
 
     Returns
     -------
     OptimizationResult
-        ``result`` unchanged, or a copy with ``feasible`` and ``success`` False and status
-        INFEASIBLE when the model explicitly rejected the returned design. A Bayesian copy also
-        sets ``useful_completion`` False.
+        Qualified copy. A non-Bayesian copy reports ``final_objective`` in ``objective_value``.
+        A Bayesian copy keeps the objective of its selected observation, except that a rejected
+        design reports positive infinity; status and objective change in one construction.
     """
-    rejected = False
-    if isinstance(result, BayesianOptimizationResult):
-        rejected = bool(result.selected_constraints.inequality[0, -1] > 0.0)
-    elif cache.last_served_free is not None and np.array_equal(
-        cache.last_served_free, result.point.reshape(1, -1)
-    ):
-        assert cache.last_served_record is not None
-        rejected = bool(_rejected_rows(cache.last_served_record)[0])
-    if not rejected:
-        return result
-    # Rejection of the solver design also qualifies the solver run as INFEASIBLE.
-    # A design from best-feasible selection would keep the termination of the solver run.
-    qualified = replace(
-        result,
-        feasible=False,
-        success=False,
-        status=OptimizationStatus.INFEASIBLE,
-        solver_status=OptimizationStatus.INFEASIBLE
-        if result.solver_status is result.status
-        else result.solver_status,
-        message="The selected model observation explicitly rejects the design.",
+    inequality, equality = final_constraints
+    rejected = bool(_rejected_rows(final_evaluation)[0])
+    # The last inequality column is the rejection signal; the rejection check owns it.
+    residuals_violated = bool(
+        np.any(inequality[:, :-1] > constraint_tolerance)
+        or np.any(np.abs(equality) > constraint_tolerance)
     )
-    if isinstance(qualified, BayesianOptimizationResult):
-        qualified = replace(qualified, useful_completion=False)
-    return qualified
+    physical_violated = physical_feasibility_check and bool(
+        np.any(final_evaluation.physical_feasibility[0] > 0.0)
+    )
+    # A Bayesian record identifies its selected observation, so it keeps that objective. A
+    # rejected design has no objective value, so every copy then reports final_objective, +inf.
+    keeps_observation_objective = isinstance(result, BayesianOptimizationResult) and not rejected
+    objective_value = result.objective_value if keeps_observation_objective else final_objective
+    failure: tuple[OptimizationStatus, str] | None = None
+    if rejected:
+        failure = (
+            OptimizationStatus.REJECTED_DESIGN,
+            "The final model observation explicitly rejects the design.",
+        )
+    elif physical_violated:
+        failure = (
+            OptimizationStatus.FINAL_FEASIBILITY_FAILED,
+            "The final observation violates a physical-feasibility requirement.",
+        )
+    elif residuals_violated:
+        failure = (
+            OptimizationStatus.FINAL_FEASIBILITY_FAILED,
+            "The final observation violates a mapped constraint.",
+        )
+    elif (
+        result.status is OptimizationStatus.OBJECTIVE_THRESHOLD
+        and objective_threshold is not None
+        and final_objective > objective_threshold
+    ):
+        failure = (
+            OptimizationStatus.FINAL_OBJECTIVE_THRESHOLD_FAILED,
+            "The final observation does not reach the objective threshold.",
+        )
+    if failure is None:
+        return replace(result, objective_value=objective_value)
+    status, message = failure
+    return _withdraw_success(result, message, status=status, objective_value=objective_value)
+
+
+def _withdraw_success(
+    result: OptimizationResult,
+    message: str,
+    *,
+    status: OptimizationStatus,
+    objective_value: float,
+) -> OptimizationResult:
+    """Return a copy of a solver result whose final qualification failed.
+
+    Clear ``success``, report the failed qualification in ``status``, and replace the message
+    and the objective in one construction. REJECTED_DESIGN and FINAL_FEASIBILITY_FAILED also set
+    ``feasible`` False; FINAL_OBJECTIVE_THRESHOLD_FAILED keeps the feasibility verdict.
+    ``solver_status`` keeps the termination of the solver run, for example CONVERGED or
+    MAX_ITERATIONS: the qualification describes the returned design, not the run, so no evidence
+    of the run is lost. A Bayesian copy also sets
+    ``useful_completion`` False. One construction matters for a Bayesian copy: its record accepts
+    the objective positive infinity only together with the status REJECTED_DESIGN.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Accounted solver result.
+    message : str
+        Explanation of the failed check.
+    status : OptimizationStatus
+        REJECTED_DESIGN, FINAL_FEASIBILITY_FAILED, or FINAL_OBJECTIVE_THRESHOLD_FAILED.
+    objective_value : float
+        Reported objective of the qualified copy: positive infinity for a rejected design.
+
+    Returns
+    -------
+    OptimizationResult
+        Qualified copy.
+    """
+    feasibility_failed = status in (
+        OptimizationStatus.REJECTED_DESIGN,
+        OptimizationStatus.FINAL_FEASIBILITY_FAILED,
+    )
+    feasible = False if feasibility_failed else result.feasible
+    if isinstance(result, BayesianOptimizationResult):
+        return replace(
+            result,
+            feasible=feasible,
+            success=False,
+            status=status,
+            message=message,
+            objective_value=objective_value,
+            useful_completion=False,
+        )
+    return replace(
+        result,
+        feasible=feasible,
+        success=False,
+        status=status,
+        message=message,
+        objective_value=objective_value,
+    )
+
+
+def _final_objective(
+    problem: OptimizationProblem,
+    result: OptimizationResult,
+    objective_values: FloatArray,
+    final_constraints: tuple[FloatArray, FloatArray],
+) -> float:
+    """Return the solver-scale objective of a final observation.
+
+    Apply the merit policy that the solver result records (``result.evaluation_options``) to
+    the mapped objective and constraint values of the observation. The returned value then has
+    the meaning of ``result.objective_value``: the same scalarization of several objective
+    columns and the same constraint terms. A one-column objective with the default policy is
+    the mapped value itself. The callbacks of the evaluated problem return the stored values,
+    so this adds no model work.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Free-coordinate problem of the workflow.
+    result : OptimizationResult
+        Accounted solver result whose returned design was observed.
+    objective_values : FloatArray
+        Mapped objective columns of the observation, shape (1, n_objectives).
+    final_constraints : tuple[FloatArray, FloatArray]
+        Mapped inequality and equality residuals of the observation.
+
+    Returns
+    -------
+    float
+        Scalar merit of the observation at ``result.point``.
+    """
+    values = _solver_objective(objective_values)
+    inequality, equality = final_constraints
+    observed = replace(
+        problem,
+        objective=lambda _points: values,
+        constraints=NonlinearConstraints(combined=lambda _points: (inequality, equality)),
+        evaluation_budget=None,
+    )
+    return ObjectiveEvaluator(observed, result.evaluation_options).scalar(result.point)
+
+
+def _objective_threshold(result: OptimizationResult, options: SolverOptions | None) -> float | None:
+    """Return the objective target of an objective-threshold stop, when one is known.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Solver result; a Bayesian result stores its effective ``objective_threshold``.
+    options : SolverOptions | None
+        Solver options; sampling options store ``objective_threshold``.
+
+    Returns
+    -------
+    float | None
+        The objective target, or None when neither record defines one.
+    """
+    threshold = getattr(result, "objective_threshold", None)
+    if threshold is None:
+        threshold = getattr(options, "objective_threshold", None)
+    return None if threshold is None else float(threshold)
+
+
+def _solver_objective(values: FloatArray) -> FloatArray:
+    """Return mapped objective columns in the form that the solver objective callback returns.
+
+    Parameters
+    ----------
+    values : FloatArray
+        Mapped objective values, shape (n_samples, n_objectives).
+
+    Returns
+    -------
+    FloatArray
+        Shape (n_samples,) for one objective column, otherwise the input matrix.
+    """
+    return values[:, 0] if values.shape[1] == 1 else values
 
 
 def _workflow_inputs(
@@ -895,26 +1651,33 @@ def _workflow_inputs(
     upper: object,
     fixed_variables: object | None,
 ) -> tuple[FloatArray, Bounds, np.ndarray]:
-    """Validate and return one initial design, full bounds, and the fixed-coordinate mask.
+    """Validate and return the initial design, full bounds, and the fixed-coordinate mask.
 
-    Require one initial design, a matching boolean fixed mask, and at least one free coordinate.
-    Accept bounds for the full design or only its free coordinates, then require the initial design
-    inside full bounds. Free-only bounds fix the other full-coordinate limits at their initial
-    values.
+    Require one initial design or an empty start, a matching boolean fixed mask, and at least one
+    free coordinate. Accept bounds for the full design or only its free coordinates, then require
+    the initial design inside full bounds. Free-only bounds fix the other full-coordinate limits
+    at their initial values.
+
+    An empty start has no rows. Population, sampling, and Bayesian solvers generate their own
+    starts, so a supplied design would only add an arbitrary member to the search. The design
+    width then comes from the bounds, which must cover every variable and be ordered. No
+    variable can be fixed, because an empty start supplies no fixed value.
 
     Parameters
     ----------
     initial_design : object
-        One full design, shape (n_variables,) or (1, n_variables).
+        One full design, shape (n_variables,) or (1, n_variables), or an empty start with zero
+        entries, for example ``np.empty((0, n_variables))`` or ``[]``.
     lower, upper : object
-        Bounds of every variable or of the free variables only.
+        Bounds of every variable or of the free variables only. An empty start requires bounds
+        of every variable.
     fixed_variables : object | None
         Boolean mask, shape (n_variables,), or None for no fixed variable.
 
     Returns
     -------
     initial : FloatArray
-        Initial design, shape (1, n_variables).
+        Initial design, shape (1, n_variables), or shape (0, n_variables) for an empty start.
     bounds : Bounds
         Full bounds that contain ``initial``.
     fixed : np.ndarray
@@ -925,12 +1688,23 @@ def _workflow_inputs(
     TypeError
         The mask is not one boolean per variable.
     ValueError
-        There is not exactly one initial design, every variable is fixed, the bounds have
-        another length, or the initial design lies outside the bounds.
+        There is more than one initial design, every variable is fixed, an empty start has
+        fixed variables or bounds that do not cover every variable, the bounds have another
+        length, or the initial design lies outside the bounds.
     """
     initial = as_points(initial_design, name="initial_design")
-    if initial.shape[0] != 1:
-        raise ValueError("mapped optimization requires exactly one initial design.")
+    if initial.size == 0:
+        # Empty start: the full bounds define the design width.
+        lower_values = as_float_array(lower, name="lower").reshape(-1)
+        upper_values = as_float_array(upper, name="upper").reshape(-1)
+        width = initial.shape[1] if initial.shape[1] else lower_values.size
+        if lower_values.size != width or upper_values.size != width or width == 0:
+            raise ValueError("an empty initial design requires bounds for every variable.")
+        if fixed_variables is not None and np.any(np.asarray(fixed_variables)):
+            raise ValueError("fixed variables require an initial design containing their values.")
+        initial = np.empty((0, width))
+    elif initial.shape[0] != 1:
+        raise ValueError("mapped optimization requires one initial design or an empty start.")
     dimension = initial.shape[1]
     fixed = (
         np.zeros(dimension, dtype=bool) if fixed_variables is None else np.asarray(fixed_variables)
@@ -954,7 +1728,7 @@ def _workflow_inputs(
         raise ValueError(
             "bounds must contain either every variable or only the non-fixed variables."
         )
-    if not bool(bounds.contains(initial)[0]):
+    if not bool(np.all(bounds.contains(initial))):
         raise ValueError("initial_design must lie inside the supplied bounds.")
     return initial, bounds, fixed
 

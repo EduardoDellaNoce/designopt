@@ -19,7 +19,6 @@ from designopt.surrogate.active_learning import (
     BayesianUncertaintyOptions,
     BayesianUncertaintyResult,
     gaussian_misclassification_acquisition,
-    gaussian_misclassification_probability,
     scipy_uncertainty_optimizer,
     train_active,
     train_bayesian_uncertainty,
@@ -28,6 +27,7 @@ from designopt.surrogate.active_learning import (
 )
 from designopt.surrogate.cascade_models import CascadeForwardSurrogate
 from designopt.surrogate.classification import (
+    ClassificationPredicate,
     ClassificationPrediction,
     SklearnSvmClassifier,
     SvmActiveLearningOptions,
@@ -37,10 +37,7 @@ from designopt.surrogate.classification import (
     train_svm_classifier,
 )
 from designopt.surrogate.fitting import FitMetadataPolicy
-from designopt.surrogate.gaussian_process import (
-    GaussianProcessSurrogate,
-    gaussian_process_search_surrogate,
-)
+from designopt.surrogate.gaussian_process import GaussianProcessSurrogate
 from designopt.surrogate.learning_boundaries import (
     BottomUpEvaluation,
     LearningRunOptions,
@@ -64,6 +61,7 @@ from designopt.surrogate.model_selection import ModelSelectionPolicy
 from designopt.surrogate.nonlinear_models import NonlinearSurrogate, quadratic_response
 from designopt.surrogate.polynomial_models import PolynomialSurrogate
 from designopt.surrogate.sampling import (
+    default_candidate_count,
     random_initial_point_selector,
     sample_exploration_line_search,
     sample_exploration_optimal_acquisition,
@@ -118,6 +116,7 @@ __all__: list[str] = [
     "CandidateRequest",
     "CandidateSelection",
     "CascadeForwardSurrogate",
+    "ClassificationPredicate",
     "ClassificationPrediction",
     "CrossValidationFold",
     "CrossValidationResult",
@@ -147,11 +146,10 @@ __all__: list[str] = [
     "UncertaintyThresholdResult",
     "classify_designs",
     "cross_validate",
+    "default_candidate_count",
     "ensemble_tree_surrogate",
     "find_uncertainty_score",
     "gaussian_misclassification_acquisition",
-    "gaussian_misclassification_probability",
-    "gaussian_process_search_surrogate",
     "hyperparameter_search_surrogate",
     "kernel_surrogate",
     "neural_network_surrogate",

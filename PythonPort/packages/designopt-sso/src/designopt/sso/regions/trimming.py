@@ -56,7 +56,11 @@ class PlanarTrimmingOptions:
         nonzero variable ranges then have equal weight. A zero span uses
         physical scale one. This can change normals and selected geometry.
     tolerance : float | None
-        Nonnegative distance offset; None selects a scale-aware offset.
+        Nonnegative proposal tolerance in normalized projection units. Rows whose projection
+        beyond the target plane is at most this value may limit the anchor displacement.
+        None selects the pairwise rounding allowance of the planar membership test. The
+        tolerance selects references only; it does not move anchors or change removal masks,
+        which replay the membership test of the region.
     maximum_candidates : int | None
         Proposal-count budget, checked before reference arrays are built. None
         permits any proposal count.
@@ -192,7 +196,8 @@ def _proposal_inputs(
     remove_index : int
         Zero-based index of the target row.
     is_keep : array_like
-        One binary entry per row. At least one entry must be true.
+        One binary entry per row. All entries may be false; the proposal functions then
+        return zero proposals.
 
     Returns
     -------
@@ -210,8 +215,6 @@ def _proposal_inputs(
     keep = _binary_labels(is_keep, points.shape[0], "is_keep")
     if points.shape[0] == 0 or np.any(~np.isfinite(points)):
         raise ValueError("samples must be a nonempty finite matrix")
-    if not np.any(keep):
-        raise ValueError("is_keep must select at least one sample")
     remove_index = validate_integer(remove_index, "remove_index", minimum=0)
     if remove_index >= points.shape[0]:
         raise ValueError("remove_index is outside the sample rows")

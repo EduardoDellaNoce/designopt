@@ -94,7 +94,7 @@ release owner. A registry or package index stores distributions for installation
 After the packages have been published to your index:
 
 ```shell
-python -m pip install designopt        # all components, X-Ray, workbook and color extras
+python -m pip install designopt        # all components, X-Ray, workbook, color, and symbolic extras
 python -m pip install designopt-point  # point optimization and its dependencies only
 ```
 
@@ -115,8 +115,9 @@ python -m pip install . ./packages/designopt-core ./packages/designopt-point ./p
 
 For point optimization alone, pass `./packages/designopt-core` and
 `./packages/designopt-point` together. Core offers optional `io`, `colors`, and
-`all` extras. The umbrella always installs core with all of them, so the umbrella
-declares no extras of its own.
+`all` extras. Point offers optional `symbolic` (SymPy, for exact symbolic coefficient
+extraction) and `all` extras. The umbrella always installs core and point with all of
+them, so the umbrella declares no extras of its own.
 Only the surrogate component requires scikit-learn.
 Every component that uses SciPy requires SciPy 1.12 or later, before 2 (`scipy>=1.12,<2`).
 Every component and the X-Ray application require Matplotlib 3.11 or later, before 4 (`matplotlib>=3.11,<4`).
@@ -135,9 +136,11 @@ This lets separate wheels contribute `designopt.*` packages without sharing sour
   A Generator is used directly, an integer seed creates a new seeded generator, and `None` draws fresh
   operating-system entropy. Operators and strategy callbacks that a running method calls with its own generator,
   such as genetic-algorithm operators and candidate samplers, also name it `rng` but require a Generator.
-  Two documented defaults differ: the fold partition of
-  `designopt.surrogate.validation.cross_validate` falls back to `CROSS_VALIDATION_PARTITION_SEED`, so reported
-  metrics are reproducible, and `CascadeForwardSurrogate.rng` defaults to the seed 0.
+  Four documented defaults differ, so default fits and reported metrics are reproducible: the fold partition of
+  `designopt.surrogate.validation.cross_validate` falls back to `CROSS_VALIDATION_PARTITION_SEED`, the SVM
+  hyperparameter search of `designopt.surrogate.classification.train_svm_classifier` falls back to
+  `SVM_HYPERPARAMETER_SEED`, and `CascadeForwardSurrogate.rng` and `GaussianProcessSurrogate.rng` default to
+  the seed 0.
   The Monte Carlo `estimate_measure` of planar and corner SSO regions takes an integer `seed` instead,
   because the count and the seed also identify its cached estimate.
 - Shared array aliases (`FloatArray`, `BoolArray`, `IntArray`) and coercion

@@ -26,7 +26,7 @@ from designopt.core.arrays import as_float_array
 from designopt.core.plotting import color_palette_tol
 from designopt.point.methods.bayesian_optimization import (
     BayesianIteration,
-    GaussianProcess,
+    SurrogateModel,
     expected_improvement,
 )
 from designopt.point.results import BayesianOptimizationResult
@@ -78,10 +78,7 @@ def plot_bayesian(
 
     if result.problem.bounds.dimension != 1:
         raise ValueError("Bayesian surrogate plotting currently requires one dimension.")
-    model = result.surrogate
-    if not callable(getattr(model, "predict", None)):
-        raise TypeError("result surrogate must provide predict.")
-    model = cast(GaussianProcess, model)
+    model = _saved_model(result.surrogate)
     grid = np.linspace(result.problem.bounds.lower[0], result.problem.bounds.upper[0], 400).reshape(
         -1, 1
     )
@@ -113,17 +110,33 @@ def _tol_color(name: str) -> tuple[float, float, float]:
     return float(channels[0]), float(channels[1]), float(channels[2])
 
 
-def _saved_model(model: object) -> GaussianProcess:
+def _saved_model(model: object) -> SurrogateModel:
     """Return a retained prediction model, or explain how to retain one.
 
-    A frame needs a model with ``predict``. Results keep these models only on request.
+    A frame needs a model with a callable ``predict`` (the :class:`SurrogateModel` contract).
+    Results keep these models only on request; None marks a model that was not kept.
+
+    Parameters
+    ----------
+    model : object
+        Retained surrogate, or None.
+
+    Returns
+    -------
+    SurrogateModel
+        The same object, typed by its prediction interface.
+
+    Raises
+    ------
+    ValueError
+        The object has no callable ``predict``, for example None.
     """
-    if not hasattr(model, "predict"):
+    if not callable(getattr(model, "predict", None)):
         raise ValueError(
             "the result does not retain a surrogate for this frame; rerun the optimization "
             "with BayesianOptions(retain_surrogates=True) and retained iteration history."
         )
-    return cast(GaussianProcess, model)
+    return cast(SurrogateModel, model)
 
 
 def _bayesian_progress_frame(
@@ -210,7 +223,8 @@ def plot_bayesian_progress_1d(
     """Plot saved one-variable Bayesian models before and after selected iterations.
 
     Draw objective values, prediction means, and one-standard-deviation limits.
-    Show previous and newly evaluated points separately.
+    Show previous and newly evaluated points separately. The record of an iteration that found
+    no new candidate has no newly evaluated point, so its frame omits that series.
     Each iteration also shows the previous model's expected improvement.
     The initial figure shows the initial data and its model.
 
@@ -349,14 +363,16 @@ def plot_bayesian_progress_1d(
             markersize=20.0,
             label="Previous Points",
         )
-        axis.plot(
-            record.evaluated_points[:, 0],
-            np.asarray(record.evaluated_objectives, dtype=np.float64).reshape(-1),
-            ".",
-            color=_tol_color("cyan"),
-            markersize=20.0,
-            label="Newly Evaluated Points",
-        )
+        # The last record of a run that found no new candidate holds no evaluated point.
+        if record.evaluated_points.shape[0]:
+            axis.plot(
+                record.evaluated_points[:, 0],
+                np.asarray(record.evaluated_objectives, dtype=np.float64).reshape(-1),
+                ".",
+                color=_tol_color("cyan"),
+                markersize=20.0,
+                label="Newly Evaluated Points",
+            )
         acquisition_axis = axis.twinx()
         acquisition_axis.set_ylabel("Expected improvement")
         acquisition_axis.plot(

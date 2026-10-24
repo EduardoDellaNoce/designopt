@@ -53,8 +53,8 @@ You can also import examples from a Python session started in `PythonPort`:
 ```python
 from examples.simple_examples.solution_space_sphere import run
 
-box, validation_fraction = run()
-print(box.lower, box.upper, validation_fraction)
+box, validation = run()
+print(box.lower, box.upper, validation.empirical_purity, validation.purity_interval)
 ```
 
 Importing a module does not run its example.

@@ -13,7 +13,7 @@ license-files = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
 authors = [{ name = "Eduardo Rodrigues Della Noce" }]
 dependencies = [
     "designopt-core[all]>=0.1.0.dev0,<0.2",
-    "designopt-point>=0.1.0.dev0,<0.2",
+    "designopt-point[all]>=0.1.0.dev0,<0.2",
     "designopt-surrogate>=0.1.0.dev0,<0.2",
     "designopt-sso>=0.1.0.dev0,<0.2",
     "designopt-truss>=0.1.0.dev0,<0.2",
@@ -127,6 +127,7 @@ module = [
     "openpyxl.*",
     "mpl_toolkits.mplot3d.*",
     "cmocean.*",
+    "sympy.*",
 ]
 ignore_missing_imports = true
 

@@ -1,14 +1,25 @@
 """Minimize a constrained objective through bounded augmented-Lagrangian subproblems.
 
-Accept one continuous initial point, finite bounds, and configured constraint residuals. Use Python
-inverse Broyden-Fletcher-Goldfarb-Shanno (BFGS) optimization for each inner solve unless a callback
-replaces it. Return original objective values, residuals, counts, and outer records containing inner
-results and multiplier updates. For vector objectives, the original scalar is the sum of its
+Accept one continuous initial point, finite or outward infinite bounds, and configured constraint
+residuals. Use Python inverse Broyden-Fletcher-Goldfarb-Shanno (BFGS) optimization for each inner
+solve unless a callback replaces it; the default inner :func:`quasi_newton` accepts outward
+infinite bounds. Return original objective values, residuals, counts, and outer records containing
+inner results and multiplier updates. For vector objectives, the original scalar is the sum of its
 columns. Require feasibility, complementarity, and projected Lagrangian stationarity before success.
 Complementarity measures whether each inequality multiplier vanishes when its constraint is
-inactive. Bound-aware finite differences estimate the final stationarity gradient. Projected
-stationarity uses the updated Lagrangian gradient. It checks for significant descent directions
-allowed by the box. This first-order check does not prove a local minimum.
+inactive. Bound-aware finite differences estimate the stationarity gradient. This first-order check
+does not prove a local minimum.
+
+Stationarity uses the projected gradient of the Lagrangian ``L = f + lambda @ c + mu @ h`` with the
+updated multipliers: the gradient with each component set to zero where the coordinate lies at a
+bound and the negative gradient points out of the box. Its infinity norm is zero exactly when no
+bound-feasible first-order descent of L remains, and it keeps gradient units, so a box narrower
+than the tolerance cannot certify a nonstationary design. The test is
+``||pg||_inf <= stationarity_tolerance * max(1, ||pg_0||_inf)``, where ``pg_0`` is the projected
+objective gradient at the initial design (the Lagrangian with the zero starting multipliers). This
+is the stationarity test of the line-search methods and of the default inner solver. The
+multiplier terms already carry the constraint gradients, so the box is the only remaining
+constraint of this test.
 
 For c <= 0, h = 0, p > 0, lambda >= 0 and mu, minimize:
 
@@ -22,6 +33,20 @@ inactive-multiplier progress measure decreases too slowly. Each outer record con
 penalty, starting multipliers, updated multipliers, and endpoint optimality residuals. These
 residuals support the Karush-Kuhn-Tucker (KKT) checks. The local method does not certify global
 optimality or prove that the problem is infeasible.
+
+Row counts. Before the first subproblem, one objective gradient at the initial design sets the
+stationarity scale; it costs objective rows only. Each outer iteration evaluates the returned
+design once (one objective row and one row per nonlinear constraint callback) and reuses that
+evaluation as the base value of the stationarity stencil, so the stencil evaluates only its probe
+designs. Each probe design costs one objective row and one row per nonlinear constraint callback.
+
+The inner solves call the counted callbacks of the run, so the problem ``evaluation_budget`` also
+limits them. When the budget denies a batch, the run stops with MAX_EVALUATIONS at the last
+completed outer iterate, also when the inner solver caught the denial and returned early: an
+interrupted inner solve is not evidence for convergence. A denied initial evaluation returns the
+initial design with a NaN objective and no residuals. A denial in the initial scale gradient
+returns the initial design with its objective and residuals. This is the budget-stop contract of
+:mod:`designopt.point.methods.constrained`.
 
 Examples
 --------
@@ -59,13 +84,19 @@ from designopt.core.validation import validate_integer
 from designopt.point._accounting import account_evaluations
 from designopt.point.differentiation import finite_difference_gradient
 from designopt.point.evaluation import ObjectiveEvaluator
-from designopt.point.methods._gradient import _single_initial_point
+from designopt.point.methods._gradient import (
+    _budget_message,
+    _projected_gradient,
+    _single_initial_point,
+)
+from designopt.point.methods.constrained import _BudgetDenialRecorder
 from designopt.point.methods.quasi_newton import quasi_newton
 from designopt.point.options import LocalOptions
 from designopt.point.problem import ConstraintValues, OptimizationProblem, _normalize_real_fields
 from designopt.point.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
+    EvaluationBudgetExceededError,
     EvaluationCounts,
     OptimizationResult,
     OptimizationStatus,
@@ -80,7 +111,8 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
 
     Default to 50 outer solves, initial_penalty=10, maximum_penalty=1e12, and penalty_growth=10.
     required_progress=0.25 sets the residual reduction needed to avoid increasing the penalty.
-    Require feasibility=1e-6, projected stationarity=1e-5, and complementarity=1e-6 by default.
+    Require feasibility (constraint_tolerance=1e-6), projected stationarity=1e-5, and
+    complementarity=1e-6 by default.
     These are Karush-Kuhn-Tucker (KKT) residual checks. Use gradient_step=1e-6 for bound-aware final
     derivatives. The default inner solver uses Broyden-Fletcher-Goldfarb-Shanno (BFGS) updates with
     its own LocalOptions. A caller-supplied inner solver owns its configuration. Callbacks and
@@ -88,9 +120,10 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
 
     The Lagrangian adds constraint residuals weighted by multipliers to the objective.
     Complementarity requires each inequality multiplier times its residual to vanish.
-    Projected stationarity uses the updated Lagrangian gradient.
-    It checks for significant descent directions allowed by the box.
-    This first-order check does not prove a local minimum.
+    Projected stationarity is the infinity norm of the projected gradient of the updated
+    Lagrangian: blocked components at active bounds are zero. The test scales its tolerance by
+    ``max(1, ||pg_0||_inf)`` with the projected objective gradient ``pg_0`` at the initial design,
+    as the line-search methods do. This first-order check does not prove a local minimum.
     functools.partial can fix a supplied solver's option arguments before the outer method calls
     it.
 
@@ -104,10 +137,23 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
         Factor greater than one used when progress is insufficient. The factor must be finite.
     required_progress : float
         Required residual reduction factor, strictly between zero and one.
-    feasibility_tolerance, stationarity_tolerance, complementarity_tolerance : float
-        Absolute nonnegative tolerances for all three KKT checks.
+    constraint_tolerance : float
+        Absolute nonnegative tolerance of the KKT feasibility check
+        ``max(0, max(c), max(abs(h))) <= constraint_tolerance``, in residual units. It has the
+        name of the constraint tolerance of the other methods.
+        The final ``feasible`` verdict uses the tolerance of each constraint source, as in the
+        other constrained methods; with the default source tolerance 1e-6 both limits agree.
+    stationarity_tolerance : float
+        Finite nonnegative tolerance of the projected Lagrangian gradient, relative to
+        ``max(1, ||pg_0||_inf)``; the check passes when
+        ``||pg||_inf <= stationarity_tolerance * max(1, ||pg_0||_inf)``. Below an initial
+        projected gradient norm of one it is absolute, in Lagrangian units per design unit.
+    complementarity_tolerance : float
+        Absolute nonnegative tolerance of ``max(abs(multiplier * inequality))``, in objective
+        units.
     gradient_step : float
-        Positive relative finite-difference step for the stationarity check.
+        Positive relative finite-difference step of the stationarity gradients and of the initial
+        scale gradient.
     inner_options : LocalOptions
         Controls for the default BFGS inner solver. A caller-supplied inner solver
         instead owns its configuration, for example through functools.partial.
@@ -126,7 +172,7 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
     maximum_penalty: float = 1e12
     penalty_growth: float = 10.0
     required_progress: float = 0.25
-    feasibility_tolerance: float = 1e-6
+    constraint_tolerance: float = 1e-6
     stationarity_tolerance: float = 1e-5
     complementarity_tolerance: float = 1e-6
     gradient_step: float = 1e-6
@@ -169,7 +215,7 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
         if not 0 < self.required_progress < 1:
             raise ValueError("required_progress must lie strictly between zero and one.")
         for name in (
-            "feasibility_tolerance",
+            "constraint_tolerance",
             "stationarity_tolerance",
             "complementarity_tolerance",
         ):
@@ -188,11 +234,15 @@ class AugmentedLagrangianIteration(ConstrainedIteration):
     """Record one inner solve and its updated constrained optimality evidence.
 
     penalty and starting_*_multipliers define the inner augmented objective. inequality_multipliers
-    and equality_multipliers store endpoint updates. stationarity is the infinity norm of point
-    minus the box projection of point minus its updated Lagrangian gradient. constraint_violation is
-    the largest positive inequality or absolute equality residual. complementarity is
-    max(abs(multiplier * inequality)). progress_measure also checks multipliers on inactive
-    inequalities. inner_result retains the bounded subproblem's termination evidence and history.
+    and equality_multipliers store endpoint updates. stationarity is the infinity norm of the
+    projected gradient of the updated Lagrangian at point: the gradient with each component zero
+    where point lies at a bound and the negative gradient points out of the box.
+    stationarity_threshold is
+    ``stationarity_tolerance * max(1, ||pg_0||_inf)``, the limit that the stationarity check
+    applies. constraint_violation is the largest positive inequality or absolute equality residual.
+    complementarity is max(abs(multiplier * inequality)). progress_measure also checks multipliers
+    on inactive inequalities. inner_result retains the bounded subproblem's termination evidence
+    and history.
     """
 
     starting_point: FloatArray
@@ -203,6 +253,7 @@ class AugmentedLagrangianIteration(ConstrainedIteration):
     equality_multipliers: FloatArray
     constraint_violation: float
     stationarity: float
+    stationarity_threshold: float
     complementarity: float
     progress_measure: float
     inner_result: OptimizationResult
@@ -215,11 +266,13 @@ def augmented_lagrangian(
     options: AugmentedLagrangianOptions | None = None,
     inner_optimizer: Callable[[OptimizationProblem], OptimizationResult] | None = None,
 ) -> ConstrainedOptimizationResult:
-    """Minimize a finitely bounded continuous objective through augmented-Lagrangian inner solves.
+    """Minimize a bounded or outward unbounded continuous objective with augmented Lagrangians.
 
     Use one initial design and configured inequality/equality constraints.
     The default inner method uses inverse Broyden-Fletcher-Goldfarb-Shanno (BFGS)
     updates; inner_optimizer can replace it.
+    Estimate the objective gradient at the initial design once; its projected norm scales the
+    stationarity tolerance.
     Validate the inner candidate, update multipliers, and check feasibility,
     complementarity, and projected stationarity.
     Return original objective values, actual residuals, exact callback accounting,
@@ -229,16 +282,18 @@ def augmented_lagrangian(
 
     The Lagrangian adds constraint residuals weighted by multipliers to the objective.
     Complementarity requires each inequality multiplier times its residual to vanish.
-    Projected stationarity uses the updated Lagrangian gradient.
-    It checks for significant descent directions allowed by the box.
+    Projected stationarity is the infinity norm of the updated Lagrangian gradient with the
+    components that the box blocks set to zero.
     This first-order check does not prove a local minimum.
     Together with feasibility, these form the Karush-Kuhn-Tucker (KKT) optimality checks.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        One initial point, finite box, and linear and/or nonlinear constraints.
-        Inequalities follow c <= 0 and equalities h = 0.
+        One initial point, finite or outward infinite bounds, and linear and/or nonlinear
+        constraints. Inequalities follow c <= 0 and equalities h = 0. The default inner
+        :func:`quasi_newton` accepts infinite bounds; a supplied inner_optimizer must accept the
+        bounds that it receives.
     options : AugmentedLagrangianOptions | None
         Outer controls and the default inner solver's configuration.
     inner_optimizer : Callable | None
@@ -246,12 +301,22 @@ def augmented_lagrangian(
         OptimizationResult. Its point must be finite and inside the box. A
         nonconverged inner solve may still advance the outer method, but cannot
         bypass its KKT checks. STOPPED and NUMERICAL_ERROR propagate outward.
+        A denial by the problem ``evaluation_budget`` inside the inner solve stops the
+        outer method, also when the inner solver catches it and returns a result.
 
     Returns
     -------
     ConstrainedOptimizationResult
         Original objective, constraint residuals, complete callback accounting
-        including inner solves and probes, and read-only outer history.
+        including inner solves and probes, and read-only outer history. Status: CONVERGED
+        (the three KKT checks pass), STOPPED, NUMERICAL_ERROR, MAX_ITERATIONS, or
+        MAX_EVALUATIONS (the evaluation budget denied a batch). A budget stop keeps the last
+        completed outer iterate; the interrupted iteration has no record, and
+        ``counts.subproblems`` also counts its inner solve when that solve returned. A denied
+        initial evaluation gives the initial design, a NaN objective, and
+        ``final_constraints=None``. A denied initial scale gradient gives the initial design
+        with its objective and residuals. ``counts.gradient`` adds the gradients of the inner
+        solves, the initial scale gradient, and each stationarity gradient.
     """
     controls = AugmentedLagrangianOptions() if options is None else options
     starting_point = _single_initial_point(problem)
@@ -264,9 +329,25 @@ def augmented_lagrangian(
     # Remove both constraint sources so the inner evaluator applies the penalty once.
     base_problem = replace(problem, constraints=None, linear_constraints=None)
     evaluator = ObjectiveEvaluator(base_problem)
-    initial_value = evaluator.scalar(starting_point)
+    try:
+        initial_value = evaluator.scalar(starting_point)
+        residuals = constraints(starting_point)
+    except EvaluationBudgetExceededError as error:
+        # The start has no complete evaluation, so no design is accepted.
+        return ConstrainedOptimizationResult(
+            problem=problem,
+            point=starting_point,
+            objective_value=float("nan"),
+            initial_point=starting_point,
+            initial_objective_value=float("nan"),
+            status=OptimizationStatus.MAX_EVALUATIONS,
+            success=False,
+            message=_budget_message(error),
+            n_iterations=0,
+            final_constraints=None,
+            counts=EvaluationCounts(),
+        )
     current_point, current_value = starting_point.copy(), initial_value
-    residuals = constraints(current_point)
     inequality_multipliers = np.zeros(residuals.inequality.shape[1])
     equality_multipliers = np.zeros(residuals.equality.shape[1])
     penalty = controls.initial_penalty
@@ -277,114 +358,160 @@ def augmented_lagrangian(
     gradient_evaluations: int | None = 0
     hessian_evaluations: int | None = 0
     completed_iterations = 0
+    inner_solves = 0
+    stationarity_threshold = controls.stationarity_tolerance
 
-    for iteration in range(1, controls.max_iterations + 1):
-        # Copy the current parameters before the inner solve. Update multipliers afterward.
-        augmented_objective = _AugmentedObjective(
-            evaluator, constraints, penalty, inequality_multipliers, equality_multipliers
-        )
-        subproblem = OptimizationProblem(
-            objective=augmented_objective,
-            initial_design=current_point,
-            bounds=problem.bounds,
-            name="augmented_lagrangian_subproblem",
-        )
-        inner_result = (
-            quasi_newton(subproblem, options=controls.inner_options)
-            if inner_optimizer is None
-            else inner_optimizer(subproblem)
-        )
-        if not isinstance(inner_result, OptimizationResult):
-            raise TypeError("inner_optimizer must return OptimizationResult.")
-        candidate = as_float_array(inner_result.point, name="inner_solver")
-        if candidate.shape != current_point.shape or not np.all(np.isfinite(candidate)):
-            raise ValueError(
-                "inner_optimizer must return one finite point of the problem dimension."
+    try:
+        if controls.max_iterations > 0:
+            # Scale the stationarity tolerance by the projected objective gradient at the start,
+            # the scale of the line-search methods: threshold = tolerance * max(1, ||pg_0||_inf).
+            # The zero starting multipliers make the Lagrangian there the objective itself.
+            initial_gradient = finite_difference_gradient(
+                evaluator.scalar,
+                starting_point,
+                relative_step=controls.gradient_step,
+                bounds=problem.bounds,
+                value_at_point=initial_value,
             )
-        if not problem.bounds.contains(candidate)[0]:
-            raise ValueError("inner_optimizer returned a point outside bounds.")
-        candidate_value = evaluator.scalar(candidate)
-        residuals = constraints(candidate)
-        inequality = residuals.inequality[0]
-        equality = residuals.equality[0]
-        next_inequality_multipliers = np.maximum(0.0, inequality_multipliers + penalty * inequality)
-        next_equality_multipliers = equality_multipliers + penalty * equality
-        # Measure constraint violations and nonzero multipliers on inactive inequalities.
-        progress = max(
-            _maximum_absolute(equality),
-            _maximum_absolute(np.maximum(inequality, -inequality_multipliers / penalty)),
-        )
-        violation = max(_maximum_absolute(equality), float(np.max(inequality, initial=0.0)))
-        complementarity = _maximum_absolute(next_inequality_multipliers * inequality)
-        lagrangian = _AugmentedObjective(
-            evaluator, constraints, 0.0, next_inequality_multipliers, next_equality_multipliers
-        )
-        gradient = finite_difference_gradient(
-            lagrangian.scalar,
-            candidate,
-            relative_step=controls.gradient_step,
-            bounds=problem.bounds,
-        )
-        stationarity = _maximum_absolute(candidate - problem.bounds.clip(candidate - gradient)[0])
-        record = AugmentedLagrangianIteration(
-            iteration=iteration,
-            point=candidate,
-            objective_value=candidate_value,
-            constraints=residuals,
-            starting_point=current_point,
-            penalty=penalty,
-            starting_inequality_multipliers=inequality_multipliers,
-            starting_equality_multipliers=equality_multipliers,
-            inequality_multipliers=next_inequality_multipliers,
-            equality_multipliers=next_equality_multipliers,
-            constraint_violation=violation,
-            stationarity=stationarity,
-            complementarity=complementarity,
-            progress_measure=progress,
-            inner_result=inner_result,
-        )
-        history.append(record)
-        _retain_history(history, controls.history_stride, controls.history_limit)
-        completed_iterations = iteration
-        gradient_evaluations = (
-            None
-            if gradient_evaluations is None or inner_result.counts.gradient is None
-            else gradient_evaluations + inner_result.counts.gradient + 1
-        )
-        hessian_evaluations = (
-            None
-            if hessian_evaluations is None or inner_result.counts.hessian is None
-            else hessian_evaluations + inner_result.counts.hessian
-        )
-        current_point, current_value = candidate.copy(), candidate_value
-        inequality_multipliers, equality_multipliers = (
-            next_inequality_multipliers,
-            next_equality_multipliers,
-        )
-        if (
-            controls.stop_callback is not None and controls.stop_callback(record)
-        ) or inner_result.status is OptimizationStatus.STOPPED:
-            status, message = OptimizationStatus.STOPPED, "Stopped by outer or inner callback."
-            break
-        if inner_result.status is OptimizationStatus.NUMERICAL_ERROR:
-            status, message = (
-                OptimizationStatus.NUMERICAL_ERROR,
-                "Inner optimizer reported a numerical failure.",
+            gradient_evaluations = 1
+            initial_projected, _ = _projected_gradient(
+                initial_gradient, starting_point, problem.bounds
             )
-            break
-        if (
-            violation <= controls.feasibility_tolerance
-            and stationarity <= controls.stationarity_tolerance
-            and complementarity <= controls.complementarity_tolerance
-        ):
-            status, message = (
-                OptimizationStatus.CONVERGED,
-                "Feasibility, stationarity and complementarity tolerances satisfied.",
+            stationarity_threshold *= max(1.0, _maximum_absolute(initial_projected))
+        for iteration in range(1, controls.max_iterations + 1):
+            # Copy the current parameters before the inner solve. Update multipliers afterward.
+            # The recorder keeps a budget denial that the inner solver catches.
+            augmented_objective = _BudgetDenialRecorder(
+                _AugmentedObjective(
+                    evaluator, constraints, penalty, inequality_multipliers, equality_multipliers
+                )
             )
-            break
-        if progress > controls.required_progress * previous_progress:
-            penalty = min(controls.maximum_penalty, penalty * controls.penalty_growth)
-        previous_progress = progress
+            subproblem = OptimizationProblem(
+                objective=augmented_objective,
+                initial_design=current_point,
+                bounds=problem.bounds,
+                name="augmented_lagrangian_subproblem",
+            )
+            inner_result = (
+                quasi_newton(subproblem, options=controls.inner_options)
+                if inner_optimizer is None
+                else inner_optimizer(subproblem)
+            )
+            if not isinstance(inner_result, OptimizationResult):
+                raise TypeError("inner_optimizer must return OptimizationResult.")
+            # Count the inner work at once, so an interrupted outer iteration reports it too.
+            inner_solves += 1
+            gradient_evaluations = (
+                None
+                if gradient_evaluations is None or inner_result.counts.gradient is None
+                else gradient_evaluations + inner_result.counts.gradient
+            )
+            hessian_evaluations = (
+                None
+                if hessian_evaluations is None or inner_result.counts.hessian is None
+                else hessian_evaluations + inner_result.counts.hessian
+            )
+            if augmented_objective.denial is not None:
+                # The inner solve stopped on the outer budget, so its design is not judged.
+                raise augmented_objective.denial
+            candidate = as_float_array(inner_result.point, name="inner_solver")
+            if candidate.shape != current_point.shape or not np.all(np.isfinite(candidate)):
+                raise ValueError(
+                    "inner_optimizer must return one finite point of the problem dimension."
+                )
+            if not problem.bounds.contains(candidate)[0]:
+                raise ValueError("inner_optimizer returned a point outside bounds.")
+            candidate_value = evaluator.scalar(candidate)
+            candidate_residuals = constraints(candidate)
+            inequality = candidate_residuals.inequality[0]
+            equality = candidate_residuals.equality[0]
+            next_inequality_multipliers = np.maximum(
+                0.0, inequality_multipliers + penalty * inequality
+            )
+            next_equality_multipliers = equality_multipliers + penalty * equality
+            # Measure constraint violations and nonzero multipliers on inactive inequalities.
+            progress = max(
+                _maximum_absolute(equality),
+                _maximum_absolute(np.maximum(inequality, -inequality_multipliers / penalty)),
+            )
+            violation = max(_maximum_absolute(equality), float(np.max(inequality, initial=0.0)))
+            complementarity = _maximum_absolute(next_inequality_multipliers * inequality)
+            # Differentiate the Lagrangian with the updated multipliers. Its value at the
+            # candidate comes from the evaluation above, so the stencil evaluates only its probes.
+            lagrangian = _AugmentedObjective(
+                evaluator, constraints, 0.0, next_inequality_multipliers, next_equality_multipliers
+            )
+            lagrangian_value = (
+                candidate_value + float(equality @ next_equality_multipliers)
+            ) + float(inequality @ next_inequality_multipliers)
+            gradient = finite_difference_gradient(
+                lagrangian.scalar,
+                candidate,
+                relative_step=controls.gradient_step,
+                bounds=problem.bounds,
+                value_at_point=lagrangian_value,
+            )
+            if gradient_evaluations is not None:
+                gradient_evaluations += 1
+            # Projected gradient: zero the components that an active bound blocks.
+            projected, _ = _projected_gradient(gradient, candidate, problem.bounds)
+            stationarity = _maximum_absolute(projected)
+            record = AugmentedLagrangianIteration(
+                iteration=iteration,
+                point=candidate,
+                objective_value=candidate_value,
+                constraints=candidate_residuals,
+                starting_point=current_point,
+                penalty=penalty,
+                starting_inequality_multipliers=inequality_multipliers,
+                starting_equality_multipliers=equality_multipliers,
+                inequality_multipliers=next_inequality_multipliers,
+                equality_multipliers=next_equality_multipliers,
+                constraint_violation=violation,
+                stationarity=stationarity,
+                stationarity_threshold=stationarity_threshold,
+                complementarity=complementarity,
+                progress_measure=progress,
+                inner_result=inner_result,
+            )
+            history.append(record)
+            _retain_history(history, controls.history_stride, controls.history_limit)
+            # Accept the outer iterate only after every evaluation of the iteration completed.
+            completed_iterations = iteration
+            current_point, current_value = candidate.copy(), candidate_value
+            residuals = candidate_residuals
+            inequality_multipliers, equality_multipliers = (
+                next_inequality_multipliers,
+                next_equality_multipliers,
+            )
+            if (
+                controls.stop_callback is not None and controls.stop_callback(record)
+            ) or inner_result.status is OptimizationStatus.STOPPED:
+                status, message = OptimizationStatus.STOPPED, "Stopped by outer or inner callback."
+                break
+            if inner_result.status is OptimizationStatus.NUMERICAL_ERROR:
+                status, message = (
+                    OptimizationStatus.NUMERICAL_ERROR,
+                    "Inner optimizer reported a numerical failure.",
+                )
+                break
+            if (
+                violation <= controls.constraint_tolerance
+                and stationarity <= stationarity_threshold
+                and complementarity <= controls.complementarity_tolerance
+            ):
+                status, message = (
+                    OptimizationStatus.CONVERGED,
+                    "Feasibility, stationarity and complementarity tolerances satisfied.",
+                )
+                break
+            if progress > controls.required_progress * previous_progress:
+                penalty = min(controls.maximum_penalty, penalty * controls.penalty_growth)
+            previous_progress = progress
+    except EvaluationBudgetExceededError as error:
+        # A budget stop keeps the last completed outer iterate, its residuals, and its history.
+        status = OptimizationStatus.MAX_EVALUATIONS
+        message = _budget_message(error)
 
     return ConstrainedOptimizationResult(
         problem=problem,
@@ -401,7 +528,7 @@ def augmented_lagrangian(
         counts=EvaluationCounts(
             gradient=gradient_evaluations,
             hessian=hessian_evaluations,
-            subproblems=completed_iterations,
+            subproblems=inner_solves,
         ),
     )
 

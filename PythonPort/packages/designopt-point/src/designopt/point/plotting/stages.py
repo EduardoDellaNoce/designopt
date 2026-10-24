@@ -484,8 +484,12 @@ def _differential_evolution_stage_update(
     """Create the mutation, donor, recombination, and selection panel artists.
 
     Build scatter and connector artists, then return a callback for recorded generations.
-    The callback uses donor indices, recombination masks, and survivor decisions to fill the stage
-    panels.
+    The callback uses donor indices, recorded trial vectors, and survivor decisions to fill the
+    stage panels. Binomial crossover mixes target and donor per coordinate, so the recombination
+    panel draws each target, its donor, and its recorded trial vector, joined by a line from target
+    to trial. A projected trial shows which displayed
+    coordinates came from the donor: it shares those coordinates with the donor and the others
+    with the target.
 
     Parameters
     ----------
@@ -525,11 +529,9 @@ def _differential_evolution_stage_update(
         if styles.trial_vector is None
         else _stage_derived_options(donor_options, {}, styles.trial_vector)
     )
-    population_not_in_trial_options = _stage_derived_options(
-        current_options, {"color": _STAGE_GRAY}, styles.population_not_in_trial
-    )
-    donor_not_in_trial_options = _stage_derived_options(
-        donor_options, {"color": _STAGE_GRAY}, styles.donor_not_in_trial
+    target_options = _stage_derived_options(current_options, {}, styles.target_vector)
+    recombination_donor_options = _stage_derived_options(
+        donor_options, {"color": _STAGE_GRAY}, styles.recombination_donor
     )
     population_not_maintained_options = _stage_derived_options(
         current_options, {"color": _STAGE_GRAY}, styles.population_not_maintained
@@ -555,30 +557,28 @@ def _differential_evolution_stage_update(
             "donor_population": _stage_scatter(donor_axis, "Current Population", current_options),
             "donor_selected": _stage_scatter(donor_axis, "Selected Donors", selected_donor_options),
             "donor_vectors": _stage_scatter(donor_axis, "Donor Vector", donor_options),
-            "recombination_population_excluded": _stage_scatter(
-                recombination_axis, "Population (Not Included)", population_not_in_trial_options
+            "recombination_lines": _stage_line_collection(
+                recombination_axis, styles, line_defaults
             ),
-            "recombination_donor_excluded": _stage_scatter(
-                recombination_axis, "Donor (Not Included)", donor_not_in_trial_options
+            "recombination_targets": _stage_scatter(
+                recombination_axis, "Target Vector", target_options
             ),
-            "recombination_population_trial": _stage_scatter(
-                recombination_axis, "Trial Vector (from Population)", current_options
+            "recombination_donors": _stage_scatter(
+                recombination_axis, "Donor Vector", recombination_donor_options
             ),
-            "recombination_donor_trial": _stage_scatter(
-                recombination_axis, "Trial Vector (from Donor)", donor_options
+            "recombination_trials": _stage_scatter(
+                recombination_axis, "Trial Vector", trial_options
             ),
             "survivor_population_replaced": _stage_scatter(
-                survivor_axis, "Population Not Maintained", population_not_maintained_options
+                survivor_axis, "Target Replaced", population_not_maintained_options
             ),
             "survivor_trial_rejected": _stage_scatter(
-                survivor_axis, "Donor Not Maintained", trial_not_maintained_options
+                survivor_axis, "Trial Rejected", trial_not_maintained_options
             ),
             "survivor_population_kept": _stage_scatter(
-                survivor_axis, "Trial (Population) Maintained", current_options
+                survivor_axis, "Target Kept", current_options
             ),
-            "survivor_trial_kept": _stage_scatter(
-                survivor_axis, "Trial (Donor) Maintained", trial_options
-            ),
+            "survivor_trial_kept": _stage_scatter(survivor_axis, "Trial Accepted", trial_options),
         }
         if include_legend:
             for axis in (selection_axis, donor_axis, recombination_axis, survivor_axis):
@@ -601,8 +601,9 @@ def _differential_evolution_stage_update(
         Notes
         -----
         Select one retained generation and update this figure's existing stage artists.
-        Donor indices identify source designs. The recombination mask identifies the trial source.
-        The acceptance mask separates retained parents from successful trials.
+        Donor indices identify source designs. The recorded trial vectors carry the
+        per-coordinate recombination decisions. The acceptance mask separates retained targets
+        from successful trials.
         Keep this callback nested because it shares the panel artists and styles created above.
         """
         record = frames[frame]
@@ -611,7 +612,6 @@ def _differential_evolution_stage_update(
         donors = np.asarray(record.donor_vectors, dtype=np.float64)
         trials = np.asarray(record.trial_vectors, dtype=np.float64)
         accepted = np.asarray(record.accepted, dtype=bool).reshape(-1)
-        use_donor = np.asarray(record.recombination_mask, dtype=bool).reshape(-1)
         is_donor = np.zeros(current.shape[0], dtype=bool)
         is_donor[np.unique(donor_indices)] = True
         updated: list[Artist] = []
@@ -631,26 +631,21 @@ def _differential_evolution_stage_update(
             _set_stage_offsets(panel["donor_population"], current, first, second)
             _set_stage_offsets(panel["donor_selected"], current[is_donor], first, second)
             _set_stage_offsets(panel["donor_vectors"], donors, first, second)
-            _set_stage_offsets(
-                panel["recombination_population_excluded"], current[use_donor], first, second
+            panel["recombination_lines"].set_segments(
+                [
+                    np.vstack((current[row][[first, second]], trials[row][[first, second]]))
+                    for row in range(current.shape[0])
+                ]
             )
-            _set_stage_offsets(
-                panel["recombination_donor_excluded"], donors[~use_donor], first, second
-            )
-            _set_stage_offsets(
-                panel["recombination_population_trial"], current[~use_donor], first, second
-            )
-            _set_stage_offsets(panel["recombination_donor_trial"], donors[use_donor], first, second)
+            _set_stage_offsets(panel["recombination_targets"], current, first, second)
+            _set_stage_offsets(panel["recombination_donors"], donors, first, second)
+            _set_stage_offsets(panel["recombination_trials"], trials, first, second)
             _set_stage_offsets(
                 panel["survivor_population_replaced"], current[accepted], first, second
             )
-            _set_stage_offsets(
-                panel["survivor_trial_rejected"], trials[~accepted & use_donor], first, second
-            )
+            _set_stage_offsets(panel["survivor_trial_rejected"], trials[~accepted], first, second)
             _set_stage_offsets(panel["survivor_population_kept"], current[~accepted], first, second)
-            _set_stage_offsets(
-                panel["survivor_trial_kept"], trials[accepted & use_donor], first, second
-            )
+            _set_stage_offsets(panel["survivor_trial_kept"], trials[accepted], first, second)
             updated.extend(panel.values())
         figure.suptitle(
             f"Differential Evolution Iteration {record.iteration}, "

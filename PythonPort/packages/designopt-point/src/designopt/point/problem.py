@@ -660,6 +660,37 @@ class ConstraintValues(ImmutableArrayRecord):
 
         return int(self.inequality.shape[0])
 
+    def row(self, index: int) -> ConstraintValues:
+        """Return the residuals of one sample as a one-row record with the same tolerances.
+
+        A solver uses this to keep the constraint values of one accepted design (its constraint
+        witness) out of a batch observation.
+
+        Parameters
+        ----------
+        index : int
+            Sample row in ``[0, sample_count)``.
+
+        Returns
+        -------
+        ConstraintValues
+            Inequality and equality rows of that sample, shapes (1, n_inequalities) and
+            (1, n_equalities), with this record's per-column tolerances.
+
+        Raises
+        ------
+        IndexError
+            ``index`` lies outside ``[0, sample_count)``.
+        """
+        if not 0 <= index < self.sample_count:
+            raise IndexError("constraint sample index is out of range.")
+        return ConstraintValues(
+            self.inequality[index : index + 1],
+            self.equality[index : index + 1],
+            self.inequality_tolerance,
+            self.equality_tolerance,
+        )
+
     def feasible(self, tolerance: float | None = None) -> BoolArray:
         """Return feasibility flags under the standard residual convention.
 
@@ -697,18 +728,53 @@ class ConstraintValues(ImmutableArrayRecord):
         return inequality_ok & equality_ok
 
     def violation(self, tolerance: float | None = 0.0) -> FloatArray:
-        """Return a nonnegative aggregate violation for each sample.
+        """Return the largest constraint violation of each sample.
 
-        Sum positive inequality excesses and absolute equality excesses after applying the requested
-        allowance. Satisfied residuals contribute zero, so the result measures violation without
-        negative cancellation.
+        Return, per row, the largest positive inequality excess or absolute equality excess
+        after the requested allowance. Rows whose constraints are all satisfied, and rows
+        without constraints, return zero. This is the reported constraint violation.
+
+        Parameters
+        ----------
+        tolerance : float | None
+            Residual allowance subtracted before the positive inequality and
+            absolute-equality excesses are compared. Default zero retains the
+            raw largest violation. None uses each column's source tolerance,
+            falling back to ``DEFAULT_CONSTRAINT_TOLERANCE`` (``1e-6``) when source evidence
+            is absent.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Largest inequality excess or absolute equality excess beyond tolerance.
+
+        Notes
+        -----
+        The largest excess is the infinity norm of the excess vector. It is the standard
+        reported constraint violation of constrained optimization solvers. It has the
+        units of the feasibility tolerance: for one shared tolerance ``t``, a row is feasible
+        exactly when ``violation(0.0) <= t``. It does not grow with the number of constraints.
+        :meth:`total_violation` returns the summed overall violation that the pattern-search
+        and Pareto-search ranking rules use.
+        """
+
+        inequality, equality = self._excesses(tolerance)
+        excess = np.concatenate((inequality, equality), axis=1)
+        return np.asarray(np.max(excess, axis=1, initial=0.0), dtype=np.float64)
+
+    def total_violation(self, tolerance: float | None = 0.0) -> FloatArray:
+        """Return the summed overall constraint violation of each sample.
+
+        Sum positive inequality excesses and absolute equality excesses after applying the
+        requested allowance. Satisfied residuals contribute zero, so the result measures
+        violation without negative cancellation.
 
         Parameters
         ----------
         tolerance : float | None
             Residual allowance subtracted before positive inequality and
             absolute-equality excesses are accumulated. Default zero retains
-            raw aggregate violation. None uses each column's source tolerance,
+            raw overall violation. None uses each column's source tolerance,
             falling back to ``DEFAULT_CONSTRAINT_TOLERANCE`` (``1e-6``) when source evidence
             is absent.
 
@@ -716,6 +782,36 @@ class ConstraintValues(ImmutableArrayRecord):
         -------
         ndarray of shape (n_samples,)
             Sum of inequality excess and absolute equality excess beyond tolerance.
+
+        Notes
+        -----
+        The sum is the one-norm of the excess vector. Every violated constraint adds to it, so
+        it separates two infeasible designs whose largest violations are equal. Pattern search
+        and Pareto search rank infeasible designs by this overall violation. Report the largest
+        violation with :meth:`violation`.
+        """
+
+        inequality, equality = self._excesses(tolerance)
+        return np.asarray(np.sum(inequality, axis=1) + np.sum(equality, axis=1), dtype=np.float64)
+
+    def _excesses(self, tolerance: float | None) -> tuple[FloatArray, FloatArray]:
+        """Return the nonnegative inequality and absolute equality excesses beyond an allowance.
+
+        Parameters
+        ----------
+        tolerance : float | None
+            Finite nonnegative allowance for every column. None uses each column's source
+            tolerance, or ``DEFAULT_CONSTRAINT_TOLERANCE`` (``1e-6``) when it is absent.
+
+        Returns
+        -------
+        inequality, equality : numpy.ndarray
+            Excess matrices with the shapes of the residual groups. Satisfied entries are zero.
+
+        Raises
+        ------
+        ValueError
+            If ``tolerance`` is negative or not finite.
         """
 
         if tolerance is not None:
@@ -728,9 +824,9 @@ class ConstraintValues(ImmutableArrayRecord):
             inequality_limit = DEFAULT_CONSTRAINT_TOLERANCE
         if equality_limit is None:
             equality_limit = DEFAULT_CONSTRAINT_TOLERANCE
-        inequality = np.sum(np.maximum(self.inequality - inequality_limit, 0.0), axis=1)
-        equality = np.sum(np.maximum(np.abs(self.equality) - equality_limit, 0.0), axis=1)
-        return np.asarray(inequality + equality, dtype=np.float64)
+        inequality = np.maximum(self.inequality - inequality_limit, 0.0)
+        equality = np.maximum(np.abs(self.equality) - equality_limit, 0.0)
+        return np.asarray(inequality, dtype=np.float64), np.asarray(equality, dtype=np.float64)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -1044,22 +1140,22 @@ def normalize_constraint_matrix(
 
 @dataclass(frozen=True, slots=True)
 class EvaluationBudget:
-    """Optional hard limits on actual objective and constraint callback rows.
+    """Optional hard limit on the total callback rows of one accounted invocation.
 
-    Set independent optional hard caps on objective and constraint callback rows.
-    Reserve whole batches before model evaluation so a rejected batch does not partially consume its
-    request.
+    Set one optional hard cap on the design rows sent to the objective and the constraint
+    callbacks together. Reserve whole batches before model evaluation so a rejected batch does
+    not partially consume its request.
 
     The budget measures design rows passed to callbacks, rather than elapsed time or retained
-    history size.
+    history size. One shared cap applies: every objective and constraint recorder of a solver
+    and constraint recorder of a solver reserves rows from one ``EvaluationBudget``.
 
     Parameters
     ----------
-    objective : int | None
-        Maximum design rows sent to objective callbacks, or unlimited when None.
-    constraints : int | None
-        Maximum rows sent to constraint callbacks, counted separately per
-        independent callback. Linear arithmetic is excluded. None is unlimited.
+    total : int | None
+        Maximum design rows sent to the objective callback and to the nonlinear constraint
+        callbacks together, or unlimited when None. Each separate inequality or equality
+        callback counts its own rows. Linear arithmetic is excluded.
 
     Notes
     -----
@@ -1067,24 +1163,22 @@ class EvaluationBudget:
     not fit raises ``EvaluationBudgetExceededError`` without partial evaluation.
     Callback-accounted solvers include initialization, probes, nested work,
     and final checks. Work performed inside the supplied function and later plot evaluations
-    are outside this boundary. Defaults preserve unlimited work.
+    are outside this boundary. The default preserves unlimited work.
     """
 
-    objective: int | None = None
-    constraints: int | None = None
+    total: int | None = None
 
     def __post_init__(self) -> None:
-        """Require optional nonnegative integer row caps.
+        """Require an optional nonnegative integer row cap.
 
-        Accept nonnegative integer limits or None and reject boolean limits.
+        Accept a nonnegative integer limit or None and reject a boolean limit.
         A discrete row cap measures work rather than a truth-valued option.
         """
-        for name in ("objective", "constraints"):
-            value = getattr(self, name)
-            if value is not None and (
-                isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 0
-            ):
-                raise ValueError(f"evaluation_budget {name} must be a nonnegative integer or None.")
+        value = self.total
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 0
+        ):
+            raise ValueError("evaluation_budget total must be a nonnegative integer or None.")
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -1188,9 +1282,10 @@ class OptimizationProblem(ImmutableArrayRecord):
     def constraint_tolerance(self) -> float:
         """Smallest residual acceptance tolerance of the configured constraint sources.
 
-        Constrained first-order checks use one scalar tolerance for their active set and their
-        acceptance. The smallest source tolerance keeps the rule of the strictest source, so a
-        looser source cannot weaken the certificate of a stricter one. Evaluated residuals keep
+        Constrained first-order checks use one scalar tolerance for their default active set and
+        their default descent tolerance ``max(sqrt(tolerance), 1e-6)``. The smallest source
+        tolerance keeps the rule of the strictest source, so a looser source cannot weaken the
+        certificate of a stricter one. Evaluated residuals keep
         one tolerance per column; see :meth:`evaluate_constraints`.
 
         Returns
@@ -1452,7 +1547,7 @@ class OptimizationProblem(ImmutableArrayRecord):
         name : str | None
             Name used in validation error messages or plot labels.
         evaluation_budget : EvaluationBudget | None
-            Optional actual callback row caps for accounted solver invocations.
+            Optional total callback row cap for accounted solver invocations.
 
         Returns
         -------

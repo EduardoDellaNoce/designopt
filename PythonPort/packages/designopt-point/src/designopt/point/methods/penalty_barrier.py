@@ -1,21 +1,71 @@
 """Solve bounded constraint-penalty subproblems with a configurable inner optimizer.
 
-Accept one continuous initial point, finite bounds, and configured constraints. Use differential
-evolution for inner solves by default. Return original evaluator objectives, actual residuals,
-counts, and outer records containing the inner result. Require small objective change and
-feasibility, then apply the optional final first-order stationarity check. This check searches
-linearized feasible directions for significant first-order objective decrease. Inner STOPPED and
-NUMERICAL_ERROR statuses propagate to the outer result. Barrier mode requires a base optimizer that
-declares supports_infinite_objective=True. differential_evolution declares it. A wrapper, such as
-functools.partial, must declare it itself. The check occurs before any model evaluation.
+Accept one continuous initial point, finite or outward infinite bounds, and configured
+constraints. Use differential evolution for inner solves by default. The base optimizer decides
+which bounds it accepts: the default differential evolution needs finite bounds and raises
+ValueError for an infinite bound; ``quasi_newton`` accepts
+outward infinite bounds. Return original evaluator objectives, actual residuals,
+counts, and outer records containing the inner result. Require small objective change between
+successive subproblem results and feasibility; in barrier mode also require a duality gap of at
+most ``duality_gap_tolerance``. Then apply the optional final first-order stationarity check, which
+searches linearized feasible directions for significant first-order objective decrease. Inner
+STOPPED and NUMERICAL_ERROR statuses stop the outer loop and propagate to the outer result. Barrier
+mode requires a base optimizer that declares supports_infinite_objective=True.
+differential_evolution and genetic_algorithm declare it. A wrapper, such as functools.partial, must
+declare it itself. The check occurs before any model evaluation.
 
-For c <= 0 and h = 0, penalty mode adds (sum(max(c, 0)**2) + sum(h**2))/factor. The default update
-halves factor, so squared violation penalties become stronger. Barrier mode adds
-factor*sum(-log(-c)) for strictly negative inequalities and sum(h**2)/factor for equalities. An
-inequality at or outside its barrier boundary gives positive infinity. Smaller factor weakens the
-inequality barrier and strengthens equality penalties. These transformed objectives guide each inner
-search; final checks use the original constraint residuals. The repeatable example uses steepest
-descent in place of the default inner method.
+The subproblems call the counted callbacks of the run, so the problem ``evaluation_budget`` also
+limits the inner solves. When the budget denies a batch, the run stops with MAX_EVALUATIONS at the
+last accepted outer design, also when the inner optimizer caught the denial and returned early:
+an interrupted inner solve is not evidence for outer progress. A denied initial evaluation returns
+the initial design with a NaN objective and no residuals (the budget-stop contract in
+:mod:`designopt.point.methods.constrained`).
+
+For c <= 0 and h = 0, the subproblem objective is built by :class:`ObjectiveEvaluator` with
+``EvaluationOptions(penalty_constant=factor, ...)``. Penalty mode adds
+``(sum(P(c)) + sum(h**2)) / factor`` with the penalty function P, by default the squared positive
+residual :func:`squared_inequality_penalty`. Barrier mode adds ``factor * sum(B(c))`` with the
+barrier function B, by default the natural-log barrier :func:`logarithmic_barrier`
+(``-log(-c)``), and ``sum(h**2) / factor`` for equalities. :func:`inverse_barrier` is the other
+provided barrier. An inequality at or outside its barrier boundary gives positive infinity. The
+default update halves factor, so penalties become stronger and the barrier becomes weaker. These
+transformed objectives guide each inner search; final checks use the original constraint residuals.
+The repeatable example uses steepest descent in place of the default inner method.
+
+Stopping rule
+-------------
+The first previous objective is positive infinity, so one subproblem cannot establish convergence.
+In barrier mode the subproblem minimizes ``f(x) + mu * sum(B(g_i(x)))`` over the box, with
+factor mu. At its minimizer, stationarity gives the multiplier estimates
+``lambda_i = mu * B'(g_i) >= 0``. For convex f and g_i, the design then minimizes the Lagrangian
+``f + sum(lambda_i * g_i)`` over the box, whose minimum is a lower bound on the constrained
+minimum. The objective therefore exceeds the constrained minimum by at most
+``gap = sum(lambda_i * (-g_i)) = mu * sum(B'(g_i) * (-g_i))``, the duality gap (Boyd and
+Vandenberghe, Convex Optimization, section 11.3). The natural-log barrier
+gives ``gap = m * mu`` for m inequality residuals; the inverse barrier gives
+``gap = mu * sum(1 / (-g_i))``. A residual that is not negative gives an infinite gap. The method
+estimates each term ``B'(g) * (-g) = -dB / dlog(-g)`` with a central difference in ``log(-g)`` with
+offset 1e-3, so the gap also serves custom barriers; the estimate is exact for the natural-log
+barrier. Without this check, a box bound can hold successive results at one design while the
+barrier still keeps the design away from an active constraint. For example, minimize
+``0.1 * (x - 2)**2`` subject to ``x <= 1`` on ``[0, 3]``: for ``mu >= 0.4`` each subproblem
+minimizer is ``x = 0``, so the objective does not change. With the default tolerance 1e-6, the
+natural-log barrier stops at ``mu <= 1e-6`` for one residual, about 20 halvings from factor 1.
+For a nonconvex problem the gap is a local estimate, not a bound. Penalty mode needs no gap
+check: a squared penalty vanishes at feasible designs, its minimizers approach active constraints
+from outside, and the feasibility requirement stops it only within the constraint tolerance.
+The factor is updated only before a next subproblem, so the last factor is the factor of the
+returned design, and an update callback is not called after the last permitted subproblem.
+
+Stationarity check
+------------------
+When the stopping rule passes, the final first-order check of :class:`StationarityOptions` tests
+the original problem at the returned design. Its scale uses the projected gradient at the initial
+design, which costs one more gradient. A barrier design lies a distance ``mu / lambda`` inside an
+active inequality, which can exceed the activity tolerance of the residual test. Barrier mode
+therefore passes the multiplier estimates ``lambda_i = mu * B'(g_i)``; a nearby inequality with a
+large multiplier term then counts as active. In the example above, ``lambda = 0.2`` keeps
+``x <= 1`` active at ``x = 0.999995``.
 
 Examples
 --------
@@ -49,15 +99,22 @@ from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_arr
 from designopt.core.validation import validate_integer
 from designopt.point._accounting import account_evaluations
 from designopt.point.differentiation import DerivativePolicy
-from designopt.point.evaluation import ObjectiveEvaluator
+from designopt.point.evaluation import (
+    EvaluationOptions,
+    ObjectiveEvaluator,
+    PenaltyFunction,
+    logarithmic_barrier,
+    squared_inequality_penalty,
+)
 from designopt.point.methods._gradient import (
     GradientFunction,
+    _budget_message,
     _single_initial_point,
 )
 from designopt.point.methods.constrained import (
-    ConstraintEvaluator,
     JacobianFunction,
     StationarityOptions,
+    _BudgetDenialRecorder,
     _constrained_result,
     _required_constraints,
 )
@@ -71,6 +128,7 @@ from designopt.point.problem import (
 from designopt.point.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
+    EvaluationBudgetExceededError,
     OptimizationResult,
     OptimizationStatus,
     StopCallback,
@@ -82,11 +140,18 @@ from designopt.point.results import (
 class PenaltyOptions(ImmutableArrayRecord):
     """Configure outer constraint-penalty solves and final first-order verification.
 
-    Default to initial_penalty_factor=1, max_iterations=100, and tolerance=1e-6. The factor divides
-    squared penalties; smaller values strengthen them. Use the default factor-halving update unless
-    update supplies a replacement callback. StationarityOptions enables final feasible-descent
-    verification by default. History stride and limits control retained outer records rather than
-    actual inner work.
+    Default to initial_penalty_factor=1, max_iterations=100, tolerance=1e-6, and
+    duality_gap_tolerance=1e-6. The factor divides penalties and multiplies the barrier; smaller
+    values strengthen penalties and weaken the barrier. Use the default factor-halving update unless
+    update supplies a replacement callback. The default penalty is the squared positive inequality
+    residual, and the default barrier is the natural-log barrier. StationarityOptions enables
+    final feasible-descent verification by
+    default. History stride and limits control retained outer records rather than actual inner
+    work.
+
+    The penalty or barrier family changes the subproblem geometry and conditioning: a squared
+    penalty is smooth but approaches active constraints from outside, the natural-log barrier keeps
+    designs strictly feasible, and the inverse barrier grows faster near the boundary.
 
     Attributes
     ----------
@@ -97,7 +162,7 @@ class PenaltyOptions(ImmutableArrayRecord):
         Controls for final verification, active inequalities, and feasible-descent
         linear programs. Enable verification by default.
     initial_penalty_factor : float
-        Positive divisor for squared constraint penalties and multiplier for the inequality barrier.
+        Positive divisor for constraint penalties and multiplier for the inequality barrier.
     history_stride : int
         Retain the first and latest completed iterations, and every history_stride iterations.
         A positive integer.
@@ -107,7 +172,20 @@ class PenaltyOptions(ImmutableArrayRecord):
     max_iterations : int
         Maximum number of algorithm iterations. A nonnegative integer.
     tolerance : float
-        Absolute objective-change convergence tolerance.
+        Absolute objective-change convergence tolerance between successive subproblem results.
+    duality_gap_tolerance : float
+        Finite nonnegative barrier-mode bound on the remaining objective improvement, in
+        objective units, default 1e-6. In barrier mode, convergence also requires
+        ``gap <= duality_gap_tolerance`` (see the module Stopping rule). Penalty mode ignores it.
+    penalty_function : PenaltyFunction
+        Inequality penalty of penalty mode. Receive residuals with shape
+        ``(n_samples, n_constraints)`` and return nonnegative values or positive infinity with
+        the same shape. The default is :func:`squared_inequality_penalty`.
+    barrier_function : PenaltyFunction
+        Inequality barrier of barrier mode. Receive residuals with shape
+        ``(n_samples, n_constraints)`` and return values with the same shape: finite for
+        strictly negative residuals and positive infinity outside the interior. Default
+        :func:`logarithmic_barrier`; :func:`inverse_barrier` is the other provided barrier.
     update : Callable[[float, float, int], float] | None
         Custom function computing the next penalty factor from
         ``(initial_factor, current_factor, iteration)``, used in place
@@ -121,6 +199,9 @@ class PenaltyOptions(ImmutableArrayRecord):
     history_limit: int | None = None
     max_iterations: int = 100
     tolerance: float = 1e-6
+    duality_gap_tolerance: float = 1e-6
+    penalty_function: PenaltyFunction = squared_inequality_penalty
+    barrier_function: PenaltyFunction = logarithmic_barrier
     update: Callable[[float, float, int], float] | None = None
     stop_callback: StopCallback | None = None
     derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
@@ -129,7 +210,8 @@ class PenaltyOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate the initial penalty divisor, outer limits, and supplied policies.
 
-        Require a positive finite factor and nonnegative objective-change tolerance.
+        Require a positive finite factor, nonnegative objective-change and duality-gap
+        tolerances, and callable penalty and barrier functions.
         The divisor controls violation strength.
         Final verification separately checks feasibility and stationarity.
 
@@ -138,7 +220,7 @@ class PenaltyOptions(ImmutableArrayRecord):
         TypeError
             If integer controls, policy objects, or supplied callbacks have incompatible types.
         ValueError
-            If counts, the penalty factor, or tolerance violate their declared limits.
+            If counts, the penalty factor, or a tolerance violate their declared limits.
         """
         _normalize_real_fields(self)
         if not isinstance(self.derivative_policy, DerivativePolicy):
@@ -153,6 +235,10 @@ class PenaltyOptions(ImmutableArrayRecord):
             raise ValueError("initial_penalty_factor must be finite and positive.")
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("tolerance must be finite and nonnegative.")
+        if self.duality_gap_tolerance < 0.0 or not np.isfinite(self.duality_gap_tolerance):
+            raise ValueError("duality_gap_tolerance must be finite and nonnegative.")
+        if not callable(self.penalty_function) or not callable(self.barrier_function):
+            raise TypeError("penalty_function and barrier_function must be callable.")
         if self.update is not None and not callable(self.update):
             raise TypeError("update must be callable when supplied.")
         if self.stop_callback is not None and not callable(self.stop_callback):
@@ -175,9 +261,16 @@ class PenaltyIteration(ConstrainedIteration):
     ----------
     inner_result : OptimizationResult
         Validated inner result used to select the accepted outer candidate.
+    penalty_factor : float
+        Factor of this subproblem: the penalty divisor and the barrier multiplier.
+    duality_gap : float | None
+        Barrier-mode duality gap at ``point`` (positive infinity when an inequality residual is
+        not negative); None in penalty mode.
     """
 
     inner_result: OptimizationResult
+    penalty_factor: float
+    duality_gap: float | None = None
 
 
 def penalty_factor_update(initial_penalty: float, current_penalty: float, iteration: int) -> float:
@@ -216,78 +309,119 @@ def penalty_factor_update(initial_penalty: float, current_penalty: float, iterat
 
 
 def _penalized_values(
-    points: FloatArray,
-    *,
-    objective_evaluator: ObjectiveEvaluator,
-    constraints: ConstraintEvaluator,
-    factor: float,
-    barrier: bool,
+    points: FloatArray, *, evaluator: ObjectiveEvaluator
 ) -> FloatArray | PenalizedObjectiveValues:
     """Return scalar objectives for one fixed-factor penalty or barrier batch.
 
-    Evaluate base objective rows and their inequality/equality residuals. Penalty mode divides
-    squared positive inequality and equality residuals by factor. Barrier mode uses logarithms for
-    strictly negative inequalities and positive infinity at or beyond their boundary. Its equality
-    penalties still divide by factor. Fixed factor state gives the inner solver one unchanged
-    transformed objective. Mark batches containing positive infinity with PenalizedObjectiveValues.
-    This marker preserves barrier rejection without allowing non-finite raw model outputs.
-    Floating-point overflow of a large squared residual, or of its quotient by a small factor, also
-    gives positive infinity and the same marker, so the marker alone does not prove a barrier.
+    Evaluate the merit of each design row with an :class:`ObjectiveEvaluator` whose
+    :class:`EvaluationOptions` hold the factor of the current outer iteration and the selected
+    penalty or barrier. Fixed factor state gives the inner solver one unchanged transformed
+    objective. Mark batches containing positive infinity with PenalizedObjectiveValues. This
+    marker preserves barrier rejection without allowing non-finite raw model outputs.
+    Floating-point overflow of a large penalty, or of its quotient by a small factor, also gives
+    positive infinity and the same marker, so the marker alone does not prove a barrier.
 
-    For a row with base value f, inequality residuals c, and equality residuals h, penalty mode
-    returns ``f + (sum(max(c, 0)**2) + sum(h**2)) / factor``. Barrier mode returns
-    ``f + factor * sum(-log(-c)) + sum(h**2) / factor``, with ``-log(-c) = inf`` for
-    ``c >= 0``. A barrier term is negative for ``c < -1``.
+    For a row with base value f, inequality residuals c, equality residuals h, and factor mu,
+    penalty mode returns ``f + (sum(P(c)) + sum(h**2)) / mu`` and barrier mode returns
+    ``f + mu * sum(B(c)) + sum(h**2) / mu``, with the penalty function P and the barrier
+    function B. The default barrier ``-log(-c)`` is infinite for ``c >= 0`` and negative for
+    ``c < -1``.
 
     Parameters
     ----------
     points : FloatArray
         Design rows, shape (n_samples, n_variables).
-    objective_evaluator : ObjectiveEvaluator
-        Evaluator of the base scalar objective.
-    constraints : ConstraintEvaluator
-        Evaluator of all constraint sources.
-    factor : float
-        Positive finite penalty factor of the current outer iteration.
-    barrier : bool
-        True selects the logarithmic inequality barrier; False selects squared penalties.
+    evaluator : ObjectiveEvaluator
+        Evaluator of the problem with every constraint source and the penalty policy of the
+        current outer iteration.
 
     Returns
     -------
     FloatArray | PenalizedObjectiveValues
         Transformed objective per row, shape (n_samples,). A batch with any positive infinite
         value, from the barrier or from overflow, is wrapped in ``PenalizedObjectiveValues``.
-        Other batches are finite when the intermediate arithmetic stays representable. With a
-        very large barrier factor, ``factor * sum(-log(-c))`` can overflow to negative infinity,
-        and adding an infinite equality penalty then gives NaN. Such a batch is returned
-        unwrapped.
 
     Raises
     ------
     ValueError
-        A batch contains positive infinity together with negative infinity or NaN, which
-        ``PenalizedObjectiveValues`` rejects, or the objective evaluator rejects its callback
-        outputs.
+        The evaluator rejects its callback outputs, or the merit contains NaN or negative
+        infinity.
     """
 
-    samples = as_float_array(points, name="points")
-    base = objective_evaluator.values(samples)
-    residuals = constraints(samples)
-    if barrier:
-        inequality = np.full(residuals.inequality.shape, np.inf)
-        feasible = residuals.inequality < 0.0
-        inequality[feasible] = -np.log(-residuals.inequality[feasible])
-        penalty = factor * np.sum(inequality, axis=1)
-        penalty += np.sum(residuals.equality**2, axis=1) / factor
-    else:
-        penalty = (
-            np.sum(np.maximum(residuals.inequality, 0.0) ** 2, axis=1)
-            + np.sum(residuals.equality**2, axis=1)
-        ) / factor
-    values = base + penalty
+    values = evaluator.values(as_float_array(points, name="points"))
     if np.any(np.isposinf(values)):
         return PenalizedObjectiveValues(values)
     return values
+
+
+def _barrier_multiplier_estimates(
+    inequality: FloatArray, factor: float, barrier_function: PenaltyFunction
+) -> FloatArray:
+    """Estimate the inequality multipliers ``lambda = factor * B'(g)`` of a barrier design.
+
+    Return one estimate per strictly negative inequality residual g. The term ``B'(g) * (-g)``
+    equals ``-dB / dlog(-g)``; a central difference in ``log(-g)`` with offset 1e-3 estimates it
+    inside the barrier domain, and dividing by ``-g`` gives ``B'(g)``. The difference is exact for
+    the natural-log barrier, where each term ``B'(g) * (-g)`` is one. For the inverse barrier its
+    relative error is about 2e-7. At a barrier subproblem minimizer, stationarity makes these
+    values the multipliers of the inequalities.
+
+    Parameters
+    ----------
+    inequality : FloatArray
+        Strictly negative inequality residuals of one design, shape (1, n_inequalities).
+    factor : float
+        Positive barrier factor of the subproblem.
+    barrier_function : PenaltyFunction
+        Elementwise barrier of the subproblem.
+
+    Returns
+    -------
+    FloatArray
+        Nonnegative multiplier estimates, shape (n_inequalities,).
+    """
+
+    log_offset = 1e-3
+    nearer_boundary = as_float_array(
+        barrier_function(inequality * np.exp(-log_offset)), name="barrier_function"
+    )
+    farther_from_boundary = as_float_array(
+        barrier_function(inequality * np.exp(log_offset)), name="barrier_function"
+    )
+    return (
+        factor * (nearer_boundary - farther_from_boundary) / (2.0 * log_offset) / (-inequality)
+    ).reshape(-1)
+
+
+def _barrier_duality_gap(
+    inequality: FloatArray, factor: float, barrier_function: PenaltyFunction
+) -> float:
+    """Bound the objective excess of a barrier subproblem result by its duality gap.
+
+    Return ``sum(lambda * (-g)) = factor * sum(B'(g) * (-g))`` over every inequality residual g
+    at one design, with the multiplier estimates lambda of
+    :func:`_barrier_multiplier_estimates`. Return positive infinity when a residual is not
+    negative, and zero for empty residuals.
+
+    Parameters
+    ----------
+    inequality : FloatArray
+        Inequality residuals of one design, shape (1, n_inequalities).
+    factor : float
+        Positive barrier factor of the subproblem.
+    barrier_function : PenaltyFunction
+        Elementwise barrier of the subproblem.
+
+    Returns
+    -------
+    float
+        Nonnegative duality gap, or positive infinity.
+    """
+
+    if np.any(inequality >= 0.0):
+        return float("inf")
+    multipliers = _barrier_multiplier_estimates(inequality, factor, barrier_function)
+    return float(np.sum(multipliers * (-inequality.reshape(-1))))
 
 
 @account_evaluations
@@ -305,26 +439,41 @@ def penalty_barrier(
     Use one continuous initial point, configured constraints, and the selected scalar base
     optimizer. Validate returned inner designs against shape, finiteness, and bounds. Retain the
     original evaluator objective and actual residuals at each outer endpoint. Return counts and
-    inner termination evidence, propagating inner stops or numerical failures. Default factor
-    updates strengthen violations; feasibility and final stationarity separately qualify stagnation
-    convergence. The stationarity check searches linearized feasible directions for significant
-    first-order objective decrease.
+    inner termination evidence. Default factor updates strengthen violations; feasibility, the
+    barrier-mode duality gap, and final stationarity separately qualify stagnation convergence.
+    The stationarity check searches linearized feasible directions for significant first-order
+    objective decrease.
+
+    An inner STOPPED or NUMERICAL_ERROR status stops the outer loop with that status, because a
+    design from a failed inner solve is not evidence for outer convergence. A stop request comes
+    first: when ``options.stop_callback`` returns true for the completed outer record, or the
+    inner result is STOPPED, the status is STOPPED. Other inner statuses,
+    such as MAX_ITERATIONS, MAX_EVALUATIONS, STALLED, or NO_FEASIBLE_STEP, do not stop the outer
+    loop: an inexact inner solve at its own limit is acceptable for penalty continuation, and the
+    outer criteria judge its design. The exception is a denial by the problem
+    ``evaluation_budget`` inside the inner solve. The subproblem objective records that denial, so
+    the outer loop stops with MAX_EVALUATIONS at its last accepted design, also when the inner
+    optimizer caught the denial and returned a result.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Problem containing the objective, constraints, bounds, and initial design.
+        Problem containing the objective, constraints, bounds, and initial design. Outward
+        infinite bounds need a base optimizer that accepts them, for example ``quasi_newton``.
     base_optimizer : BaseOptimizer, default=differential_evolution
         Scalar optimizer applied to each penalized or barrier subproblem.
+        The default needs finite bounds.
     options : PenaltyOptions | None
-        Initial penalty factor, outer budget, tolerance, factor update, and stop callback.
-        If omitted, use :class:`PenaltyOptions` defaults.
+        Initial penalty factor, outer budget, tolerances, penalty and barrier functions, factor
+        update, and stop callback. If omitted, use :class:`PenaltyOptions` defaults.
     barrier : bool
-        Use a logarithmic inequality barrier with squared equality penalties
-        when true; otherwise use squared inequality and equality penalties.
+        Use ``options.barrier_function`` for the inequalities (natural-log barrier by default)
+        with squared equality penalties when true; otherwise use ``options.penalty_function``
+        (squared positive residual by default) and squared equality penalties.
         Barrier mode requires ``base_optimizer.supports_infinite_objective`` to be true.
-        :func:`differential_evolution` sets this attribute. A wrapper does not inherit it:
-        set it on a ``functools.partial`` object or other wrapper that you pass.
+        :func:`differential_evolution` and :func:`genetic_algorithm` set this attribute. A
+        wrapper does not inherit it: set it on a ``functools.partial`` object or other wrapper
+        that you pass.
         A solver without the attribute is rejected before model evaluation.
 
     gradient_function : GradientFunction | None
@@ -343,18 +492,28 @@ def penalty_barrier(
     -------
     ConstrainedOptimizationResult
         Returned design, objective, residuals, status, and evaluation counts.
-        Include retained design, objective, and constraint records for outer iterations.
+        Include retained :class:`PenaltyIteration` records for outer iterations. Status:
+        CONVERGED (objective change, feasibility, and in barrier mode the duality gap, then the
+        final stationarity check; STALLED when that check fails), STOPPED or NUMERICAL_ERROR
+        (from the inner result or the stop callback), MAX_ITERATIONS, or MAX_EVALUATIONS (the
+        evaluation budget denied a batch, also one inside an inner solve or the stationarity
+        check). A budget stop keeps the last accepted outer design; the interrupted subproblem
+        has no record. A denied initial evaluation gives the initial design, a NaN objective,
+        and ``final_constraints=None``.
 
     Notes
     -----
     The default base optimizer, differential evolution, needs no derivatives and tolerates
     rugged or discontinuous subproblems. It costs many objective evaluations and solves each
     subproblem only approximately. On the smooth problem ``min x**2 + y**2`` subject to
-    ``x + y >= 1``, the default run evaluates the objective about 50,000 times. It ends
-    0.002 from the optimum (0.5, 0.5), and the final stationarity check reports
-    ``no_feasible_step``. With ``base_optimizer=quasi_newton``, the same problem converges
-    to within 1e-6 after about 730 evaluations. For smooth problems, pass a gradient-based
-    base optimizer.
+    ``x + y >= 1``, the default run evaluates the objective tens of thousands of times and ends
+    near, but not at, the optimum (0.5, 0.5); the final stationarity check then reports
+    ``stalled``. With ``base_optimizer=quasi_newton``, the same problem converges to within
+    1e-6 with far fewer evaluations. For smooth problems, pass a gradient-based base optimizer.
+    Penalty mode needs at least two outer solves. Barrier mode needs ``factor <= 1e-6 / m`` for
+    m natural-log barrier terms, about 20 halvings from factor 1 for one inequality, so barrier
+    runs can cost up to about 20 times more inner solves than a stop on objective change alone;
+    the tradeoff buys a truthful convergence signal.
     """
 
     options = PenaltyOptions() if options is None else options
@@ -367,88 +526,150 @@ def penalty_barrier(
         )
     constraints = _required_constraints(problem)
     original_evaluator = ObjectiveEvaluator(problem)
-    objective_evaluator = ObjectiveEvaluator(replace(problem, constraints=None))
+    # The base optimizer decides which bounds it accepts; this outer loop needs none.
     initial = _single_initial_point(problem)
-    initial_objective_value = original_evaluator.scalar(initial)
+    try:
+        initial_objective_value = original_evaluator.scalar(initial)
+        current_constraints = constraints(initial)
+    except EvaluationBudgetExceededError as error:
+        # The start has no complete evaluation, so no design is accepted.
+        return _constrained_result(
+            problem,
+            initial,
+            float("nan"),
+            float("nan"),
+            None,
+            [],
+            OptimizationStatus.MAX_EVALUATIONS,
+            _budget_message(error),
+            original_evaluator,
+        )
     current, current_objective_value = initial.copy(), initial_objective_value
-    current_constraints = constraints(current)
+    # No subproblem was solved before the first one, so its objective change is infinite.
+    previous_objective_value = np.inf
     factor = options.initial_penalty_factor
     history: list[ConstrainedIteration] = []
     gradient_unavailable = hessian_unavailable = False
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum outer iterations reached."
-    for iteration in range(1, options.max_iterations + 1):
-        penalized = partial(
-            _penalized_values,
-            objective_evaluator=objective_evaluator,
-            constraints=constraints,
-            factor=factor,
-            barrier=barrier,
-        )
-
-        subproblem = OptimizationProblem(
-            objective=penalized,
-            initial_design=current,
-            bounds=problem.bounds,
-            name="penalized_subproblem",
-        )
-        original_evaluator.subproblem_evaluations += 1
-        subresult = base_optimizer(subproblem)
-        if not isinstance(subresult, OptimizationResult):
-            raise TypeError("base_optimizer must return OptimizationResult")
-        if subresult.counts.gradient is None:
-            gradient_unavailable = True
-        else:
-            original_evaluator.gradient_evaluations += subresult.counts.gradient
-        if subresult.counts.hessian is None:
-            hessian_unavailable = True
-        else:
-            original_evaluator.hessian_evaluations += subresult.counts.hessian
-        candidate = as_float_array(subresult.point, name="base_optimizer point")
-        if (
-            candidate.shape != current.shape
-            or not np.all(np.isfinite(candidate))
-            or not np.all(problem.bounds.contains(candidate))
-        ):
-            raise ValueError("base_optimizer point must be a finite in-bounds design vector")
-        next_objective_value = original_evaluator.scalar(candidate)
-        next_constraints = constraints(candidate)
-        history.append(
-            PenaltyIteration(
-                iteration=iteration,
-                point=candidate.copy(),
-                objective_value=next_objective_value,
-                constraints=next_constraints,
-                inner_result=subresult,
+    try:
+        for iteration in range(1, options.max_iterations + 1):
+            # The evaluation layer divides penalties by the factor and multiplies the barrier by it.
+            policy = (
+                EvaluationOptions(
+                    penalty_constant=factor, inequality_barrier=options.barrier_function
+                )
+                if barrier
+                else EvaluationOptions(
+                    penalty_constant=factor, inequality_penalty=options.penalty_function
+                )
             )
+            # The recorder keeps a budget denial that the inner optimizer catches.
+            penalized = _BudgetDenialRecorder(
+                partial(_penalized_values, evaluator=ObjectiveEvaluator(problem, policy))
+            )
+
+            subproblem = OptimizationProblem(
+                objective=penalized,
+                initial_design=current,
+                bounds=problem.bounds,
+                name="penalized_subproblem",
+            )
+            original_evaluator.subproblem_evaluations += 1
+            subresult = base_optimizer(subproblem)
+            if not isinstance(subresult, OptimizationResult):
+                raise TypeError("base_optimizer must return OptimizationResult")
+            if subresult.counts.gradient is None:
+                gradient_unavailable = True
+            else:
+                original_evaluator.gradient_evaluations += subresult.counts.gradient
+            if subresult.counts.hessian is None:
+                hessian_unavailable = True
+            else:
+                original_evaluator.hessian_evaluations += subresult.counts.hessian
+            if penalized.denial is not None:
+                # The inner solve stopped on the outer budget, so its design is not judged.
+                raise penalized.denial
+            candidate = as_float_array(subresult.point, name="base_optimizer point")
+            if (
+                candidate.shape != current.shape
+                or not np.all(np.isfinite(candidate))
+                or not np.all(problem.bounds.contains(candidate))
+            ):
+                raise ValueError("base_optimizer point must be a finite in-bounds design vector")
+            next_objective_value = original_evaluator.scalar(candidate)
+            next_constraints = constraints(candidate)
+            converged = abs(
+                next_objective_value - previous_objective_value
+            ) <= options.tolerance and bool(next_constraints.feasible()[0])
+            # A box bound can hold successive barrier results at one design while the barrier still
+            # keeps it away from the constraint. The duality gap bounds the remaining improvement.
+            duality_gap = (
+                _barrier_duality_gap(next_constraints.inequality, factor, options.barrier_function)
+                if barrier
+                else None
+            )
+            if duality_gap is not None and converged:
+                converged = duality_gap <= options.duality_gap_tolerance
+            history.append(
+                PenaltyIteration(
+                    iteration=iteration,
+                    point=candidate.copy(),
+                    objective_value=next_objective_value,
+                    constraints=next_constraints,
+                    inner_result=subresult,
+                    penalty_factor=factor,
+                    duality_gap=duality_gap,
+                )
+            )
+            previous_objective_value = next_objective_value
+            current, current_objective_value, current_constraints = (
+                candidate,
+                next_objective_value,
+                next_constraints,
+            )
+            _retain_history(history, options.history_stride, options.history_limit)
+            # A stop request of the outer or the inner callback ends the run after this completed
+            # outer iteration, before the failure and convergence tests.
+            if (
+                options.stop_callback is not None and options.stop_callback(history[-1])
+            ) or subresult.status is OptimizationStatus.STOPPED:
+                status = OptimizationStatus.STOPPED
+                message = "Stopped by outer or inner callback."
+                break
+            # A failed inner solve gives no evidence for outer convergence.
+            if subresult.status is OptimizationStatus.NUMERICAL_ERROR:
+                status = OptimizationStatus.NUMERICAL_ERROR
+                message = "Inner optimizer reported a numerical failure."
+                break
+            if converged:
+                status = OptimizationStatus.CONVERGED
+                message = "Outer objective and feasibility tolerances are satisfied."
+                break
+            # Update the factor only for a next subproblem: an unused factor is
+            # never requested, so the last factor stays the factor of the returned design.
+            if iteration < options.max_iterations:
+                update = options.update or penalty_factor_update
+                factor = _as_real_scalar(
+                    update(options.initial_penalty_factor, factor, iteration), name="update"
+                )
+                if factor <= 0.0 or not np.isfinite(factor):
+                    raise ValueError("penalty update must return a finite positive value.")
+    except EvaluationBudgetExceededError as error:
+        # A budget stop keeps the last accepted design, its residuals, and its history.
+        status = OptimizationStatus.MAX_EVALUATIONS
+        message = _budget_message(error)
+    # A barrier design lies a distance mu / lambda inside an active inequality. The multiplier
+    # estimates mu * B'(c) keep such an inequality active in the final stationarity check.
+    inequality_multipliers = (
+        _barrier_multiplier_estimates(
+            current_constraints.inequality, factor, options.barrier_function
         )
-        converged = abs(
-            next_objective_value - current_objective_value
-        ) <= options.tolerance and bool(next_constraints.feasible()[0])
-        current, current_objective_value, current_constraints = (
-            candidate,
-            next_objective_value,
-            next_constraints,
-        )
-        _retain_history(history, options.history_stride, options.history_limit)
-        if subresult.status in (OptimizationStatus.STOPPED, OptimizationStatus.NUMERICAL_ERROR):
-            status = subresult.status
-            message = "Inner optimizer requested stop or reported numerical failure."
-            break
-        if options.stop_callback is not None and options.stop_callback(history[-1]):
-            status = OptimizationStatus.STOPPED
-            message = "Stopped by callback."
-            break
-        update = options.update or penalty_factor_update
-        factor = _as_real_scalar(
-            update(options.initial_penalty_factor, factor, iteration), name="update"
-        )
-        if factor <= 0.0 or not np.isfinite(factor):
-            raise ValueError("penalty update must return a finite positive value.")
-        if converged:
-            status = OptimizationStatus.CONVERGED
-            message = "Outer objective and feasibility tolerances are satisfied."
-            break
+        if barrier
+        and status is OptimizationStatus.CONVERGED
+        and current_constraints.inequality.size > 0
+        else None
+    )
     result = _constrained_result(
         problem,
         current,
@@ -463,6 +684,7 @@ def penalty_barrier(
         jacobian_function=jacobian_function,
         derivative_policy=options.derivative_policy,
         stationarity=options.stationarity,
+        inequality_multipliers=inequality_multipliers,
     )
     return replace(
         result,

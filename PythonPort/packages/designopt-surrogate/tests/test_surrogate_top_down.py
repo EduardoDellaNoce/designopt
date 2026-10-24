@@ -33,7 +33,7 @@ from designopt.surrogate import (
     Prediction,
     SnapshotMode,
     TopDownActiveLearningResult,
-    gaussian_misclassification_probability,
+    gaussian_misclassification_acquisition,
     sample_limit_random,
     train_top_down,
     train_top_down_mapping,
@@ -187,8 +187,6 @@ def test_top_down_matches_individual_limit_and_supplemental_exploration_cadence(
         exploration_strategy=strategy,
         individual_limit_cadence=1,
         pure_exploration_cadence=1,
-        acquisition_parameters_initial=2,
-        acquisition_parameters_update_function=lambda current, iteration: current + 10 * iteration,
     )
     assert_allclose(
         np.sort(result.iterations[0].selected_designs[:, 0]),
@@ -210,16 +208,16 @@ def test_top_down_matches_individual_limit_and_supplemental_exploration_cadence(
         (CandidateMode.EXPLORATION, None, 0.8),
         (CandidateMode.EXPLORATION, 0.2, None),
     } <= requested_regions
-    # The update adds 10 times the iteration number: 2 + 10 * 2 = 22.
-    assert [record.acquisition_parameters for record in result.iterations] == [2, 22]
+    # Round 2 finds only known designs; it keeps its record and the run continues.
+    assert result.stop_reason == "iterations_completed"
 
 
 def test_top_down_skips_rounds_without_a_scheduled_request() -> None:
     """With limit sampling off and exploration every third round, only rounds 3 and 6 run.
 
-    Rounds 1, 2, 4, 5, and 7 request no proposal. They make no record and do not count as
-    rounds without progress, so the run completes its iterations. Round 6 is the last
-    round that requests proposals, so it keeps the final checkpoint.
+    Rounds 1, 2, 4, 5, and 7 request no proposal. They make no record, so the run
+    completes its iterations. Round 6 is the last round that requests proposals, so it
+    keeps the final checkpoint.
     """
     designs = iter([0.1, 0.3, 0.6, 0.9])
 
@@ -247,11 +245,44 @@ def test_top_down_skips_rounds_without_a_scheduled_request() -> None:
     assert result.final_checkpoint.iteration == 6
 
 
+def test_top_down_trains_on_finite_rows_and_records_a_rejected_design() -> None:
+    """A mapping that returns +Inf for one new design trains on the other rows.
+
+    The response is 1 + 2x, except +Inf at the rejected design 0.6. The round evaluates
+    0.3 and 0.6. The linear model update leaves the rejected row out, so the training
+    data hold 0, 1, and 0.3. The round record and the ledger keep the rejected design
+    response and drops the row from the fit.
+    """
+
+    def measure(designs: FloatArray) -> FloatArray:
+        """Return 1 + 2x, or +Inf for the rejected design 0.6."""
+        return np.where(np.isclose(designs[:, :1], 0.6), np.inf, 1.0 + 2.0 * designs[:, :1])
+
+    result = train_top_down(
+        LinearSurrogate,
+        measure,
+        np.array([[0.0], [1.0]]),
+        UNIT_BOX,
+        upper_limits=2.0,
+        iterations=1,
+        individual_limit_cadence=np.inf,
+        limit_strategy=lambda request: CandidateSelection(np.array([[0.3], [0.6]]), np.ones(2)),
+    )
+    record = result.iterations[0]
+    assert_allclose(record.selected_designs, [[0.3], [0.6]], atol=1e-12)
+    assert_allclose(record.selected_measures, [[1.6], [np.inf]], atol=1e-12)
+    assert_allclose(result.design_samples, [[0.0], [1.0], [0.3]], atol=1e-12)
+    assert_allclose(result.measures, [[1.0], [3.0], [1.6]], atol=1e-12)
+    assert_allclose(result.evaluation_ledger, [[0.0], [1.0], [0.3], [0.6]], atol=1e-12)
+    assert (result.evaluated_rows, result.completed_rounds) == (4, 1)
+
+
 def test_top_down_reports_the_progress_of_each_requesting_round() -> None:
-    """Round 2 requests exploration and reports its start and end; round 1 reports nothing.
+    """Round 1 warns that it schedules no request; round 2 reports its start and end.
 
     With limit sampling off and exploration every second round, only round 2 requests
-    designs. It evaluates the novel design 0.25, so one round completes.
+    designs. It evaluates the novel design 0.25, so one round completes. Round 1 is
+    skipped with a warning.
     """
     messages: list[str] = []
 
@@ -276,6 +307,7 @@ def test_top_down_reports_the_progress_of_each_requesting_round() -> None:
         logger=logger,
     )
     assert messages == [
+        "No candidate request scheduled. Skipping iteration 1.",
         "Starting iteration 2...",
         "Done with iteration 2!",
         "Completed 1 rounds; iterations_completed",
@@ -291,6 +323,7 @@ def test_top_down_rejects_custom_outside_candidates_before_evaluation() -> None:
             forbidden,
             np.empty((0, 1)),
             Box([0], [1]),
+            upper_limits=0.5,
             initial_model=model,
             iterations=1,
             limit_strategy=lambda _: CandidateSelection(np.array([[2.0]]), np.array([1.0])),
@@ -320,6 +353,7 @@ def test_top_down_can_skip_repeated_evaluations_and_report_them() -> None:
         forbidden,
         x,
         Box([0], [1]),
+        upper_limits=0.5,
         initial_model=LinearSurrogate().fit(x, x),
         iterations=1,
         allow_repeated_evaluations=False,
@@ -438,9 +472,10 @@ def test_standalone_candidate_request_keeps_repeat_selection_default() -> None:
 
 
 def test_limit_strategy_selected_output_preserves_named_latent_uncertainty() -> None:
-    """A latent-uncertainty probability ranks x = 0.25 above x = 0.75 for the limit 0.5.
+    """A latent-uncertainty margin ranks x = 0.25 above x = 0.75 for the limit 0.5.
 
-    The deviations 1 - x give misclassification probabilities 1 - Phi(1/3) and Phi(-1).
+    With factor 1, the deviations 1 - x give the margins 0.75 - 0.25 = 0.5 and
+    0.25 - 0.25 = 0. The acquisition requires the latent uncertainty name.
     """
 
     class DecreasingUncertainty(CoordinateSurrogate):
@@ -452,8 +487,8 @@ def test_limit_strategy_selected_output_preserves_named_latent_uncertainty() -> 
         number_candidates=2,
         sampler=lambda box, count, rng: np.array([[0.25], [0.75]]),
         acquisition_function=lambda prediction, lower, upper, factor: (
-            gaussian_misclassification_probability(
-                prediction, lower, upper, uncertainty_kind="latent"
+            gaussian_misclassification_acquisition(
+                prediction, lower, upper, 1.0, uncertainty_kind="latent"
             )
         ),
     )
@@ -476,7 +511,11 @@ def test_limit_strategy_selected_output_preserves_named_latent_uncertainty() -> 
 def test_direct_candidate_strategies_request_latent_gp_acquisition_quantity() -> None:
     """Exploration scores equal the latent GP deviations of the candidates."""
     model = GaussianProcessSurrogate(
-        noise=0.25, optimize_hyperparameters=False, standardize=False
+        kernel_candidates=None,
+        basis_candidates=None,
+        noise_standard_deviation=0.5,
+        optimize_hyperparameters=False,
+        standardize=False,
     ).fit([[0.0], [1.0]], [0.0, 2.0])
     starts = np.array([[0.3], [0.7]])
     request = CandidateRequest(
@@ -501,8 +540,8 @@ def test_direct_candidate_strategies_request_latent_gp_acquisition_quantity() ->
         sampler=lambda box, count, rng: starts,
         number_candidates=2,
         acquisition_function=lambda prediction, lower, upper, factor: (
-            gaussian_misclassification_probability(
-                prediction, lower, upper, uncertainty_kind="latent"
+            gaussian_misclassification_acquisition(
+                prediction, lower, upper, factor, uncertainty_kind="latent"
             )
         ),
     )
@@ -635,8 +674,11 @@ def test_top_down_iterations_are_rejected_before_initial_sampling(value: object)
         )
 
 
-def test_point_mapping_retains_practical_default_and_paired_initial_evidence() -> None:
-    """Effective controls expose 1000 candidates and only actually evaluated rows."""
+def test_point_mapping_retains_default_count_and_paired_initial_evidence() -> None:
+    """Effective controls expose the default pool and only actually evaluated rows.
+
+    One design variable gives min(1_000_000, floor(53_687_091 / 11)) = 1_000_000.
+    """
     result = train_top_down_mapping(
         lambda x: x,
         [0.0],
@@ -648,13 +690,13 @@ def test_point_mapping_retains_practical_default_and_paired_initial_evidence() -
         initial_sampling_function=lambda box, count, rng: np.array([[0.25], [0.25], [0.75]]),
         logging_level="off",
     )
-    assert result.effective_options.candidate_count == 1000
+    assert result.effective_options.candidate_count == 1_000_000
     assert_allclose(result.initial_designs, [[0.25], [0.75]], atol=1e-12)
     assert_allclose(result.initial_performance, [[0.25], [0.75]], atol=1e-12)
 
 
-def test_point_mapping_retains_effective_acquisition_candidate_override() -> None:
-    """The effective candidate count reflects the selected acquisition state."""
+def test_point_mapping_route_option_overrides_the_point_candidate_count() -> None:
+    """A sampler setting in the route options takes precedence over point_candidate_count."""
     result = train_top_down_mapping(
         lambda x: x,
         [0.0],
@@ -663,7 +705,8 @@ def test_point_mapping_retains_effective_acquisition_candidate_override() -> Non
         model_factory=CoordinateSurrogate,
         number_initial_evaluations=2,
         iterations=0,
-        acquisition_parameters_initial={"NumberOfCandidates": 7},
+        point_candidate_count=5,
+        sampling_limits_options={"acquisition_parameters": {"NumberOfCandidates": 7}},
         logging_level="off",
     )
     assert result.effective_options.candidate_count == 7
@@ -722,7 +765,7 @@ def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping
     model_options_seen: list[Mapping[str, object]] = []
     sampler_options_seen: list[Mapping[str, object]] = []
     initial_requests: list[tuple[int, int, FloatArray]] = []
-    limit_requests: list[tuple[int, object, object, object]] = []
+    limit_requests: list[tuple[int, object, object]] = []
 
     def model_factory(**options: object) -> CoordinateSurrogate:
         model_options_seen.append(options)
@@ -740,7 +783,6 @@ def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping
         measure_index: int,
         lower_limit: object,
         upper_limit: object,
-        acquisition_parameters: object,
         *,
         rng: np.random.Generator | None,
         evaluation_ledger: FloatArray | None,
@@ -748,7 +790,7 @@ def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping
         common_token: int,
         limit_token: int,
     ) -> FloatArray:
-        limit_requests.append((measure_index, lower_limit, upper_limit, acquisition_parameters))
+        limit_requests.append((measure_index, lower_limit, upper_limit))
         sampler_options_seen.append({"common_token": common_token, "limit_token": limit_token})
         return np.array([[0.5]])
 
@@ -767,7 +809,7 @@ def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping
         measure_choice="physical-feasibility",
         iterations=1,
         individual_limit_cadence=2,
-        acquisition_parameters_initial=5,
+        point_candidate_count=5,
         initial_sampling_function=initial_sampler,
         initial_sampling_options={"marker": 3},
         sampling_limits_function=limit_sampler,
@@ -781,7 +823,8 @@ def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping
         assert_allclose(box, [[0.4], [0.4]], rtol=1e-12, atol=1e-12)
     assert initial_requests
     assert limit_requests
-    assert all(request == (0, 0.2, 0.8, 5) for request in limit_requests)
+    # The point count binds only to the random samplers, so the custom sampler gets none.
+    assert all(request == (0, 0.2, 0.8) for request in limit_requests)
     assert {"constructor_token": 9} in model_options_seen
     assert {"common_token": 7, "limit_token": 11} in sampler_options_seen
     assert_allclose(result.initial_designs, [[0.4]], rtol=1e-12, atol=1e-12)
@@ -798,10 +841,13 @@ def test_point_prediction_route_with_its_default_model_fits_the_limit_contour() 
     """The response x**2 + y**2 equals the upper limit 0.5 on the circle of radius sqrt(0.5).
 
     The route uses its default model, a cascade-forward network with 10 hidden units, and
-    its default 10 initial designs and 30 rounds. With these defaults, the contour error of
-    seeds 0 to 5 stays below 0.04 at both the minimum and the locked dependency versions.
-    A smaller network or fewer rounds missed the tolerance for some seeds at the minimum versions.
-    The tolerance is 10% of the limit band width.
+    its default 10 initial designs and 30 rounds. The test pins 1000 candidates per route,
+    the pool with which the tolerance was calibrated, so it stays fast; the default
+    pool of one million candidates resolves the boundary more finely but costs more. With
+    these settings, the contour error of seeds 0 to 5 stays below 0.04 at both the minimum
+    and the locked dependency versions. A smaller network or fewer rounds missed the
+    tolerance for some seeds at the minimum versions. The tolerance is 10% of the limit band
+    width.
     """
 
     def circle_response(designs: FloatArray) -> FloatArray:
@@ -814,6 +860,7 @@ def test_point_prediction_route_with_its_default_model_fits_the_limit_contour() 
         0.0,
         0.5,
         model_type="point-prediction",
+        point_candidate_count=1000,
         logging_level="off",
         rng=np.random.default_rng(0),
     )
@@ -842,47 +889,6 @@ def test_top_down_mapping_resumes_an_initial_model_without_evaluation() -> None:
     assert_allclose(resumed.model.predict([[0.25], [0.75]]).mean, [[0.25], [0.75]], atol=1e-12)
     assert mapping.calls == []
     assert resumed.initial_designs.shape == (0, 1)
-
-
-def test_top_down_mapping_forwards_acquisition_update_options() -> None:
-    """The update rule current + step * iteration with step 10 gives parameters 2 and 22."""
-
-    def sampler(
-        model: CoordinateSurrogate,
-        design_space: Box,
-        measure_index: int,
-        lower_limit: object,
-        upper_limit: object,
-        acquisition_parameters: object,
-        *,
-        rng: np.random.Generator | None,
-        evaluation_ledger: FloatArray | None,
-        allow_repeated_evaluations: bool,
-    ) -> FloatArray:
-        return np.array([[float(acquisition_parameters) / 100.0]])  # type: ignore[arg-type]
-
-    updated = train_top_down_mapping(
-        RecordingMapping(),
-        np.array([0.0]),
-        np.array([1.0]),
-        0.0,
-        1.0,
-        model_type="point-prediction",
-        model_factory=CoordinateSurrogate,
-        new_model_initial_region=np.array([[0.4], [0.4]]),
-        new_model_initial_region_growth=0,
-        number_initial_evaluations=1,
-        iterations=2,
-        individual_limit_cadence=3,
-        acquisition_parameters_initial=2,
-        acquisition_parameters_update_function=(
-            lambda current, iteration, step: current + step * iteration
-        ),
-        acquisition_parameters_update_options={"step": 10},
-        sampling_limits_function=sampler,
-        logging_level="off",
-    )
-    assert [record.acquisition_parameters for record in updated.iterations] == [2, 22]
 
 
 @pytest.mark.parametrize("keyword", ["rng", "evaluation_ledger"])
@@ -942,7 +948,6 @@ def test_top_down_mapping_deduplicates_all_sampling_batches() -> None:
         measure_index: int,
         lower_limit: object,
         upper_limit: object,
-        acquisition_parameters: object,
         *,
         rng: np.random.Generator | None,
         evaluation_ledger: FloatArray | None,
@@ -958,7 +963,6 @@ def test_top_down_mapping_deduplicates_all_sampling_batches() -> None:
         measure_index: int,
         lower_limit: object,
         upper_limit: object,
-        acquisition_parameters: object,
         *,
         rng: np.random.Generator | None,
         evaluation_ledger: FloatArray | None,
@@ -1023,7 +1027,7 @@ def test_top_down_mapping_records_regional_fallback_without_acquisition() -> Non
         iterations=1,
         individual_limit_cadence=None,
         pure_exploration_cadence=1,
-        acquisition_parameters_initial=20,
+        point_candidate_count=20,
         initial_sampling_function=lambda box, count, rng: np.array([[0.2], [0.6]]),
         logging_level="off",
         rng=np.random.default_rng(0),
@@ -1061,10 +1065,10 @@ def test_top_down_mapping_passes_the_ledger_to_a_wrapped_maintained_sampler() ->
         number_initial_evaluations=1,
         iterations=2,
         individual_limit_cadence=np.inf,
-        acquisition_parameters_initial=2,
         initial_sampling_function=lambda box, count, rng: np.array([[0.4]]),
         sampling_limits_function=functools.partial(
             sample_limit_random,
+            acquisition_parameters=2,
             sampling_function=lambda box, count, rng: np.array([[0.4], [0.6]]),
             region_growth_rate=1.0,
         ),

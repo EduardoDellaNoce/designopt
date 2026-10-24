@@ -40,7 +40,8 @@ def test_headless_run_parses_workbook_and_evaluates_all_projections() -> None:
     np.testing.assert_allclose(
         [item.value for item in result.domain.parameters], [15.4], atol=1e-12
     )
-    anchor = result.domain.effective_evaluator().evaluate(
+    # Projections evaluate with the declared limits of every quantity (limit_evaluator).
+    anchor = result.domain.limit_evaluator().evaluate(
         np.array([[350e3, 350e3, 2000, 0.3, 0.3], [300e3, 400e3, 1500, 0.2, 0.4]])
     )
     np.testing.assert_allclose(

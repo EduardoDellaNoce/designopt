@@ -64,6 +64,9 @@ def population_stage_result(kind: str, dimension: int = 2) -> PopulationOptimiza
             population_objectives=np.sum(population**2, axis=1),
         )
         if kind == "differential_evolution":
+            # Coordinate mask: every row takes its forced coordinate 0 from the donor.
+            coordinate_mask = np.zeros((6, dimension), dtype=bool)
+            coordinate_mask[:, 0] = True
             record = DifferentialEvolutionIteration(
                 **common,
                 donor_indices=np.array(
@@ -71,7 +74,8 @@ def population_stage_result(kind: str, dimension: int = 2) -> PopulationOptimiza
                 ),
                 donor_vectors=previous * 0.75,
                 trial_vectors=population,
-                recombination_mask=mask,
+                recombination_mask=coordinate_mask,
+                forced_coordinates=np.zeros(6, dtype=np.int64),
                 accepted=mask,
             )
         elif kind == "genetic_algorithm":
@@ -85,6 +89,7 @@ def population_stage_result(kind: str, dimension: int = 2) -> PopulationOptimiza
                 mutation_factors=np.array([0.1, 0.8, 0.2, 0.9, 0.3, 0.7]),
                 mutation_is_mutated=mask,
                 mutated=population,
+                evaluation_is_reused=np.zeros(6, dtype=bool),
                 survivor_is_new=mask,
                 population_age=np.array([1, 2, 1, 2, 1, 2]),
             )

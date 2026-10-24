@@ -109,7 +109,7 @@ class ProgressStyleOptions(ImmutableArrayRecord):
         Dictionary-like setting names and values. Styling for the arrow depicting the local
         search direction used by the line search.
     violation_history : Mapping[str, object] | None
-        Dictionary-like setting names and values. Style for the aggregate constraint-violation
+        Dictionary-like setting names and values. Style for the largest constraint-violation
         history.
     inequality_constraint : Mapping[str, object] | None
         Dictionary-like setting names and values. Styling for the inequality-constraint boundary
@@ -142,12 +142,15 @@ class ProgressStyleOptions(ImmutableArrayRecord):
     selected_donor : Mapping[str, object] | None
         Dictionary-like setting names and values. Population members drawn as mutation donors.
     trial_vector : Mapping[str, object] | None
-        Dictionary-like setting names and values. Differential-evolution trial vectors;
-        falls back to :attr:`donor_vector` when omitted.
-    population_not_in_trial : Mapping[str, object] | None
-        Dictionary-like setting names and values. Population members excluded during recombination.
-    donor_not_in_trial : Mapping[str, object] | None
-        Dictionary-like setting names and values. Donor vectors excluded during recombination.
+        Dictionary-like setting names and values. Differential-evolution trial vectors in the
+        recombination and selection panels; falls back to :attr:`donor_vector` when omitted.
+    target_vector : Mapping[str, object] | None
+        Dictionary-like setting names and values. Target rows in the differential-evolution
+        recombination panel; falls back to
+        :attr:`current_population`.
+    recombination_donor : Mapping[str, object] | None
+        Dictionary-like setting names and values. Donor vectors in the differential-evolution
+        recombination panel, gray by default.
     population_not_maintained : Mapping[str, object] | None
         Dictionary-like setting names and values. Population members replaced by a trial vector.
     trial_vector_not_maintained : Mapping[str, object] | None
@@ -206,8 +209,8 @@ class ProgressStyleOptions(ImmutableArrayRecord):
     donor_vector: Mapping[str, object] | None = None
     selected_donor: Mapping[str, object] | None = None
     trial_vector: Mapping[str, object] | None = None
-    population_not_in_trial: Mapping[str, object] | None = None
-    donor_not_in_trial: Mapping[str, object] | None = None
+    target_vector: Mapping[str, object] | None = None
+    recombination_donor: Mapping[str, object] | None = None
     population_not_maintained: Mapping[str, object] | None = None
     trial_vector_not_maintained: Mapping[str, object] | None = None
     selection_parents: Mapping[str, object] | None = None

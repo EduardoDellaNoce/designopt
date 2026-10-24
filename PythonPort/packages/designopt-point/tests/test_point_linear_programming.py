@@ -97,6 +97,38 @@ def test_highs_and_simplex_report_slack_in_one_layout() -> None:
     assert_allclose(dense.slack_values, highs.slack_values, atol=1e-9)
 
 
+def test_highs_and_simplex_accept_the_same_free_coordinates() -> None:
+    """Lower bounds of -inf make both coordinates free; both solvers reach (-3, 1).
+
+    Minimizing x - y with -x <= 3, x <= 2, and y <= 1 gives x = -3 at the row and y = 1 at the
+    upper bound. The simplex writes each coordinate as the difference of two nonnegative parts.
+    Its result uses the caller's coordinates, with the slack entry x - lower = inf.
+    """
+    program = LinearProgram(
+        linear=np.array([1.0, -1.0]),
+        constant=0.0,
+        bounds=Bounds([-np.inf, -np.inf], [2.0, 1.0]),
+        inequality_matrix=np.array([[-1.0, 0.0]]),
+        inequality_rhs=np.array([3.0]),
+    )
+    highs = solve_linear_program(program)
+    dense = simplex(
+        program.linear,
+        program.constant,
+        program.inequality_matrix,
+        program.inequality_rhs,
+        None,
+        None,
+        program.bounds.lower,
+        program.bounds.upper,
+    )
+    assert highs.status is dense.status is OptimizationStatus.OPTIMAL
+    assert_allclose(dense.point, [-3.0, 1.0], atol=1e-9)
+    assert dense.objective_value == pytest.approx(-4.0, abs=1e-9)
+    assert_allclose(dense.slack_values, [0.0, np.inf, np.inf, 5.0, 0.0], atol=1e-9)
+    assert_allclose(dense.slack_values, highs.slack_values, atol=1e-9)
+
+
 def test_lp_backend_controls_solve_literal_problem() -> None:
     """Scoped HiGHS controls retain a known coefficient optimum."""
     program = LinearProgram(linear=np.array([-1.0]), constant=0.0, bounds=Bounds([0], [2]))

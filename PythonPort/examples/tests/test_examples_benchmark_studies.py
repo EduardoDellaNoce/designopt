@@ -124,7 +124,7 @@ def _unavailable_learner(
     initial: np.ndarray,
     **_options: object,
 ) -> ActiveLearningResult:
-    """Return no model or observations after a ledger excludes every initial design."""
+    """Return no model or observations, as an injected learner without a fit can report."""
     return ActiveLearningResult(
         model=None,
         design_samples=np.empty((0, initial.shape[1])),

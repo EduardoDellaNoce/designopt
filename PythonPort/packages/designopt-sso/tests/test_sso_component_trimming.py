@@ -39,6 +39,7 @@ from designopt.sso import (
     TrimmingPasses,
     choose_component_trim_result,
     component_trimming_leanness,
+    preserve_viable_cut_cost,
     sso_stochastic_options,
     trim_box,
     trim_components,
@@ -98,16 +99,27 @@ def test_invalid_empty_order_inputs_do_not_bypass_validation() -> None:
         component_trimming_leanness([[0.2]], [2], [], layout, (region,))
 
 
-def test_noop_component_trimming_uses_sampling_box_measure() -> None:
-    """Unavailable geometric measure remains distinct from a zero-volume region."""
+def test_noop_component_trimming_measures_the_refreshed_uninitialized_region() -> None:
+    """A no-op trim reports the measure of the refreshed region, not zero.
+
+    The region has no evidence and no envelope, so its measure is unavailable (``None``).
+    Before the search, trimming refreshes the region with the supplied rows. An update of an
+    uninitialized region generates it from these rows, with the box [0.25, 0.75] of its inside
+    rows as the envelope (candidate-regions:CR03). The
+    refresh keeps both rows inside, so trimming accepts it. Without cuts, the measure is the
+    exact envelope length 0.5.
+    """
+    region = PlanarRegion(Box([0], [1]))
+    assert region.measure is None
     result = trim_components(
         [[0.25], [0.75]],
         [True, True],
         np.empty((0, 1), dtype=int),
-        [PlanarRegion(Box([0], [1]))],
+        [region],
         ComponentLayout((np.array([0]),), 1),
     )
-    np.testing.assert_allclose(result.component_measure, [1.0], atol=1e-12)
+    np.testing.assert_allclose(result.regions[0].sampling_box.as_array(), [[0.25], [0.75]])
+    np.testing.assert_allclose(result.component_measure, [0.5], atol=1e-12)
 
 
 def test_omitted_cut_history_keeps_the_generated_diagnostic_count() -> None:
@@ -215,6 +227,70 @@ def test_pass_chooser_default_ranks_residual_exclusions_before_nonexcluded_rows(
         batch.regions[0].classify(probes).is_inside,
     )
     assert default.residual_exclusions == batch.residual_exclusions == 0
+
+
+def test_volume_inside_viable_ranks_retained_viable_evidence() -> None:
+    """``VolumeInsideViable`` prefers spread viable evidence to a large region with one row.
+
+    The estimate multiplies the bounding-box volume of the retained viable rows by the
+    fraction of rows inside that box that are viable. The viable rows 0.2 and 0.6 with the
+    nonviable row 0.4 between them give 0.4 * 2 / 3. One viable row gives a box of zero
+    width, so a large region with one viable row ranks below a small region with two.
+    """
+    region = (PlanarRegion(Box([0], [1])),)
+    no_cut = trim_components([[0.2], [0.4], [0.6]], [True, False, True], [], region, _UNIT_LAYOUT)
+    assert no_cut.viable_volume == pytest.approx(0.4 * 2 / 3, abs=1e-12)
+    large_single = ComponentTrimResult(
+        region,
+        np.array([1.0]),
+        (None,),
+        residual_exclusions=0,
+        final_viable_inside=1,
+        final_nonexcluded_inside=1,
+        viable_volume=0.0,
+    )
+    small_spread = replace(
+        large_single,
+        component_measure=np.array([0.3]),
+        final_viable_inside=2,
+        final_nonexcluded_inside=2,
+        viable_volume=0.2,
+    )
+    criteria = ("VolumeInsideViable",)
+    assert choose_component_trim_result(large_single, small_spread, selection_criteria=criteria)
+    assert not choose_component_trim_result(small_spread, large_single, selection_criteria=criteria)
+    diagnostic = CutDiagnostics(0, None, 2, 0, 1, 2, (1.0, 1.0), viable_volume_source=0.25)
+    assert preserve_viable_cut_cost(diagnostic, selection_criteria=criteria) == (0.25,)
+    with pytest.raises(ValueError, match="VolumeInsideViable"):
+        choose_component_trim_result(
+            large_single, replace(small_spread, viable_volume=None), selection_criteria=criteria
+        )
+
+
+def test_anchored_pass_removes_the_rejected_row_when_every_cut_violates_the_anchor() -> None:
+    """The anchor is relaxed when no cut that excludes the rejected row can keep it.
+
+    The center-reference planar proposal is the only cut for the rejected row 0.3. It points
+    toward the centroid of the viable rows, so it also removes the viable anchor 0.1. The
+    anchored pass of 0.1 uses this cut instead of keeping 0.3. A strict anchor rule would keep
+    0.3 inside and win the pass choice with three viable rows.
+    """
+    samples = np.array([[0.1], [0.3], [0.7], [0.9]])
+    region = PlanarRegion(
+        Box([0.0], [1.0]), trimming_options=PlanarTrimmingOptions(reference_designs="center")
+    )
+    result = trim_components(
+        samples,
+        [True, False, True, True],
+        [1],
+        (region,),
+        _UNIT_LAYOUT,
+        passes=TrimmingPasses.FULL,
+    )
+    assert result.residual_exclusions == 0
+    np.testing.assert_array_equal(
+        _inside(result.regions, _UNIT_LAYOUT, samples), [False, False, True, True]
+    )
 
 
 def test_every_pass_counts_the_rows_of_all_removal_orders_as_excluded() -> None:

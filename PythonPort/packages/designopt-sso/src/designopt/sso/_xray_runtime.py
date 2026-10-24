@@ -28,13 +28,13 @@ from designopt.core.configuration import (
 )
 from designopt.core.geometry import Box
 
-from ._projection import KNOWN_NUMERIC_CHANNELS, _raise_if_cancelled, evaluate_projection_pair
+from ._projection import _raise_if_cancelled, evaluate_projection_pair
 from ._xray_domain import _DEFAULT_SAMPLES_PER_PLOT, XRayDomain, _positive_integer
 from ._xray_export import (
     _export_npz,
     _export_results_table,
     _session_record,
-    _validate_export_rows,
+    _validate_export_freshness,
 )
 from ._xray_types import XRayOptimizationWorkPlan, XRayWorkPlan
 from .box import optimize_box
@@ -52,13 +52,14 @@ class XRayProjectionResult(ImmutableArrayRecord):
     ----------
     projections : tuple[ProjectionEvaluation, ...]
         One record per pair, in pair order. Each record holds the samples, labels, scores,
-        violated requirement indices, model rejections, the normalized deficits, and the
-        evaluator metadata in ``evaluator_output``. The metadata holds the raw measures and
-        the other named numeric channels; the ``*_measure`` fields stay None so that the
-        measures are stored once.
+        violated requirement indices, model rejections, the raw normalized deficits, the
+        quantity activation mask in ``performance_active``, and the evaluator metadata in
+        ``evaluator_output``. The metadata holds the raw measures and the other named
+        numeric channels; the ``*_measure`` fields stay None so that the measures are
+        stored once.
     work_plan : XRayWorkPlan
-        Estimate admitted before sampling, refined with the numeric channel layout of the
-        first evaluator batch.
+        Counted work admitted before sampling, completed with the numeric channel layout
+        of the first evaluator batch and the retained numeric bytes.
     domain_identity, domain_revision : str, int
         Identity and revision of the producing domain.
     initial_rng_state : Mapping[str, object]
@@ -90,7 +91,7 @@ class XRayOptimizationResult(ImmutableArrayRecord):
     solution_box : Box
         Proposed solution box; ``commit_result`` installs it in the domain.
     work_plan : XRayOptimizationWorkPlan
-        Estimate validated before the optimizer started.
+        Scheduled work recorded before the optimizer started.
     domain_identity, domain_revision : str, int
         Identity and revision of the producing domain.
     producing_configuration : ConfigurationCapture
@@ -253,8 +254,8 @@ class XRaySession:
         TypeError
             If a count has a wrong type.
         ValueError
-            If a count is not positive, the work plan exceeds a resource limit, or the result
-            is stale when it is computed or committed.
+            If a count is not positive, the pairs times the samples per pair exceed
+            2,000,000, or the result is stale when it is computed or committed.
         """
         result = self.compute_projections(
             number_samples=number_samples,
@@ -301,19 +302,33 @@ class XRaySession:
         XRayProjectionResult
             Complete projections bound to the producing inputs.
 
+        Raises
+        ------
+        ValueError
+            If the pairs times the samples per pair exceed 2,000,000, before any sample is
+            drawn, or if a declared input changes during the computation.
+
         Notes
         -----
         Each pair samples its two coordinates over the design space and the other
         coordinates inside the solution box, as
         :func:`designopt.sso.plotting.evaluate_selective_projection` does. The
-        evaluator runs in bounded row batches. The first batch fixes the numeric channel
-        layout, which refines the memory estimate before any array is retained. Each row
+        evaluator is :meth:`XRayDomain.limit_evaluator`, which applies the declared limits of
+        every quantity. The evaluator runs in bounded row batches. The first batch fixes the
+        numeric channel layout, which the work plan records with the retained numeric
+        bytes; every later batch must have the same layout. Each row
         gets a performance label, a physical-feasibility label, a model-rejection flag,
         and the one-based index of the violated requirement that colors it. The domain's
         ``marker_colors_criterion`` selects that index: ``"worst"`` takes the largest
         deficit, and ``"random"`` draws one violated requirement from ``rng``, after the
         samples of the same pair. ``None`` computes with ``"worst"``. The result records the
         criterion that it used in ``evaluation_options``.
+
+        Quantity activation is a labeling decision, not a model result. The records keep the
+        raw deficits, so an inactive quantity keeps its finite margin for inspection and
+        export. The activation mask decides the labels, the scores, and the violation
+        indices. A positive-infinity deficit stays a model rejection in every column, and
+        every physical deficit always decides feasibility.
 
         The computation uses a copy of the domain. A declared input that changes during the
         computation makes the result stale, and this method rejects it.
@@ -331,24 +346,24 @@ class XRaySession:
         marker_colors_criterion = cast(
             Literal["worst", "random"], domain.marker_colors_criterion or "worst"
         )
+        # The total-sample rule rejects an oversized request here, before the first sample.
         base_plan = domain.plan_workload(count)
         generator = np.random.default_rng(rng)
         initial_rng_state = cast(
             Mapping[str, object], snapshot_value(generator.bit_generator.state)
         )
-        evaluator = domain.effective_evaluator()
+        evaluator = domain.limit_evaluator()
+        active = domain._active_mask()
         solution_box = domain.solution_box
         design_space = domain.design_space
-        previous_numeric_bytes = _retained_numeric_bytes(self.projections)
         work_plan = base_plan
         channel_schema: dict[str, tuple[int, np.dtype[Any]]] | None = None
 
         def admit_channels(schema: Mapping[str, tuple[int, np.dtype[Any]]]) -> None:
-            """Refine the memory estimate from the first numeric channel layout.
+            """Record the first numeric channel layout and require it in every later batch.
 
-            Every later batch must have the same layout. The estimate counts four full
-            numeric sets, two returned batches, and the previous result, because batch
-            results, combined arrays, record copies, and the old result can coexist.
+            The work plan stores the layout and the retained numeric bytes, the bytes per
+            row of the layout times the total sample rows.
             """
             nonlocal work_plan, channel_schema
             if channel_schema is not None:
@@ -357,24 +372,13 @@ class XRaySession:
                 return
             channel_schema = dict(schema)
             numeric_per_row = sum(width * dtype.itemsize for width, dtype in schema.values())
-            numeric_bytes = numeric_per_row * base_plan.sample_count
-            chunk_bytes = numeric_per_row * min(count, batch_size)
             work_plan = replace(
                 base_plan,
-                memory_estimate_bytes=base_plan.memory_estimate_bytes
-                + 4 * numeric_bytes
-                + 2 * chunk_bytes
-                + previous_numeric_bytes,
-                export_byte_estimate=base_plan.export_byte_estimate + 5 * numeric_bytes,
                 numeric_channel_layout=tuple(
                     (name, width, dtype.itemsize) for name, (width, dtype) in schema.items()
                 ),
-                retained_numeric_bytes=numeric_bytes,
-                temporary_numeric_bytes=3 * numeric_bytes
-                + 2 * chunk_bytes
-                + previous_numeric_bytes,
+                retained_numeric_bytes=numeric_per_row * base_plan.sample_count,
             )
-            work_plan.validate(domain.resource_limits)
 
         projections: list[ProjectionEvaluation] = []
         for pair_index, pair in enumerate(domain.desired_pairs):
@@ -390,6 +394,7 @@ class XRaySession:
                 sampling_method=domain.sampling_method,
                 sampling_options=domain.sampling_options,
                 requirement_space=requirement_space,
+                performance_active=active if active.size else None,
                 marker_colors_criterion=marker_colors_criterion,
                 admit_channels=admit_channels,
                 cancel_requested=cancel_requested,
@@ -409,6 +414,7 @@ class XRaySession:
                     performance_deficit=evaluation.performance_deficit,
                     physical_feasibility_deficit=evaluation.physical_feasibility_deficit,
                     evaluator_output=evaluation.metadata,
+                    performance_active=pair_result.performance_active,
                     model_rejected=pair_result.model_rejected,
                 )
             )
@@ -476,9 +482,10 @@ class XRaySession:
     ) -> XRayOptimizationResult:
         """Optimize the solution box of a domain copy without changing the session.
 
-        Validate the work plan, run :func:`designopt.sso.box.optimize_box` on the active
-        requirements, and check that the proposed box lies inside the design space.
-        A declared input that changes during the optimization rejects the result.
+        Record the work plan, run :func:`designopt.sso.box.optimize_box` on the active
+        requirements of :meth:`XRayDomain.effective_evaluator`, and check that the proposed
+        box lies inside the design space. A declared input that changes during the
+        optimization rejects the result.
 
         Parameters
         ----------
@@ -500,8 +507,8 @@ class XRaySession:
         TypeError
             If ``options`` is neither ``BoxSsoOptions`` nor ``None``.
         ValueError
-            If the work plan exceeds a resource limit, the proposed box leaves the design
-            space, or a declared input changed during the optimization.
+            If the proposed box leaves the design space, or a declared input changed during
+            the optimization.
         """
         domain = self.domain.snapshot()
         producing_configuration = capture_configuration(domain)
@@ -542,7 +549,7 @@ class XRaySession:
             If ``result`` is not an X-Ray engine result.
         ValueError
             If the domain identity, its revision, or a declared input differs from the
-            producing inputs, or the work plan exceeds the current limits.
+            producing inputs.
 
         Notes
         -----
@@ -562,7 +569,6 @@ class XRaySession:
             "inputs_changed"
         ]:
             raise ValueError("stale XRay result: declared model configuration changed")
-        result.work_plan.validate(self.domain.resource_limits)
         if isinstance(result, XRayProjectionResult):
             self.projection_result = result
             self.selected_values = None
@@ -641,7 +647,7 @@ class XRaySession:
         self,
         options: BoxSsoOptions | None = None,
     ) -> XRayOptimizationWorkPlan:
-        """Estimate and validate the work of one box optimization before it starts.
+        """Count the scheduled work of one box optimization before it starts.
 
         Parameters
         ----------
@@ -651,34 +657,28 @@ class XRaySession:
         Returns
         -------
         XRayOptimizationWorkPlan
-            Evaluator rows, largest batch, and memory estimate of both phases.
+            Iteration limits, evaluator rows, and largest batch of both phases.
 
         Raises
         ------
+        TypeError
+            If ``options`` is neither ``BoxSsoOptions`` nor ``None``.
         ValueError
-            If the options retain arbitrary evaluator metadata, whose size is unknown, or
-            an estimate exceeds the resource limits.
+            If the options are invalid, for example inconsistent phase iteration limits.
 
         Notes
         -----
         A phase schedule shorter than its iteration count repeats its last entry. The
-        memory estimate counts the sample batch, the labels, the trimming copies, and the
-        retained iteration diagnostics. Memory inside the evaluator is excluded. The plan
-        reports no enforced hard deadline: an in-process worker cannot stop evaluator code.
+        evaluation caps bound the scheduled rows: exploration rows by the exploration and
+        total caps, consolidation rows by the consolidation cap and the rest of the total cap.
+        The planned row count is an upper bound, because whole-batch admission can leave part
+        of a cap unused. The plan is a diagnostic record: no row or memory limit rejects the
+        optimization, and the optimizer's own evaluation caps report the evaluation-limit
+        status. The plan reports no enforced hard deadline: an in-process worker cannot stop
+        evaluator code.
         """
         selected = self._selected_optimization_options(options)
-        if selected.save_evaluation or selected.save_evaluation_output:
-            raise ValueError(
-                "Box X-Ray cannot preflight arbitrary retained evaluator metadata; "
-                "disable save_evaluation and save_evaluation_output"
-            )
         exploration, consolidation = selected.phase_iterations()
-        limits = self.domain.resource_limits
-        if exploration + consolidation > limits.maximum_total_evaluations:
-            raise ValueError(
-                "Box X-Ray optimization iteration count exceeds the configured "
-                "evaluation limit before schedule expansion"
-            )
 
         def phase_estimate(phase: OptimizationPhase, iterations: int) -> tuple[int, int]:
             """Return the evaluator rows and the largest batch of one phase."""
@@ -704,35 +704,24 @@ class XRaySession:
         consolidation_rows, consolidation_batch = phase_estimate(
             OptimizationPhase.CONSOLIDATION, consolidation
         )
-        evaluations = exploration_rows + consolidation_rows
-        largest_batch = max(exploration_batch, consolidation_batch)
-        variables = len(self.domain.variables)
-        quantities = len(self.domain.quantities_of_interest)
-        iterations = exploration + consolidation
-        temporary_bytes = largest_batch * (64 * (variables + quantities + 8))
-        retained_bytes = iterations * (1_024 + 32 * variables)
-        if selected.save_evaluated_samples:
-            retained_bytes += evaluations * variables * 8
-        if any(
-            (
-                selected.save_design_score,
-                selected.save_is_good_performance,
-                selected.save_is_physically_feasible,
-                selected.save_is_acceptable,
-                selected.save_is_useful,
+        # Evaluation caps never change the iteration limits; they stop a phase whose next
+        # whole batch does not fit. Each cap therefore bounds the rows of the schedule.
+        if selected.maximum_exploration_evaluations is not None:
+            exploration_rows = min(exploration_rows, selected.maximum_exploration_evaluations)
+        if selected.maximum_consolidation_evaluations is not None:
+            consolidation_rows = min(consolidation_rows, selected.maximum_consolidation_evaluations)
+        if selected.maximum_function_evaluations is not None:
+            exploration_rows = min(exploration_rows, selected.maximum_function_evaluations)
+            consolidation_rows = min(
+                consolidation_rows, selected.maximum_function_evaluations - exploration_rows
             )
-        ):
-            retained_bytes += evaluations * 64
-        if selected.save_candidate_box_before_trim or selected.save_candidate_box_after_trim:
-            retained_bytes += iterations * variables * 32
         return XRayOptimizationWorkPlan(
             exploration,
             consolidation,
-            evaluations,
-            largest_batch,
-            temporary_bytes + retained_bytes,
+            exploration_rows + consolidation_rows,
+            max(exploration_batch, consolidation_batch),
             hard_deadline_enforced=False,
-        ).validate(limits)
+        )
 
     def _selected_optimization_options(self, options: BoxSsoOptions | None) -> BoxSsoOptions:
         """Return explicit options, else the domain options, else the defaults.
@@ -770,22 +759,27 @@ class XRaySession:
         return BoxSsoOptions()
 
     def validate_export(self, *, include_optimization: bool = True) -> None:
-        """Reject an export of stale results or of more rows than the output limit.
+        """Reject an export of stale results.
 
         Parameters
         ----------
         include_optimization : bool
             True for a combined archive, which also needs a current optimization. False
             for a projection table.
+
+        Raises
+        ------
+        ValueError
+            If a retained result that the export includes is stale.
         """
-        _validate_export_rows(self, "export", include_optimization=include_optimization)
+        _validate_export_freshness(self, include_optimization=include_optimization)
 
     def export_npz(self, filename: str | Path) -> Path:
         """Write the bounds, the current results, and the session record to an archive.
 
-        The archive is a compressed NumPy (NPZ) file. Destination, freshness, row, and byte
-        checks run before writing. The file is written beside the destination and then
-        renamed, so a failure leaves the destination absent.
+        The archive is a compressed NumPy (NPZ) file. Destination and freshness checks run
+        before writing. The file is written beside the destination and then renamed, so a
+        failure leaves the destination absent.
 
         Parameters
         ----------
@@ -801,8 +795,10 @@ class XRaySession:
         ------
         FileExistsError
             If the destination exists. An export never replaces earlier evidence.
+        TypeError
+            If an archive member has an object data type.
         ValueError
-            If a retained result is stale or the output exceeds a resource limit.
+            If a retained result is stale.
         """
         return _export_npz(self, filename)
 
@@ -811,8 +807,8 @@ class XRaySession:
 
         Columns are the design values, the raw measures, the deficits, and the labels.
         A heading that starts with a spreadsheet formula character gets an apostrophe.
-        The export counts the encoded bytes while it writes. Above ``maximum_output_bytes``
-        it stops and removes its temporary file, so no partial table appears.
+        The table is written to a temporary file and then renamed, so a failure leaves no
+        partial table.
 
         Parameters
         ----------
@@ -831,7 +827,7 @@ class XRaySession:
         FileExistsError
             If the destination exists. An export never replaces earlier evidence.
         ValueError
-            If the projections are stale or the output exceeds a resource limit.
+            If the projections are stale.
         """
         return _export_results_table(self, filename)
 
@@ -849,43 +845,3 @@ class XRaySession:
             freshness status.
         """
         return _session_record(self)
-
-
-def _retained_numeric_bytes(projections: tuple[ProjectionEvaluation, ...]) -> int:
-    """Count the bytes of the retained arrays that coexist with a replacement result.
-
-    Count the samples, scores, labels, requirement indices, model rejections, deficits,
-    and the known numeric channels of the evaluator metadata. Each array object counts
-    once; views of one buffer can still count more than once, which keeps the count
-    conservative. Other metadata and display state are excluded.
-
-    Parameters
-    ----------
-    projections : tuple[ProjectionEvaluation, ...]
-        Retained projections, possibly empty.
-
-    Returns
-    -------
-    int
-        Nonnegative byte count of the distinct retained array objects.
-    """
-    arrays: list[np.ndarray] = []
-    for projection in projections:
-        arrays.extend(
-            np.asarray(getattr(projection, name))
-            for name in ("samples", "score", "is_good", "is_feasible", "requirement_violated")
-        )
-        for name in ("model_rejected", "performance_deficit", "physical_feasibility_deficit"):
-            value = getattr(projection, name)
-            if value is not None:
-                arrays.append(np.asarray(value))
-        metadata = projection.evaluator_output
-        for name in KNOWN_NUMERIC_CHANNELS:
-            value = (
-                metadata.get(name)
-                if isinstance(metadata, Mapping)
-                else getattr(metadata, name, None)
-            )
-            if value is not None:
-                arrays.append(np.asarray(value))
-    return sum(array.nbytes for array in {id(array): array for array in arrays}.values())

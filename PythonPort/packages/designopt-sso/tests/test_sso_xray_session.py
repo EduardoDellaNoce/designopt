@@ -37,7 +37,6 @@ from designopt.sso.xray import (
     QuantityOfInterest,
     XRayDomain,
     XRayEvaluationCancelledError,
-    XRayResourceLimits,
     XRaySession,
     XRayWorkPlan,
 )
@@ -217,10 +216,7 @@ def _shifted_domain(offset: float = 0) -> XRayDomain:
 
 
 class _MeanPredictor:
-    """Predict the coordinate mean; satisfying training rows span the box [0.2, 0.6]^2."""
-
-    design_samples = np.array([[0.2, 0.2], [0.6, 0.6], [0.2, 0.6], [0.6, 0.2]])
-    measures = np.array([[0.2], [0.6], [0.4], [0.4]])
+    """Predict the coordinate mean; its trusted range is the box [0.2, 0.6]^2."""
 
     def predict(self, samples: np.ndarray) -> np.ndarray:
         """Return one finite mean prediction per design row."""
@@ -387,6 +383,35 @@ def test_qoi_activation_masks_normalized_object_evaluators() -> None:
     assert np.all(session.evaluate_projections()[0].is_good)
 
 
+def test_inactive_quantity_keeps_its_raw_margin_in_session_projections() -> None:
+    """A disabled quantity with deficit 2 keeps the margin 2 while every row stays good.
+
+    Activation is a labeling decision: it decides the labels and the violation indices, and the
+    record keeps the evaluator's deficit and the activation mask for inspection.
+    """
+
+    class Violating:
+        """Return the normalized deficit 2 for the first quantity and -0.5 for the second."""
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Repeat the two controlled deficits for every row."""
+            return DesignEvaluation(
+                np.tile([2.0, -0.5], (len(samples), 1)), np.empty((len(samples), 0))
+            )
+
+    domain = XRayDomain(
+        Violating(),
+        _unit_variables(),
+        (QuantityOfInterest("off", active=False), QuantityOfInterest("on")),
+        number_samples_per_plot=2,
+    )
+    (projection,) = XRaySession(domain).evaluate_projections(rng=np.random.default_rng(3))
+    assert_allclose(projection.performance_deficit, [[2.0, -0.5], [2.0, -0.5]], atol=1e-12)
+    np.testing.assert_array_equal(projection.performance_active, [False, True])
+    np.testing.assert_array_equal(projection.is_good, True)
+    np.testing.assert_array_equal(projection.requirement_violated, 0)
+
+
 def test_masked_xray_optimization_counts_each_model_row_once() -> None:
     """The quantity-mask adapter adds no model rows, so a cap equal to the batch admits it."""
 
@@ -452,7 +477,7 @@ def test_xray_projection_rejects_out_of_range_multifidelity_predictions() -> Non
     high = FastForwardEvaluator(
         performance_model=_MeanPredictor(),
         performance_upper=0.5,
-        treat_designs_outside_prediction_range_as_bad=True,
+        performance_trusted_range=np.array([[0.2, 0.2], [0.6, 0.6]]),
     )
 
     def low(samples: np.ndarray) -> DesignEvaluation:
@@ -586,47 +611,41 @@ def test_known_raw_numeric_evidence_owns_returned_callback_buffers() -> None:
     )
 
 
-def test_xray_resource_limits_reject_work_before_allocation() -> None:
-    """Oversized plans fail before submitting any rows to the evaluator."""
+def test_projection_request_applies_the_total_sample_rule_before_any_evaluator_row() -> None:
+    """Three pairs of 666,667 samples, 2,000,001 in total, fail before any evaluator row.
+
+    The total of 2,000,000 samples is the one admission rule, and the projection request
+    applies it. The domain accepts the larger configuration. One pair of
+    1,000,000 samples lies within the rule, although it is far above the former per-plot cap
+    of 250,000.
+    """
 
     def reject_submission(samples: np.ndarray) -> DesignEvaluation:
         """Fail loudly if rejected projection work reaches the supplied function or object."""
         pytest.fail("preflight submitted evaluator rows")
 
-    limits = XRayResourceLimits(
-        maximum_samples_per_plot=10,
-        maximum_total_projection_samples=12,
+    variables = (
+        DesignVariable("x", -1, 1, -0.2, 0.2),
+        DesignVariable("y", -1, 1, -0.2, 0.2),
+        DesignVariable("z", -1, 1, -0.2, 0.2),
     )
-    with pytest.raises(ValueError, match="number_samples_per_plot"):
-        XRayDomain(
-            reject_submission,
-            (
-                DesignVariable("x", -1, 1, -0.2, 0.2),
-                DesignVariable("y", -1, 1, -0.2, 0.2),
-            ),
-            desired_pairs=((0, 1),),
-            number_samples_per_plot=11,
-            resource_limits=limits,
-        )
+    single = XRayDomain(
+        reject_submission, variables, desired_pairs=((0, 1),), number_samples_per_plot=1_000_000
+    )
+    assert single.plan_workload().sample_count == 1_000_000
+    domain = XRayDomain(reject_submission, variables, number_samples_per_plot=666_667)
+    assert domain.number_samples_per_plot == 666_667
+    with pytest.raises(ValueError, match="total projection samples"):
+        XRaySession(domain).evaluate_projections()
 
-    domain = XRayDomain(
-        reject_submission,
-        (
-            DesignVariable("x", -1, 1, -0.2, 0.2),
-            DesignVariable("y", -1, 1, -0.2, 0.2),
-            DesignVariable("z", -1, 1, -0.2, 0.2),
-        ),
-        desired_pairs=((0, 1), (0, 2), (1, 2)),
-        number_samples_per_plot=4,
-        resource_limits=limits,
-    )
+    domain.configure(number_samples_per_plot=4)
     assert domain.plan_workload().sample_count == 12
-    with pytest.raises(ValueError, match="projection samples"):
-        XRaySession(domain).evaluate_projections(number_samples=5)
+    with pytest.raises(ValueError, match="total projection samples"):
+        XRaySession(domain).evaluate_projections(number_samples=666_667)
 
 
-def test_xray_work_plan_covers_evaluations_figures_memory_and_exports() -> None:
-    """Initial and effective plans preserve work units and limit retained output."""
+def test_xray_work_plan_counts_pairs_rows_figures_and_retained_numeric_bytes() -> None:
+    """Initial and effective plans count the same work; the effective plan adds the channels."""
 
     domain = XRayDomain(
         CircleEvaluator(),
@@ -645,11 +664,8 @@ def test_xray_work_plan_covers_evaluations_figures_memory_and_exports() -> None:
     assert plan.sample_count == 8
     assert plan.evaluation_count == 8
     assert plan.figure_count == 2
-    # Eight retained rows contain three float64 coordinates and one deficit.
-    minimum_numeric_bytes = 8 * (3 + 1) * np.dtype(np.float64).itemsize
-    assert plan.memory_estimate_bytes >= minimum_numeric_bytes
-    assert plan.export_row_count == 8
-    assert plan.export_byte_estimate >= minimum_numeric_bytes
+    assert plan.numeric_channel_layout == ()
+    assert plan.retained_numeric_bytes == 0
     session = XRaySession(domain)
     session.evaluate_projections(rng=np.random.default_rng(44))
     assert session.projection_result is not None
@@ -660,37 +676,15 @@ def test_xray_work_plan_covers_evaluations_figures_memory_and_exports() -> None:
         projection.performance_deficit.shape[0] for projection in session.projections
     )
     assert effective_plan.figure_count == len(session.projections)
-    assert effective_plan.export_row_count == 8
     retained_numeric_bytes = sum(
         projection.performance_deficit.nbytes + projection.physical_feasibility_deficit.nbytes
         for projection in session.projections
     )
-    retained_projection_bytes = sum(
-        projection.samples.nbytes
-        + projection.score.nbytes
-        + projection.is_good.nbytes
-        + projection.is_feasible.nbytes
-        + projection.requirement_violated.nbytes
-        for projection in session.projections
-    )
     assert effective_plan.retained_numeric_bytes == retained_numeric_bytes
-    assert (
-        effective_plan.memory_estimate_bytes >= retained_numeric_bytes + retained_projection_bytes
-    )
-    assert effective_plan.memory_estimate_bytes >= plan.memory_estimate_bytes
-    assert effective_plan.export_byte_estimate >= plan.export_byte_estimate
-    domain.resource_limits = XRayResourceLimits(
-        maximum_memory_estimate_bytes=minimum_numeric_bytes - 1
-    )
-    with pytest.raises(ValueError, match="allocation"):
-        domain.plan_workload()
-    domain.resource_limits = XRayResourceLimits(maximum_output_bytes=minimum_numeric_bytes - 1)
-    with pytest.raises(ValueError, match="export"):
-        domain.plan_workload()
 
 
-def test_xray_optimization_plan_preflights_schedule_and_memory() -> None:
-    """Optimizer work is rejected before evaluator submission when it exceeds policy."""
+def test_xray_optimization_plan_preflights_schedule() -> None:
+    """The plan records the iteration limits, the scheduled rows, and the largest batch."""
 
     session = _xray_session()
     plan = session.plan_optimization(
@@ -704,139 +698,19 @@ def test_xray_optimization_plan_preflights_schedule_and_memory() -> None:
     assert plan.iterations == 3
     assert plan.evaluation_count == 60
     assert plan.largest_batch_size == 30
-    assert plan.memory_estimate_bytes > 0
     assert not plan.hard_deadline_enforced
-
-    session.domain.resource_limits = XRayResourceLimits(maximum_total_evaluations=59)
-    with pytest.raises(ValueError, match="evaluator rows"):
-        session.plan_optimization(
-            BoxSsoOptions(
-                maximum_exploration_iterations=2,
-                maximum_consolidation_iterations=1,
-                exploration_samples=(10, 20),
-                consolidation_samples=30,
-            )
+    # An evaluation cap keeps the iteration limits and bounds the planned rows instead.
+    capped = session.plan_optimization(
+        BoxSsoOptions(
+            maximum_exploration_iterations=2,
+            maximum_consolidation_iterations=1,
+            exploration_samples=(10, 20),
+            consolidation_samples=30,
+            maximum_function_evaluations=25,
         )
-
-
-def test_unnamed_deficit_width_is_checked_before_retaining_projections() -> None:
-    """An undeclared wide evaluator cannot bypass the owned-memory budget."""
-
-    class WideEvaluator:
-        """Return a modest test matrix wider than the initially declared column count."""
-
-        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Supply 1000 named-by-position deficit columns."""
-            return DesignEvaluation(-np.ones((len(samples), 1000)), np.empty((len(samples), 0)))
-
-    domain = XRayDomain(
-        WideEvaluator(),
-        _unit_variables(),
-        (),
-        number_samples_per_plot=2,
-        resource_limits=XRayResourceLimits(maximum_memory_estimate_bytes=1024),
     )
-    session = XRaySession(domain)
-    with pytest.raises(ValueError, match="allocation"):
-        session.evaluate_projections()
-    assert not session.projections
-
-
-def test_wide_known_raw_channels_fail_before_retaining_a_result() -> None:
-    """Matching deficit column layouts do not exempt wider numeric supporting-data arrays from
-    memory limits.
-    """
-
-    class WideRaw:
-        """Return a small deficit array with wider supported numeric evidence."""
-
-        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Supply known raw and normalization matrices aligned with each chunk."""
-            return DesignEvaluation(
-                -np.ones((len(samples), 1)),
-                np.empty((len(samples), 0)),
-                {
-                    "performance_measure": np.ones((len(samples), 40)),
-                    "physical_feasibility_measure": np.ones((len(samples), 40)),
-                    "performance_normalization_factor": np.ones((len(samples), 40)),
-                },
-            )
-
-    domain = _constant_measure_domain(
-        resource_limits=XRayResourceLimits(maximum_memory_estimate_bytes=2000)
-    )
-    domain.evaluator = WideRaw()
-    session = XRaySession(domain)
-    with pytest.raises(ValueError, match="allocation"):
-        session.evaluate_projections(maximum_evaluation_batch_size=1)
-    assert not session.projections
-
-
-@pytest.mark.parametrize("batch_size", [1, 2])
-def test_effective_memory_plan_bounds_all_retained_known_numeric_arrays(batch_size: int) -> None:
-    """Effective plans include raw measures and factors for one or several chunks."""
-    session = XRaySession(_constant_measure_domain())
-    session.evaluate_projections(maximum_evaluation_batch_size=batch_size)
-    arrays = []
-    for projection in session.projections:
-        arrays.extend(
-            [
-                projection.samples,
-                projection.score,
-                projection.is_good,
-                projection.is_feasible,
-                projection.requirement_violated,
-                projection.performance_deficit,
-                projection.physical_feasibility_deficit,
-            ]
-        )
-        metadata = projection.evaluator_output
-        for name in (
-            "performance_measure",
-            "physical_feasibility_measure",
-            "performance_normalization_factor",
-            "physical_feasibility_normalization_factor",
-        ):
-            value = (
-                metadata.get(name)
-                if isinstance(metadata, Mapping)
-                else getattr(metadata, name, None)
-            )
-            if value is not None:
-                arrays.append(np.asarray(value))
-    assert session.projection_result is not None
-    plan = session.projection_result.work_plan
-    assert sum(array.nbytes for array in arrays) <= plan.memory_estimate_bytes
-    assert plan.memory_estimate_bytes > session.domain.plan_workload().memory_estimate_bytes
-
-
-def test_replacement_evaluation_counts_each_retained_numeric_array() -> None:
-    """A replacement evaluation plans working memory for the previous result's 118 bytes.
-
-    The previous result holds two rows: 32 coordinate bytes, 16 score bytes, 2 + 2 + 2 Boolean
-    label bytes, 16 requirement-index bytes, 16 deficit bytes, and two 16-byte raw channels.
-    The first evaluation has no previous result, so the plans differ by exactly that total.
-    """
-
-    class SharedRaw:
-        """Return one raw buffer under two known numeric channel names."""
-
-        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Return satisfied deficits with the shared raw buffer."""
-            shared = np.full((len(samples), 1), 0.25)
-            return DesignEvaluation(
-                -np.ones((len(samples), 1)),
-                np.empty((len(samples), 0)),
-                {"performance_measure": shared, "performance_normalization_factor": shared},
-            )
-
-    domain = _constant_measure_domain()
-    domain.evaluator = SharedRaw()
-    session = XRaySession(domain)
-    first = session.compute_projections(rng=np.random.default_rng(1))
-    session.commit_result(first)
-    second = session.compute_projections(rng=np.random.default_rng(2))
-    assert second.work_plan.temporary_numeric_bytes - first.work_plan.temporary_numeric_bytes == 118
+    assert capped.iterations == 3
+    assert capped.evaluation_count == 25
 
 
 def test_domain_edits_require_refresh_before_export(tmp_path: Path) -> None:
@@ -1414,36 +1288,3 @@ def test_exports_refuse_to_replace_an_existing_file(tmp_path: Path, export: str)
         getattr(session, export)(target)
     assert target.read_bytes() == b"earlier evidence"
     assert list(tmp_path.iterdir()) == [target]
-
-
-def test_xray_export_limits_preserve_an_existing_destination(tmp_path: Path) -> None:
-    """Validate the row limit before opening or replacing the output file."""
-
-    session = _xray_session()
-    session.evaluate_projections(number_samples=3, rng=np.random.default_rng(55))
-    session.domain.resource_limits = XRayResourceLimits(maximum_output_rows=2)
-    target = tmp_path / "results.csv"
-    target.write_text("prior\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="maximum_output_rows"):
-        session.export_results_table(target)
-    assert target.read_text(encoding="utf-8") == "prior\n"
-    assert tuple(tmp_path.glob(".*.tmp")) == ()
-
-
-def test_table_byte_limit_counts_the_written_bytes_exactly(tmp_path: Path) -> None:
-    """A limit one byte below the table size stops the export and leaves no file.
-
-    The table export counts the encoded bytes while it writes. A limit equal to the size of
-    the complete table admits the same table again.
-    """
-    session = _xray_session()
-    session.evaluate_projections(number_samples=3, rng=np.random.default_rng(55))
-    complete = session.export_results_table(tmp_path / "complete.csv")
-    size = complete.stat().st_size
-    session.domain.resource_limits = XRayResourceLimits(maximum_output_bytes=size - 1)
-    with pytest.raises(ValueError, match="maximum_output_bytes"):
-        session.export_results_table(tmp_path / "over.csv")
-    assert [item.name for item in tmp_path.iterdir()] == ["complete.csv"]
-    session.domain.resource_limits = XRayResourceLimits(maximum_output_bytes=size)
-    exact = session.export_results_table(tmp_path / "exact.csv")
-    assert exact.read_bytes() == complete.read_bytes()

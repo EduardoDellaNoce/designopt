@@ -406,6 +406,18 @@ def test_scoring_policy_changes_ranking_without_changing_satisfaction() -> None:
     assert_allclose(score, [4.0, 3.0, -1.0], rtol=1e-12)
 
 
+def test_weighted_worst_case_satisfying_score_follows_the_deficit_sign_rule() -> None:
+    """Margins are divided by their weight: max(-0.5/2, -1/1) = -0.25.
+
+    The violating row multiplies its positive deficit: max(3*2, -1/1) = 6.
+    """
+    labels, score = deficit_to_label_score(
+        [[-0.5, -1.0], [3.0, -1.0]], [2.0, 1.0], score_good="worst-case", score_bad="max"
+    )
+    assert_array_equal(labels, [True, False])
+    assert_allclose(score, [-0.25, 6.0], rtol=1e-12)
+
+
 def test_conversion_policy_reuses_reference_factors_and_snapshots_weights() -> None:
     """The default upper limit is zero, so the factor falls back to the range 4 - 2 = 2.
 

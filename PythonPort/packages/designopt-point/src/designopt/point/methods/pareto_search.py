@@ -11,11 +11,22 @@ does not certify that the complete Pareto front has been found.
 A design dominates another when it is no worse in every objective and significantly better in at
 least one. Rank feasible members by Pareto dominance and crowding distance. Crowding distance favors
 objective-space coverage within each rank. Rank infeasible members after feasible members using
-constraint violation. Tournament selection, convex crossover, and Gaussian mutation produce
-offspring. Rank combined parents and offspring to choose survivors. Keep a separate feasible
-nondominated archive, optionally limited by crowding distance. Stop after successive archive changes
-remain within front_tolerance. ParetoIteration records the post-selection population, its
-(n_population, n_objectives) values, violations, and updated archive.
+the summed overall constraint violation. Tournament selection, convex crossover, and Gaussian
+mutation produce offspring. Rank combined parents and offspring to choose survivors. Keep a
+separate feasible nondominated archive, optionally limited by crowding distance. Stop after
+successive archive changes remain within front_tolerance. ParetoIteration records the
+post-selection population, its (n_population, n_objectives) values, violations, and updated
+archive.
+
+When the problem ``evaluation_budget`` denies a callback batch, the run returns MAX_EVALUATIONS
+with ``success`` False instead of raising. A denied initial population leaves no evaluated design:
+the result holds the initial population without objective values or residuals, an empty archive,
+and ``feasible`` None. A denied offspring batch keeps the population and archive of the last
+completed generation; the interrupted generation has no record. A denied final archive check keeps
+the unchecked archive with ``feasible`` None and keeps the loop status in ``solver_status``.
+
+Integer coordinates are rounded. A finite objective span above the largest float raises
+``ValueError``; rescale the objectives.
 
 Examples
 --------
@@ -58,6 +69,7 @@ from designopt.point.problem import (
     _normalize_real_fields,
 )
 from designopt.point.results import (
+    EvaluationBudgetExceededError,
     EvaluationCounts,
     MultiobjectiveOptimizationResult,
     OptimizationStatus,
@@ -186,7 +198,9 @@ def pareto_search(
     residual constraints. Remove rows failing this independent final check. Success requires the
     archive-stall stop and a nonempty archive after this check. An iteration-budget stop is never a
     success: it reports MAX_ITERATIONS, and a nonempty archive (``feasible`` True) marks usable
-    tradeoffs without convergence. Success does not prove completeness of the front.
+    tradeoffs without convergence. Success does not prove completeness of the front. A batch that
+    the problem ``evaluation_budget`` denies ends the run with MAX_EVALUATIONS (see the module
+    docstring); this budget stop is never a success either.
 
     A design dominates another when it is no worse in every objective and better in at least one.
     The archive stores feasible tradeoffs found so far.
@@ -206,7 +220,20 @@ def pareto_search(
     MultiobjectiveOptimizationResult
         Nondominated feasible designs/objectives, final population data,
         termination status, evaluation counts, and generation archive history.
-        ``success`` is True only for CONVERGED with a nonempty archive.
+        ``success`` is True only for CONVERGED with a nonempty archive. Status: CONVERGED,
+        INFEASIBLE (the archive stalled, but the final check removed every row), STOPPED,
+        MAX_ITERATIONS, or MAX_EVALUATIONS (the evaluation budget denied a batch). After a
+        denied initial population, ``final_population_objectives`` has zero columns,
+        ``final_population_constraints`` is None, and ``qualification_available`` is False.
+        After a denied final archive check, ``qualification_available`` is False and
+        ``solver_status`` keeps the loop status.
+
+    Raises
+    ------
+    ValueError
+        The bounds are not finite, there are more initial designs than ``population_size``, the
+        objective has fewer than two columns, or the span of an objective column in a ranked
+        front exceeds the float64 range (rescale the objectives).
     """
 
     options = ParetoSearchOptions() if options is None else options
@@ -220,10 +247,33 @@ def pareto_search(
     generator = np.random.default_rng(options.rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     population = _initial_population(problem, options.population_size, generator)
-    objectives = _objective_values(problem, population)
-    if objectives.shape[1] < 2:
-        raise ValueError("pareto_search requires at least two objective columns.")
-    constraints = _constraint_values(problem, population)
+    try:
+        objectives = _objective_values(problem, population)
+        if objectives.shape[1] < 2:
+            raise ValueError("pareto_search requires at least two objective columns.")
+        constraints = _constraint_values(problem, population)
+    except EvaluationBudgetExceededError as error:
+        # The initial population has no complete evaluation, so no design can be ranked,
+        # archived, or qualified.
+        return MultiobjectiveOptimizationResult(
+            problem=problem,
+            pareto_designs=np.empty((0, problem.bounds.dimension)),
+            pareto_objectives=np.empty((0, 0)),
+            status=OptimizationStatus.MAX_EVALUATIONS,
+            success=False,
+            message=(
+                f"Evaluation budget denied a {error.channel} batch of {error.requested_rows} "
+                "rows of the initial population; no design was evaluated."
+            ),
+            n_iterations=0,
+            counts=EvaluationCounts(),
+            final_population=population,
+            final_population_objectives=np.empty((population.shape[0], 0)),
+            final_population_constraints=None,
+            qualification_available=False,
+            initial_feasible_design=problem.initial_design.copy(),
+            initial_rng_state=initial_rng_state,
+        )
     objective_count = population.shape[0]
     constraint_count = population.shape[0] if problem.constraints is not None else 0
     archive_designs, archive_objectives = _update_archive(
@@ -244,100 +294,120 @@ def pareto_search(
         options.population_size if options.offspring_size is None else options.offspring_size
     )
 
-    for iteration in range(1, options.max_iterations + 1):
-        ranks, crowding = _constrained_ranking(
-            objectives,
-            constraints,
-            None,  # Preserve source tolerances when ranking feasible members.
-            options.front_tolerance,
-        )
-        offspring = _offspring(
-            problem,
-            population,
-            ranks,
-            crowding,
-            offspring_size,
-            options,
-            generator,
-        )
-        offspring_objectives = _objective_values(problem, offspring)
-        if offspring_objectives.shape[1] != objectives.shape[1]:
-            raise ValueError("objective column count changed between evaluations.")
-        offspring_constraints = _constraint_values(problem, offspring)
-        objective_count += offspring.shape[0]
-        constraint_count += offspring.shape[0] if problem.constraints is not None else 0
-        combined_population = np.vstack((population, offspring))
-        combined_objectives = np.vstack((objectives, offspring_objectives))
-        combined_constraints = ConstraintValues(
-            np.vstack((constraints.inequality, offspring_constraints.inequality)),
-            np.vstack((constraints.equality, offspring_constraints.equality)),
-            inequality_tolerance=constraints.inequality_tolerance,
-            equality_tolerance=constraints.equality_tolerance,
-        )
-        combined_ranks, combined_crowding = _constrained_ranking(
-            combined_objectives,
-            combined_constraints,
-            None,
-            options.front_tolerance,
-        )
-        order = np.lexsort((-combined_crowding, combined_ranks))
-        selected = order[: options.population_size]
-        population = combined_population[selected].copy()
-        objectives = combined_objectives[selected].copy()
-        constraints = ConstraintValues(
-            combined_constraints.inequality[selected],
-            combined_constraints.equality[selected],
-            inequality_tolerance=constraints.inequality_tolerance,
-            equality_tolerance=constraints.equality_tolerance,
-        )
-        previous_front = archive_objectives.copy()
-        archive_designs, archive_objectives = _update_archive(
-            archive_designs,
-            archive_objectives,
-            offspring,
-            offspring_objectives,
-            offspring_constraints,
-            None,  # Preserve source tolerances when adding observations to the archive.
-            options.front_tolerance,
-            options.archive_size_limit,
-        )
-        front_change = _front_change(previous_front, archive_objectives)
-        stall_iterations = stall_iterations + 1 if front_change <= options.front_tolerance else 0
-        feasible = constraints.feasible()
-        current_nondominated = np.zeros(population.shape[0], dtype=bool)
-        if np.any(feasible):
-            feasible_indices = np.flatnonzero(feasible)
-            current_nondominated[feasible_indices] = nondominated_mask(
-                objectives[feasible], tolerance=options.front_tolerance
+    try:
+        for iteration in range(1, options.max_iterations + 1):
+            ranks, crowding = _constrained_ranking(
+                objectives,
+                constraints,
+                None,  # Preserve source tolerances when ranking feasible members.
+                options.front_tolerance,
             )
-        history.append(
-            ParetoIteration(
-                iteration=iteration,
-                population=population.copy(),
-                population_objectives=objectives.copy(),
-                population_violations=constraints.violation(),
-                nondominated=current_nondominated,
-                pareto_designs=archive_designs.copy(),
-                pareto_objectives=archive_objectives.copy(),
+            offspring = _offspring(
+                problem,
+                population,
+                ranks,
+                crowding,
+                offspring_size,
+                options,
+                generator,
             )
+            offspring_objectives = _objective_values(problem, offspring)
+            if offspring_objectives.shape[1] != objectives.shape[1]:
+                raise ValueError("objective column count changed between evaluations.")
+            offspring_constraints = _constraint_values(problem, offspring)
+            objective_count += offspring.shape[0]
+            constraint_count += offspring.shape[0] if problem.constraints is not None else 0
+            combined_population = np.vstack((population, offspring))
+            combined_objectives = np.vstack((objectives, offspring_objectives))
+            combined_constraints = ConstraintValues(
+                np.vstack((constraints.inequality, offspring_constraints.inequality)),
+                np.vstack((constraints.equality, offspring_constraints.equality)),
+                inequality_tolerance=constraints.inequality_tolerance,
+                equality_tolerance=constraints.equality_tolerance,
+            )
+            combined_ranks, combined_crowding = _constrained_ranking(
+                combined_objectives,
+                combined_constraints,
+                None,
+                options.front_tolerance,
+            )
+            order = np.lexsort((-combined_crowding, combined_ranks))
+            selected = order[: options.population_size]
+            population = combined_population[selected].copy()
+            objectives = combined_objectives[selected].copy()
+            constraints = ConstraintValues(
+                combined_constraints.inequality[selected],
+                combined_constraints.equality[selected],
+                inequality_tolerance=constraints.inequality_tolerance,
+                equality_tolerance=constraints.equality_tolerance,
+            )
+            previous_front = archive_objectives.copy()
+            archive_designs, archive_objectives = _update_archive(
+                archive_designs,
+                archive_objectives,
+                offspring,
+                offspring_objectives,
+                offspring_constraints,
+                None,  # Preserve source tolerances when adding observations to the archive.
+                options.front_tolerance,
+                options.archive_size_limit,
+            )
+            front_change = _front_change(previous_front, archive_objectives)
+            stall_iterations = (
+                stall_iterations + 1 if front_change <= options.front_tolerance else 0
+            )
+            feasible = constraints.feasible()
+            current_nondominated = np.zeros(population.shape[0], dtype=bool)
+            if np.any(feasible):
+                feasible_indices = np.flatnonzero(feasible)
+                current_nondominated[feasible_indices] = nondominated_mask(
+                    objectives[feasible], tolerance=options.front_tolerance
+                )
+            history.append(
+                ParetoIteration(
+                    iteration=iteration,
+                    population=population.copy(),
+                    population_objectives=objectives.copy(),
+                    population_violations=constraints.total_violation(),
+                    nondominated=current_nondominated,
+                    pareto_designs=archive_designs.copy(),
+                    pareto_objectives=archive_objectives.copy(),
+                )
+            )
+            _retain_history(history, options.history_stride, options.history_limit)
+            if options.stop_callback is not None and options.stop_callback(history[-1]):
+                status = OptimizationStatus.STOPPED
+                message = "Stopped by callback."
+                break
+            if stall_iterations >= options.max_stall_iterations and archive_designs.shape[0]:
+                status = OptimizationStatus.CONVERGED
+                message = "The nondominated archive remained within tolerance."
+                break
+    except EvaluationBudgetExceededError as error:
+        # A budget stop keeps the population and archive of the last completed generation.
+        status = OptimizationStatus.MAX_EVALUATIONS
+        message = (
+            f"Evaluation budget denied a {error.channel} batch of {error.requested_rows} rows; "
+            "the result keeps the population and archive of the last completed generation."
         )
-        _retain_history(history, options.history_stride, options.history_limit)
-        if options.stop_callback is not None and options.stop_callback(history[-1]):
-            status = OptimizationStatus.STOPPED
-            message = "Stopped by callback."
-            break
-        if stall_iterations >= options.max_stall_iterations and archive_designs.shape[0]:
-            status = OptimizationStatus.CONVERGED
-            message = "The nondominated archive remained within tolerance."
-            break
 
+    # Recheck the returned archive with fresh constraint rows. A denied check leaves the archive
+    # unqualified: feasibility is unavailable, and solver_status keeps the loop status.
+    loop_status = status
+    qualification_available = True
     if archive_designs.shape[0]:
-        archive_constraints = _constraint_values(problem, archive_designs)
-        if problem.constraints is not None:
-            constraint_count += archive_designs.shape[0]
-        qualified = problem.domain_contains(archive_designs) & archive_constraints.feasible()
-        archive_designs = archive_designs[qualified].copy()
-        archive_objectives = archive_objectives[qualified].copy()
+        try:
+            archive_constraints = _constraint_values(problem, archive_designs)
+        except EvaluationBudgetExceededError:
+            qualification_available = False
+            status = OptimizationStatus.MAX_EVALUATIONS
+            message += " The evaluation budget denied the final feasibility check of the archive."
+        else:
+            if problem.constraints is not None:
+                constraint_count += archive_designs.shape[0]
+            qualified = problem.domain_contains(archive_designs) & archive_constraints.feasible()
+            archive_designs = archive_designs[qualified].copy()
+            archive_objectives = archive_objectives[qualified].copy()
 
     # A budget or callback stop is never a success. A nonempty archive after such a stop
     # remains usable evidence through the feasible property, not through success.
@@ -350,6 +420,7 @@ def pareto_search(
         pareto_designs=archive_designs,
         pareto_objectives=archive_objectives,
         status=status,
+        solver_status=None if qualification_available else loop_status,
         success=success,
         message=message,
         n_iterations=history[-1].iteration if history else 0,
@@ -360,6 +431,7 @@ def pareto_search(
         final_population=population,
         final_population_objectives=objectives,
         final_population_constraints=constraints,
+        qualification_available=qualification_available,
         initial_feasible_design=problem.initial_design.copy(),
         history=tuple(history),
         initial_rng_state=initial_rng_state,
@@ -604,8 +676,14 @@ def _constrained_ranking(
     """Return member ranks and crowding values with feasible members first.
 
     Rank feasible rows by successive nondominated fronts and compute crowding within each front.
-    Place infeasible rows after all feasible ranks and order them by constraint violation. Close
-    violation values share a dense rank; their crowding value is negative violation.
+    Place infeasible rows after all feasible ranks and order them by their overall constraint
+    violation. Close violation values share a dense rank; their crowding value is negative
+    violation.
+
+    The overall violation of this constrained-domination rule is the sum of the positive
+    inequality and absolute equality excesses (``ConstraintValues.total_violation``). Every
+    violated constraint adds to it, so a member that repairs one of several violations ranks
+    better even when the largest violation stays the same.
 
     Two sorted violations are close when ``numpy.isclose`` accepts them with its default
     tolerances. A dense rank increases by one at each new violation level, without gaps.
@@ -627,10 +705,10 @@ def _constrained_ranking(
         Integer rank per row, starting at zero. Infeasible rows rank after every feasible row.
     crowding : FloatArray
         Crowding distance of feasible rows (infinite at front boundaries), and the negative
-        violation of infeasible rows.
+        overall violation of infeasible rows.
     """
     feasible = constraints.feasible(constraint_tolerance)
-    violation = constraints.violation(constraint_tolerance)
+    violation = constraints.total_violation(constraint_tolerance)
     ranks = np.empty(objectives.shape[0], dtype=np.int64)
     crowding = np.zeros(objectives.shape[0], dtype=np.float64)
     next_rank = 0
@@ -711,10 +789,15 @@ def _crowding_distance(objectives: FloatArray) -> FloatArray:
 
     Use the Non-dominated Sorting Genetic Algorithm II (NSGA-II) distance rule. Give boundary
     members infinite distance and sum normalized neighboring gaps for interior members. Include
-    every positive resolved span, regardless of objective units. Rescale overflowing spans before
-    subtraction to preserve finite normalized gaps. For at most two members, return infinite
-    distance for every member. Larger distance favors wider objective-space coverage within the same
-    rank.
+    every positive resolved span, regardless of objective units. For at most two members, return
+    infinite distance for every member. Larger distance favors wider objective-space coverage
+    within the same rank.
+
+    The span is the plain difference of the largest and smallest column values. Two finite
+    objectives of opposite sign near the float64 limit give a span above the largest float, so
+    the subtraction overflows to infinity. The numeric-domain policy uses plain formulas and owned
+    errors outside ordinary engineering magnitudes, so the function raises an error instead of
+    rescaling the column.
 
     Parameters
     ----------
@@ -726,6 +809,11 @@ def _crowding_distance(objectives: FloatArray) -> FloatArray:
     FloatArray
         Dimensionless distances aligned with input rows. Boundary rows have
         infinite distance. Constant columns contribute no interior distance.
+
+    Raises
+    ------
+    ValueError
+        The span of an objective column exceeds the float64 range.
     """
     count, objective_count = objectives.shape
     if count <= 2:
@@ -738,8 +826,10 @@ def _crowding_distance(objectives: FloatArray) -> FloatArray:
         with np.errstate(over="ignore"):
             span = values[-1] - values[0]
         if np.isinf(span):
-            values = values / np.max(np.abs(values))
-            span = values[-1] - values[0]
+            raise ValueError(
+                f"objective span of column {column} exceeds the float64 range; rescale the "
+                "objectives."
+            )
         if span > 0.0:
             interior = order[1:-1]
             distance[interior] += (values[2:] - values[:-2]) / span

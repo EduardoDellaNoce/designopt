@@ -1,10 +1,14 @@
-"""Minimize an unconstrained residual sum of squares with Gauss-Newton steps.
+"""Minimize a bounded residual sum of squares with Gauss-Newton steps.
 
-Accept a LeastSquaresProblem with one initial point and optional analytic residual Jacobian. Return
-the accepted design, final residual vector, half-squared cost, counts, and retained step records.
-Backtrack until the true cost strictly decreases and satisfies the Armijo sufficient-decrease
-inequality. Only ``||J.T @ r||_inf <= gradient_tolerance`` certifies the selected first-order
-convergence check. A small step with a remaining gradient reports stagnation.
+Accept a LeastSquaresProblem with one initial point, optional analytic residual Jacobian, optional
+design bounds, and an optional residual row budget. Return the accepted design, final residual
+vector, half-squared cost, counts, and retained step records. Backtrack along the bounded
+Gauss-Newton direction until the cost satisfies the Armijo sufficient-decrease inequality. Only
+``||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)`` certifies the first-order convergence
+check. Here ``pg`` is the projected gradient (``J.T @ r`` with each component zero whose descent an
+active bound blocks) and ``pg0`` its value at the initial design. The method tests it at the start
+of every pass, before the step. A small accepted step requests one more pass, which tests the new
+design: ``CONVERGED`` when the test passes, ``STALLED`` otherwise.
 
 For ``F(x) = 0.5 ||r(x)||²``, linearize ``r(x+p) ≈ r + Jp`` and solve ``min_p
 ||Jp+r||``.
@@ -21,10 +25,28 @@ Rank deficiency means fewer independent rows or columns than the smaller matrix 
 Normal equations multiply by J.T and can worsen numerical conditioning. Ill-conditioning means
 small input errors can cause large solution changes.
 
-This solver has no design bounds and no ``evaluation_budget``: a
-LeastSquaresProblem holds neither, and no accounting boundary wraps the solver.
-Its own evaluator counts the residual and Jacobian work; ``max_iterations`` limits the attempts.
-The result's ``elapsed_seconds`` is the wall-clock time of this solver loop.
+Bounds use an active-set step (Bertsekas projected Newton). Coordinates whose descent an active
+bound blocks keep ``p_i = 0``, and the model is solved on the free columns ``J_F``. The shared
+bound projection then removes outward components at active bounds. Removing an outward component
+cannot remove descent, because each removed term ``g_i * p_i`` is nonnegative. In exact
+arithmetic ``g @ p = -||projection of r on range(J_F)||**2 < 0`` at a nonstationary design. Rank
+truncation in the minimum-norm solve or rounding can still give ``g @ p >= 0``. The direction is
+then replaced by the projected negative gradient, which descends at every nonstationary design,
+and the record sets ``descent_fallback``. The Armijo search (``backtracking_search``) limits the
+step to the box and clips each trial into it. It accepts a trial when
+``F(x + t p) <= F(x) + c t (g @ p)``. A trial that meets this inequality with an equal cost, as
+when ``c t (g @ p)`` is below the cost resolution, is accepted; the stationarity test still decides
+success, so this cannot give a false ``CONVERGED``. A rejected search keeps the design and stops
+with ``NO_FEASIBLE_STEP``. An accepted step that cannot change the stored design stops with
+``NO_REPRESENTABLE_PROGRESS``.
+
+``LeastSquaresProblem.evaluation_budget`` caps the residual callback rows, including the
+finite-difference probes; analytic Jacobian calls cost no row. A row that does not fit ends the
+run with ``MAX_EVALUATIONS`` at the last accepted design; a denied initial evaluation returns the
+initial design, objective NaN, and ``final_residuals=None``. No accounting boundary wraps the
+solver: its own evaluator counts the residual and Jacobian work and enforces the cap.
+``max_iterations`` limits the attempts. The result's ``elapsed_seconds`` is the wall-clock time of
+this solver loop.
 
 Examples
 --------
@@ -60,11 +82,18 @@ from designopt.point.least_squares import (
     _LeastSquaresEvaluator,
     _residual_cost,
 )
+from designopt.point.line_search import BacktrackingOptions, backtracking_search
+from designopt.point.methods._gradient import (
+    _bounded_step_point,
+    _budget_message,
+    _project_direction,
+    _projected_gradient,
+    _rejection_message,
+)
 from designopt.point.problem import _normalize_real_fields
 from designopt.point.results import (
+    EvaluationBudgetExceededError,
     GradientIteration,
-    LineSearchIteration,
-    LineSearchResult,
     OptimizationStatus,
     _retain_history,
 )
@@ -75,12 +104,16 @@ class GaussNewtonOptions(LeastSquaresOptions):
     """Configure Gauss-Newton backtracking and inherited least-squares controls.
 
     Default sufficient_decrease_fraction=1e-4 requires that fraction of predicted
-    first-order decrease in the Armijo inequality.
+    first-order decrease in the Armijo inequality ``F(x + t p) <= F(x) + c t (g @ p)``; a trial
+    that meets it is accepted also when its cost equals ``F(x)``. ``backtracking_search`` applies
+    this one rule for Gauss-Newton and limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS).
     Default step_contraction_factor=0.5 halves a rejected step.
     Require both factors strictly between zero and one.
-    max_backtracks=30 permits 30 reductions after the first full-step attempt.
-    LeastSquaresOptions supplies default 100 iterations, gradient_tolerance=1e-8,
-    step_tolerance=1e-12, and numerical Jacobian controls.
+    max_backtracks=30 permits 30 reductions after the first full-step attempt, so each search
+    evaluates at most ``max_backtracks + 1`` trials. The first trial is the full step, or the box
+    limit when that is shorter.
+    LeastSquaresOptions supplies default 100 iterations, gradient_tolerance=1e-8 relative to the
+    initial gradient, step_tolerance=1e-12, and numerical Jacobian controls.
     """
 
     sufficient_decrease_fraction: float = 1e-4
@@ -113,11 +146,15 @@ class GaussNewtonOptions(LeastSquaresOptions):
 class GaussNewtonIteration(GradientIteration):
     """Record a residual linearization, its search trials, and the retained endpoint.
 
-    residuals, jacobian, gradient, and search_direction belong to starting_point. trial_point and
-    trial_objective describe the final trial, including a rejected trial. step_size is zero on
-    failure and otherwise scales the full direction. line_search retains all Armijo trials,
-    including rejections before an accepted step. jacobian_rank is the rank used by the minimum-norm
-    least-squares solve. These separate fields keep sparse step histories interpretable.
+    residuals, jacobian, gradient, and search_direction belong to starting_point. search_direction
+    is the bounded direction of the line search: the free-set Gauss-Newton direction after the
+    bound projection, or the projected negative gradient when ``descent_fallback`` is True.
+    trial_point and trial_objective describe the final trial, including a rejected trial; they
+    equal the start when the search evaluated no trial. step_size is zero on failure and
+    otherwise scales search_direction. line_search starts with the start record (step zero) and
+    retains all Armijo trials, including rejections before an accepted step. jacobian_rank is the
+    rank of the free Jacobian columns in the minimum-norm least-squares solve. These separate
+    fields keep sparse step histories interpretable.
     """
 
     residuals: FloatArray
@@ -128,37 +165,111 @@ class GaussNewtonIteration(GradientIteration):
     jacobian_rank: int
 
 
+class _ResidualTrials:
+    """Evaluate line-search trials of the cost and keep the residuals of the last trial.
+
+    ``backtracking_search`` calls an instance as its scalar objective. Each call evaluates the
+    residual vector at the trial design and returns the cost ``0.5 * r @ r``. The instance keeps
+    the last design and its residuals, so the accepted endpoint reuses them when it equals that
+    trial exactly and needs no new residual call.
+
+    Parameters
+    ----------
+    evaluator : _LeastSquaresEvaluator
+        Counted residual evaluator of the solver.
+    """
+
+    __slots__ = ("_evaluator", "_last")
+
+    def __init__(self, evaluator: _LeastSquaresEvaluator) -> None:
+        self._evaluator = evaluator
+        self._last: tuple[FloatArray, FloatArray] | None = None
+
+    def __call__(self, point: FloatArray) -> float:
+        """Evaluate one trial design and return its cost.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Trial design inside the bounds, shape (n_variables,).
+
+        Returns
+        -------
+        float
+            Finite cost ``0.5 * r @ r`` at ``point``.
+        """
+        design = np.array(point, dtype=np.float64, copy=True).reshape(-1)
+        residuals = self._evaluator.residual(design)
+        self._last = (design, residuals)
+        return _residual_cost(residuals)
+
+    def residuals_at(self, point: FloatArray) -> FloatArray:
+        """Return the kept trial residuals at exactly ``point``, or evaluate ``point``.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Accepted design, shape (n_variables,).
+
+        Returns
+        -------
+        FloatArray
+            Residual vector at ``point``, shape (n_residuals,).
+        """
+        if self._last is not None and np.array_equal(self._last[0], point):
+            return self._last[1]
+        return self._evaluator.residual(point)
+
+
 def gauss_newton(
     problem: LeastSquaresProblem, *, options: GaussNewtonOptions | None = None
 ) -> LeastSquaresResult:
-    """Minimize half the squared residual norm with unconstrained Gauss-Newton steps.
+    """Minimize half the squared residual norm with bounded Gauss-Newton steps.
 
     Use the supplied GaussNewtonOptions or its defaults and the problem's analytic or numerical
-    residual Jacobian. Solve the residual linearization directly, then backtrack for strict cost
-    decrease and Armijo sufficient decrease. Return the accepted endpoint and final residuals with
-    exact callback counts and retained search records. Only a sufficiently small residual gradient
-    reports convergence; a small nonstationary step reports stagnation.
+    residual Jacobian. Solve the residual linearization on the free coordinates directly, project
+    the direction onto the bounds, then backtrack for Armijo sufficient decrease inside the box.
+    Return the accepted endpoint and final residuals with exact callback counts and retained search
+    records. Only a sufficiently small projected residual gradient reports convergence; a small
+    nonstationary step reports ``STALLED``.
+
+    Each pass linearizes the residuals at the current design and tests
+    ``||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)`` before its step, with ``pg`` the
+    projected gradient of ``J.T @ r``. A small accepted step (``step_tolerance``) requests one
+    more pass, also after the last permitted iteration, so the test runs at the new design.
+    Without that request the run ends with ``MAX_ITERATIONS`` after the last permitted step and
+    evaluates no further Jacobian.
 
     The residual Jacobian contains first derivatives.
     Linearization replaces residual change with J times the step.
     The minimum-norm solve selects the shortest equally good model step when derivative columns are
-    dependent.
+    dependent. A blocked coordinate lies at a bound with its descent pointing out of the box; the
+    free coordinates are the others with positive bound width.
 
     Parameters
     ----------
     problem : LeastSquaresProblem
-        Explicit residual model and optional analytic Jacobian.
+        Explicit residual model, optional analytic Jacobian, optional ``bounds`` (outward
+        infinite limits allowed), and optional ``evaluation_budget`` on the residual rows.
     options : GaussNewtonOptions | None
         Residual-gradient convergence, finite-difference, history, and backtracking controls.
-
-    The solver has no design bounds and no ``evaluation_budget``; ``max_iterations`` limits
-    its work.
 
     Returns
     -------
     LeastSquaresResult
         Final residual vector, half-squared cost, callback accounting, elapsed time, and
-        read-only residual-linearization histories.
+        read-only residual-linearization histories. Status ``CONVERGED`` (the only success),
+        ``STALLED``, ``NO_FEASIBLE_STEP`` (rejected search), ``NO_REPRESENTABLE_PROGRESS``,
+        ``MAX_ITERATIONS``, ``MAX_EVALUATIONS`` (a denied residual row; the last accepted
+        design and its residuals stay, and a denied initial evaluation gives objective NaN and
+        ``final_residuals=None``), ``STOPPED``, or ``NUMERICAL_ERROR``.
+
+    Raises
+    ------
+    TypeError
+        ``problem`` is not a LeastSquaresProblem, or ``options`` is not GaussNewtonOptions.
+    ValueError
+        A residual or Jacobian output violates its contract, or the cost overflows.
     """
     if not isinstance(problem, LeastSquaresProblem):
         raise TypeError("gauss_newton requires LeastSquaresProblem.")
@@ -167,120 +278,138 @@ def gauss_newton(
     if not isinstance(options, GaussNewtonOptions):
         raise TypeError("options must be GaussNewtonOptions.")
     evaluator = _LeastSquaresEvaluator(problem, options.jacobian_step)
+    bounds = problem.design_bounds
+    movable = bounds.lower < bounds.upper
+    search_options = BacktrackingOptions(
+        sufficient_decrease_fraction=options.sufficient_decrease_fraction,
+        step_contraction_factor=options.step_contraction_factor,
+        max_iterations=options.max_backtracks + 1,
+        initial_step=1.0,
+    )
     current = problem.initial_design.copy()
-    residuals = evaluator.residual(current)
-    current_value = initial_value = _residual_cost(residuals)
+    residuals: FloatArray | None = None
+    current_value = initial_value = float("nan")
     history: list[GaussNewtonIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
-    jacobian = evaluator.jacobian(current) if options.max_iterations else None
     completed_iterations = 0
-    for iteration in range(1, options.max_iterations + 1):
-        assert jacobian is not None
-        with np.errstate(over="ignore", invalid="ignore"):
-            gradient = jacobian.T @ residuals
-        if not np.all(np.isfinite(gradient)):
-            status = OptimizationStatus.NUMERICAL_ERROR
-            message = "The residual gradient overflowed; rescale the residual model."
-            break
-        if np.linalg.norm(gradient, ord=np.inf) <= options.gradient_tolerance:
-            status = OptimizationStatus.CONVERGED
-            message = "Residual gradient is within tolerance."
-            break
-        # Solve the linear residual model directly. Dependent Jacobian columns are allowed.
-        direction, _, rank, _ = np.linalg.lstsq(jacobian, -residuals, rcond=None)
-        with np.errstate(over="ignore", invalid="ignore"):
-            directional_derivative = float(gradient @ direction)
-        if not np.all(np.isfinite(direction)) or not np.isfinite(directional_derivative):
-            status = OptimizationStatus.NUMERICAL_ERROR
-            message = "The residual linearization produced nonfinite step arithmetic."
-            break
-        if directional_derivative >= 0.0:
-            status = OptimizationStatus.NO_FEASIBLE_STEP
-            message = "Residual linearization did not produce a descent direction."
-            break
-        step_size = 1.0
-        accepted = False
-        search_history: list[LineSearchIteration] = []
-        for backtrack in range(options.max_backtracks + 1):
-            trial_point = current + step_size * direction
-            trial_residuals = evaluator.residual(trial_point)
-            trial_value = _residual_cost(trial_residuals)
-            search_history.append(
-                LineSearchIteration(
-                    iteration=backtrack + 1,
-                    search_type="armijo",
+    stationarity_scale: float | None = None
+    stagnant = False
+    try:
+        residuals = evaluator.residual(current)
+        current_value = initial_value = _residual_cost(residuals)
+        iteration = 1
+        # After a small accepted step, one more pass tests stationarity at the new design.
+        while iteration <= options.max_iterations or stagnant:
+            # Linearize the residuals at the current design: r(x + p) ≈ r + J p.
+            jacobian = evaluator.jacobian(current, residuals)
+            with np.errstate(over="ignore", invalid="ignore"):
+                gradient = jacobian.T @ residuals
+            if not np.all(np.isfinite(gradient)):
+                status = OptimizationStatus.NUMERICAL_ERROR
+                message = "The residual gradient overflowed; rescale the residual model."
+                break
+            # Converge at first-order stationarity: a small projected gradient.
+            projected_gradient, blocked = _projected_gradient(gradient, current, bounds)
+            gradient_norm = float(np.linalg.norm(projected_gradient, ord=np.inf))
+            if stationarity_scale is None:
+                stationarity_scale = max(1.0, gradient_norm)
+            if gradient_norm <= options.gradient_tolerance * stationarity_scale:
+                status = OptimizationStatus.CONVERGED
+                message = "Projected residual gradient is within tolerance."
+                break
+            if stagnant:
+                status = OptimizationStatus.STALLED
+                message = "Step stagnated with a nonstationary projected residual gradient."
+                break
+            # Solve the linear residual model on the free columns: min ||J_F p_F + r||.
+            # Blocked and fixed coordinates keep p_i = 0. Dependent columns are allowed.
+            free = ~blocked & movable
+            direction = np.zeros_like(current)
+            free_direction, _, rank, _ = np.linalg.lstsq(jacobian[:, free], -residuals, rcond=None)
+            direction[free] = free_direction
+            if not np.all(np.isfinite(direction)):
+                status = OptimizationStatus.NUMERICAL_ERROR
+                message = "The residual linearization produced a nonfinite direction."
+                break
+            # Remove outward components at active bounds; a non-descent direction falls back to
+            # the projected negative gradient.
+            direction, descent_fallback = _project_direction(direction, gradient, current, bounds)
+            with np.errstate(over="ignore", invalid="ignore"):
+                directional_derivative = float(gradient @ direction)
+            if not np.isfinite(directional_derivative):
+                status = OptimizationStatus.NUMERICAL_ERROR
+                message = "The residual linearization produced nonfinite step arithmetic."
+                break
+            # Armijo backtracking from the full step, limited to the box.
+            trials = _ResidualTrials(evaluator)
+            search = backtracking_search(
+                trials,
+                current,
+                direction,
+                float(bounds.maximum_step(current, direction)[0]),
+                directional_derivative=directional_derivative,
+                starting_value=current_value,
+                bounds=bounds,
+                options=search_options,
+            )
+            accepted = search.converged
+            step_size = search.step_size if accepted else 0.0
+            endpoint = _bounded_step_point(current, step_size, direction, bounds)
+            unchanged = accepted and bool(np.array_equal(endpoint, current))
+            # Keep the current state after a rejected or unchanged step. Otherwise reuse the
+            # residuals of the last trial when it is exactly the endpoint, or evaluate them.
+            if accepted and not unchanged:
+                endpoint_residuals = trials.residuals_at(endpoint)
+                endpoint_value = _residual_cost(endpoint_residuals)
+            else:
+                endpoint, endpoint_residuals, endpoint_value = current, residuals, current_value
+            last_trial = search.iterations[-1]
+            history.append(
+                GaussNewtonIteration(
+                    iteration=iteration,
+                    point=endpoint,
+                    objective_value=endpoint_value,
+                    starting_point=current,
+                    residuals=residuals,
+                    jacobian=jacobian,
+                    gradient=gradient,
+                    search_direction=direction,
                     step_size=step_size,
-                    point=trial_point,
-                    objective=trial_value,
-                    working_interval=(0.0, step_size),
+                    line_search=search,
+                    descent_fallback=descent_fallback,
+                    trial_point=last_trial.point,
+                    trial_objective=current_value
+                    if last_trial.objective is None
+                    else last_trial.objective,
+                    step_accepted=accepted,
+                    jacobian_rank=int(rank),
                 )
             )
-            if (
-                trial_value
-                <= current_value
-                + options.sufficient_decrease_fraction * step_size * (directional_derivative)
-                and trial_value < current_value
-            ):
-                accepted = True
-                break
-            if backtrack < options.max_backtracks:
-                step_size *= options.step_contraction_factor
-        endpoint = trial_point if accepted else current
-        endpoint_value = trial_value if accepted else current_value
-        history.append(
-            GaussNewtonIteration(
-                iteration=iteration,
-                point=endpoint,
-                objective_value=endpoint_value,
-                starting_point=current,
-                residuals=residuals,
-                jacobian=jacobian,
-                gradient=gradient,
-                search_direction=direction,
-                step_size=step_size if accepted else 0.0,
-                line_search=LineSearchResult(
-                    step_size=step_size if accepted else 0.0,
-                    iterations=tuple(search_history),
-                    converged=accepted,
-                ),
-                trial_point=trial_point,
-                trial_objective=trial_value,
-                step_accepted=accepted,
-                jacobian_rank=int(rank),
+            _retain_history(history, options.history_stride, options.history_limit)
+            completed_iterations = iteration
+            small_step = np.linalg.norm(endpoint - current) <= options.step_tolerance * (
+                1.0 + np.linalg.norm(current)
             )
-        )
-        _retain_history(history, options.history_stride, options.history_limit)
-        completed_iterations = iteration
-        small_step = np.linalg.norm(endpoint - current) <= options.step_tolerance * (
-            1.0 + np.linalg.norm(current)
-        )
-        current, current_value = endpoint, endpoint_value
-        if accepted:
-            residuals = trial_residuals
-        if options.stop_callback is not None and options.stop_callback(history[-1]):
-            status, message = OptimizationStatus.STOPPED, "Stopped by callback."
-            break
-        if not accepted:
-            status = OptimizationStatus.NO_FEASIBLE_STEP
-            message = "Backtracking could not find sufficient decrease."
-            break
-        # Check stationarity at each accepted point, including the final permitted step.
-        jacobian = evaluator.jacobian(current)
-        with np.errstate(over="ignore", invalid="ignore"):
-            endpoint_gradient = jacobian.T @ residuals
-        if not np.all(np.isfinite(endpoint_gradient)):
-            status = OptimizationStatus.NUMERICAL_ERROR
-            message = "The residual gradient overflowed; rescale the residual model."
-            break
-        if np.linalg.norm(endpoint_gradient, ord=np.inf) <= options.gradient_tolerance:
-            status = OptimizationStatus.CONVERGED
-            message = "Residual gradient is within tolerance."
-            break
-        if small_step:
-            status = OptimizationStatus.NO_FEASIBLE_STEP
-            message = "Step stagnated with a nonstationary residual gradient."
-            break
+            current, residuals, current_value = endpoint, endpoint_residuals, endpoint_value
+            if options.stop_callback is not None and options.stop_callback(history[-1]):
+                status, message = OptimizationStatus.STOPPED, "Stopped by callback."
+                break
+            if not accepted:
+                status = OptimizationStatus.NO_FEASIBLE_STEP
+                message = _rejection_message(search)
+                break
+            if unchanged:
+                status = OptimizationStatus.NO_REPRESENTABLE_PROGRESS
+                message = "The accepted nonstationary step cannot change stored coordinates."
+                break
+            # A small step detects lost progress; the next pass decides convergence.
+            stagnant = bool(small_step)
+            iteration += 1
+    except EvaluationBudgetExceededError as error:
+        # A budget stop is a normal termination at the last accepted design.
+        status = OptimizationStatus.MAX_EVALUATIONS
+        message = _budget_message(error)
     return LeastSquaresResult(
         problem=problem.to_optimization_problem(),
         least_squares_problem=problem,

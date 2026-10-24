@@ -17,9 +17,10 @@ from numpy.testing import assert_allclose
 
 from examples.application_examples.engineering_applications import (
     bead_slide_time,
-    brachistochrone_endpoint_squared_error,
+    brachistochrone_endpoint_error,
     car_crash_2d,
     car_crash_5d,
+    car_crash_feasible_geometry,
     solve_brachistochrone,
 )
 
@@ -141,6 +142,44 @@ def test_crash_response_that_is_not_finite_raises_error_naming_it(
         car_crash_5d([design], speed)
 
 
+def test_crash_feasible_box_matches_the_hand_calculation() -> None:
+    """Parameters [2, 1, 1, 2] and limit 10 give E = 4 J, M = 20 N, and the box [0, 10; 10, 20].
+
+    The first area quadratic stops at u = E/d2 = 4 with area (4 - 0)*(20 - 4) = 64. The second
+    quadratic u*(20 - u) peaks at u = 10 with area 100, so the box spans F1 in [0, 10] and F2 in
+    [10, 20]. Its center is a feasible seed.
+    """
+    geometry = car_crash_feasible_geometry([2.0, 1.0, 1.0, 2.0], 10.0)
+    assert_allclose(geometry.box, [[0.0, 10.0], [10.0, 20.0]], atol=1e-12)
+    assert np.all(geometry.polygon >= 0.0)
+    response = car_crash_2d(geometry.seed[None, :], [2.0, 1.0, 1.0, 2.0])
+    assert response[0, 0] <= 0.0
+    assert response[0, 1] <= 10.0
+    assert response[0, 2] <= 0.0
+
+
+def test_crash_feasible_vertices_box_corners_and_seed_satisfy_every_requirement() -> None:
+    """Every polygon vertex, box corner, and the seed meet the three crash requirements.
+
+    The requirements are energy balance <= 0, peak acceleration <= 32 g, and F1 - F2 <= 0.
+    Vertices and corners lie on the boundary, so the tolerance allows rounding.
+    """
+    parameters = [2000.0, 0.3, 0.3, 15.6]
+    geometry = car_crash_feasible_geometry(parameters, 32.0 * 9.81)
+    lower, upper = geometry.box
+    corners = [lower, upper, [lower[0], upper[1]], [upper[0], lower[1]]]
+    response = car_crash_2d(np.vstack((geometry.polygon, corners, geometry.seed)), parameters)
+    assert np.all(response[:, 0] <= 1e-8)
+    assert np.all(response[:, 1] <= 32.0 * 9.81 + 1e-10)
+    assert np.all(response[:, 2] <= 1e-8)
+
+
+def test_unreachable_crash_acceleration_limit_raises() -> None:
+    """A limit of 1 m/s**2 permits 2000 N, less than the equal force 243360 J / 0.6 m."""
+    with pytest.raises(ValueError, match="empty"):
+        car_crash_feasible_geometry([2000.0, 0.3, 0.3, 15.6], 1.0)
+
+
 @pytest.mark.parametrize("count", [2, 5, 17, 101])
 def test_straight_bead_descent_is_grid_independent(count: int) -> None:
     """The launch singularity integrates to the formula-based straight-slope time."""
@@ -228,12 +267,46 @@ def test_small_angle_endpoint_residual_matches_analytic_cycloid() -> None:
     """A radius of 1e12 metres and angle of 1e-6 radians retain the analytic endpoint.
 
     The literals evaluate the analytic cycloid equations at high precision.
-    The squared-error tolerance allows an endpoint rounding error of 1e-13 metres.
+    The tolerance allows an endpoint rounding error of 1e-13 metres.
     """
-    residual = brachistochrone_endpoint_squared_error(
+    residual = brachistochrone_endpoint_error(
         [1e12, 1e-6], [1.6666666666665833e-7, 0.4999999999999583]
     )
-    np.testing.assert_allclose(residual, [0.0, 0.0], atol=1e-26)
+    np.testing.assert_allclose(residual, [0.0, 0.0], atol=1e-13)
+
+
+@pytest.mark.parametrize(
+    ("angle", "reference"),
+    [
+        (2e-3, 1.333333066666692e-09),
+        (0.999, 0.1580697381433786),
+        (1.0, 0.1585290151921035),
+        (1.5, 0.5025050133959456),
+    ],
+)
+def test_horizontal_factor_is_accurate_across_the_series_threshold(
+    angle: float, reference: float
+) -> None:
+    """With radius one, the horizontal residual is ``(theta - sin(theta)) - x``.
+
+    The references are ``theta - sin(theta)`` from 50-digit arithmetic, rounded to double.
+    Angle 2e-3 lay just above the former 1e-3 threshold, where direct subtraction kept only
+    9 to 10 digits. Angle 0.999 uses the series, and angles 1 and 1.5 use direct subtraction.
+    """
+    residual = brachistochrone_endpoint_error([1.0, angle], [reference, 0.0])
+    assert abs(residual[0]) <= 4.0 * np.finfo(float).eps * reference
+
+
+def test_endpoint_residuals_are_signed() -> None:
+    """Radius one and angle one end at (1 - sin 1, 1 - cos 1), short of the endpoint (4, 2).
+
+    The horizontal residual (1 - sin 1) - 4 is negative. The vertical residual
+    2 - (1 - cos 1) = 1 + cos 1 is positive. Squared residuals would lose both signs.
+    """
+    residual = brachistochrone_endpoint_error([1.0, 1.0], [4.0, 2.0])
+    np.testing.assert_allclose(
+        residual, [-3.8414709848078967, 1.5403023058681398], rtol=1e-15, atol=0.0
+    )
 
 
 def test_brachistochrone_rejects_nonfinite_endpoints() -> None:

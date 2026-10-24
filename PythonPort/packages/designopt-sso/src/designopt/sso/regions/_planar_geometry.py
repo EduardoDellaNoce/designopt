@@ -1,7 +1,8 @@
-"""Evaluate planar projections and normalize bounded half-space geometry.
+"""Evaluate planar projections, normalize bounded half-space geometry, and limit growth steps.
 
 Membership tolerances use the products for each point and each plane. Reconstruction
-uses unit-box coordinates and removes cuts satisfied throughout the box.
+uses unit-box coordinates and removes cuts satisfied throughout the box. Growth steps of hull,
+planar, and corner evidence stop at the first unit-box face along their rays.
 
 Supported numeric domain: ordinary engineering magnitudes in double precision. The formulas use
 their plain form. A projection or normalized coefficient that is not finite raises
@@ -109,6 +110,47 @@ def unit_directions(vectors: FloatArray) -> FloatArray:
     scaled = np.divide(vectors, maximum, out=np.zeros_like(vectors), where=maximum > 0.0)
     norm = np.linalg.norm(scaled, axis=1, keepdims=True)
     return np.divide(scaled, norm, out=np.zeros_like(scaled), where=norm > 0.0)
+
+
+def face_limited_steps(
+    unit_points: FloatArray, directions: FloatArray, growth_rate: float
+) -> FloatArray:
+    """Return each growth step, limited by the first unit-box face along its ray.
+
+    A row starts at ``unit_points[i]`` and moves along ``directions[i]`` in unit-domain
+    coordinates. Its step is ``min(growth_rate, t_i)``, where ``t_i`` is the distance along the
+    ray to the first face of the unit box ``[0, 1]^d``. A zero direction has no face and keeps
+    the full step, which moves the row nowhere.
+
+    Parameters
+    ----------
+    unit_points : FloatArray, shape (n_rows, dimension)
+        Start points in unit-domain coordinates, inside ``[0, 1]^d``.
+    directions : FloatArray, shape (n_rows, dimension)
+        Finite growth directions in unit-domain coordinates, one per row.
+    growth_rate : float
+        Nonnegative requested step.
+
+    Returns
+    -------
+    FloatArray, shape (n_rows,)
+        Nonnegative steps. ``unit_points + steps[:, None] * directions`` stays in the unit box
+        up to rounding, which the caller clips.
+
+    Notes
+    -----
+    Per-coordinate clipping of a full step would bend the motion of a row that reaches a face:
+    the clipped coordinate stops and the others continue. Stopping the whole step at the first
+    face keeps the moved row on its own ray. Convex-hull vertices, planar evidence, and corner
+    evidence share this ray rule.
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        distance: FloatArray = np.where(
+            directions > 0,
+            (1.0 - unit_points) / directions,
+            np.where(directions < 0, -unit_points / directions, np.inf),
+        )
+    return np.minimum(growth_rate, np.min(distance, axis=1))
 
 
 def normalized_halfspaces(

@@ -2,6 +2,8 @@
 
 Use probes in the declared physical design domain and retain optional probe evidence.
 Finite probe comparisons check model consistency; they cannot prove a callback polynomial degree.
+The optional symbolic route, :func:`extract_program_coefficients_symbolic`, differentiates
+callbacks that accept SymPy symbols. It proves the degree exactly for such callbacks.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,18 +11,26 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import importlib
+import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from types import ModuleType
+from typing import TYPE_CHECKING
 
 import numpy as np
-from numpy.typing import ArrayLike
+from numpy.typing import ArrayLike, NDArray
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array, as_output_group
 from designopt.core.validation import validate_integer
 from designopt.point.problem import Bounds, _as_real_scalar
 
+if TYPE_CHECKING:
+    from sympy import Expr
+
 BatchedFunction = Callable[[FloatArray], object]
 FunctionEvaluationAdapter = Callable[[BatchedFunction, FloatArray], object]
+SymbolicFunction = Callable[[NDArray[np.object_]], object]
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -38,7 +48,10 @@ class CoefficientProbeOptions(ImmutableArrayRecord):
         fixed variables remain fixed with zero recovered coefficients.
     center, scale : FloatArray | None
         Optional original-coordinate center and per-variable nonnegative probe
-        scale. Both must fit bounds. Omission retains origin/unit low-level probes.
+        scale. Every probe ``center +/- scale`` must lie inside the bounds, up to rounding.
+        Without bounds, omission keeps the origin and unit probes. With bounds and a center
+        but no scale, the scale is the largest symmetric step inside the bounds; a center on a
+        bound of a movable coordinate then raises ValueError, so supply the scale.
     batch_size : int
         Maximum callback rows per probe batch.
     retain_probes : bool
@@ -323,22 +336,41 @@ def extract_affine_coefficients(
     AffineCoefficients | tuple[AffineCoefficients, ...]
         One model for a single output group, or a tuple for multiple groups.
         Each model stores linear shape ``(n_outputs, n_variables)`` and constant
-        shape ``(n_outputs,)`` for that group's output columns.
+        shape ``(n_outputs,)`` for that group's output columns. Every coefficient is finite.
+
+    Raises
+    ------
+    ValueError
+        The probe geometry is invalid, rounding materially changes a probe offset, the output
+        schema changes between batches, or a recovered coefficient is not finite.
+
+    Warns
+    -----
+    RuntimeWarning
+        Every recovered coefficient of an output is zero while the floating-point spacing of its
+        center value exceeds the largest probe scale. The output is then a constant, or it depends
+        on the design below the response resolution. The model is still returned.
+
+    Notes
+    -----
+    A probe step changes a callback value only when the change exceeds the spacing of the value,
+    ``spacing(|f|)``. A coefficient smaller than ``spacing(|f|) / scale`` therefore cannot change
+    any probe value, and recovery returns zero for it. Increase the probe scale, or subtract a
+    known offset from the callback, to resolve such a dependence.
     """
 
     n_dimension = validate_integer(n_dimension, "n_dimension", minimum=1)
     if function is None or (isinstance(function, Sequence) and len(function) == 0):
         return AffineCoefficients(np.empty((0, n_dimension)), np.empty(0))
     controls = probe_options or CoefficientProbeOptions()
-    center, scale, free = _probe_geometry(n_dimension, controls)
+    center, scale, free = _probe_geometry(n_dimension, controls, factors=(1.0,))
     descriptors: list[tuple[tuple[int, float], ...]] = [()] + [((index, 1.0),) for index in free]
     outputs, evaluation = _probe_outputs(
         function, descriptors, center, scale, controls, evaluation_adapter
     )
-    result = tuple(
-        _affine_from_values(values, center, scale, free, evaluation) for values in outputs
-    )
-    return result[0] if len(result) == 1 else result
+    # A list comprehension adds no stack frame, so a resolution warning points at the caller.
+    models = [_affine_from_values(values, center, scale, free, evaluation) for values in outputs]
+    return models[0] if len(models) == 1 else tuple(models)
 
 
 def extract_quadratic_coefficients(
@@ -390,6 +422,21 @@ def extract_quadratic_coefficients(
         One model for a single output group, or a tuple for multiple groups.
         Each model stores quadratic shape ``(n_outputs, n_variables, n_variables)``,
         linear shape ``(n_outputs, n_variables)``, and constant shape ``(n_outputs,)``.
+        Every coefficient is finite and each quadratic matrix is symmetric.
+
+    Raises
+    ------
+    ValueError
+        The probe geometry is invalid, rounding materially changes a probe offset, the output
+        schema changes between batches, a quadratic coefficient underflows below the normal
+        float64 range during the coordinate transform, or a coefficient is not finite.
+
+    Warns
+    -----
+    RuntimeWarning
+        Every recovered coefficient of an output is zero while the floating-point spacing of its
+        center value exceeds the largest probe scale. The model is still returned; see the Notes
+        of :func:`extract_affine_coefficients`.
     """
 
     n_dimension = validate_integer(n_dimension, "n_dimension", minimum=1)
@@ -400,7 +447,7 @@ def extract_quadratic_coefficients(
             np.empty((0, n_dimension, n_dimension)),
         )
     controls = probe_options or CoefficientProbeOptions()
-    center, scale, free = _probe_geometry(n_dimension, controls)
+    center, scale, free = _probe_geometry(n_dimension, controls, factors=(1.0, -1.0))
     descriptors: list[tuple[tuple[int, float], ...]] = [()]
     for dimension in free:
         descriptors.extend((((dimension, 1.0),), ((dimension, -1.0),)))
@@ -412,7 +459,8 @@ def extract_quadratic_coefficients(
     outputs, evaluation = _probe_outputs(
         function, descriptors, center, scale, controls, evaluation_adapter
     )
-    result = tuple(
+    # A list comprehension adds no stack frame, so a resolution warning points at the caller.
+    models = [
         _transform_quadratic(
             _quadratic_coefficients_from_values(values, len(free), pairs),
             center,
@@ -421,8 +469,8 @@ def extract_quadratic_coefficients(
             evaluation,
         )
         for values in outputs
-    )
-    return result[0] if len(result) == 1 else result
+    ]
+    return models[0] if len(models) == 1 else tuple(models)
 
 
 def _quadratic_coefficients_from_values(
@@ -439,9 +487,13 @@ def _quadratic_coefficients_from_values(
 
     The probes use scaled coordinates ``u`` and the model ``c + b @ u + u.T @ Q @ u``. With the
     probe values f(+e_i) and f(-e_i), ``b_i = (f(+e_i) - f(-e_i)) / 2`` and
-    ``Q_ii = (f(+e_i) + f(-e_i)) / 2 - c``. With f(e_i + e_j),
+    ``Q_ii = ((f(+e_i) - c) + (f(-e_i) - c)) / 2``. With f(e_i + e_j),
     ``Q_ij = Q_ji = (f(e_i + e_j) - f(e_i) - f(e_j) + c) / 2``. These differences are exact for
     a quadratic callback, apart from floating-point roundoff.
+
+    The diagonal formula is the centered form of ``(f(+e_i) + f(-e_i)) / 2 - c``. It subtracts the
+    center value before the sum, so ``f(+e_i) + f(-e_i)`` cannot overflow for large values, and a
+    large constant cancels before the two changes are added.
 
     Parameters
     ----------
@@ -473,7 +525,7 @@ def _quadratic_coefficients_from_values(
         cursor += 2
         positive_values[dimension] = positive
         linear[:, dimension] = (positive - negative) / 2.0
-        quadratic[:, dimension, dimension] = (positive + negative) / 2.0 - constant
+        quadratic[:, dimension, dimension] = ((positive - constant) + (negative - constant)) / 2.0
     for first, second in pairs:
         cross_total = values[cursor] - positive_values[first] - positive_values[second] + constant
         cursor += 1
@@ -483,20 +535,39 @@ def _quadratic_coefficients_from_values(
 
 
 def _probe_geometry(
-    dimension: int, options: CoefficientProbeOptions
+    dimension: int,
+    options: CoefficientProbeOptions,
+    *,
+    factors: tuple[float, ...] = (1.0,),
 ) -> tuple[FloatArray, FloatArray, list[int]]:
     """Resolve bounded original coordinates and movable variable indices.
 
     Return finite center and scale vectors with indices of coordinates that can move.
     Use midpoint and half-width values for finite intervals and zero scale for fixed coordinates.
-    Reject probes outside bounds or movements that floating-point arithmetic cannot represent.
+    Reject probes outside bounds or probe offsets that rounding changes materially.
 
     Defaults without an explicit center or scale: a finite interval uses its midpoint and half
     width; a single finite bound uses a center one unit inside it and unit scale; no bound uses
     center 0 and scale 1. An explicit scale always takes precedence. An explicit center with
     bounds and no explicit scale uses ``min(center - lower, upper - center)``, the largest
     symmetric scale that stays inside the bounds. That minimum is finite when one bound is
-    finite. Only a coordinate with both bounds infinite gets unit scale.
+    finite. Only a coordinate with both bounds infinite gets unit scale. A derived zero scale on
+    a coordinate with positive bound width raises ``ValueError``: the center lies on a bound,
+    and a zero scale would report a zero coefficient for a coordinate that can move.
+
+    Every probe ``center +/- scale`` must lie inside the bounds, up to the rounding allowance
+    ``4 * spacing(|center| + scale)``. Midpoint arithmetic can put a probe a few rounding units
+    outside a bound, for example on ``[0.1, 0.7]``. :func:`_probe_outputs` clips the probe rows to
+    the bounds, and the offset check below uses the clipped probes.
+
+    Recovery divides each probe difference by the nominal offset ``factor * scale``. The stored
+    probe coordinate ``center + factor * scale`` is rounded, so its realized offset can differ.
+    For each free coordinate and each probe factor, the normalized realized offset
+    ``((center + factor * scale) - center) / scale`` must be within ``max(1e-6 * |factor|,
+    32 * eps)`` of ``factor``. Here eps is the float64 machine epsilon. A larger difference would
+    give wrong coefficients without a signal, for example a slope of 4/3 instead of 1 at center
+    1e16 and scale 3. This is the representability rule of the derivative stencils. Realized
+    offsets near the nonzero factors also make every probe row distinct.
 
     Parameters
     ----------
@@ -504,6 +575,9 @@ def _probe_geometry(
         Number of design coordinates.
     options : CoefficientProbeOptions
         Probe bounds, optional center and scale, batch size, and retention setting.
+    factors : tuple[float, ...]
+        Probe offsets in units of the scale: ``(1.0,)`` for affine recovery and validation, and
+        ``(1.0, -1.0)`` for quadratic recovery, whose paired probes reuse the ``+1`` offsets.
 
     Returns
     -------
@@ -517,8 +591,9 @@ def _probe_geometry(
     Raises
     ------
     ValueError
-        The geometry has another width, is not finite, leaves the bounds, or uses a step that
-        does not change a coordinate in floating-point arithmetic.
+        The geometry has another width, is not finite, leaves the bounds, puts the center on a
+        bound of a movable coordinate without an explicit scale, or rounding materially changes a
+        probe offset. All checks run before any callback evaluation.
     """
     bounds = options.bounds
     if bounds is not None and bounds.dimension != dimension:
@@ -543,17 +618,36 @@ def _probe_geometry(
             raise ValueError("scale must match n_dimension")
         scale = options.scale.copy()
     elif bounds is not None and options.center is not None:
+        # The largest symmetric step that keeps both probes inside the bounds.
         scale = np.minimum(center - bounds.lower, bounds.upper - center)
         scale[~np.isfinite(scale)] = 1.0
+        if np.any((scale == 0.0) & (bounds.upper > bounds.lower)):
+            raise ValueError("center lies on a bound of a movable coordinate; supply scale")
     if not np.all(np.isfinite(center)) or not np.all(np.isfinite(scale)):
         raise ValueError("coefficient probe geometry must be finite")
-    if bounds is not None and (
-        not np.all(bounds.contains(center - scale)) or not np.all(bounds.contains(center + scale))
-    ):
-        raise ValueError("center and scale probes must remain inside bounds")
+    if bounds is not None:
+        # A negative derived scale means a center outside the bounds. Allow only the rounding
+        # of the midpoint arithmetic beyond a bound; _probe_outputs clips the probes.
+        allowance = 4.0 * np.spacing(np.abs(center) + np.abs(scale))
+        if np.any(
+            (scale < 0.0)
+            | (center - scale < bounds.lower - allowance)
+            | (center + scale > bounds.upper + allowance)
+        ):
+            raise ValueError("center and scale probes must remain inside bounds")
     free = np.flatnonzero(scale > 0.0).tolist()
-    if any(center[index] + scale[index] == center[index] for index in free):
-        raise ValueError("scale cannot produce representable coefficient probes")
+    # The factor 0 checks the center row, which clipping can also move.
+    for factor in (0.0, *factors):
+        probe = center[free] + factor * scale[free]
+        if bounds is not None:
+            probe = np.clip(probe, bounds.lower[free], bounds.upper[free])
+        with np.errstate(over="ignore", invalid="ignore"):
+            realized = (probe - center[free]) / scale[free]
+        allowed = max(1e-6 * abs(factor), 32.0 * np.finfo(np.float64).eps)
+        if not np.all(np.isfinite(probe)) or np.any(~(np.abs(realized - factor) <= allowed)):
+            raise ValueError(
+                "rounding materially changed probe spacing; increase scale or rescale coordinates"
+            )
     return center, scale, free
 
 
@@ -568,8 +662,9 @@ def _probe_outputs(
     """Evaluate sparse probe descriptions in bounded chunks with one sample per row.
 
     Build physical probe batches from sparse coordinate changes and collect each stable output
-    group. Require output groups and widths to remain fixed across batches. Chunking limits the
-    number of callback rows submitted at once.
+    group. Clip the probe rows to the probe bounds when bounds exist; this removes only the
+    rounding that :func:`_probe_geometry` allows. Require output groups and widths to remain fixed
+    across batches. Chunking limits the number of callback rows submitted at once.
 
     Parameters
     ----------
@@ -606,6 +701,9 @@ def _probe_outputs(
         for row, descriptor in enumerate(chunk):
             for coordinate, factor in descriptor:
                 points[row, coordinate] += factor * scale[coordinate]
+        if options.bounds is not None:
+            # Remove rounding-level excursions of the midpoint arithmetic beyond a bound.
+            points = options.bounds.clip(points)
         outputs, trace = _evaluate_outputs_with_trace(function, points, adapter)
         if parts is None:
             parts = [[] for _ in outputs]
@@ -627,6 +725,55 @@ def _probe_outputs(
             traces[0].metadata if len(traces) == 1 else tuple(trace.metadata for trace in traces),
         )
     return combined, evaluation
+
+
+def _warn_unresolved(
+    free: list[int],
+    scale: FloatArray,
+    center_values: FloatArray,
+    all_zero: NDArray[np.bool_],
+    *,
+    stacklevel: int,
+) -> None:
+    """Warn when the callback resolution can hide every design dependence of an output.
+
+    Issue one RuntimeWarning that lists each output whose recovered coefficients are all exactly
+    zero while ``spacing(|center value|)`` exceeds the largest free probe scale. Return without a
+    warning when no coordinate is free or no output meets this condition.
+
+    A probe step changes a callback value only when the change exceeds the spacing of the value.
+    A coefficient smaller than ``spacing(|f|) / scale`` therefore cannot change a probe value. Zero
+    coefficients then mean a constant output or an unresolved dependence; the probes cannot tell
+    which. A warning with the returned model states exactly what is known: raising would reject a
+    valid constant, and silence would hide an unresolved slope. The condition compares the value
+    spacing with the coordinate scale, so it implicitly assumes coefficients of unit size.
+
+    Parameters
+    ----------
+    free : list[int]
+        Indices of the probed coordinates.
+    scale : FloatArray
+        Probe half-steps, shape (n_variables,).
+    center_values : FloatArray
+        Callback value of each output at the probe center, shape (n_outputs,).
+    all_zero : NDArray[np.bool_]
+        True for each output whose recovered coefficients are all zero, shape (n_outputs,).
+    stacklevel : int
+        Warning stack level that points at the caller of the public extractor.
+    """
+    if not free:
+        return
+    unresolved = all_zero & (np.spacing(np.abs(center_values)) > float(np.max(scale[free])))
+    if np.any(unresolved):
+        warnings.warn(
+            "coefficient recovery is unresolved at the callback's floating-point resolution for "
+            f"output(s) {np.flatnonzero(unresolved).tolist()}: every recovered coefficient is "
+            "zero, but the spacing of the center value exceeds the largest probe scale. The "
+            "output is a constant or depends on the design below this resolution; increase the "
+            "probe scale or subtract the known offset.",
+            RuntimeWarning,
+            stacklevel=stacklevel,
+        )
 
 
 def _affine_from_values(
@@ -657,26 +804,30 @@ def _affine_from_values(
     Returns
     -------
     AffineCoefficients
-        Linear rows, shape (n_outputs, n_variables), and constants, shape (n_outputs,), in
-        original coordinates.
+        Finite linear rows, shape (n_outputs, n_variables), and finite constants, shape
+        (n_outputs,), in original coordinates.
 
     Raises
     ------
     ValueError
-        Every difference is zero while the probe step is below the floating-point spacing of
-        the center value, so the callback resolution cannot show the design dependence.
+        A transformed coefficient is not finite, for example because a tiny scale makes a
+        quotient overflow.
+
+    Warns
+    -----
+    RuntimeWarning
+        For an output, every difference is zero while the probe step is below the floating-point
+        spacing of the center value. The callback resolution then cannot tell a constant from a
+        design dependence. The warning points at the caller of the public extractor.
     """
     linear = np.zeros((values.shape[1], center.size))
-    linear[:, free] = (values[1:] - values[0]).T / scale[free]
-    if (
-        free
-        and np.any(np.spacing(np.abs(values[0])) > float(np.max(scale[free])))
-        and not np.any(linear)
-    ):
-        raise ValueError(
-            "coefficient recovery is unresolved at the callback's floating-point resolution"
-        )
-    return AffineCoefficients(linear, values[0] - linear @ center, evaluation=evaluation)
+    with np.errstate(over="ignore", invalid="ignore"):
+        linear[:, free] = (values[1:] - values[0]).T / scale[free]
+        constant = values[0] - linear @ center
+    if not np.all(np.isfinite(linear)) or not np.all(np.isfinite(constant)):
+        raise ValueError("a recovered affine coefficient leaves the float64 range")
+    _warn_unresolved(free, scale, values[0], ~np.any(linear != 0.0, axis=1), stacklevel=4)
+    return AffineCoefficients(linear, constant, evaluation=evaluation)
 
 
 def _transform_quadratic(
@@ -698,6 +849,12 @@ def _transform_quadratic(
     ``c - (b / scale) @ center + center.T @ R @ center``. Fixed coordinates get zero rows and
     columns.
 
+    Form ``R`` in two divisions: rows by ``scale_i``, then columns by ``scale_j``. A nonzero entry
+    whose intermediate quotient falls below the smallest normal float64 value has lost
+    precision or vanished. The two halves of a symmetric pair can then round differently, for
+    example ``Q_12 = 5e-251`` but ``Q_21 = 0`` for scales 1e-100 and 1e100. Reject this case and
+    every coefficient that is not finite, instead of returning an asymmetric or nonfinite model.
+
     Parameters
     ----------
     model : QuadraticCoefficients
@@ -712,33 +869,53 @@ def _transform_quadratic(
     Returns
     -------
     QuadraticCoefficients
-        Equivalent model in original coordinates, without the one-half factor.
+        Equivalent finite model in original coordinates, without the one-half factor.
 
     Raises
     ------
     ValueError
-        Every recovered term is zero while the probe step is below the floating-point spacing
-        of the center value.
+        A nonzero quadratic entry underflows below the normal float64 range in the row
+        division, or a transformed coefficient is not finite.
+
+    Warns
+    -----
+    RuntimeWarning
+        For an output, every recovered term is zero while the probe step is below the
+        floating-point spacing of the center value. The warning points at the caller of the
+        public extractor.
     """
-    if (
-        free
-        and np.any(np.spacing(np.abs(model.constant)) > float(np.max(scale[free])))
-        and not np.any(model.linear)
-        and not np.any(model.quadratic)
-    ):
-        raise ValueError(
-            "coefficient recovery is unresolved at the callback's floating-point resolution"
-        )
+    _warn_unresolved(
+        free,
+        scale,
+        model.constant,
+        ~np.any(model.linear != 0.0, axis=1) & ~np.any(model.quadratic != 0.0, axis=(1, 2)),
+        stacklevel=4,
+    )
     quadratic = np.zeros((model.constant.size, center.size, center.size))
     linear = np.zeros((model.constant.size, center.size))
     if free:
         indices = np.asarray(free)
-        quadratic[:, indices[:, None], indices] = (
-            model.quadratic / scale[indices, None] / scale[indices]
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            row_quotient = model.quadratic / scale[indices, None]
+        if np.any((model.quadratic != 0.0) & (np.abs(row_quotient) < np.finfo(np.float64).tiny)):
+            raise ValueError(
+                "a quadratic coefficient underflows below the normal float64 range in the "
+                "coordinate transform"
+            )
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            quadratic[:, indices[:, None], indices] = row_quotient / scale[indices]
+            linear[:, indices] = model.linear / scale[indices]
+    with np.errstate(over="ignore", invalid="ignore"):
+        original_linear = linear - 2.0 * np.einsum("oij,j->oi", quadratic, center)
+        constant = (
+            model.constant - linear @ center + np.einsum("i,oij,j->o", center, quadratic, center)
         )
-        linear[:, indices] = model.linear / scale[indices]
-    original_linear = linear - 2.0 * np.einsum("oij,j->oi", quadratic, center)
-    constant = model.constant - linear @ center + np.einsum("i,oij,j->o", center, quadratic, center)
+    if not (
+        np.all(np.isfinite(quadratic))
+        and np.all(np.isfinite(original_linear))
+        and np.all(np.isfinite(constant))
+    ):
+        raise ValueError("a recovered quadratic coefficient leaves the float64 range")
     return QuadraticCoefficients(original_linear, constant, quadratic, evaluation=evaluation)
 
 
@@ -760,14 +937,17 @@ def extract_program_coefficients(
 
     Recover one scalar objective and affine (linear terms plus a constant) inequality and equality
     coefficient rows. When validation is enabled, compare the model with independent callback
-    samples and objective differences. Finite sample agreement supports the requested model
-    assumption without proving polynomial degree.
+    samples: values and changes between samples, for the objective and for every constraint.
+    Finite sample agreement supports the requested model assumption without proving polynomial
+    degree.
 
     This portable numeric route checks model consistency at finite samples; it
-    does not certify polynomial degree or replace exact symbolic proof. It
-    supports vector functions, function sequences, and caller-supplied evaluation
-    adapters while rejecting expressions that do not match the requested
-    affine/quadratic model at independent validation points.
+    does not certify polynomial degree or replace exact symbolic proof. For example, a degree-5
+    polynomial that vanishes at every probe and validation point passes as the zero model. Use
+    :func:`extract_program_coefficients_symbolic` for an exact degree check of callbacks written
+    with arithmetic operations. This route supports vector functions, function sequences, and
+    caller-supplied evaluation adapters while rejecting expressions that do not match the
+    requested affine/quadratic model at independent validation points.
 
     Parameters
     ----------
@@ -796,8 +976,11 @@ def extract_program_coefficients(
         Compare the recovered model with callback values at the center and three
         additional bounded validation points. These sampled checks cannot prove polynomial degree.
     tolerance : float
-        Nonnegative relative and absolute tolerance used by the validation
-        comparisons. Objective differences are checked separately from offsets.
+        Positive finite relative and absolute tolerance used by the validation
+        comparisons, default 1e-8. Objective and constraint changes are checked separately from
+        offsets. Zero is not accepted: it would demand bit-exact agreement and reject a valid
+        model for the rounding of its recovered coefficients. The value is checked also when
+        ``validate`` is False.
     probe_options : CoefficientProbeOptions | None
         Domain, centered/scaled probes, chunking, and evidence retention,
         applied to extraction and independent validation alike.
@@ -806,6 +989,18 @@ def extract_program_coefficients(
     -------
     ProgramCoefficients
         Recovered coefficient model or models matching the callback outputs.
+
+    Raises
+    ------
+    ValueError
+        The inputs or probe geometry are invalid, a coefficient is not representable, or
+        validation finds a callback that disagrees with the requested model.
+
+    Warns
+    -----
+    RuntimeWarning
+        Recovery cannot resolve the design dependence of an output at the callback's
+        floating-point resolution; see :func:`extract_affine_coefficients`.
     """
 
     n_dimension = validate_integer(n_dimension, "n_dimension", minimum=1)
@@ -814,8 +1009,8 @@ def extract_program_coefficients(
     if mode not in {"linear", "quadratic"}:
         raise ValueError("programming must be 'linear' or 'quadratic'")
     tolerance = _as_real_scalar(tolerance, name="tolerance")
-    if not np.isfinite(tolerance) or tolerance < 0.0:
-        raise ValueError("tolerance must be nonnegative and finite")
+    if not np.isfinite(tolerance) or tolerance <= 0.0:
+        raise ValueError("tolerance must be finite and positive.")
     objective_adapter = (
         evaluation_adapter if objective_evaluation_adapter is None else objective_evaluation_adapter
     )
@@ -939,6 +1134,299 @@ def _constraint_coefficients(
     return coefficients.linear, coefficients.constant, coefficients.evaluation
 
 
+def extract_program_coefficients_symbolic(
+    objective: SymbolicFunction,
+    inequality_constraints: SymbolicFunction | Sequence[SymbolicFunction] | None,
+    equality_constraints: SymbolicFunction | Sequence[SymbolicFunction] | None,
+    n_dimension: int,
+    *,
+    programming: str = "linear",
+) -> ProgramCoefficients:
+    """Recover standard-form program coefficients exactly by symbolic differentiation.
+
+    Call each callback once with a ``(1, n_dimension)`` object array of real SymPy symbols in
+    place of a numeric design batch. Expand the returned expressions. For
+    ``programming="linear"``, require a constant objective gradient. For
+    ``programming="quadratic"``, require a constant objective Hessian, the matrix of second
+    derivatives. Require a constant Jacobian, the matrix of first derivatives, for every
+    constraint. Then evaluate the derivatives and values at the origin and convert them to
+    float64. Return the same record as :func:`extract_program_coefficients`, without probe
+    evidence and without callback samples.
+
+    The objective is ``0.5 * x.T @ quadratic @ x + linear @ x + constant``, so ``quadratic`` is
+    the Hessian; ``quadratic`` is None for linear programming. Inequality callbacks describe
+    ``g(x) <= 0`` and equality callbacks describe ``h(x) == 0``. The record stores them as
+    ``inequality @ x <= inequality_bound`` and ``equality @ x == equality_bound``; each bound is
+    the negative constant term.
+
+    A polynomial has degree at most one exactly when its gradient is constant, and degree at most
+    two exactly when its Hessian is constant. Symbolic differentiation tests this identity for
+    every design, not at finitely many samples. The numeric routes cannot prove the degree: the
+    polynomial ``x (x - 1) (x + 0.73) (x - 0.4893) (x + 0.7191)`` vanishes at every numeric
+    recovery and validation point, so numeric extraction accepts the zero affine model. Its
+    symbolic gradient depends on x, so this function rejects it.
+
+    Assumptions and limits: a callback must use operations that accept SymPy symbols. Arithmetic
+    (``+``, ``-``, ``*``, ``/``, ``**``, ``@``), indexing, sums, and SymPy functions work. NumPy
+    functions such as ``np.sin`` and ``np.exp``, value comparisons, branches on values, and float
+    conversion do not. Float coefficients become SymPy floats, and their conversion back to
+    float64 keeps representable values. SymPy is an optional dependency: install
+    ``designopt-point[symbolic]``.
+
+    Parameters
+    ----------
+    objective : SymbolicFunction
+        Callback that receives the symbolic design array, shape (1, n_dimension), and returns
+        one scalar expression, as a scalar or a one-element row.
+    inequality_constraints : SymbolicFunction | Sequence[SymbolicFunction] | None
+        Callback, callback sequence, or None for affine residuals ``g(x) <= 0``. A callback
+        returns one expression or one row of expressions; a tuple of rows gives several groups,
+        which are stacked in order.
+    equality_constraints : SymbolicFunction | Sequence[SymbolicFunction] | None
+        Callback, callback sequence, or None for affine residuals ``h(x) == 0``, with the same
+        output rules as the inequality callbacks.
+    n_dimension : int
+        Positive number of design variables.
+    programming : str
+        ``"linear"`` for an affine objective or ``"quadratic"`` for a quadratic objective;
+        constraints are affine in both modes. Matching ignores letter case.
+
+    Returns
+    -------
+    ProgramCoefficients
+        Finite float64 coefficients: ``quadratic`` with shape (n_dimension, n_dimension) or None,
+        ``linear`` with shape (n_dimension,), the scalar ``constant``, and constraint rows with
+        shape (n_constraints, n_dimension) and bounds with shape (n_constraints,). An absent
+        constraint group gives zero rows. Rows keep the callback and expression order.
+
+    Raises
+    ------
+    ImportError
+        SymPy is not installed. The message names sympy and the designopt-point[symbolic] extra.
+    TypeError
+        A callback uses an operation that does not accept SymPy symbols.
+    ValueError
+        ``programming`` or ``n_dimension`` is invalid, the objective is not one scalar, an output
+        has more than one row, a derivative that must be constant depends on a symbol, or a
+        coefficient is not a finite real number.
+    """
+    sympy = _import_sympy()
+    n_dimension = validate_integer(n_dimension, "n_dimension", minimum=1)
+    mode = programming.casefold()
+    if mode not in {"linear", "quadratic"}:
+        raise ValueError("programming must be 'linear' or 'quadratic'")
+    symbols = [sympy.Symbol(f"x{index}", real=True) for index in range(n_dimension)]
+    design = np.empty((1, n_dimension), dtype=object)
+    for index, symbol in enumerate(symbols):
+        design[0, index] = symbol
+    origin = dict.fromkeys(symbols, 0)
+    expressions = _symbolic_expressions(sympy, objective, design, "objective")
+    if len(expressions) != 1:
+        raise ValueError("objective must return one scalar expression")
+    expression = expressions[0]
+    gradient = [sympy.diff(expression, symbol) for symbol in symbols]
+    quadratic: FloatArray | None = None
+    if mode == "quadratic":
+        hessian = [[sympy.diff(entry, symbol) for symbol in symbols] for entry in gradient]
+        if any(entry.free_symbols for row in hessian for entry in row):
+            raise ValueError("objective is not quadratic: its Hessian is not constant")
+        quadratic = np.array(
+            [
+                [_symbolic_number(entry, "objective Hessian entry") for entry in row]
+                for row in hessian
+            ],
+            dtype=np.float64,
+        )
+    elif any(entry.free_symbols for entry in gradient):
+        raise ValueError("objective is not affine: its gradient is not constant")
+    linear = np.array(
+        [_symbolic_number(entry.subs(origin), "objective gradient entry") for entry in gradient]
+    )
+    constant = _symbolic_number(expression.subs(origin), "objective constant")
+    inequality, inequality_constant = _symbolic_affine_rows(
+        sympy, inequality_constraints, design, symbols, "inequality constraint"
+    )
+    equality, equality_constant = _symbolic_affine_rows(
+        sympy, equality_constraints, design, symbols, "equality constraint"
+    )
+    return ProgramCoefficients(
+        quadratic,
+        linear,
+        constant,
+        equality,
+        -equality_constant,
+        inequality,
+        -inequality_constant,
+    )
+
+
+def _import_sympy() -> ModuleType:
+    """Import SymPy, the optional symbolic dependency, or raise an error that names it.
+
+    Import the module only when the symbolic route runs, so the base installation of
+    designopt-point does not need SymPy.
+
+    Returns
+    -------
+    ModuleType
+        The imported ``sympy`` module.
+
+    Raises
+    ------
+    ImportError
+        SymPy is not installed. The message names sympy and the designopt-point[symbolic] extra.
+    """
+    # import_module returns ModuleType; a plain import of the untyped package would be Any.
+    try:
+        sympy = importlib.import_module("sympy")
+    except ImportError as error:
+        raise ImportError(
+            "extract_program_coefficients_symbolic requires sympy; install the optional extra "
+            "designopt-point[symbolic]."
+        ) from error
+    return sympy
+
+
+def _symbolic_expressions(
+    sympy: ModuleType,
+    function: SymbolicFunction,
+    design: NDArray[np.object_],
+    name: str,
+) -> list[Expr]:
+    """Call one callback with the symbolic design row and return its expanded expressions.
+
+    Accept a scalar expression, a one-row array, or a tuple of such outputs (separate groups,
+    which are concatenated in order). A one-dimensional vector is one row with one expression per
+    entry, as in the output-group rule for one sample. Expand each expression, so equal polynomials
+    have one canonical form before differentiation.
+
+    Parameters
+    ----------
+    sympy : ModuleType
+        The imported SymPy module.
+    function : SymbolicFunction
+        Callback evaluated at the symbolic design.
+    design : NDArray[np.object_]
+        Symbolic design array, shape (1, n_variables).
+    name : str
+        Output name used in error messages.
+
+    Returns
+    -------
+    list[Expr]
+        Expanded SymPy expressions in output order.
+
+    Raises
+    ------
+    TypeError
+        The callback uses an operation that does not accept SymPy symbols.
+    ValueError
+        An output has more than one row.
+    """
+    try:
+        value = function(design)
+    except (TypeError, AttributeError) as error:
+        raise TypeError(
+            f"the {name} callback must use operations that accept SymPy symbols"
+        ) from error
+    groups = value if isinstance(value, tuple) else (value,)
+    expressions: list[Expr] = []
+    for group in groups:
+        array = np.asarray(group, dtype=object)
+        if array.ndim > 2 or (array.ndim == 2 and array.shape[0] != 1):
+            raise ValueError(f"the {name} callback must return one output row per design row")
+        expressions.extend(sympy.expand(sympy.sympify(item)) for item in array.reshape(-1))
+    return expressions
+
+
+def _symbolic_affine_rows(
+    sympy: ModuleType,
+    function: SymbolicFunction | Sequence[SymbolicFunction] | None,
+    design: NDArray[np.object_],
+    symbols: list[Expr],
+    name: str,
+) -> tuple[FloatArray, FloatArray]:
+    """Return exact affine rows and constants of symbolic constraint callbacks.
+
+    Combine the expressions of every callback in order. Require each expression to have a
+    constant Jacobian; an affine expression, a weighted sum of variables plus a constant, has
+    exactly this property. Its Jacobian gives the row, and its value at the origin gives the
+    constant term.
+
+    Parameters
+    ----------
+    sympy : ModuleType
+        The imported SymPy module.
+    function : SymbolicFunction | Sequence[SymbolicFunction] | None
+        Constraint callback, callback sequence, or None.
+    design : NDArray[np.object_]
+        Symbolic design array, shape (1, n_variables).
+    symbols : list[Expr]
+        Design symbols in coordinate order.
+    name : str
+        Constraint kind used in error messages.
+
+    Returns
+    -------
+    rows : FloatArray
+        Constraint rows, shape (n_constraints, n_variables); zero rows when absent.
+    constants : FloatArray
+        Constant terms, shape (n_constraints,). A residual is ``rows @ x + constants``.
+
+    Raises
+    ------
+    ValueError
+        An expression is not affine, or a coefficient is not a finite real number.
+    """
+    if function is None or (isinstance(function, Sequence) and len(function) == 0):
+        return np.empty((0, len(symbols))), np.empty(0)
+    callbacks = list(function) if isinstance(function, Sequence) else [function]
+    expressions = [
+        expression
+        for callback in callbacks
+        for expression in _symbolic_expressions(sympy, callback, design, name)
+    ]
+    origin = dict.fromkeys(symbols, 0)
+    rows = np.zeros((len(expressions), len(symbols)))
+    constants = np.zeros(len(expressions))
+    for row, expression in enumerate(expressions):
+        jacobian = [sympy.diff(expression, symbol) for symbol in symbols]
+        if any(entry.free_symbols for entry in jacobian):
+            raise ValueError(f"{name} {row} is not affine: its Jacobian is not constant")
+        rows[row] = [_symbolic_number(entry, f"{name} coefficient") for entry in jacobian]
+        constants[row] = _symbolic_number(expression.subs(origin), f"{name} constant")
+    return rows, constants
+
+
+def _symbolic_number(value: Expr, name: str) -> float:
+    """Convert a constant SymPy expression to a finite float64 value.
+
+    Parameters
+    ----------
+    value : Expr
+        Expression without free symbols.
+    name : str
+        Coefficient name used in error messages.
+
+    Returns
+    -------
+    float
+        Finite real value of the expression.
+
+    Raises
+    ------
+    ValueError
+        The expression is complex, symbolic, or not finite.
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{name} is not a real number") from error
+    if not np.isfinite(number):
+        raise ValueError(f"{name} is not finite")
+    return number
+
+
 def _validate_program_model(
     coefficients: ProgramCoefficients,
     objective: BatchedFunction,
@@ -952,15 +1440,16 @@ def _validate_program_model(
     """Check extracted coefficients against callback values at validation points.
 
     Compare the coefficient objective and residual predictions with callback values at bounded
-    validation points. Check objective differences separately from offsets so a large constant
-    cannot hide a wrong design dependence.
+    validation points. For the objective and for every constraint column, check changes from the
+    first point separately from offsets, so a large constant cannot hide a wrong design
+    dependence.
 
-    The four validation points are the probe center and three fixed off-center patterns, scaled
-    by the probe half-steps. Recovery also evaluates the center, so the center repeats a probe.
-    The off-center points use fractional half-steps, unlike the recovery probes, so they
-    usually test the model on designs that did not define it. Fixed (zero-scale) coordinates
-    can make an off-center point repeat a probe. Agreement at these points is evidence for the
-    polynomial assumption; it is not a proof.
+    The four validation points come from :func:`_validation_designs`: the probe center and three
+    fixed off-center patterns, scaled by the probe half-steps. Recovery also evaluates the center,
+    so the center repeats a probe. The off-center points use fractional half-steps, unlike the
+    recovery probes, so they usually test the model on designs that did not define it. Fixed
+    (zero-scale) coordinates can make an off-center point repeat a probe. Agreement at these
+    points is evidence for the polynomial assumption; it is not a proof.
 
     Parameters
     ----------
@@ -973,7 +1462,7 @@ def _validate_program_model(
     objective_adapter, constraint_adapter : FunctionEvaluationAdapter | None
         Optional evaluation adapters.
     tolerance : float
-        Nonnegative relative and absolute comparison tolerance.
+        Positive finite relative and absolute comparison tolerance.
     probe_options : CoefficientProbeOptions
         Probe geometry and batch controls.
 
@@ -984,17 +1473,12 @@ def _validate_program_model(
         the model beyond ``tolerance``.
     """
     n_dimension = coefficients.linear.size
-    base = np.linspace(-0.73, 0.91, n_dimension)
-    center, scale, _ = _probe_geometry(n_dimension, probe_options)
-    points = (
-        center
-        + np.vstack((np.zeros(n_dimension), base, -0.41 * base + 0.19, 0.67 * base - 0.23)) * scale
-    )
+    points = _validation_designs(n_dimension, probe_options)
     objective_values = _evaluate_outputs(objective, points, objective_adapter, probe_options)
     if len(objective_values) != 1 or objective_values[0].shape[1] != 1:
         raise ValueError("objective must contain one scalar output")
     actual = objective_values[0][:, 0]
-    if not _objective_model_matches(
+    if not _model_values_match(
         points,
         actual,
         coefficients.linear,
@@ -1022,17 +1506,58 @@ def _validate_program_model(
         actual = np.column_stack(
             _evaluate_outputs(function, points, constraint_adapter, probe_options)
         )
-        expected = points @ matrix.T - bound
-        if actual.shape != expected.shape or not np.allclose(
-            actual,
-            expected,
-            rtol=tolerance,
-            atol=tolerance,
+        # A residual is matrix @ x - bound, so its constant term is -bound.
+        if actual.shape != (points.shape[0], matrix.shape[0]) or not all(
+            _model_values_match(
+                points, actual[:, column], matrix[column], -float(bound[column]), None, tolerance
+            )
+            for column in range(matrix.shape[0])
         ):
             raise ValueError(f"{name} is not affine")
 
 
-def _objective_model_matches(
+def _validation_designs(n_dimension: int, probe_options: CoefficientProbeOptions) -> FloatArray:
+    """Return the four model-validation designs inside the probe domain.
+
+    Return the probe center followed by three fixed off-center patterns, each scaled by the probe
+    half-steps of :func:`_probe_geometry` and clipped to the probe bounds when bounds exist. With
+    ``base = linspace(-0.73, 0.91, n)``, the patterns are ``base``, ``-0.41 * base + 0.19``, and
+    ``0.67 * base - 0.23``. Both numeric validation routes use this one rule:
+    :func:`extract_program_coefficients` and the callback program wrappers.
+
+    The center is the reference design, so the three other rows give three independent changes
+    for the change comparison of :func:`_model_values_match`. Each pattern entry has magnitude
+    below one, and the probe domain ``center +/- scale`` lies inside the bounds. The designs
+    therefore stay where the callback is defined; clipping only removes rounding. The fractional
+    patterns differ from the unit recovery probes, so they test the model on new designs.
+
+    Parameters
+    ----------
+    n_dimension : int
+        Number of design coordinates.
+    probe_options : CoefficientProbeOptions
+        Probe bounds, center, and scale.
+
+    Returns
+    -------
+    FloatArray
+        Validation designs, shape (4, n_dimension). Row 0 is the probe center.
+
+    Raises
+    ------
+    ValueError
+        The probe geometry is invalid; see :func:`_probe_geometry`.
+    """
+    center, scale, _ = _probe_geometry(n_dimension, probe_options)
+    base = np.linspace(-0.73, 0.91, n_dimension)
+    patterns = np.vstack((np.zeros(n_dimension), base, -0.41 * base + 0.19, 0.67 * base - 0.23))
+    designs = center + patterns * scale
+    if probe_options.bounds is not None:
+        designs = probe_options.bounds.clip(designs)
+    return designs
+
+
+def _model_values_match(
     points: FloatArray,
     actual: FloatArray,
     linear: FloatArray,
@@ -1040,33 +1565,43 @@ def _objective_model_matches(
     hessian: FloatArray | None,
     tolerance: float,
 ) -> bool:
-    """Compare objective levels and changes without hiding variation behind a constant.
+    """Compare one output's levels and changes without hiding variation behind a constant.
 
-    Require agreement with ``constant + x @ linear + 0.5 * x @ hessian @ x``.
-    Compare changes from the first validation point separately from complete objective values.
-    A large constant then cannot enlarge the requested variation tolerance.
-    Allow floating-point rounding of the two callback values used in each difference.
-    Finite sampled agreement cannot prove a global polynomial identity.
+    Require agreement with ``constant + x @ linear + 0.5 * x @ hessian @ x`` for one objective or
+    constraint column. Compare changes from the first validation point separately from complete
+    values. A large constant then cannot enlarge the requested variation tolerance. Allow
+    floating-point rounding of the two callback values used in each difference. Finite sampled
+    agreement cannot prove a global polynomial identity.
+
+    The level check is ``|actual - predicted| <= tolerance * max(1, |actual|, |predicted|)``,
+    which scales with the larger value and keeps an absolute floor near zero. The change check
+    compares ``actual - actual[0]`` with the predicted change, within ``tolerance * max(1,
+    max|changes|) + 2 * eps * max(|actual|, |actual[0]|)``. The first term is relative to the
+    observed variation; the second term allows the rounding of the two values that form each
+    change.
+    For example, with ``tolerance=1e-8`` the level tolerance of ``1e10 + x**2`` is about 100,
+    which can hide the interpolation error of an affine model (at most 0.25 on [-1, 1]). The
+    change tolerance is about 5e-6, mostly the rounding allowance, and cannot hide it.
 
     Parameters
     ----------
     points : FloatArray
         Validation designs with shape (n_samples, n_variables).
     actual : FloatArray
-        Observed scalar objectives with shape (n_samples,).
+        Observed values of one output with shape (n_samples,).
     linear : FloatArray
         Linear coefficient vector with shape (n_variables,).
     constant : float
-        Objective constant.
+        Model constant.
     hessian : FloatArray | None
         Quadratic Hessian, or None for an affine model.
     tolerance : float
-        Relative and absolute comparison tolerance.
+        Positive finite relative and absolute comparison tolerance.
 
     Returns
     -------
     bool
-        True when both objective levels and design-dependent changes agree.
+        True when both levels and design-dependent changes agree.
     """
     predicted = points @ linear + constant
     expected_differences = (points - points[0]) @ linear
@@ -1075,19 +1610,16 @@ def _objective_model_matches(
         expected_differences += 0.5 * np.einsum(
             "ni,ij,nj->n", points - points[0], hessian, points + points[0]
         )
+    if not (np.all(np.isfinite(predicted)) and np.all(np.isfinite(expected_differences))):
+        return False
+    level_tolerance = tolerance * np.maximum(1.0, np.maximum(np.abs(actual), np.abs(predicted)))
     differences = actual - actual[0]
-    variation_tolerance = tolerance * max(1.0, float(np.max(np.abs(differences))))
-    rounding_tolerance = (
+    change_tolerance = tolerance * max(1.0, float(np.max(np.abs(differences)))) + (
         2.0 * np.finfo(np.float64).eps * np.maximum(np.abs(actual), abs(float(actual[0])))
     )
     return bool(
-        np.allclose(actual, predicted, rtol=tolerance, atol=tolerance)
-        and np.allclose(
-            differences,
-            expected_differences,
-            rtol=tolerance,
-            atol=variation_tolerance + rounding_tolerance,
-        )
+        np.all(np.abs(actual - predicted) <= level_tolerance)
+        and np.all(np.abs(differences - expected_differences) <= change_tolerance)
     )
 
 

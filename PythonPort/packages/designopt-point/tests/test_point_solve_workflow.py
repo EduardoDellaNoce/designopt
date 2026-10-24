@@ -71,6 +71,30 @@ def _at_least_point_four(points: FloatArray) -> FloatArray:
     return 0.4 - points[:, :1]
 
 
+def _outside_design_solver(
+    problem: OptimizationProblem, *, options: object | None = None
+) -> OptimizationResult:
+    """Custom solver for a SolverSpec: evaluate x = 0.5 and x = 3, then return x = 3.
+
+    The returned design lies outside the bounds [0, 1] of the test problem. ``options`` is
+    unused; the workflow passes it to every solver of a SolverSpec.
+    """
+    points = np.array([[0.5], [3.0]])
+    values = problem.objective(points)
+    return OptimizationResult(
+        problem=problem,
+        point=points[1],
+        objective_value=float(values[1]),
+        status=OptimizationStatus.MAX_ITERATIONS,
+        success=False,
+        message="fixture",
+        n_iterations=1,
+        counts=EvaluationCounts(),
+        initial_point=points[0],
+        initial_objective_value=float(values[0]),
+    )
+
+
 def _quasi_newton_pair(
     problem: OptimizationProblem, *, options: LocalOptions | None = None
 ) -> OptimizationResult:
@@ -279,10 +303,11 @@ def test_solver_requests_reject_unknown_names_and_problem_families() -> None:
     [
         (LocalOptions, {"max_iterations": 1.5}),
         (ActiveSetOptions, {"max_iterations": -1}),
-        (SlpOptions, {"max_feasibility_retries": 0}),
+        (ActiveSetOptions, {"lagrange_tolerance": 0.0}),
+        (SlpOptions, {"move_limit_update": 1.0}),
         (SqpOptions, {"tolerance": np.inf}),
         (MmaOptions, {"move_limit_fraction": 1.0}),
-        (BayesianOptions, {"length_scale_bounds": (0.1, np.inf)}),
+        (BayesianOptions, {"kernel_length_scale": 0.0}),
         (ParticleSwarmOptions, {"velocity_bounds": np.array([[1.0], [-1.0]])}),
     ],
 )
@@ -465,7 +490,7 @@ def test_recovery_has_an_independent_hard_callback_budget() -> None:
         solve(
             problem,
             "scipy-minimize",
-            feasible_start=FeasibleStartOptions(evaluation_budget=EvaluationBudget(objective=1)),
+            feasible_start=FeasibleStartOptions(evaluation_budget=EvaluationBudget(total=1)),
         )
     assert caught.value.rows["objective"] == 1
 
@@ -539,19 +564,19 @@ def test_best_feasible_selection_keeps_a_feasible_converged_result() -> None:
 
 
 def test_best_feasible_selection_replaces_a_final_design_outside_the_bounds() -> None:
-    """The explicit sweep x = 0.5 and x = 3 minimizes -x on the bounds [0, 1].
+    """A solver that evaluates x = 0.5 and x = 3 for -x on [0, 1] returns x = 3.
 
-    The sweep returns x = 3 with the lower objective -3, but x = 3 lies outside the bounds.
+    The final design x = 3 has the lower objective -3, but it lies outside the bounds.
     Selection must treat that final design as infeasible and return x = 0.5, the best design
-    inside the domain, even though its objective -0.5 is higher.
+    inside the domain, even though its objective -0.5 is higher. The fixture solver stands for
+    any solver that can return a design outside the domain; sampling no longer does so while an
+    inside row is feasible. Workflow options apply only to named solvers, so a SolverSpec
+    selects the fixture.
     """
+
+    spec = SolverSpec("outside-design", f"{__name__}._outside_design_solver", None)
     problem = OptimizationProblem(lambda points: -points[:, 0], [[0.5]], Bounds([0.0], [1.0]))
-    result = solve(
-        problem,
-        "sampling",
-        options=SamplingOptions(points=np.array([[0.5], [3.0]]), outside_points="sweep"),
-        return_best_feasible=True,
-    )
+    result = solve(problem, spec, return_best_feasible=True)
     assert isinstance(result, OptimizationResult)
     np.testing.assert_allclose(result.point, [0.5], atol=0.0)
     assert result.objective_value == pytest.approx(-0.5, abs=0.0)
@@ -715,8 +740,9 @@ def test_retained_workflow_results_use_caller_callbacks_after_the_budget_is_used
     """Retained phase and recovery results call the caller's model, not the counted run.
 
     The refinement workflow starts at the infeasible x = 0.1, so the search phase recovers a
-    feasible start first. The second run gets an objective budget equal to the rows of the first
-    run, so it uses its whole budget. Afterwards, the merit of the retained refinement result
+    feasible start first. The second run gets a total budget equal to the objective and
+    constraint rows of the first run, so it uses its whole budget. Afterwards, the merit of the
+    retained refinement result
     still returns its objective value: it does not charge the finished run. Module-level
     callbacks let the whole result pickle. The restored recovery result evaluates the violation
     of the caller's constraint, 0.4 - 0.1 = 0.3 at the start.
@@ -739,8 +765,9 @@ def test_retained_workflow_results_use_caller_callbacks_after_the_budget_is_used
         feasible_start=FeasibleStartOptions(),
     )
     rows = unbudgeted.counts.objective
+    total_rows = rows + unbudgeted.counts.constraints
     result = solve(
-        problem_with(EvaluationBudget(objective=rows)),
+        problem_with(EvaluationBudget(total=total_rows)),
         "scipy-minimize",
         refinement="scipy-minimize",
         feasible_start=FeasibleStartOptions(),

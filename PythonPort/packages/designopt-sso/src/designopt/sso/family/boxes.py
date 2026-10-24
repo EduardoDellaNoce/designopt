@@ -23,29 +23,31 @@ from numpy.typing import ArrayLike
 
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.sso.family.assignments import (
-    DEFAULT_MAXIMUM_PATTERNS,
-    DEFAULT_MAXIMUM_SCHEMES,
     AssignmentScheme,
-    _enforce_work_limit,
     _pattern_matrix,
-    _validate_work_limit,
-    all_assignment_schemes,
+    _validate_evaluation_budget,
     all_commonality_patterns,
     canonicalize_assignment,
     iter_assignment_schemes,
 )
 from designopt.sso.family.search_adapters import (
+    DEFAULT_FEASIBILITY_TOLERANCE,
     BoundedOptimizer,
-    _constraint_values,
+    _family_constraint_values,
+    _inequality_values,
     _solve_bounded_subproblem,
+    _validate_feasibility_tolerance,
     scipy_bounded_optimizer,
 )
 from designopt.sso.family.search_state import (
     BoxExhaustiveResult,
     ExhaustiveFamilyResult,
+    FamilyConstraint,
     FamilyCostFunction,
     FamilyOptimizationCandidate,
+    FamilyStopReason,
     SearchDiagnostics,
+    SubproblemEvidence,
     SubproblemResult,
     VariantConstraint,
 )
@@ -103,8 +105,6 @@ class BoxGrouping(ImmutableArrayRecord):
 def interval_commonality(
     intervals: FloatArray,
     patterns: BoolArray | None = None,
-    *,
-    maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
 ) -> tuple[BoolArray, FloatArray]:
     """Decide which sharing patterns have a nonempty interval intersection.
 
@@ -118,9 +118,8 @@ def interval_commonality(
     intervals : FloatArray
         Finite ordered bounds with shape ``(2, n_variants)``.
     patterns : BoolArray | None
-        Pattern rows with one column per variant; ``None`` enumerates all nonempty patterns.
-    maximum_patterns : int | None, default=100000
-        Maximum pattern count. ``None`` removes the limit.
+        Pattern rows with one column per variant; ``None`` enumerates all ``2**n - 1`` nonempty
+        patterns without an item cap, so memory grows as ``2**n``.
 
     Returns
     -------
@@ -130,23 +129,15 @@ def interval_commonality(
 
     Raises
     ------
-    TypeError
-        maximum_patterns is neither an integer nor None.
     ValueError
-        Interval bounds, pattern rows, or maximum_patterns are invalid.
-    OverflowError
-        The pattern count exceeds maximum_patterns.
+        Interval bounds or pattern rows are invalid.
+    MemoryError
+        The automatic pattern matrix does not fit in memory.
     """
     values = _interval_array(intervals)
-    maximum_patterns = _validate_work_limit(maximum_patterns, "maximum_patterns")
-    if patterns is not None:
-        _enforce_work_limit(len(patterns), maximum_patterns, "interval commonality")
     query = (
-        all_commonality_patterns(values.shape[1], maximum_patterns=maximum_patterns)
-        if patterns is None
-        else _pattern_matrix(patterns)
+        all_commonality_patterns(values.shape[1]) if patterns is None else _pattern_matrix(patterns)
     )
-    _enforce_work_limit(query.shape[0], maximum_patterns, "interval commonality")
     if query.ndim != 2 or query.shape[1] != values.shape[1] or np.any(np.sum(query, axis=1) == 0):
         raise ValueError("patterns must be nonempty binary rows matching the variants")
     intersections = np.full((query.shape[0], 2), np.nan)
@@ -298,8 +289,6 @@ def box_commonality(
     boxes: FloatArray,
     component_indices: tuple[tuple[int, ...], ...] | None = None,
     patterns: BoolArray | None = None,
-    *,
-    maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
 ) -> tuple[BoxCommonality, ...]:
     """Find the patterns whose boxes intersect in every coordinate of a component.
 
@@ -315,9 +304,8 @@ def box_commonality(
         Coordinate tuples of each component. ``None`` or empty makes each coordinate its own
         component.
     patterns : BoolArray | None
-        Pattern rows with one column per variant; ``None`` enumerates all nonempty patterns.
-    maximum_patterns : int | None, default=100000
-        Maximum pattern count. ``None`` removes the limit.
+        Pattern rows with one column per variant; ``None`` enumerates all ``2**n - 1`` nonempty
+        patterns without an item cap, so memory grows as ``2**n``.
 
     Returns
     -------
@@ -326,24 +314,16 @@ def box_commonality(
 
     Raises
     ------
-    TypeError
-        maximum_patterns is neither an integer nor None.
     ValueError
-        Box bounds, component indices, pattern rows, or maximum_patterns are invalid.
-    OverflowError
-        The pattern count exceeds maximum_patterns.
+        Box bounds, component indices, or pattern rows are invalid.
+    MemoryError
+        The automatic pattern matrix does not fit in memory.
     """
     values = _box_array(boxes)
     components = component_indices or tuple((index,) for index in range(values.shape[1]))
-    maximum_patterns = _validate_work_limit(maximum_patterns, "maximum_patterns")
-    if patterns is not None:
-        _enforce_work_limit(len(patterns), maximum_patterns, "box commonality")
     query = (
-        all_commonality_patterns(values.shape[2], maximum_patterns=maximum_patterns)
-        if patterns is None
-        else _pattern_matrix(patterns)
+        all_commonality_patterns(values.shape[2]) if patterns is None else _pattern_matrix(patterns)
     )
-    _enforce_work_limit(query.shape[0], maximum_patterns, "box commonality")
     output: list[BoxCommonality] = []
     for component in components:
         if not component or any(index < 0 or index >= values.shape[1] for index in component):
@@ -352,11 +332,7 @@ def box_commonality(
         uppers = np.full_like(lowers, np.nan)
         valid = np.ones(query.shape[0], dtype=np.bool_)
         for local, dimension in enumerate(component):
-            interval_valid, intersections = interval_commonality(
-                values[:, dimension, :],
-                query,
-                maximum_patterns=maximum_patterns,
-            )
+            interval_valid, intersections = interval_commonality(values[:, dimension, :], query)
             valid &= interval_valid
             lowers[:, local] = intersections[:, 0]
             uppers[:, local] = intersections[:, 1]
@@ -373,11 +349,14 @@ def optimize_box_product_family_exhaustive(
     component_indices: tuple[tuple[int, ...], ...] | None = None,
     assignment_schemes_by_component: Sequence[Sequence[AssignmentScheme]] | None = None,
     assignment_bounds_by_component: Sequence[Sequence[tuple[ArrayLike, ArrayLike]]] | None = None,
+    initial_designs_by_component: Sequence[Sequence[ArrayLike]] | None = None,
     constraint_function: VariantConstraint | None = None,
     constraint_options: Mapping[str, object] | None = None,
-    maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
+    family_constraint_function: FamilyConstraint | None = None,
+    family_constraint_options: Mapping[str, object] | None = None,
     evaluation_budget: int | None = None,
     cancellation_function: Callable[[], bool] | None = None,
+    feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE,
 ) -> BoxExhaustiveResult:
     """Optimize the shared designs of every requested assignment, independently per component.
 
@@ -385,9 +364,12 @@ def optimize_box_product_family_exhaustive(
 
     1. Intersect the member boxes of every group in the component coordinates. An empty
        intersection makes the assignment unavailable without a solve.
-    2. Start at the midpoint of the group boxes and optimize the concatenated group design blocks.
-    3. Qualify the proposal against the bounds and the user constraints, with ``1e-8`` inequality
-       and equality allowances. A better feasible start design replaces it.
+    2. Start at the supplied initial design, else at the midpoint of the group boxes, and optimize
+       the concatenated group design blocks.
+    3. Verify the start and the proposal with the raw values: exact bounds, inequality residuals
+       (the per-group and complete-family inequalities) at most ``feasibility_tolerance``,
+       absolute complete-family equalities at most ``feasibility_tolerance``, and a finite
+       recomputed cost. The proposal replaces the start only for a strictly lower recomputed cost.
 
     Exhaustive means traversal of the requested assignments. Exact box intersections reject empty
     groups, but the default local SLSQP solver can miss a better design, so complete traversal does
@@ -408,115 +390,104 @@ def optimize_box_product_family_exhaustive(
         Coordinate tuples of each component. ``None`` or empty makes each coordinate its own
         component.
     assignment_schemes_by_component : Sequence[Sequence[AssignmentScheme]] | None
-        Schemes of each component, in component order. ``None`` enumerates every partition.
+        Schemes of each component, in component order. ``None`` enumerates every partition
+        lazily, without an item cap.
     assignment_bounds_by_component : Sequence[Sequence[tuple[array_like, array_like]]] | None
         One ``(lower, upper)`` pair per explicit scheme, in the same order. The bounds must lie
         inside the group box intersections.
+    initial_designs_by_component : Sequence[Sequence[array_like]] | None, default=None
+        One packed start vector per explicit scheme, nested like
+        ``assignment_bounds_by_component``. Each must be finite, have the design width, and lie
+        inside its bounds. ``None`` starts at the midpoint.
     constraint_function : VariantConstraint | None
-        Inequality array, or ``(inequality, equality)`` tuple, for one group block. Negative
-        infinity is inactive; positive infinity rejects the design.
+        Inequality residual array for one group block. Negative infinity is inactive; positive
+        infinity rejects the design. A tuple raises ``TypeError``.
     constraint_options : Mapping[str, object] | None
         Keyword arguments of ``constraint_function``.
-    maximum_schemes : int | None, default=100000
-        For complete traversal, the total scheme count is checked before work and an excess raises
-        OverflowError. With ``evaluation_budget`` or ``cancellation_function``, schemes are
-        generated as needed and this limit stops the traversal instead. ``None`` removes it.
-    evaluation_budget : int | None
-        Maximum number of processed assignments across all components; every processed assignment
-        is retained. Setting it enables partial traversal.
+    family_constraint_function : FamilyConstraint | None, default=None
+        Constraint of the complete packed design of one component, called as
+        ``family_constraint_function(design, assignment, **family_constraint_options)``. It
+        returns an inequality array or an ``(inequality, equality)`` tuple; the solver receives
+        the equalities as equalities.
+    family_constraint_options : Mapping[str, object] | None, default=None
+        Keyword arguments of ``family_constraint_function``.
+    evaluation_budget : int | None, default=None
+        Maximum number of processed assignments across all components, checked before each
+        assignment; every processed assignment is retained. ``0`` returns empty partial results.
+        ``None`` means no limit.
     cancellation_function : callable | None
-        Predicate checked between assignments; setting it also enables partial traversal.
-        A partial result cannot be resumed.
+        Predicate checked between assignments. A partial result cannot be resumed.
+    feasibility_tolerance : float, default=1e-6
+        Absolute residual allowance of the verification. Bounds have none.
 
     Returns
     -------
     BoxExhaustiveResult
-        Candidates and diagnostics per component. ``complete`` describes the discrete traversal.
-        ``best_by_component`` returns each component's lowest-cost candidate with a design.
+        Candidates, their verification evidence, and diagnostics per component. ``complete``
+        describes the discrete traversal; ``stop_reason`` is ``"completed"``,
+        ``"evaluation-budget"``, or ``"cancelled"``. A stop also marks
+        every later component with that reason. ``best_by_component`` returns each component's
+        lowest-cost candidate with a design.
 
     Raises
     ------
     TypeError
-        maximum_schemes or evaluation_budget is neither an integer nor None.
+        A constraint function returns the wrong type, or ``evaluation_budget`` is neither an
+        integer nor None.
     ValueError
-        Bounds, prepared inputs, schemes, or limits violate their input rules.
-    OverflowError
-        Complete enumeration exceeds maximum_schemes.
+        Bounds, prepared inputs, initial designs, schemes, residuals, or the budget violate their
+        input rules.
+
+    Notes
+    -----
+    The packed box bounds already hold every member's requirement, so the verification needs no
+    separate membership check. Feasibility is decided once, at verification, with
+    ``feasibility_tolerance``.
     """
     values = _box_array(boxes)
     if values.shape[2] == 0:
         raise ValueError("at least one product variant is required")
     components = component_indices or tuple((index,) for index in range(values.shape[1]))
     _validate_components(components, values.shape[1])
-    maximum_schemes = _validate_work_limit(maximum_schemes, "maximum_schemes")
-    evaluation_budget = _validate_work_limit(evaluation_budget, "evaluation_budget")
-    partial_mode = evaluation_budget is not None or cancellation_function is not None
+    evaluation_budget = _validate_evaluation_budget(evaluation_budget, "evaluation_budget")
+    tolerance = _validate_feasibility_tolerance(feasibility_tolerance)
     schemes_by_component: tuple[Iterable[AssignmentScheme], ...]
-    if partial_mode and assignment_schemes_by_component is None:
-        schemes_by_component = tuple(
-            iter_assignment_schemes(values.shape[2], maximum_schemes=None) for _ in components
-        )
-    elif assignment_schemes_by_component is None:
-        if components:
-            per_component_limit = (
-                None if maximum_schemes is None else maximum_schemes // len(components)
-            )
-            if per_component_limit == 0:
-                raise OverflowError(
-                    f"box-family exhaustive optimization exceeds the {maximum_schemes}-item limit"
-                )
-            shared_schemes = all_assignment_schemes(
-                values.shape[2],
-                maximum_schemes=per_component_limit,
-            )
-        else:
-            shared_schemes = ()
-        schemes_by_component = tuple(shared_schemes for _ in components)
+    if assignment_schemes_by_component is None:
+        schemes_by_component = tuple(iter_assignment_schemes(values.shape[2]) for _ in components)
     else:
-        if not partial_mode:
-            _enforce_work_limit(
-                sum(len(schemes) for schemes in assignment_schemes_by_component),
-                maximum_schemes,
-                "box-family exhaustive optimization",
-            )
         schemes_by_component = tuple(tuple(schemes) for schemes in assignment_schemes_by_component)
         if len(schemes_by_component) != len(components):
             raise ValueError("assignment scheme lists must match the number of components")
-    if assignment_bounds_by_component is not None and assignment_schemes_by_component is None:
-        raise ValueError("assignment bounds require explicit assignment schemes")
-    if assignment_bounds_by_component is None:
-        prepared_bounds: tuple[tuple[tuple[ArrayLike, ArrayLike], ...], ...] | None = None
-    else:
-        prepared_bounds = tuple(
-            tuple(component_bounds) for component_bounds in assignment_bounds_by_component
-        )
-        if len(prepared_bounds) != len(components):
-            raise ValueError("assignment bound lists must match the number of components")
-        if any(
-            len(bounds) != len(schemes)
-            for bounds, schemes in zip(
-                prepared_bounds, assignment_schemes_by_component or (), strict=True
-            )
-        ):
-            raise ValueError("assignment bounds must contain one pair per assignment scheme")
+    prepared_bounds = _nested_per_scheme(
+        assignment_bounds_by_component,
+        assignment_schemes_by_component,
+        len(components),
+        "assignment bounds",
+    )
+    prepared_initial = _nested_per_scheme(
+        initial_designs_by_component,
+        assignment_schemes_by_component,
+        len(components),
+        "initial designs",
+    )
 
-    limits = (evaluation_budget, maximum_schemes if partial_mode else None)
     component_results: list[ExhaustiveFamilyResult] = []
     evaluated_total = 0
-    stop_reason = None
+    # One stop ends the traversal of this and every later component.
+    stop_reason: FamilyStopReason = "completed"
     for component_index, (component, schemes) in enumerate(
         zip(components, schemes_by_component, strict=True)
     ):
         diagnostics = SearchDiagnostics()
         candidates: list[FamilyOptimizationCandidate] = []
         for assignment_index, assignment in enumerate(schemes):
-            if stop_reason is not None:
+            if stop_reason != "completed":
                 break
             if cancellation_function is not None and cancellation_function():
                 stop_reason = "cancelled"
                 break
-            if any(limit is not None and evaluated_total >= limit for limit in limits):
-                stop_reason = "budget-exhausted"
+            if evaluation_budget is not None and evaluated_total >= evaluation_budget:
+                stop_reason = "evaluation-budget"
                 break
             evaluated_total += 1
             if len(assignment.groups) != values.shape[2]:
@@ -530,9 +501,20 @@ def optimize_box_product_family_exhaustive(
                     bounds,
                 )
             if bounds is None:
-                optimization = SubproblemResult(None, np.inf)
+                optimization = SubproblemResult(
+                    None,
+                    np.inf,
+                    evidence=SubproblemEvidence("none", reason="certified-infeasible-group"),
+                )
             else:
                 lower, upper = bounds
+                start = (
+                    np.asarray((lower + upper) / 2.0, dtype=np.float64)
+                    if prepared_initial is None
+                    else _box_initial_design(
+                        prepared_initial[component_index][assignment_index], lower, upper
+                    )
+                )
 
                 def objective(
                     design: FloatArray,
@@ -555,21 +537,32 @@ def optimize_box_product_family_exhaustive(
                     """
                     return float(cost_function(design, current_assignment))
 
+                inequality, equality = _box_constraints(
+                    assignment,
+                    len(component),
+                    constraint_function,
+                    constraint_options,
+                    family_constraint_function,
+                    family_constraint_options,
+                )
                 optimization = _solve_bounded_subproblem(
                     optimizer,
                     optimizer_options,
                     objective,
-                    np.asarray((lower + upper) / 2.0, dtype=np.float64),
+                    start,
                     lower,
                     upper,
-                    _box_constraint(
-                        assignment, len(component), constraint_function, constraint_options
-                    ),
+                    inequality,
+                    equality,
+                    feasibility_tolerance=tolerance,
                 )
             candidates.append(FamilyOptimizationCandidate(assignment, optimization))
         component_results.append(
             ExhaustiveFamilyResult(
-                tuple(candidates), diagnostics.snapshot(), stop_reason is None, stop_reason
+                tuple(candidates),
+                diagnostics.snapshot(),
+                stop_reason == "completed",
+                stop_reason,
             )
         )
     return BoxExhaustiveResult(tuple(component_results))
@@ -749,17 +742,92 @@ def _prepared_box_bounds(
     return lower, upper
 
 
-def _box_constraint(
+def _nested_per_scheme[T](
+    values: Sequence[Sequence[T]] | None,
+    schemes: Sequence[Sequence[AssignmentScheme]] | None,
+    number_components: int,
+    name: str,
+) -> tuple[tuple[T, ...], ...] | None:
+    """Return per-component, per-scheme inputs after checking that they align with the schemes.
+
+    Parameters
+    ----------
+    values : Sequence[Sequence[T]] | None
+        One sequence per component with one entry per explicit scheme, or ``None``.
+    schemes : Sequence[Sequence[AssignmentScheme]] | None
+        Explicit schemes of each component, or ``None`` for automatic enumeration.
+    number_components : int
+        Number of components.
+    name : str
+        Input name used in error messages.
+
+    Returns
+    -------
+    tuple[tuple[T, ...], ...] | None
+        The nested inputs as tuples, or ``None``.
+
+    Raises
+    ------
+    ValueError
+        If inputs are given without explicit schemes, or the nesting does not match them.
+    """
+    if values is None:
+        return None
+    if schemes is None:
+        raise ValueError(f"{name} require explicit assignment schemes")
+    nested = tuple(tuple(component_values) for component_values in values)
+    if len(nested) != number_components:
+        raise ValueError(f"{name} lists must match the number of components")
+    if any(len(entry) != len(component) for entry, component in zip(nested, schemes, strict=True)):
+        raise ValueError(f"{name} must contain one entry per assignment scheme")
+    return nested
+
+
+def _box_initial_design(value: ArrayLike, lower: FloatArray, upper: FloatArray) -> FloatArray:
+    """Return a supplied packed start after its width, finiteness, and bound checks.
+
+    Parameters
+    ----------
+    value : ArrayLike
+        Supplied start vector.
+    lower, upper : FloatArray
+        Effective bounds of the assignment.
+
+    Returns
+    -------
+    FloatArray
+        The start as a float vector.
+
+    Raises
+    ------
+    ValueError
+        If the start is not a finite vector of the bound width inside the bounds.
+        ``InvalidInitialDesign``.
+    """
+    start = as_float_array(value, name="initial design")
+    if (
+        start.shape != lower.shape
+        or not np.all(np.isfinite(start))
+        or np.any(start < lower)
+        or np.any(start > upper)
+    ):
+        raise ValueError("initial designs must be finite in-bound packed vectors")
+    return start
+
+
+def _box_constraints(
     assignment: AssignmentScheme,
     dimension: int,
     constraint_function: VariantConstraint | None,
     constraint_options: Mapping[str, object] | None,
-) -> Callable[[FloatArray], FloatArray] | None:
-    """Return the user residuals of every group block with the ``1e-8`` allowances, or ``None``.
+    family_constraint_function: FamilyConstraint | None,
+    family_constraint_options: Mapping[str, object] | None,
+) -> tuple[Callable[[FloatArray], FloatArray] | None, Callable[[FloatArray], FloatArray] | None]:
+    """Return the raw inequality and equality residual functions of one box assignment.
 
-    Each group design is checked with the same variant constraint. The returned residuals use
-    the family qualification allowance of :func:`_constraint_values`, so a residual at or below
-    zero is accepted.
+    The inequalities are the per-group residuals of every group block, in group order, then the
+    complete-family inequalities. The equalities are the complete-family equalities. No residual
+    contains a tolerance; the verification applies it once.
 
     Parameters
     ----------
@@ -768,36 +836,61 @@ def _box_constraint(
     dimension : int
         Number of component coordinates in each group block.
     constraint_function : VariantConstraint | None
-        Variant constraint called on one group design. ``None`` means no constraint.
+        Inequality constraint called on one group design, or ``None``.
     constraint_options : Mapping[str, object] | None
         Keywords passed to ``constraint_function``.
+    family_constraint_function : FamilyConstraint | None
+        Constraint of the complete packed design and its assignment, or ``None``.
+    family_constraint_options : Mapping[str, object] | None
+        Keywords passed to ``family_constraint_function``.
 
     Returns
     -------
-    Callable[[FloatArray], FloatArray] | None
-        Function that maps the concatenated assignment design to the concatenated group
-        residuals, or ``None`` without a constraint function.
+    tuple[callable | None, callable | None]
+        Inequality function, or ``None`` without constraints; equality function, or ``None``
+        without a family constraint.
     """
-    if constraint_function is None:
-        return None
+    if constraint_function is None and family_constraint_function is None:
+        return None, None
     constraint_kwargs = dict(constraint_options or {})
+    family_kwargs = dict(family_constraint_options or {})
 
-    def evaluate(design: FloatArray) -> FloatArray:
-        """Concatenate the tolerance-adjusted residuals of every group block."""
+    def packed(design: FloatArray) -> FloatArray:
+        """Return the design as a flat vector after its width check."""
         values = np.asarray(design, dtype=np.float64).reshape(-1)
-        expected = dimension * assignment.number_of_groups
-        if values.size != expected:
+        if values.size != dimension * assignment.number_of_groups:
             raise ValueError("design width does not match assignment component variants")
-        parts = [
-            _constraint_values(
-                constraint_function(
-                    values[group * dimension : (group + 1) * dimension],
-                    **constraint_kwargs,
-                ),
-                inequality_tolerance=1e-8,
+        return values
+
+    def inequality(design: FloatArray) -> FloatArray:
+        """Concatenate the raw residuals of every group block and the family inequalities."""
+        values = packed(design)
+        parts: list[FloatArray] = []
+        if constraint_function is not None:
+            parts.extend(
+                _inequality_values(
+                    constraint_function(
+                        values[group * dimension : (group + 1) * dimension], **constraint_kwargs
+                    ),
+                    "constraint_function",
+                )
+                for group in range(assignment.number_of_groups)
             )
-            for group in range(assignment.number_of_groups)
-        ]
+        if family_constraint_function is not None:
+            parts.append(
+                _family_constraint_values(
+                    family_constraint_function(values, assignment, **family_kwargs)
+                )[0]
+            )
         return np.concatenate(parts) if parts else np.empty(0, dtype=np.float64)
 
-    return evaluate
+    if family_constraint_function is None:
+        return inequality, None
+
+    def equality(design: FloatArray) -> FloatArray:
+        """Return the raw complete-family equality residuals."""
+        return _family_constraint_values(
+            family_constraint_function(packed(design), assignment, **family_kwargs)
+        )[1]
+
+    return inequality, equality

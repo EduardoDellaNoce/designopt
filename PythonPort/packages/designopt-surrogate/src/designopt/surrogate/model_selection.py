@@ -42,12 +42,13 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
         validation_indices) pairs for accepted designs and measures. Validation
         rows must cover every observation exactly once.
     scorer : callable, optional
-        Receives complete original-order true and out-of-fold predicted measures
-        and scoring_options. Returns one finite scalar loss, minimized by search.
+        Receives complete original-order true and out-of-fold predicted measures of
+        the selected output, each of shape ``(n_samples, 1)``, and scoring_options.
+        Returns one finite scalar loss, minimized by search.
     scoring_options : mapping, optional
         Keyword options for the scorer.
-    sample_weight, output_weights : ndarray, optional
-        Nonnegative weights for default mean squared error (MSE) across observations and outputs.
+    sample_weight : ndarray, optional
+        Nonnegative observation weights for the default mean squared error (MSE).
         Explicit scorer owns its own weighting through scoring_options.
 
     Raises
@@ -63,8 +64,12 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
     Partition/splitter and custom scoring are validated before candidate fitting;
     callback errors propagate as configuration or data errors.
 
+    The Gaussian process selects the families of each output separately, so the policy
+    scores one output at a time. A weight across outputs would not change any
+    selection, so the policy has none.
+
     Keep grouped observations in the same held-out fold. Reconstruct predictions in
-    original row order before scoring, so observation and output weights remain aligned.
+    original row order before scoring, so observation weights remain aligned.
 
     A fold is a group of observations withheld from fitting and then used to assess the
     model. Comparing results across these fits is cross-validation.
@@ -80,7 +85,6 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
     scorer: SelectionScorer | None = None
     scoring_options: Mapping[str, object] = field(default_factory=dict)
     sample_weight: FloatArray | None = None
-    output_weights: FloatArray | None = None
 
     def __post_init__(self) -> None:
         if self.partition is not None and self.splitter is not None:
@@ -179,17 +183,17 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
         Raises
         ------
         ValueError
-            If the matrices are not finite and aligned, a weight vector is misaligned,
+            If the matrices are not finite and aligned, the weight vector is misaligned,
             negative, non-finite, or all zero, or the loss is not a finite scalar.
 
         Notes
         -----
         A loss is a scalar measure of prediction error. An out-of-fold prediction
         excludes its observation from training.
-        The default loss is ``sum_i sum_j a_i * b_j * (true_ij - predicted_ij)**2``. The
-        row weights ``a`` and output weights ``b`` are each normalized to sum to one, so
-        the loss is a weighted mean of squared errors in original response units. Rows
-        and outputs with zero weight do not enter the sum.
+        The default loss is ``sum_i sum_j a_i * (true_ij - predicted_ij)**2 / n_outputs``.
+        The row weights ``a`` are normalized to sum to one, so the loss is a weighted mean
+        of squared errors in original response units. Rows with zero weight do not enter
+        the sum. The Gaussian process passes one output column, so ``n_outputs`` is 1.
         """
         true = _real_numeric_array(true, "model_selection true")
         predicted = _real_numeric_array(predicted, "model_selection predicted")
@@ -207,27 +211,27 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
             if value.ndim != 0 or not np.isfinite(value):
                 raise ValueError("model_selection scorer must return a finite scalar")
             return float(value)
-        weights = []
-        for source, length, name in (
-            (self.sample_weight, true.shape[0], "sample_weight"),
-            (self.output_weights, true.shape[1], "output_weights"),
+        rows = true.shape[0]
+        values = (
+            np.ones(rows)
+            if self.sample_weight is None
+            else _real_numeric_array(self.sample_weight, "sample_weight")
+        )
+        if (
+            values.shape != (rows,)
+            or np.any(~np.isfinite(values))
+            or np.any(values < 0)
+            or not np.any(values > 0)
         ):
-            values = np.ones(length) if source is None else _real_numeric_array(source, name)
-            if (
-                values.shape != (length,)
-                or np.any(~np.isfinite(values))
-                or np.any(values < 0)
-                or not np.any(values > 0)
-            ):
-                raise ValueError(
-                    f"model_selection {name} must be aligned nonnegative finite weights"
-                )
-            scaled = values / np.max(values)
-            weights.append(scaled / np.sum(scaled))
+            raise ValueError(
+                "model_selection sample_weight must be aligned nonnegative finite weights"
+            )
+        scaled = values / np.max(values)
+        weights = scaled / np.sum(scaled)
         with np.errstate(over="ignore", invalid="ignore"):
-            rows, outputs = weights[0] > 0, weights[1] > 0
-            residual = true[np.ix_(rows, outputs)] - predicted[np.ix_(rows, outputs)]
-            loss = float(weights[0][rows] @ (residual**2) @ weights[1][outputs])
+            effective = weights > 0
+            residual = true[effective] - predicted[effective]
+            loss = float(weights[effective] @ np.mean(residual**2, axis=1))
         if not np.isfinite(loss):
             raise ValueError("model_selection loss must be finite")
         return loss

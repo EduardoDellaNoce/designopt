@@ -1,4 +1,4 @@
-"""Test product-family partition counts, assignment enumeration, and commonality filters.
+"""Test product-family partition counts, assignment enumeration, and commonality restrictions.
 
 An assignment scheme partitions product variants into groups that share one component design.
 Restricted growth string (RGS) labels number the groups by their first occurrence. A commonality
@@ -24,7 +24,6 @@ from designopt.sso.family import (
     all_assignment_schemes,
     all_binary_vectors,
     all_commonality_patterns,
-    assignment_schemes_from_commonality,
     bell_number,
     canonicalize_assignment,
     canonicalize_assignment_with_arrays,
@@ -199,27 +198,13 @@ def test_lazy_enumerators_match_eager_order_and_support_prefixes() -> None:
             ),
         )
 
-    huge = iter_assignment_schemes(30, maximum_schemes=5)
+    huge = iter_assignment_schemes(30)
     prefix = tuple(islice(huge, 5))
     assert len(prefix) == 5
     assert prefix[0].groups == (0,) * 30
     assert prefix[1].groups == (0,) * 29 + (1,)
     assert len({scheme.groups for scheme in prefix}) == 5
-    with pytest.raises(OverflowError, match="limit"):
-        next(huge)
-
-
-def test_lazy_enumerators_enforce_stream_budgets() -> None:
-    """Iterator budgets fail at the boundary without allocating whole matrices."""
-
-    vectors = iter_binary_vectors(8, 2, maximum_vectors=2)
-    assert len(tuple(islice(vectors, 2))) == 2
-    with pytest.raises(OverflowError, match="2-vector limit"):
-        next(vectors)
-    patterns = iter_commonality_patterns(8, maximum_patterns=2)
-    assert len(tuple(islice(patterns, 2))) == 2
-    with pytest.raises(OverflowError, match="2-pattern limit"):
-        next(patterns)
+    assert next(huge).groups not in {scheme.groups for scheme in prefix}
 
 
 def test_lazy_prefixes_respect_restricted_singleton_groups() -> None:
@@ -227,61 +212,26 @@ def test_lazy_prefixes_respect_restricted_singleton_groups() -> None:
     membership.
     """
 
-    width = 8
+    width = 12
     for order in ("rgs", "by_groups"):
-        scheme = next(iter_assignment_schemes(width, order=order, maximum_schemes=1))
+        scheme = next(iter_assignment_schemes(width, order=order))
         assert scheme.groups == (0,) * width
-    pattern = next(
-        iter_commonality_patterns(
-            width,
-            sort_by_shared_count=True,
-            maximum_patterns=1,
-        )
-    )
+    pattern = next(iter_commonality_patterns(width, sort_by_shared_count=True))
     assert pattern.shape == (width,)
     assert np.all(pattern)
-    restricted = restricted_assignment_schemes(
-        np.eye(width, dtype=np.bool_),
-        order="rgs",
-        maximum_schemes=1,
-    )
-    assert restricted[0].groups == tuple(range(width))
-
-    allocation_width = 12
-    wide_scheme = next(
-        iter_assignment_schemes(
-            allocation_width,
-            order="rgs",
-            maximum_schemes=1,
-        )
-    )
-    assert wide_scheme.groups == (0,) * allocation_width
-    wide_pattern = next(
-        iter_commonality_patterns(
-            allocation_width,
-            sort_by_shared_count=True,
-            maximum_patterns=1,
-        )
-    )
-    assert wide_pattern.shape == (allocation_width,)
+    restricted = restricted_assignment_schemes(np.eye(8, dtype=np.bool_), order="rgs")
+    assert restricted.schemes == (AssignmentScheme(tuple(range(8))),)
 
 
-def test_eager_enumeration_limits_reject_over_budget_requests() -> None:
-    """Public limits on complete enumeration reject excessive result sets."""
+def test_eager_enumerations_have_no_item_cap() -> None:
+    """Complete pattern and vector requests above the former 100,000-item default succeed.
 
-    with pytest.raises(OverflowError, match="limit"):
-        all_assignment_schemes(5, maximum_schemes=10)
-    with pytest.raises(OverflowError, match="limit"):
-        all_commonality_patterns(5, maximum_patterns=10)
-    with pytest.raises(OverflowError, match="limit"):
-        all_binary_vectors(20, 10, maximum_vectors=100)
+    Seventeen variants have ``2**17 - 1 = 131071`` nonempty patterns, and twenty positions have
+    ``C(20, 10) = 184756`` vectors with ten true entries.
+    """
 
-    assert len(all_assignment_schemes(4, maximum_schemes=15)) == 15
-    with pytest.raises(OverflowError, match="limit"):
-        all_assignment_schemes(4, maximum_schemes=14)
-    complete = all_commonality_patterns(4, sort_by_shared_count=False)
-    with pytest.raises(OverflowError, match="limit"):
-        restricted_assignment_schemes(complete, maximum_schemes=14)
+    assert all_commonality_patterns(17).shape == (131071, 17)
+    assert all_binary_vectors(20, 10).shape == (184756, 20)
 
 
 @pytest.mark.parametrize("order", ["by_groups", "rgs"])
@@ -289,7 +239,7 @@ def test_overlapping_pairs_require_an_allowed_remaining_singleton(order: str) ->
     """Pairs 01 and 12 each give one partition when their remaining singleton is allowed."""
     patterns = np.array([[1, 1, 0], [0, 1, 1], [1, 0, 0], [0, 0, 1]], dtype=bool)
     result = restricted_assignment_schemes(patterns, order=order)  # type: ignore[arg-type]
-    assert tuple(scheme.groups for scheme in result) == ((0, 0, 1), (0, 1, 1))
+    assert tuple(scheme.groups for scheme in result.schemes) == ((0, 0, 1), (0, 1, 1))
 
 
 @pytest.mark.parametrize("order", ["by_groups", "rgs"])
@@ -300,7 +250,7 @@ def test_complete_three_variant_patterns_have_five_manual_partitions(order: str)
         dtype=bool,
     )
     result = restricted_assignment_schemes(patterns, order=order)  # type: ignore[arg-type]
-    assert tuple(scheme.groups for scheme in result) == (
+    assert tuple(scheme.groups for scheme in result.schemes) == (
         (0, 0, 0),
         (0, 0, 1),
         (0, 1, 0),
@@ -316,7 +266,7 @@ def test_independent_pairs_allow_four_manual_partitions() -> None:
         dtype=bool,
     )
     result = restricted_assignment_schemes(patterns)
-    assert tuple(scheme.groups for scheme in result) == (
+    assert tuple(scheme.groups for scheme in result.schemes) == (
         (0, 0, 1, 1),
         (0, 0, 1, 2),
         (0, 1, 2, 2),
@@ -332,12 +282,15 @@ def test_normalization_and_infeasible_inputs() -> None:
         [[0, 0, 0], [1, 1, 0], [1, 1, 0], [0, 0, 1], [0, 0, 0]],
         dtype=np.bool_,
     )
-    assert restricted_assignment_schemes(redundant) == (AssignmentScheme((0, 0, 1)),)
-    assert restricted_assignment_schemes(redundant) == restricted_assignment_schemes(normalized)
-    assert restricted_assignment_schemes(normalized) == (AssignmentScheme((0, 0, 1)),)
-    assert restricted_assignment_schemes(np.zeros((2, 3), dtype=np.bool_)) == ()
-    assert restricted_assignment_schemes(np.array([[1, 1, 0]], dtype=np.bool_)) == ()
-    assert restricted_assignment_schemes(np.array([[1]], dtype=np.bool_)) == (
+    assert restricted_assignment_schemes(redundant).schemes == (AssignmentScheme((0, 0, 1)),)
+    assert (
+        restricted_assignment_schemes(redundant).schemes
+        == restricted_assignment_schemes(normalized).schemes
+    )
+    assert restricted_assignment_schemes(normalized).schemes == (AssignmentScheme((0, 0, 1)),)
+    assert restricted_assignment_schemes(np.zeros((2, 3), dtype=np.bool_)).schemes == ()
+    assert restricted_assignment_schemes(np.array([[1, 1, 0]], dtype=np.bool_)).schemes == ()
+    assert restricted_assignment_schemes(np.array([[1]], dtype=np.bool_)).schemes == (
         AssignmentScheme((0,)),
     )
     with pytest.raises(ValueError, match="order"):
@@ -348,7 +301,7 @@ def test_normalization_and_infeasible_inputs() -> None:
 def test_complete_patterns_restrict_to_every_assignment_scheme(order: str) -> None:
     """Allowing every commonality pattern leaves all fifteen four-variant partitions."""
     complete = all_commonality_patterns(4, sort_by_shared_count=False)
-    assert restricted_assignment_schemes(complete, order=order) == all_assignment_schemes(  # type: ignore[arg-type]
+    assert restricted_assignment_schemes(complete, order=order).schemes == all_assignment_schemes(  # type: ignore[arg-type]
         4,
         order=order,  # type: ignore[arg-type]
     )
@@ -363,44 +316,45 @@ def test_pruning_solves_a_case_brute_force_cannot_enumerate() -> None:
     for start in range(rows.shape[0]):
         rows[start, start : start + window] = True
     assert bell_number(n_variants) > 10**9
-    schemes = restricted_assignment_schemes(rows)
-    assert schemes == (AssignmentScheme((0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3)),)
+    result = restricted_assignment_schemes(rows)
+    assert result.schemes == (AssignmentScheme((0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3)),)
+    assert result.complete
 
 
-def test_sparse_commonality_prunes_before_bell_materialization() -> None:
-    """A singleton-only eight-variant restriction emits its one analytic scheme."""
-    schemes = assignment_schemes_from_commonality(
-        np.eye(8, dtype=bool), maximum_schemes=1, maximum_states=20
-    )
-    assert schemes == (AssignmentScheme((0, 1, 2, 3, 4, 5, 6, 7)),)
-    with pytest.raises(OverflowError, match="states"):
-        assignment_schemes_from_commonality(
-            np.eye(8, dtype=bool), maximum_schemes=1, maximum_states=1
-        )
+def test_restricted_budget_stops_before_the_next_search_state() -> None:
+    """Eight singleton-only variants enter one search state per variant position.
+
+    The complete search enters eight states and finds the single analytic scheme. A budget of
+    seven stops before the final state, so it keeps no scheme and reports incomplete work.
+    """
+    complete = restricted_assignment_schemes(np.eye(8, dtype=bool))
+    assert complete.schemes == (AssignmentScheme((0, 1, 2, 3, 4, 5, 6, 7)),)
+    assert complete.complete and complete.stop_reason == "completed"
+    assert complete.visited_states == 8
+    partial = restricted_assignment_schemes(np.eye(8, dtype=bool), evaluation_budget=7)
+    assert partial.schemes == ()
+    assert not partial.complete and partial.stop_reason == "evaluation-budget"
+    assert partial.visited_states == 7
+    with pytest.raises(ValueError, match="evaluation_budget"):
+        restricted_assignment_schemes(np.eye(8, dtype=bool), evaluation_budget=-1)
 
 
-def test_restricted_result_limit_is_independent_of_partial_search_work() -> None:
-    """One allowed whole-family group fits a one-result limit despite eight variants."""
-    patterns = np.ones((1, 8), dtype=bool)
-    assert restricted_assignment_schemes(patterns, maximum_schemes=1) == (
-        AssignmentScheme((0,) * 8),
-    )
-    with pytest.raises(OverflowError, match="maximum_states"):
-        restricted_assignment_schemes(patterns, maximum_schemes=1, maximum_states=1)
-    with pytest.raises(ValueError, match="maximum_states"):
-        restricted_assignment_schemes(patterns, maximum_states=-1)
+def test_restricted_budget_is_shared_across_component_types() -> None:
+    """The whole-family matrix uses eight states; the second component then gets none.
 
-
-def test_restricted_component_result_limit_counts_retained_schemes() -> None:
-    """Independent component matrices each contribute their sole whole-family assignment."""
+    Component types after the budget stop receive empty scheme tuples.
+    """
     patterns = [np.ones((1, 8), dtype=bool), np.eye(3, dtype=bool)]
-    result = restricted_assignment_schemes(patterns, maximum_schemes=2)
-    assert result.schemes_by_component == (
+    complete = restricted_assignment_schemes(patterns)
+    assert complete.schemes.schemes_by_component == (
         (AssignmentScheme((0,) * 8),),
         (AssignmentScheme((0, 1, 2)),),
     )
-    with pytest.raises(OverflowError, match="scheme"):
-        restricted_assignment_schemes(patterns, maximum_schemes=1)
+    assert complete.visited_states == 11
+    partial = restricted_assignment_schemes(patterns, evaluation_budget=8)
+    assert partial.schemes.schemes_by_component == ((AssignmentScheme((0,) * 8),), ())
+    assert not partial.complete
+    assert partial.visited_states == 8
 
 
 def test_restricted_assignments_support_independent_component_types() -> None:
@@ -410,7 +364,7 @@ def test_restricted_assignments_support_independent_component_types() -> None:
         np.array([[1, 1, 0], [0, 0, 1]], dtype=np.bool_),
         np.array([[1, 0, 1], [0, 1, 0]], dtype=np.bool_),
     )
-    result = restricted_assignment_schemes(patterns)
+    result = restricted_assignment_schemes(patterns).schemes
     assert isinstance(result, ComponentAssignmentSchemes)
     assert result.schemes_by_component == (
         (AssignmentScheme((0, 0, 1)),),
@@ -429,97 +383,6 @@ def test_component_scheme_record_owns_nested_sequences_after_pickle() -> None:
     assert pickle.loads(pickle.dumps(record)).schemes_by_component == ((shared,),)
     with pytest.raises(TypeError, match="AssignmentScheme"):
         ComponentAssignmentSchemes([[(0, 0)]])  # type: ignore[arg-type]
-
-
-def test_forbidden_singleton_invalidates_every_containing_group() -> None:
-    """Adding variants cannot repair a certified infeasible singleton."""
-    assert not assignment_schemes_from_commonality(
-        np.array([[True, False]]), is_valid=np.array([False]), unspecified_are_invalid=False
-    )
-
-
-@pytest.mark.parametrize(
-    ("validity", "expected"),
-    [
-        (np.array([], dtype=bool), {(0, 0, 0), (0, 0, 1), (0, 1, 0), (0, 1, 1), (0, 1, 2)}),
-        (np.array([True, True]), {(0, 0, 0), (0, 0, 1), (0, 1, 0), (0, 1, 1), (0, 1, 2)}),
-        (np.array([False, False]), {(0, 1, 0), (0, 1, 2)}),
-        (np.array([True, False]), {(0, 0, 1), (0, 1, 0), (0, 1, 2)}),
-    ],
-)
-@pytest.mark.parametrize("explicit_candidates", [False, True])
-def test_commonality_validity_mask_boundaries_preserve_sharing_restrictions(
-    validity: np.ndarray, expected: set[tuple[int, ...]], explicit_candidates: bool
-) -> None:
-    """Empty defaults, full masks, and partial masks select the manually listed valid partitions."""
-    candidates = [
-        AssignmentScheme(labels)
-        for labels in ((0, 0, 0), (0, 0, 1), (0, 1, 0), (0, 1, 1), (0, 1, 2))
-    ]
-    result = assignment_schemes_from_commonality(
-        [[True, True, False], [False, True, True]],
-        is_valid=validity,
-        assignment_schemes=candidates if explicit_candidates else None,
-        unspecified_are_invalid=False,
-    )
-    assert {assignment.groups for assignment in result} == expected
-
-
-def test_assignment_filter_applies_validity_masks_to_candidates() -> None:
-    """Direct candidate filtering keeps the candidates that the validity mask permits."""
-
-    patterns = np.array([[1, 1, 0], [0, 1, 1]], dtype=bool)
-    candidates = (
-        AssignmentScheme((0, 0, 1)),
-        AssignmentScheme((0, 1, 1)),
-        AssignmentScheme((0, 1, 2)),
-    )
-    result = assignment_schemes_from_commonality(
-        patterns,
-        is_valid=np.array([True, False]),
-        assignment_schemes=candidates,
-        unspecified_are_invalid=False,
-    )
-    assert result == (candidates[0], candidates[2])
-
-
-def test_commonality_filter_supports_per_component_inputs() -> None:
-    """Validity and candidate schemes are applied independently per component."""
-
-    patterns = (
-        np.array([[1, 1, 0], [0, 1, 1]], dtype=np.bool_),
-        np.array([[1, 0, 1], [1, 1, 0]], dtype=np.bool_),
-    )
-    candidates = ComponentAssignmentSchemes(
-        (
-            (AssignmentScheme((0, 0, 1)), AssignmentScheme((0, 1, 1))),
-            (AssignmentScheme((0, 1, 0)), AssignmentScheme((0, 0, 1))),
-        )
-    )
-    result = assignment_schemes_from_commonality(
-        patterns,
-        is_valid=(np.array([True, False]), np.array([True, False])),
-        assignment_schemes=candidates,
-        unspecified_are_invalid=False,
-    )
-    assert result.schemes_by_component == (
-        (AssignmentScheme((0, 0, 1)),),
-        (AssignmentScheme((0, 1, 0)),),
-    )
-
-
-def test_assignment_filter_transform_and_block_reordering() -> None:
-    """Pattern restrictions retain supported assignments and their grouped vectors."""
-
-    patterns = np.array([[1, 1, 0], [0, 0, 1]], dtype=bool)
-    schemes = assignment_schemes_from_commonality(patterns)
-    assert tuple(item.groups for item in schemes) == ((0, 0, 1), (0, 1, 2))
-    transformed = vectors_for_assignment_scheme(
-        patterns,
-        schemes[0],
-        np.array([[10.0, 20.0], [30.0, 40.0]]),
-    )[0]
-    np.testing.assert_allclose(transformed, [10.0, 20.0, 30.0, 40.0], rtol=1e-12, atol=1e-12)
 
 
 def test_vectorization_supports_multiple_inputs_and_automatic_schemes() -> None:

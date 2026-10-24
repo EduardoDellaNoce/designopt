@@ -34,12 +34,16 @@ def test_box_validation_geometry_and_measure() -> None:
     """Classify a rectangle and measure its area and weighted shortest side.
 
     Side lengths two and four give area eight. Weighting the first side by two gives length one.
+    Relative to the reference side lengths four and eight, the half-useful box measures
+    0.5 * (2 / 4) * (4 / 8) = 0.125.
     """
 
     box = Box(np.array([-1.0, 0.0]), np.array([1.0, 4.0]))
     assert box.dimension == 2
     np.testing.assert_array_equal(box.classify([[0, 2], [2, 2]])[0], [True, False])
     assert box_measure_volume(box) == pytest.approx(8.0, abs=1e-12)
+    reference = Box(np.array([-2.0, 0.0]), np.array([2.0, 8.0]))
+    assert box_measure_volume(box, 0.5, reference_box=reference) == pytest.approx(0.125, rel=1e-15)
     assert box_measure_minimum_length(box, weight=[2, 1]) == pytest.approx(1.0, abs=1e-12)
     with pytest.raises(ValueError, match="bounds"):
         Box(np.array([1.0]), np.array([0.0]))
@@ -114,14 +118,18 @@ def test_anchored_passes_inside_the_unanchored_box_count_as_completed() -> None:
     ("passes", "maximum_passes", "completed", "complete"),
     [
         (TrimmingPasses.FULL, None, 4, True),
-        (TrimmingPasses.REDUCED, None, 4, True),
+        (TrimmingPasses.REDUCED, None, 2, True),
         (TrimmingPasses.FULL, 3, 3, False),
     ],
 )
 def test_mixed_duplicate_and_new_anchored_passes_keep_counts_and_box(
     passes: TrimmingPasses, maximum_passes: int | None, completed: int, complete: bool
 ) -> None:
-    """Anchors 0.6 and 0.9 repeat the unanchored pass; anchor 0.1 needs a new pass."""
+    """Anchors 0.6 and 0.9 repeat the unanchored pass; anchor 0.1 needs a new pass.
+
+    FULL visits every anchor: four passes. REDUCED marks 0.6 and 0.9 covered by the best
+    unanchored pass, so it runs only the anchor-0.1 pass: two passes.
+    """
     result = trim_box(
         [[0.1], [0.4], [0.6], [0.9]],
         [True, False, True, True],
@@ -136,6 +144,48 @@ def test_mixed_duplicate_and_new_anchored_passes_keep_counts_and_box(
     assert result.passes_completed == completed
     assert result.search_complete is complete
     assert result.residual_exclusions == 0
+
+
+@pytest.mark.parametrize(("passes", "completed"), [(TrimmingPasses.REDUCED, 6), ("full", 8)])
+def test_reduced_coverage_comes_from_the_best_pass_of_each_anchor_group(
+    passes: TrimmingPasses | str, completed: int
+) -> None:
+    """REDUCED covers only the anchors that the best pass of a group retains.
+
+    Viable rows 0.1, 0.45, and 0.95 surround the rejected rows 0.2 and 0.6. The order
+    (0.2, 0.6) ends at [0.775, 1] with measure 0.225 and retains 0.95. The order (0.6, 0.2)
+    ends at [0.325, 0.525] with measure 0.2 and retains 0.45. The first pass is the group's
+    best pass, so only 0.95 is covered: REDUCED still runs the groups of anchors 0.1 and 0.45,
+    two passes each, and skips the group of 0.95. A union over both orders would also skip
+    0.45. FULL runs all four groups. Both select the best pass [0.775, 1].
+    """
+    result = trim_box(
+        [[0.1], [0.2], [0.45], [0.6], [0.95]],
+        [True, False, True, False, True],
+        [[1, 3], [3, 1]],
+        Box([0.0], [1.0]),
+        passes=passes,  # type: ignore[arg-type]
+    )
+    np.testing.assert_allclose(result.candidate_box.as_array(), [[0.775], [1.0]], atol=1e-12)
+    assert result.passes_completed == completed
+    assert result.search_complete
+    assert result.residual_exclusions == 0
+
+
+def test_lean_box_keeps_an_interval_that_kept_and_removal_rows_share() -> None:
+    """A leanness move that cannot exclude the removal row is skipped.
+
+    The removal row (0.5, 0.5) shares x2 = 0.5 with both kept rows. A lower or upper x2 bound
+    at 0.5 keeps the removal row inside, because bounds are inclusive, and would only give
+    x2 zero width. The x1 moves would exclude a kept row. The unit square therefore stays.
+    """
+    lean = make_box_lean(
+        [[0.2, 0.5], [0.8, 0.5], [0.5, 0.5]],
+        [True, True, False],
+        [2],
+        Box(np.zeros(2), np.ones(2)),
+    )
+    np.testing.assert_allclose(lean.as_array(), [[0.0, 0.0], [1.0, 1.0]], atol=1e-12)
 
 
 @pytest.mark.parametrize("passes", list(TrimmingPasses))
@@ -233,8 +283,13 @@ def test_default_candidate_box_matches_explicit_bounding_box() -> None:
     actual = make_box_lean(samples, is_keep, order)
     np.testing.assert_allclose(actual.lower, expected.lower)
     np.testing.assert_allclose(actual.upper, expected.upper)
-    # Removing the low-y row also excludes (0,0), so x retains its lower zero.
-    np.testing.assert_allclose(actual.as_array(), [[0.0, 0.125], [0.9, 0.9]], atol=1e-12)
+    # The relaxed box is [0, 1] x [0.05, 1], so (0, 0) starts outside and x keeps its lower
+    # bound 0. With the default slack 0.5, the row (1, 1) moves the x upper bound to
+    # 0.5 * 1 + 0.5 * 0.8 = 0.9 and leaves the box. Its y move is then skipped, because the
+    # nearest inside row below y = 1 is the kept row (0.8, 0.8): a later move of an excluded
+    # row stops at a kept row. The row (0.5, 0.05) moves the y lower bound to
+    # 0.5 * 0.05 + 0.5 * 0.2 = 0.125.
+    np.testing.assert_allclose(actual.as_array(), [[0.0, 0.125], [0.9, 1.0]], atol=1e-12)
     assert np.all(actual.lower <= samples[is_keep].min(axis=0))
     assert np.all(actual.upper >= samples[is_keep].max(axis=0))
 

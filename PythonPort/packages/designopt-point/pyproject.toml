@@ -18,6 +18,11 @@ dependencies = [
     "matplotlib>=3.11,<4",
 ]
 
+[project.optional-dependencies]
+# SymPy enables extract_program_coefficients_symbolic, the exact symbolic degree check.
+symbolic = ["sympy>=1.13,<2"]
+all = ["sympy>=1.13,<2"]
+
 [tool.hatch.build]
 # The target lists below name every build input. Do not let a .gitignore rule, such as an
 # unanchored lib/ or target/ pattern, drop a source subpackage from the archives.

@@ -1,7 +1,8 @@
 """Count objective and constraint callback rows and batches for each solver call.
 
-Include nested solver work and enforce optional callback row limits.
+Include nested solver work and enforce the optional total callback row limit.
 A rejected batch raises ``EvaluationBudgetExceededError`` from ``designopt.point.results``.
+A rejected final feasibility check gives a ``MAX_EVALUATIONS`` result instead.
 Count user callback work at its call boundary; coefficient arithmetic does not invoke a user
 model. A callback is a supplied callable that the solver invokes. A callable is a function or
 object that supports function-call syntax.
@@ -23,6 +24,8 @@ import numpy as np
 from designopt.core.arrays import BoolArray, FloatArray, as_float_array
 from designopt.point.evaluation import EvaluationOptions
 from designopt.point.problem import (
+    ConstraintValues,
+    EvaluationBudget,
     NonlinearConstraints,
     OptimizationProblem,
     as_points,
@@ -34,6 +37,7 @@ from designopt.point.results import (
     MultiobjectiveOptimizationResult,
     OptimizationResult,
     OptimizationStatus,
+    SamplingResult,
 )
 
 
@@ -44,8 +48,8 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
 
     Return a wrapped solver with separate objective and constraint counters. A function that wraps
     another function this way is a decorator.
-    Count rows before each callback invocation and reject a batch that exceeds its configured row
-    limit.
+    Count rows before each callback invocation and reject a batch whose rows, added to the rows
+    of both callback kinds so far, exceed the configured total row limit.
 
     The callback wrappers preserve values and calling conventions. Nested
     solvers keep independent counters; the outer invocation includes their
@@ -54,12 +58,60 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
 
     Project the initial design into its bound and integer domain before invoking the solver.
     Then qualify a scalar result against its domain and configured residual acceptance rules.
-    Reuse retained observation evidence when available, especially for noisy Bayesian observations.
-    Otherwise, final residual qualification can make another counted constraint call.
+    The observation whose constraint rows qualify the returned design is its constraint witness.
+    The reported objective and the feasibility verdict should come from that
+    one observation. The witness rules are:
+
+    - A Bayesian or sampling result identifies the observation of its returned design by
+      ``selected_observation_index``. Its constraint row qualifies the design, with or without a
+      budget, so the final check spends no constraint row. A sampling verdict also requires the
+      finite objective of the documented sampling feasibility rule.
+    - Under a finite evaluation budget, other results take the witness in this order: (1) the
+      result's own record of the returned design, ``final_constraints`` of a constrained,
+      pattern-search, Nelder-Mead, or CMA-ES result; (2) the verified observations of the
+      returned design from all batches, for example for a population member found in an
+      earlier generation, when they all agree on one feasibility verdict. An objective batch
+      whose constraint rows were also observed is verified evidence, whatever the number of
+      objective columns and whether or not its values are finite. A non-finite value (NaN or
+      an infinity) says nothing about the constraint rows of its design, so it does not
+      remove that observation from the feasibility evidence. The incumbent observation (the
+      best feasible design seen) is one of these verified observations; it also requires one
+      raw scalar objective per row, because the boundary does not scalarize, and only a row
+      with a finite value can become the incumbent. The finiteness filter therefore applies
+      only to incumbent selection.
+      Rule (2) is a fallback for methods that keep no witness, for example differential
+      evolution, the genetic algorithm, particle swarm, and the gradient methods. It matches
+      the returned point by coordinate equality alone, so it does not know which observation
+      the solver accepted. Equal coordinates with conflicting verdicts occur only for a noisy
+      or stateful callback. Then no observation can be chosen safely, so rule (2) certifies
+      nothing and the final qualification query runs. When the verdicts agree, every verified
+      observation of the design gives the same verdict, but the reported objective can still
+      come from another observation of the same design. Only verified observations take part:
+      an objective batch without matched constraint rows, or with an output that is not one
+      row per design, is not verified evidence. Rule (1) has no such limit, because the solver
+      keeps the witness of the accepted observation itself.
+      Effect on budgeted row counts: a non-finite batch can add or remove the final
+      qualification query, one query at the returned design. A completed query costs one
+      constraint row per nonlinear callback: one row for a ``combined`` callback, and two rows
+      for separate ``inequality`` and ``equality`` callbacks. When the batch holds the only
+      observation of the returned design, rule (2) certifies the design and no query runs.
+      When its verdict at the returned design conflicts with another observation, rule (2)
+      certifies nothing, and the query runs or ends in the budget stop below. Each callback
+      reserves its own row, so the budget can deny the equality callback after the inequality
+      callback has spent its row. Objective rows and runs without a budget do not change.
+    - Without a budget, or without such an observation, final residual qualification makes
+      another counted constraint call: a fresh query can differ for a noisy or stateful callback.
+      A finite budget that denies this query gives the budget-stop result described below.
+
+    A NaN objective value marks a run without an evaluated design, for example after a denied
+    initial batch; then no constraint query runs and ``feasible`` is None.
     Qualification updates feasible and success together; converged infeasible results receive
     INFEASIBLE status. This verdict also sets ``solver_status``, because it describes the solver
     run. A converged status never comes from best-feasible selection, so the two statuses agree.
     Result subclasses also keep useful_completion consistent with verified feasibility.
+    When the evaluation budget denies the final constraint check, the result keeps its design,
+    with ``feasible=None`` (unavailable), ``success=False``, and status ``MAX_EVALUATIONS``;
+    ``solver_status`` keeps the nominal termination of the solver.
 
     Save the effective scalarization and constraint-merit policy in ``evaluation_options``:
     the ``evaluation`` field of the solver options, or the default policy when the options have
@@ -117,33 +169,49 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
         Raises
         ------
         EvaluationBudgetExceededError
-            A callback batch would exceed its row limit in ``problem.evaluation_budget``.
+            A callback batch of the solver run would exceed the total row limit in
+            ``problem.evaluation_budget``. A denied final feasibility check does not raise.
         """
         rows = {"objective": 0, "constraints": 0}
         batches = {"objective": 0, "constraints": 0}
         incumbent: tuple[FloatArray, float] | None = None
-        verified_evidence: tuple[FloatArray, BoolArray] | None = None
+        # One (design rows, feasibility flags) entry per objective batch with matched constraint
+        # rows. The final check compares the flags of every entry row at the returned design.
+        # The finite budget bounds the stored rows, so the memory is about
+        # 8 * total * n_variables bytes, the size of a full evaluated-design history.
+        verified_evidence: list[tuple[FloatArray, BoolArray]] = []
         last_objective: tuple[FloatArray, object] | None = None
         last_constraints: dict[str, tuple[FloatArray, object]] = {}
 
         def capture_incumbent() -> None:
             """Reuse matched callback evidence without spending final-check rows.
 
-            Match the last objective design rows with recorded constraint design rows.
-            Select the lowest finite feasible scalar objective without making another callback
-            request.
+            Match the last objective design rows with recorded constraint design rows. Append the
+            feasibility flags of a matched batch to the retained evidence, whatever the number of
+            objective columns and whether or not its values are finite. The final check
+            certifies a design from this evidence only when all of its rows at that design agree.
+            Then select the lowest feasible objective among the rows with a finite value when the
+            objective gives one raw scalar per row, without making another callback request.
+            The finiteness filter applies only to this incumbent selection: a NaN cannot be
+            ranked, and an infinite value is not a useful best design.
             """
-            nonlocal incumbent, verified_evidence
+            nonlocal incumbent
             if last_objective is None:
                 return
             points, raw = last_objective
             try:
                 values = as_float_array(raw, name="objective")
-                if values.size != points.shape[0] or values.ndim > 2:
+                count = points.shape[0]
+                # Accept the shapes that ObjectiveEvaluator accepts: a matrix with one row per
+                # design, one scalar per design, or the objective vector of a single design.
+                one_row_per_design = (values.ndim == 2 and values.shape[0] == count) or (
+                    values.ndim < 2 and (values.size == count or count == 1)
+                )
+                # A non-finite value still leaves a valid observation of the constraint rows, so
+                # it does not stop evidence capture here.
+                if not one_row_per_design or values.size == 0:
                     return
-                values = values.reshape(-1)
-                if not np.all(np.isfinite(values)):
-                    return
+                values = values.reshape(count, -1)
                 feasible = problem.domain_contains(points)
                 if problem.linear_constraints is not None:
                     # Linear rows need no callback evidence; coefficient arithmetic checks them.
@@ -176,12 +244,18 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                                 <= source.tolerance,
                                 axis=1,
                             )
-                verified_evidence = points.copy(), feasible.copy()
-                indices = np.flatnonzero(feasible)
+                verified_evidence.append((points.copy(), feasible.copy()))
+                # The incumbent ranks raw objective values, so it needs one scalar per row. The
+                # boundary does not scalarize, so a vector objective gives no incumbent.
+                if values.shape[1] != 1:
+                    return
+                scalars = values[:, 0]
+                # Only a feasible row with a finite value can become the incumbent.
+                indices = np.flatnonzero(feasible & np.isfinite(scalars))
                 if indices.size:
-                    best = int(indices[np.argmin(values[indices])])
-                    if incumbent is None or values[best] < incumbent[1]:
-                        incumbent = points[best].copy(), float(values[best])
+                    best = int(indices[np.argmin(scalars[indices])])
+                    if incumbent is None or scalars[best] < incumbent[1]:
+                        incumbent = points[best].copy(), float(scalars[best])
             except (TypeError, ValueError):
                 # Leave callback validation errors to the consuming evaluator.
                 # Evidence capture must not replace those errors.
@@ -200,7 +274,8 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             callback : Callable
                 User objective or nonlinear constraint callback that takes design rows.
             kind : str
-                Counter and budget field: ``"objective"`` or ``"constraints"``.
+                Counter: ``"objective"`` or ``"constraints"``. Both counters share the total
+                row limit.
             channel : str
                 Evidence slot of a constraint callback: ``"combined"``, ``"inequality"``, or
                 ``"equality"``. Objective callbacks use the default ``"objective"``.
@@ -215,10 +290,12 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             def evaluate(points: object) -> T:
                 """Reserve the complete batch, invoke the callback, and retain budget evidence.
 
-                Reject a batch before invocation when its rows exceed the remaining limit.
+                Reject a batch before invocation when its rows exceed the remaining total limit,
+                the limit minus the rows of both callback kinds so far.
                 Record work at the callback boundary so rejected batches spend no model rows.
                 With an evaluation budget, keep the latest design rows and output of this channel,
-                so a budget stop can report the best feasible design seen so far (the incumbent).
+                so a budget stop can report the best feasible design seen so far (the incumbent)
+                and the final check can reuse the observed constraint rows of the returned design.
 
                 Parameters
                 ----------
@@ -233,14 +310,15 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 Raises
                 ------
                 EvaluationBudgetExceededError
-                    The rows of this batch would exceed the row limit of ``kind``. The batch is
-                    not invoked and not counted.
+                    The rows of this batch would exceed the total row limit. The batch is not
+                    invoked and not counted.
                 """
                 nonlocal last_objective
                 sample_count = as_points(points).shape[0]
                 budget = problem.evaluation_budget
-                limit = None if budget is None else getattr(budget, kind)
-                if limit is not None and rows[kind] + sample_count > limit:
+                limit = None if budget is None else budget.total
+                used = rows["objective"] + rows["constraints"]
+                if limit is not None and used + sample_count > limit:
                     raise EvaluationBudgetExceededError(
                         kind, sample_count, rows, batches, incumbent
                     )
@@ -304,54 +382,115 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
         if isinstance(result, OptimizationResult):
             feasible = bool(problem.domain_contains(result.point)[0])
             captured_feasibility: bool | None = None
-            if isinstance(result, BayesianOptimizationResult):
-                # Select objective and constraint evidence by observation row.
-                # Fresh constraint-only measurements and coordinate matches can
-                # refer to different noisy observations at the same design.
-                captured_feasibility = bool(
-                    result.selected_constraints.feasible(result.constraint_tolerance)[0]
-                )
-            elif problem.evaluation_budget is not None:
-                if verified_evidence is not None:
-                    points, flags = verified_evidence
-                    matching = np.flatnonzero(np.all(points == result.point, axis=1))
-                    if matching.size:
-                        captured_feasibility = bool(flags[matching[0]])
-                if incumbent is not None and np.array_equal(incumbent[0], result.point):
-                    captured_feasibility = True
+            # A NaN objective marks a run without an evaluated design: the budget denied the
+            # initial batch. No design can be qualified, so no constraint query runs.
+            # Bayesian feasibility evidence comes only from a
+            # selected observation, so a denied fresh final observation also leaves it
+            # unavailable. In both cases the solver already reports MAX_EVALUATIONS.
+            evidence_unavailable = bool(np.isnan(result.objective_value))
+            if isinstance(result, (BayesianOptimizationResult, SamplingResult)):
+                # These results identify the observation of the returned design by row, so
+                # select its constraint row, with or without a budget. A fresh constraint-only
+                # query would cost a row, and for a noisy callback it can describe another
+                # observation than the one that supplied the objective.
+                if (
+                    evidence_unavailable
+                    or result.selected_observation_index is None
+                    or (
+                        isinstance(result, BayesianOptimizationResult)
+                        and result.final_reevaluated is False
+                    )
+                ):
+                    evidence_unavailable = True
+                elif isinstance(result, BayesianOptimizationResult):
+                    captured_feasibility = bool(
+                        result.selected_constraints.feasible(result.constraint_tolerance)[0]
+                    )
+                else:
+                    # The sampling feasibility rule also requires a finite objective.
+                    captured_feasibility = bool(result.selected_constraints.feasible()[0]) and bool(
+                        np.isfinite(result.objective_value)
+                    )
+            elif problem.evaluation_budget is not None and not evidence_unavailable:
+                # Under a finite budget, take the constraint witness of the returned design in
+                # this order: (1) the result's own record of that design (final_constraints of
+                # a constrained, pattern-search, Nelder-Mead, or CMA-ES result), the witness of
+                # the accepted observation; (2) the verified observations of that design from
+                # all batches, when they all agree on one verdict. Rule (2) matches coordinates
+                # only, so it serves only results that keep no witness of their own. It cannot
+                # tell which equal-coordinate observation the solver accepted. Conflicting
+                # verdicts come from a noisy or stateful callback, so rule (2) then certifies
+                # nothing and the final query below runs. The incumbent observation is one of
+                # these verified observations, so it needs no separate rule.
+                recorded = getattr(result, "final_constraints", None)
+                if isinstance(recorded, ConstraintValues) and recorded.sample_count == 1:
+                    captured_feasibility = bool(recorded.feasible()[0])
+                else:
+                    verdicts: set[bool] = set()
+                    for points, flags in verified_evidence:
+                        matching = np.all(points == result.point, axis=1)
+                        verdicts.update(bool(flag) for flag in flags[matching])
+                    if len(verdicts) == 1:
+                        # One observation, or several that agree: the verdict does not depend on
+                        # which of them the solver accepted.
+                        captured_feasibility = verdicts.pop()
+            qualification_denied = False
             if captured_feasibility is not None:
                 feasible = feasible and captured_feasibility
-            elif instrumented.has_constraints:
-                feasible = feasible and bool(
-                    instrumented.evaluate_constraints(result.point).feasible()[0]
-                )
+            elif instrumented.has_constraints and feasible and not evidence_unavailable:
+                try:
+                    feasible = bool(instrumented.evaluate_constraints(result.point).feasible()[0])
+                except EvaluationBudgetExceededError:
+                    # The budget denied the final check, so feasibility is unavailable.
+                    qualification_denied = True
             # Save the evaluation policy of the solver options, or the default policy when the
             # options define none. A result rebuilds its merit from this policy and its problem.
             controls = kwargs.get("options")
             evaluation = getattr(controls, "evaluation", EvaluationOptions())
-
-            # This decorator owns the final feasibility verdict for every point method.
-            # INFEASIBLE replaces only a converged status; budget and stop statuses stay.
-            becomes_infeasible = result.converged and not feasible
-            result = replace(
-                result,
-                feasible=feasible,
-                success=result.success and feasible,
-                status=OptimizationStatus.INFEASIBLE if becomes_infeasible else result.status,
-                solver_status=OptimizationStatus.INFEASIBLE
-                if becomes_infeasible
-                else result.solver_status,
-                message="The final design violates constraints."
-                if becomes_infeasible
-                else result.message,
-                evaluation_options=evaluation
-                if result.evaluation_options is None
-                else result.evaluation_options,
+            evaluation_options = (
+                evaluation if result.evaluation_options is None else result.evaluation_options
             )
+
+            if evidence_unavailable:
+                # The solver set the budget status; a Bayesian solver also kept its loop status.
+                result = replace(
+                    result, feasible=None, success=False, evaluation_options=evaluation_options
+                )
+            elif qualification_denied:
+                # A denied required query is a budget stop: the design stays, its feasibility is
+                # unavailable, and solver_status keeps the nominal termination of the solver.
+                result = replace(
+                    result,
+                    feasible=None,
+                    success=False,
+                    status=OptimizationStatus.MAX_EVALUATIONS,
+                    solver_status=result.solver_status,
+                    message=result.message
+                    + " The evaluation budget denied the final feasibility check.",
+                    evaluation_options=evaluation_options,
+                )
+            else:
+                # This decorator owns the final feasibility verdict for every point method.
+                # INFEASIBLE replaces only a converged status; budget and stop statuses stay.
+                becomes_infeasible = result.converged and not feasible
+                result = replace(
+                    result,
+                    feasible=feasible,
+                    success=result.success and feasible,
+                    status=OptimizationStatus.INFEASIBLE if becomes_infeasible else result.status,
+                    solver_status=OptimizationStatus.INFEASIBLE
+                    if becomes_infeasible
+                    else result.solver_status,
+                    message="The final design violates constraints."
+                    if becomes_infeasible
+                    else result.message,
+                    evaluation_options=evaluation_options,
+                )
             if isinstance(result, BayesianOptimizationResult):
                 # A Bayesian result adds useful-completion evidence; it requires feasibility too.
                 result = replace(
-                    result, useful_completion=bool(result.useful_completion) and feasible
+                    result,
+                    useful_completion=bool(result.useful_completion) and result.feasible is True,
                 )
         return replace(
             result,
@@ -367,3 +506,34 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
         )
 
     return cast(Callable[Concatenate[OptimizationProblem, P], R], counted)
+
+
+def with_row_cap(problem: OptimizationProblem, row_cap: int) -> OptimizationProblem:
+    """Return a copy of ``problem`` whose evaluation budget also enforces a solver row cap.
+
+    Nelder-Mead and CMA-ES own a ``max_evaluations`` option with the meaning of
+    ``MaxFunctionEvaluations``: one total cap on the objective and nonlinear constraint callback
+    rows, including the final feasibility check. The accounting boundary enforces a cap only
+    through ``problem.evaluation_budget``, so the copy holds the smaller of the two caps. The
+    solver returns the constraint witness of its accepted design in ``final_constraints``, and
+    under this finite budget the final check reuses it without a new callback row. A final
+    check without a witness that does not fit the cap ends the run with ``MAX_EVALUATIONS`` and
+    ``feasible=None``, and ``solver_status`` keeps the nominal termination.
+    budget-stop contract).
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Caller's problem, with or without an evaluation budget.
+    row_cap : int
+        Positive solver cap on the total callback rows.
+
+    Returns
+    -------
+    OptimizationProblem
+        Copy with ``evaluation_budget.total = min(row_cap, problem budget)``; an unlimited
+        problem budget (None, or a total of None) gives ``row_cap``.
+    """
+    budget = problem.evaluation_budget
+    total = row_cap if budget is None or budget.total is None else min(row_cap, budget.total)
+    return replace(problem, evaluation_budget=EvaluationBudget(total=total))

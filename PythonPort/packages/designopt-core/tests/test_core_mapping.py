@@ -26,6 +26,7 @@ from designopt.core import (
     FunctionalDesignBatch,
     MappingResult,
     SurrogateMapping,
+    SurrogateMappingOutput,
     coerce_mapping_result,
     evaluate_samples,
 )
@@ -275,6 +276,26 @@ def test_fixed_functional_points_replace_free_nodes_and_transform_design_data() 
         )
 
 
+def test_equal_endpoint_location_domain_accepts_one_node_and_rejects_two() -> None:
+    """The one-node midpoint of the domain [2, 2] is 2, so the function is constant there."""
+    setup = ContinuousVariableMapping.from_design_spaces(
+        lambda rows: np.array([[row[0](2.0)] for row in rows]),
+        [[2.0], [2.0]],
+        [[0.0], [1.0]],
+        [0.4],
+    )
+    assert_allclose(setup.mapping.parameter_points[0], [2.0])
+    assert_allclose(setup.mapping.response(np.array([[0.6]])).performance, [[0.6]], atol=1e-14)
+    with pytest.raises(ValueError, match="equal-endpoint"):
+        ContinuousVariableMapping.from_design_spaces(
+            lambda _: 0,
+            [[2.0], [2.0]],
+            [[0.0], [1.0]],
+            [0.4],
+            number_of_free_interpolation_nodes=2,
+        )
+
+
 def test_fully_fixed_functional_variable_accepts_zero_free_values() -> None:
     setup = ContinuousVariableMapping.from_design_spaces(
         lambda rows: np.array([[row[0](0.7)] for row in rows]),
@@ -310,6 +331,40 @@ def test_surrogate_mapping_unwraps_prediction_data_field() -> None:
 def test_surrogate_predictions_remain_finite(value: float) -> None:
     with pytest.raises(ValueError, match="finite"):
         SurrogateMapping(performance_model=lambda rows: [[value]]).response([[0.0]])
+
+
+def test_design_outside_trusted_range_never_reaches_the_predictor_and_gets_inf() -> None:
+    """The box [0, 1] admits x = 0.5 only. The model predicts 2x and refuses x = 5.
+
+    The design x = 5 is skipped before prediction, so it gets +inf and the refusal never
+    happens. The empty box [inf; -inf] sends a zero-row query, which declares one column.
+    """
+    queries: list[FloatArray] = []
+
+    def model(rows: FloatArray) -> FloatArray:
+        queries.append(rows.copy())
+        if np.any(rows > 1.0):
+            raise ValueError("outside the training range")
+        return 2.0 * rows
+
+    result = SurrogateMapping(
+        performance_model=model, performance_trusted_range=np.array([[0.0], [1.0]])
+    ).response(np.array([[0.5], [5.0]]))
+    output = cast(SurrogateMappingOutput, result.metadata)
+    assert_array_equal(result.performance, [[1.0], [np.inf]])
+    assert_array_equal(queries[0], [[0.5]])
+    assert_array_equal(output.performance_prediction_skipped, [False, True])
+    assert output.physical_feasibility_prediction_skipped is None
+    empty = SurrogateMapping(
+        performance_model=model, performance_trusted_range=np.array([[np.inf], [-np.inf]])
+    ).response(np.array([[0.5]]))
+    assert queries[1].shape == (0, 1)
+    assert_array_equal(empty.performance, [[np.inf]])
+    assert cast(SurrogateMappingOutput, empty.metadata).performance_output is None
+    with pytest.raises(ValueError, match="without NaN"):
+        SurrogateMapping(
+            performance_model=model, performance_trusted_range=np.array([[np.nan], [1.0]])
+        )
 
 
 @pytest.mark.parametrize("n_sample", [0, 1, 3])

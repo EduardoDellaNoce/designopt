@@ -80,9 +80,9 @@ def test_xray_records_survive_pickle_round_trip() -> None:
     restored = pickle.loads(pickle.dumps(variable))
     assert restored == variable
     assert type(restored) is facade.DesignVariable
-    plan = facade.XRayWorkPlan(((0, 1),), 2, 2, 2, 1, 128, 2, 256)
+    plan = facade.XRayWorkPlan(((0, 1),), 2, 2, 2, 1)
     assert pickle.loads(pickle.dumps(plan)) == plan
-    optimization_plan = facade.XRayOptimizationWorkPlan(1, 2, 30, 10, 4_096)
+    optimization_plan = facade.XRayOptimizationWorkPlan(1, 2, 30, 10)
     assert pickle.loads(pickle.dumps(optimization_plan)) == optimization_plan
 
 
@@ -124,9 +124,9 @@ def test_parameter_scalar_buffers_cannot_change_parameter_values() -> None:
 
 def test_resource_limits_accept_a_raised_value_and_reject_a_nonpositive_one() -> None:
     """A caller sets a larger limit directly; zero is not a limit and raises."""
-    assert XRayResourceLimits(maximum_pairs=513).maximum_pairs == 513
-    with pytest.raises(ValueError, match="maximum_pairs"):
-        XRayResourceLimits(maximum_pairs=0)
+    assert XRayResourceLimits(maximum_sheets=17).maximum_sheets == 17
+    with pytest.raises(ValueError, match="maximum_sheets"):
+        XRayResourceLimits(maximum_sheets=0)
 
 
 def test_variable_replacement_keeps_unedited_records_and_rejects_invalid_proposals() -> None:
@@ -205,15 +205,6 @@ def test_quantity_replacement_accepts_open_limits_and_rejects_reversed_limits() 
         )
     assert domain.quantities_of_interest == prior
     assert domain.revision == revision
-
-
-def test_inactive_quantity_has_open_effective_limits() -> None:
-    """Deactivation opens only that quantity's effective limits [-inf, inf]."""
-    domain = _bounded_domain()
-    domain.set_quantities_of_interest(
-        [domain.quantities_of_interest[0], replace(domain.quantities_of_interest[1], active=False)]
-    )
-    np.testing.assert_allclose(domain.active_qoi_limits, [[0, -np.inf], [10, np.inf]])
 
 
 def test_display_only_quantity_edits_keep_the_revision() -> None:
@@ -433,18 +424,28 @@ def test_every_option_input_form_owns_nested_values(form: str, option: str) -> N
 
 
 @pytest.mark.parametrize("automatic", [None, ""])
-def test_automatic_sample_setting_checks_proposed_work_and_retains_previous_count(
+def test_configuration_above_the_total_sample_rule_stays_editable_and_the_request_rejects_it(
     automatic: object,
 ) -> None:
-    """A small old count cannot admit an automatic count above the explicit sample limit."""
-    domain = _two_row_domain(
+    """The domain stores an automatic count above the total-sample rule; the work plan raises.
+
+    38 variables give 703 pairs. Two samples each are 1,406 rows; the automatic 3,000 samples
+    each are 2,109,000 rows, above the limit of 2,000,000. The rule belongs to the projection
+    request. Selecting fewer pairs next therefore admits the same sample setting.
+    """
+    domain = XRayDomain(
         lambda samples: samples[:, :1],
-        resource_limits=XRayResourceLimits(maximum_samples_per_plot=10),
+        tuple(DesignVariable(f"x{index}", 0, 1, 0, 1) for index in range(38)),
+        (QuantityOfInterest("q", upper=0.5),),
+        number_samples_per_plot=2,
     )
-    with pytest.raises(ValueError, match="samples"):
-        domain.configure(number_samples_per_plot=automatic)
-    assert domain.number_samples_per_plot == 2
-    assert domain.plan_workload().samples_per_pair == 2
+    assert domain.plan_workload().sample_count == 1_406
+    domain.configure(number_samples_per_plot=automatic)
+    assert domain.number_samples_per_plot is None
+    with pytest.raises(ValueError, match="total projection samples"):
+        domain.plan_workload()
+    domain.set_plot_desired_pairs(((0, 1), (2, 3)))
+    assert domain.plan_workload().sample_count == 6_000
 
 
 @pytest.mark.parametrize("automatic", [None, ""])
@@ -469,11 +470,13 @@ def test_empty_domain_requires_variables_and_evaluator_for_dependent_operations(
         XRayDomain(resource_limits={})
 
 
-def test_raw_function_mapping_receives_parameters_and_active_qoi_limits() -> None:
-    """Pass the offset parameter and classify normalized raw responses against active limits.
+def test_raw_function_mapping_receives_parameters_and_masks_inactive_quantities() -> None:
+    """Pass the offset parameter and keep the declared limits; only the optimizer masks.
 
     The mapping returns 3 and 5. Against upper limit four, division by four gives -0.25 and 0.25.
-    Disabling that requirement neutralizes its deficit even when the raw response exceeds four.
+    After disabling the requirement, the raw response 102 still has the deficit
+    (102 - 4) / 4 = 24.5 in ``limit_evaluator``, and the optimizer evaluator
+    ``effective_evaluator`` gives the neutral deficit negative infinity.
     """
     calls: list[np.ndarray] = []
 
@@ -492,8 +495,10 @@ def test_raw_function_mapping_receives_parameters_and_active_qoi_limits() -> Non
     assert_allclose(calls[0], [2])
 
     domain.set_quantities_of_interest([replace(domain.quantities_of_interest[0], active=False)])
+    raw = domain.limit_evaluator().evaluate(np.array([[100.0, 0.0]]))
+    assert_allclose(raw.performance_deficit[0, 0], 24.5)
     disabled = domain.effective_evaluator().evaluate(np.array([[100.0, 0.0]]))
-    assert disabled.performance_deficit[0, 0] <= 0
+    assert np.isneginf(disabled.performance_deficit[0, 0])
 
 
 def test_raw_mapping_conversion_policies_and_physical_limits_are_domain_owned() -> None:

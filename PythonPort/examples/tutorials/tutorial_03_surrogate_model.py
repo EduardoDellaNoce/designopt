@@ -59,8 +59,9 @@ def run(*, figure_path: str | Path | None = None) -> dict[str, float]:
         ``"gaussian_process"``. Lower values indicate better predictions on this validation
         grid, which gives the same result on every run. ``"constant_prediction"`` holds the
         reference RMSE of predicting the training mean everywhere.
-        ``"gaussian_process_length_scale"`` and ``"gaussian_process_noise"`` hold the
-        fitted covariance settings in standardized input and output units.
+        ``"gaussian_process_length_scale"`` holds the fitted length scale in standardized
+        input units. ``"gaussian_process_noise"`` holds the fitted observation-noise
+        standard deviation in response units.
 
     Notes
     -----
@@ -70,21 +71,37 @@ def run(*, figure_path: str | Path | None = None) -> dict[str, float]:
     squared prediction error, in the units of the response.
     The constant prediction of the training mean ignores the design. Its RMSE, about 0.31
     here, is the reference that a useful surrogate must clearly beat.
+    The default Gaussian-process fit has two stages. First, it compares five kernel
+    families and four trend (mean-basis) families by 5-fold cross-validation and keeps
+    the pair with the smallest held-out error. Second, it fits the continuous settings of
+    that pair by maximizing the marginal likelihood of the data.
+    This lesson fixes one pair instead: the squared-exponential kernel and the constant
+    trend (``kernel_candidates=None`` and ``basis_candidates=None``). Only the second stage
+    runs, so the lesson makes one fit instead of 101. The reason is the small sample.
+    Each fold withholds two of the nine designs, which leaves gaps of 0.5 in an oscillation
+    with a period of about 0.79. The held-out error then favors the quadratic trend, and
+    the final fit treats the oscillation as noise: its validation RMSE is about 0.073,
+    close to the polynomial. The fixed pair follows the oscillation, with an RMSE of about
+    0.009. To see the default selection, remove the two arguments; ``selected_kernel`` and
+    ``selected_basis`` report the chosen families.
     The length scale sets how far apart two designs can be and still have correlated
-    responses. Fitting chooses it by maximizing the marginal likelihood of the data.
-    That likelihood can have several local optima. With one start, this example stops at a
-    length scale near zero and predicts a constant. The default five starts find a larger
-    length scale that follows the oscillation.
+    responses. The marginal likelihood can have several local optima; the
+    ``optimizer_starts`` option adds starting points at extra cost.
     """
     training = np.linspace(-1.0, 1.0, 9)[:, None]
     measures = true_response(training)
     validation = (training[:-1] + training[1:]) / 2.0
     truth = true_response(validation)
     polynomial = PolynomialSurrogate(4).fit(training, measures)
-    gaussian = GaussianProcessSurrogate().fit(training, measures)
+    # One fixed family: the default "squared_exponential" kernel and "constant" trend.
+    gaussian = GaussianProcessSurrogate(kernel_candidates=None, basis_candidates=None).fit(
+        training, measures
+    )
     polynomial_prediction = polynomial.predict(validation).mean
     gaussian_prediction = gaussian.predict(validation).mean
-    length_scale, noise = gaussian.fitted_length_scale, gaussian.fitted_noise
+    # Each output has its own fitted settings; this lesson has one output.
+    length_scale = gaussian.fitted_length_scale
+    noise = gaussian.fitted_noise_standard_deviation
     if length_scale is None or noise is None:
         raise RuntimeError("the fitted Gaussian process must report its covariance settings")
 
@@ -113,8 +130,8 @@ def run(*, figure_path: str | Path | None = None) -> dict[str, float]:
         "polynomial": float(np.sqrt(np.mean((polynomial_prediction - truth) ** 2))),
         "gaussian_process": float(np.sqrt(np.mean((gaussian_prediction - truth) ** 2))),
         "constant_prediction": float(np.sqrt(np.mean((np.mean(measures) - truth) ** 2))),
-        "gaussian_process_length_scale": float(length_scale[0]),
-        "gaussian_process_noise": noise,
+        "gaussian_process_length_scale": float(length_scale[0, 0]),
+        "gaussian_process_noise": float(noise[0]),
     }
 
 
@@ -124,6 +141,7 @@ if __name__ == "__main__":
     print(f"Gaussian-process RMSE: {errors['gaussian_process']:.4f}")
     print(f"constant-prediction RMSE (reference): {errors['constant_prediction']:.4f}")
     print(
-        f"Gaussian-process length scale {errors['gaussian_process_length_scale']:.3g}, "
-        f"noise {errors['gaussian_process_noise']:.3g} (standardized units)"
+        f"Gaussian-process length scale {errors['gaussian_process_length_scale']:.3g} "
+        f"(standardized input units), noise standard deviation "
+        f"{errors['gaussian_process_noise']:.3g} (response units)"
     )

@@ -1,23 +1,44 @@
 """Minimize a bounded scalar objective with population difference directions.
 
-The solver fills the initial population, generates donor designs, and keeps strict scalar
-improvements. It returns the best design, initial and final populations, status, counts, and
-retained generations. The default convergence test compares the largest and smallest current
-population objectives.
+The solver fills the initial population, generates one trial design per population row, and keeps
+strict scalar improvements. It returns the best design, initial and final populations, status,
+counts, and retained generations. The default convergence test compares the largest and smallest
+current population objectives; the population has at least four members, so this range is
+meaningful.
 
-For each target, choose three distinct population rows a, b, c and form a donor a + F*(b-c). Donor
-rows may include the target. The difference between two designs supplies a direction and scale from
-the current population. The solver reduces F when necessary to keep the donor inside the bounds,
-then projects the design domain. A Bernoulli decision selects either the complete donor vector or
-the complete target vector. This implementation uses whole-vector crossover rather than
-component-wise binomial crossover.
+Each generation applies the canonical DE/rand/1/bin scheme of Storn and Price to every population
+row i, called the target row x_i:
 
-Only selected donors need objective evaluations. Equal values leave the target unchanged.
+1. Mutation: choose three distinct rows r1, r2, r3, all different from i, and form the donor
+   vector v_i = x_r1 + F*(x_r2 - x_r3) with the mutation factor F. Project the donor onto the
+   design domain: clip each coordinate that leaves the box to its nearest bound, and round each
+   integer coordinate to an integer inside its bounds.
+2. Binomial recombination: build the trial vector u_i coordinate by coordinate. Take u_ij = v_ij
+   when a uniform draw is at most the crossover constant CR, or when j is the one forced
+   coordinate j_rand drawn for row i; otherwise keep u_ij = x_ij.
+3. Evaluation: evaluate each trial that differs from its target. A trial equal to its target
+   reuses the known target value.
+4. Selection: replace the target only when its trial objective is strictly smaller.
+
+Theory. The difference x_r2 - x_r3 scales with the population spread, so the step size adapts as
+the population contracts. Excluding the target row from r1, r2, r3 keeps every donor independent
+of its own target, as the canonical scheme requires. Binomial crossover mixes target and donor per
+coordinate; the forced coordinate j_rand guarantees that every trial takes at least one coordinate
+from its donor, so CR=0 still varies one coordinate per row and CR=1 copies the whole donor.
+Per-coordinate clipping is the Euclidean projection onto the box: a row on one bound keeps moving
+in its other coordinates. Rounding is the Euclidean projection onto the integers inside the
+bounds. The donor is projected before crossover and every target already lies in the domain, so
+every trial lies in the domain. A trial can still equal its target, for example when clipping
+returns a donor coordinate to the bound that the target already holds; reusing the known value
+then saves a callback row and changes no deterministic result. Strict improvement makes each row
+objective nonincreasing. Population differences do not prove a global minimum.
+
 Each retained DifferentialEvolutionIteration stores the source population, donor indices and
-vectors, trial vectors, and selection masks.
-Its population contains the designs after accepted replacements.
+vectors, the coordinate recombination mask with its forced coordinates, trial vectors, and the
+selection mask. Its population contains the designs after accepted replacements.
 
-A Bernoulli decision is a random yes-or-no choice with the configured crossover probability.
+Reference: R. Storn and K. Price, Differential evolution - a simple and efficient heuristic for
+global optimization over continuous spaces, Journal of Global Optimization 11 (1997) 341-359.
 
 Examples
 --------
@@ -55,6 +76,7 @@ from designopt.point.evaluation import ObjectiveEvaluator
 from designopt.point.methods.population import (
     PopulationConvergence,
     PopulationSampler,
+    _denied_initial_population_result,
     _initialize_population,
     _population_has_converged,
     _population_result,
@@ -62,6 +84,7 @@ from designopt.point.methods.population import (
 from designopt.point.options import PopulationOptions
 from designopt.point.problem import OptimizationProblem, _normalize_real_fields
 from designopt.point.results import (
+    EvaluationBudgetExceededError,
     OptimizationStatus,
     PopulationIteration,
     PopulationOptimizationResult,
@@ -73,28 +96,32 @@ from designopt.point.results import (
 class DifferentialEvolutionOptions(PopulationOptions):
     """Differential evolution controls.
 
-    These controls set donor displacement and the probability of selecting a whole donor row. The
-    population must contain at least three designs to choose distinct donor sources. mutation_factor
-    must lie strictly between zero and one.
+    These controls set the donor displacement and the per-coordinate crossover constant. Each
+    target needs three other distinct rows, so the population must contain at least four designs.
+    The inherited ``population_size`` defaults to 40.
 
     Attributes
     ----------
     mutation_factor : float
-        Scale factor applied to the difference vector when generating mutants.
+        Mutation factor F in (0, 2], default 0.8. It scales the difference x_r2 - x_r3 that
+        forms the donor vector v = x_r1 + F*(x_r2 - x_r3). Values above one give steps longer
+        than the population differences.
     crossover_probability : float
-        Probability of selecting the complete donor row as one target trial.
-        A selected trial replaces the target only after strict scalar improvement.
+        Crossover constant CR in [0, 1], default 0.5: the probability that one trial coordinate
+        comes from the donor vector. The forced coordinate j_rand comes from the donor in every
+        case, so CR=0 takes exactly one coordinate from the donor and CR=1 copies the whole
+        donor. A trial replaces its target only after strict scalar improvement.
     """
 
     mutation_factor: float = 0.8
     crossover_probability: float = 0.5
 
     def __post_init__(self) -> None:
-        """Validate population controls and whole-vector crossover parameters.
+        """Validate population controls and binomial-crossover parameters.
 
-        Require at least three members for distinct donor sources.
-        Bound mutation and crossover factors to preserve their search and probability meanings.
-        Freeze the inherited evaluation and retention configuration.
+        Require at least four members, so each target has three other distinct donor sources.
+        Bound the mutation factor to (0, 2] and the crossover constant to [0, 1], the domains of
+        the canonical scheme. Freeze the inherited evaluation and retention configuration.
 
         Raises
         ------
@@ -103,10 +130,13 @@ class DifferentialEvolutionOptions(PopulationOptions):
         """
         _normalize_real_fields(self)
         PopulationOptions.__post_init__(self)
-        if self.population_size < 3:
-            raise ValueError("differential evolution requires at least three candidates.")
-        if not 0.0 < self.mutation_factor < 1.0:
-            raise ValueError("mutation_factor must lie in (0, 1).")
+        if self.population_size < 4:
+            raise ValueError(
+                "differential evolution requires at least four candidates: each target needs "
+                "three other distinct rows."
+            )
+        if not 0.0 < self.mutation_factor <= 2.0:
+            raise ValueError("mutation_factor must lie in (0, 2].")
         if not 0.0 <= self.crossover_probability <= 1.0:
             raise ValueError("crossover_probability must lie in [0, 1].")
         ImmutableArrayRecord.__post_init__(self)
@@ -114,24 +144,29 @@ class DifferentialEvolutionOptions(PopulationOptions):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class DifferentialEvolutionIteration(PopulationIteration):
-    """Differential-evolution mutation and selection trace.
+    """Differential-evolution mutation, recombination, and selection trace.
 
     The record describes one generation before and after selection. Source indices refer to
-    starting_population. The recombination mask records a random selection decision that cannot be
-    inferred from equal donor and target coordinates.
+    starting_population. The recombination mask records random per-coordinate decisions that
+    cannot be inferred from equal donor and target coordinates.
 
     Attributes
     ----------
     donor_indices : IntArray
-        Three distinct source-row indices per target, shape (n_population, 3).
+        Rows [r1, r2, r3] of each target, all different from the target row, shape
+        (n_population, 3).
     donor_vectors : FloatArray
-        Projected donor designs before crossover, shape (n_population, n_variables).
+        Projected donor designs x_r1 + F*(x_r2 - x_r3) before crossover, shape
+        (n_population, n_variables).
     trial_vectors : FloatArray
-        Whole-row donor/target choices before acceptance, shape (n_population, n_variables).
+        Binomial-crossover trials before selection, shape (n_population, n_variables).
     recombination_mask : BoolArray
-        Mask recording whether each trial uses its donor (``True``) or target
-        (``False``). Equal donor and target coordinates cannot reveal this
-        selection decision, so the record stores the mask explicitly.
+        Coordinate mask, shape (n_population, n_variables): ``True`` where the trial coordinate
+        comes from the donor and ``False`` where it keeps the target coordinate. Equal donor and
+        target coordinates cannot reveal this decision, so the record stores it.
+    forced_coordinates : IntArray
+        Zero-based forced coordinate j_rand of each target, shape (n_population,). The mask is
+        ``True`` at this coordinate in every row.
     accepted : BoolArray
         Per-target mask of strict scalar improvements accepted into the population.
     """
@@ -140,6 +175,7 @@ class DifferentialEvolutionIteration(PopulationIteration):
     donor_vectors: FloatArray
     trial_vectors: FloatArray
     recombination_mask: BoolArray
+    forced_coordinates: IntArray
     accepted: BoolArray
 
 
@@ -153,11 +189,13 @@ def differential_evolution(
     convergence_function: PopulationConvergence | None = None,
     convergence_options: Mapping[str, object] | None = None,
 ) -> PopulationOptimizationResult:
-    """Minimize a bounded problem with differential evolution.
+    """Minimize a bounded problem with differential evolution (DE/rand/1/bin).
 
-    Use finite bounds and fill missing initial rows with the selected sampler. Three distinct source
-    rows define each donor, and whole-vector crossover chooses which donors to evaluate. Strict
-    improvement makes each target objective nonincreasing across accepted generations.
+    Use finite bounds and fill missing initial rows with the selected sampler. Three distinct rows
+    other than the target define each donor. Binomial crossover with one forced coordinate builds
+    each trial, and only trials that differ from their target are evaluated. Strict improvement
+    makes each target objective nonincreasing across accepted generations. The module docstring
+    lists the four steps of a generation and their theory.
 
     Parameters
     ----------
@@ -185,14 +223,20 @@ def differential_evolution(
         current population with ``options.population_tolerance``.
     convergence_options : Mapping[str, object] | None
         Dictionary-like keyword arguments for ``convergence_function``. Omission passes no
-        keywords. The criterion does not receive the method's option record.
+        keywords. The criterion does not receive the method's option record. Without
+        ``convergence_function``, the default criterion receives them. Its only
+        option, ``tolerance``, replaces ``population_tolerance``, and another name raises
+        TypeError.
 
     Returns
     -------
     PopulationOptimizationResult
         Best design/objective, initial and final populations/objectives,
         termination status, evaluation counts, and differential-evolution
-        generation history.
+        generation history. When ``problem.evaluation_budget`` denies a trial batch, the run
+        stops with status MAX_EVALUATIONS and keeps the last evaluated population; the denied
+        generation has no record. A denied initial population returns the first planned row
+        with a NaN objective.
 
     Notes
     -----
@@ -217,31 +261,59 @@ def differential_evolution(
         {} if sampling_options is None else sampling_options,
     )
     initial_population = population.copy()
-    values = evaluator.values(population)
+    try:
+        values = evaluator.values(population)
+    except EvaluationBudgetExceededError as error:
+        return _denied_initial_population_result(
+            problem, initial_population, error, evaluator, initial_rng_state
+        )
     initial_values = values.copy()
     best_index = int(np.argmin(values))
     best_point, best_objective_value = population[best_index].copy(), float(values[best_index])
     initial_point, initial_objective_value = best_point.copy(), best_objective_value
     history: list[DifferentialEvolutionIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
+    # Declare the extents as int; ndarray.shape is typed as a tuple of Any.
+    size: int
+    dimension: int
+    size, dimension = population.shape
+    rows = np.arange(size)
     for iteration in range(1, options.max_iterations + 1):
         previous_population = population.copy()
         previous_values = values.copy()
         previous_best_point = best_point.copy()
         previous_best_objective_value = best_objective_value
-        donor_indices = np.empty((options.population_size, 3), dtype=np.int64)
-        for row in range(options.population_size):
-            donor_indices[row] = generator.choice(options.population_size, size=3, replace=False)
-        initial = population[donor_indices[:, 0]]
-        direction = population[donor_indices[:, 1]] - population[donor_indices[:, 2]]
-        maximum = problem.bounds.maximum_step(initial, direction)
-        factors = np.minimum(maximum, options.mutation_factor)
-        donors = problem.project(initial + factors[:, None] * direction)
-        use_donor = generator.random(options.population_size) <= options.crossover_probability
-        trials = np.where(use_donor[:, None], donors, population)
+
+        # Step 1: Mutation (DE/rand/1). Draw three distinct rows other than target i: sample
+        # three of the other size-1 rows, then shift the indices at or above i by one.
+        donor_indices = np.empty((size, 3), dtype=np.int64)
+        for row in range(size):
+            others = generator.choice(size - 1, size=3, replace=False)
+            donor_indices[row] = others + (others >= row)
+        base = population[donor_indices[:, 0]]
+        difference = population[donor_indices[:, 1]] - population[donor_indices[:, 2]]
+        # Project per coordinate: clip to the box and round integer coordinates.
+        donors = problem.project(base + options.mutation_factor * difference)
+
+        # Step 2: Binomial recombination. Coordinate j comes from the donor when its draw is
+        # at most CR or when j is the forced coordinate j_rand of the row.
+        use_donor = generator.random((size, dimension)) <= options.crossover_probability
+        forced_coordinates = generator.integers(dimension, size=size)
+        use_donor[rows, forced_coordinates] = True
+        trials = np.where(use_donor, donors, population)
+
+        # Step 3: Evaluation. A trial equal to its target keeps the known target value.
+        is_new = np.any(trials != population, axis=1)
         trial_values = values.copy()
-        if np.any(use_donor):
-            trial_values[use_donor] = evaluator.values(trials[use_donor])
+        if np.any(is_new):
+            try:
+                trial_values[is_new] = evaluator.values(trials[is_new])
+            except EvaluationBudgetExceededError:
+                # The denied generation leaves the evaluated population unchanged.
+                status = OptimizationStatus.MAX_EVALUATIONS
+                break
+
+        # Step 4: Selection. Replace a target only after strict improvement.
         accepted = trial_values < values
         population[accepted] = trials[accepted]
         values[accepted] = trial_values[accepted]
@@ -259,6 +331,7 @@ def differential_evolution(
                 donor_vectors=donors,
                 trial_vectors=trials,
                 recombination_mask=use_donor,
+                forced_coordinates=forced_coordinates,
                 accepted=accepted,
             )
         )

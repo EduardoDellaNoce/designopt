@@ -4,19 +4,42 @@ Preserve valid initial population rows and sample missing rows. An initial matri
 n_variables) requests a fully generated population. Return the best observed design, initial/final
 populations, counts, stopping evidence, and generation history. Default operators are
 normalized_fitness, roulette_wheel_selection, heuristic_crossover, and uniform_mutation. Project
-crossover offspring and mutated candidates to the design domain. Evaluate only candidate rows
-selected for crossover or mutation. The mutation callback receives the selected matrix on every
-generation, including an empty matrix when no row is selected.
+crossover offspring and mutated candidates to the design domain: clip each coordinate to the box
+(the Euclidean projection onto the box) and round integer coordinates to integers inside their
+bounds. The mutation callback receives the selected matrix on every generation, including an empty
+matrix when no row is selected.
 
 Fitness converts minimization objectives into selection weights. Selection produces parent pairs,
-crossover combines parents, and mutation changes selected coordinates. A trial replaces its
-corresponding member if its objective improves or the member exceeds maximum_population_age. Track
-the best design separately so an age replacement cannot lose the reported incumbent (best candidate
-so far). The default criterion compares the current population's objective range. Small population
-spread can occur before the relevant region is explored and does not certify global optimality.
+crossover combines parents, and mutation changes selected coordinates. Rows produced by crossover
+or mutation are new proposals. A new proposal that exactly repeats a current population row, for
+example the unmutated copy of its better parent after heuristic crossover, reuses that row's known
+objective value; only the other new proposals are evaluated. A proposal replaces its corresponding
+member if its objective improves or the member age exceeds maximum_population_age. Track the best
+design separately so an age replacement cannot lose the reported incumbent (best candidate so far).
+The default criterion compares the current population's objective range (one member: the change of
+the best objective). Small population spread can occur before the relevant region is explored and
+does not certify global optimality.
+
+Age rule. Every member age grows by one in each generation. A replacement by a new proposal resets
+the age to one; a replacement by an unchanged row keeps the grown age. Thus an expired member that
+received no new proposal stays expired and accepts its next new proposal, whatever its objective.
+The age limit is therefore the maximum number of generations a member survives unchanged.
+
+Assumptions and limits. Reusing a known value assumes a deterministic objective: the same design
+always returns the same value. The reuse changes no design, value, or random draw of a
+deterministic run and lowers the objective row count. A noisy objective gets no fresh sample for an
+exact copy. The default fitness gives zero selection weight to a positive-infinity objective, the
+mark of a barrier-rejected design, and normalizes the finite values only. If no member has a finite
+objective, no selection weight exists and the run stops before the next generation with status
+NO_FINITE_CANDIDATE (success False). This status names the stop reason only. An age replacement can
+'NoFiniteCandidate' does. An age replacement can make every member infinite after a finite
+incumbent was found; the run then returns that finite incumbent with this status. The iteration
+limit did not end such a run, so MAX_ITERATIONS would be false. The status is also
+NO_FINITE_CANDIDATE whenever the incumbent has no finite objective, for example with
+max_iterations=0.
 
 GeneticIteration separates parent fitness and indices, crossover offspring,
-mutated candidates, and final survivors.
+mutated candidates, reused objective values, and final survivors.
 Design matrices have shape (population_size, n_variables).
 Masks select individuals, and parent_indices contains one row per couple.
 These fields describe successive stages rather than one simultaneous population
@@ -68,6 +91,7 @@ from designopt.point.methods.population import (
     IndexArray,
     PopulationConvergence,
     PopulationSampler,
+    _denied_initial_population_result,
     _initialize_population,
     _population_has_converged,
     _population_result,
@@ -75,6 +99,7 @@ from designopt.point.methods.population import (
 from designopt.point.options import PopulationOptions
 from designopt.point.problem import OptimizationProblem, _as_real_scalar, _normalize_real_fields
 from designopt.point.results import (
+    EvaluationBudgetExceededError,
     OptimizationStatus,
     PopulationIteration,
     PopulationOptimizationResult,
@@ -100,8 +125,11 @@ class GeneticAlgorithmOptions(PopulationOptions):
     mutation_rate : float
         Per-individual probability of random mutation applied to offspring.
     maximum_population_age : int
-        Number of consecutive generations an individual may survive before
-        it is forced out of the population. A nonnegative integer.
+        Maximum number of generations a member may survive unchanged, default 10. A nonnegative
+        integer. Each generation adds one to every age. A member whose age exceeds this limit
+        accepts the proposal of its row whatever its objective. Acceptance of a new crossover or
+        mutation row resets the age to one; acceptance of an unchanged row keeps the grown age,
+        so the member stays expired until a new proposal replaces it.
     """
 
     crossover_rate: float = 1.0
@@ -159,10 +187,15 @@ class GeneticIteration(PopulationIteration):
         Per-individual mask selecting offspring for mutation.
     mutated : FloatArray
         Projected candidate designs after mutation, before survivor selection.
+    evaluation_is_reused : BoolArray
+        Per-individual mask of new crossover or mutation rows that exactly repeat a current
+        population row and therefore reuse its known objective value instead of a new
+        evaluation.
     survivor_is_new : BoolArray
         Per-individual mask of accepted replacements, including age replacements.
     population_age : IntArray
-        Survivor ages after selection; newly accepted individuals have age one.
+        Survivor ages after selection. A member replaced by a new crossover or mutation row has
+        age one; every other member keeps its age grown by one.
     """
 
     fitness: FloatArray
@@ -173,6 +206,7 @@ class GeneticIteration(PopulationIteration):
     mutation_factors: FloatArray
     mutation_is_mutated: BoolArray
     mutated: FloatArray
+    evaluation_is_reused: BoolArray
     survivor_is_new: BoolArray
     population_age: IntArray
 
@@ -192,41 +226,61 @@ MutationFunction = Callable[..., FloatArray]
 def normalized_fitness(objectives: ArrayLike, *, exponent: float = 1.0) -> FloatArray:
     """Convert minimization objectives to nonnegative normalized selection weights.
 
-    Flatten objective values and require a nonempty finite array and positive finite exponent.
-    Rescale values before subtracting their extrema to reduce overflow risk. Map the best objective
-    to one, the worst to zero, and a constant population to all ones. Raise normalized weights to
-    exponent; larger exponents favor lower objectives more strongly.
+    Flatten the objective values. Give zero fitness to positive infinity, the mark of a
+    barrier-rejected design. Normalize the finite values only: divide them by their largest
+    magnitude, then use ``(1 - (f - f_min) / (f_max - f_min)) ** exponent``. The best finite
+    objective maps to one and the worst to zero; equal finite values all map to one. Larger
+    exponents favor lower objectives more strongly; exponent zero gives every finite value the
+    same weight (uniform selection).
+
+    Dividing by the largest magnitude first keeps ``f_max - f_min`` inside the float64 range. The
+    weights use the current population range, so adding candidates can change the fitness of
+    existing candidates. Finite-only normalization keeps rejected values from corrupting the
+    weights of the searchable candidates.
 
     Parameters
     ----------
     objectives : array_like
-        Finite objective values, flattened to one value per individual.
+        Objective values, flattened to one value per individual: finite values or positive
+        infinity. At least one value must be finite.
     exponent : float
-        Finite positive power applied to the normalized fitness values. Values above
-        one increase selection pressure toward lower objectives, while values
-        between zero and one flatten nonzero fitness differences.
+        Finite nonnegative power applied to the normalized fitness values, default 1. Values
+        above one increase selection pressure toward lower objectives, values between zero and
+        one flatten nonzero fitness differences, and zero gives equal weights.
 
     Returns
     -------
     FloatArray
-        Nonnegative fitness vector with shape ``(n_individuals,)``. The best
-        minimization objective maps to one, the worst to zero, and a constant
-        population maps entirely to one.
+        Fitness vector in [0, 1] with shape ``(n_individuals,)``. The best finite objective maps
+        to one, the worst finite objective to zero, and positive infinity to zero.
+
+    Raises
+    ------
+    ValueError
+        A value is NaN or negative infinity, no value is finite, or the exponent is negative or
+        not finite.
     """
 
     values = as_float_array(objectives, name="objectives").reshape(-1)
     exponent = _as_real_scalar(exponent, name="exponent")
-    if not np.all(np.isfinite(values)) or values.size == 0:
-        raise ValueError("objectives must contain finite values.")
-    if not np.isfinite(exponent) or exponent <= 0.0:
-        raise ValueError("exponent must be finite and positive.")
-    if np.max(values) == np.min(values):
-        return np.ones_like(values)
-    scale = float(np.max(np.abs(values)))
-    scaled = values / scale
-    spread = float(np.max(scaled) - np.min(scaled))
-    fitness = (np.max(scaled) - scaled) / spread
-    return np.maximum(fitness, 0.0) ** exponent
+    if np.any(np.isnan(values)) or np.any(np.isneginf(values)):
+        raise ValueError("objectives must be finite values or positive infinity.")
+    if not np.isfinite(exponent) or exponent < 0.0:
+        raise ValueError("exponent must be finite and nonnegative.")
+    accepted = np.isfinite(values)
+    if not np.any(accepted):
+        raise ValueError("objectives must contain at least one finite value for selection.")
+    fitness = np.zeros_like(values)
+    finite = values[accepted]
+    scale = float(np.max(np.abs(finite)))
+    if scale > 0.0:
+        finite = finite / scale
+    maximum, minimum = float(np.max(finite)), float(np.min(finite))
+    if maximum == minimum:
+        fitness[accepted] = 1.0
+    else:
+        fitness[accepted] = (1.0 - (finite - minimum) / (maximum - minimum)) ** exponent
+    return fitness
 
 
 def roulette_wheel_selection(
@@ -425,8 +479,10 @@ def genetic_algorithm(
 
     Use valid initial rows, sample only missing population rows, and project designs to the problem
     domain. Run fitness, parent selection, crossover, mutation, and age/objective survivor
-    comparisons each generation. Call mutation_function with the selected matrix even when no row is
-    selected. Return the best observed design, initial/final populations, counts, status, and
+    comparisons each generation. Call mutation_function only when at least one row is selected for
+    mutation, as crossover_function is called only for selected pairs; the default operators draw
+    no random values for an empty selection, so this guard leaves their random stream unchanged.
+    Return the best observed design, initial/final populations, counts, status, and
     generation history. Population-spread convergence measures agreement among current observations
     rather than global optimality.
 
@@ -452,6 +508,7 @@ def genetic_algorithm(
     mutation_function : MutationFunction
         Callback that receives selected offspring, the variable bounds, the
         run's random generator ``rng``, and ``mutation_options`` and returns mutated designs.
+        It receives at least one row; a generation without selected rows does not call it.
     fitness_options : Mapping[str, object] | None
         Dictionary-like named arguments forwarded to ``fitness_function``; omitted means no
         extra arguments.
@@ -480,16 +537,35 @@ def genetic_algorithm(
         previous best designs and scalars, and the current and previous populations and
         their scalars. Return true to request convergence. A convergence decision remains
         subject to final feasibility. If omitted, compare the objective range of the
-        current population with ``options.population_tolerance``.
+        current population with ``options.population_tolerance``. A one-member population
+        has no range, so the default then compares successive best objectives with tolerance
+        1e-6 (the rule of :func:`best_objective_change`).
     convergence_options : Mapping[str, object] | None
         Dictionary-like keyword arguments for ``convergence_function``. Omission passes no
-        keywords. The criterion does not receive the method's option record.
+        keywords. The criterion does not receive the method's option record. Without
+        ``convergence_function``, the default criterion receives them. Its only
+        option, ``tolerance``, replaces ``population_tolerance`` or the 1e-6 change tolerance
+        of one member, and another name raises TypeError.
 
     Returns
     -------
     PopulationOptimizationResult
         Best design and objective, initial and final populations, and their objectives.
-        Include termination status, evaluation counts, and retained generation records.
+        Include termination status, evaluation counts, and retained generation records. When no
+        member has a finite objective, the run stops with status NO_FINITE_CANDIDATE. The result
+        keeps the incumbent, which is finite when an earlier generation found a finite value. When
+        ``problem.evaluation_budget`` denies a proposal batch, the run stops with status
+        MAX_EVALUATIONS and keeps the last evaluated population; the denied generation has no
+        record. A denied initial population returns the first planned row with a NaN objective.
+
+    Notes
+    -----
+    This function has the attribute ``supports_infinite_objective = True``.
+    :func:`penalty_barrier` reads it to accept this solver in barrier mode. The default fitness
+    gives a positive-infinity member zero selection weight, and survivor selection compares a
+    proposal value with its member value, so an infinite proposal never replaces a finite member
+    by objective. A custom ``fitness_function`` must accept positive infinity to keep this
+    capability.
     """
 
     options = GeneticAlgorithmOptions() if options is None else options
@@ -511,7 +587,12 @@ def genetic_algorithm(
         {} if sampling_options is None else sampling_options,
     )
     initial_population = population.copy()
-    values = evaluator.values(population)
+    try:
+        values = evaluator.values(population)
+    except EvaluationBudgetExceededError as error:
+        return _denied_initial_population_result(
+            problem, initial_population, error, evaluator, initial_rng_state
+        )
     initial_values = values.copy()
     ages = np.ones(options.population_size, dtype=np.int64)
     best_index = int(np.argmin(values))
@@ -522,6 +603,11 @@ def genetic_algorithm(
     history: list[GeneticIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     for iteration in range(1, options.max_iterations + 1):
+        # A fully rejected population cannot supply finite selection weights. The status names
+        # this stop reason; the incumbent can still hold a finite value of an earlier generation.
+        if not np.any(np.isfinite(values)):
+            status = OptimizationStatus.NO_FINITE_CANDIDATE
+            break
         previous_population = population.copy()
         previous_values = values.copy()
         previous_best_point = best_point.copy()
@@ -579,31 +665,53 @@ def genetic_algorithm(
         mutation_factors = generator.random((options.population_size,))
         mutate = mutation_factors < options.mutation_rate
         mutated = offspring.copy()
-        mutation = as_float_array(
-            mutation_function(
-                offspring[mutate],
-                problem.bounds.lower,
-                problem.bounds.upper,
-                generator,
-                **mutation_arguments,
-            ),
-            name="mutation_function",
-        )
-        if mutation.shape != offspring[mutate].shape or not np.all(np.isfinite(mutation)):
-            raise ValueError(
-                "mutation_function must return a finite matrix matching selected rows."
+        # Call the mutation operator only for selected rows, as for crossover, so a custom
+        # operator never receives an empty matrix.
+        if np.any(mutate):
+            mutation = as_float_array(
+                mutation_function(
+                    offspring[mutate],
+                    problem.bounds.lower,
+                    problem.bounds.upper,
+                    generator,
+                    **mutation_arguments,
+                ),
+                name="mutation_function",
             )
-        mutated[mutate] = mutation
+            if mutation.shape != offspring[mutate].shape or not np.all(np.isfinite(mutation)):
+                raise ValueError(
+                    "mutation_function must return a finite matrix matching selected rows."
+                )
+            mutated[mutate] = mutation
         mutated = problem.project(mutated)
         changed |= mutate
+
+        # Evaluate only new crossover or mutation rows. A new row that exactly repeats a current
+        # population row reuses that row's known value (deterministic-objective assumption).
+        matches = np.all(mutated[:, None, :] == population[None, :, :], axis=2)
+        is_known = np.any(matches, axis=1)
+        known_row = np.argmax(matches, axis=1)
+        is_reused = changed & is_known
+        is_evaluated = changed & ~is_known
         candidate_values = values.copy()
-        if np.any(changed):
-            candidate_values[changed] = evaluator.values(mutated[changed])
+        candidate_values[is_reused] = values[known_row[is_reused]]
+        if np.any(is_evaluated):
+            try:
+                candidate_values[is_evaluated] = evaluator.values(mutated[is_evaluated])
+            except EvaluationBudgetExceededError:
+                # The denied generation leaves the evaluated population unchanged.
+                status = OptimizationStatus.MAX_EVALUATIONS
+                break
+
+        # Age rule: every age grows by one. A new row would start at age one; an unchanged row
+        # keeps its grown age. Replace a member when its proposal improves the objective or its
+        # age exceeds maximum_population_age.
         ages += 1
+        proposed_ages = np.where(changed, 1, ages)
         use_new = (candidate_values < values) | (ages > options.maximum_population_age)
         population[use_new] = mutated[use_new]
         values[use_new] = candidate_values[use_new]
-        ages[use_new] = 1
+        ages[use_new] = proposed_ages[use_new]
         generation_best = int(np.argmin(values))
         if values[generation_best] < best_objective_value:
             best_objective_value = float(values[generation_best])
@@ -622,6 +730,7 @@ def genetic_algorithm(
                 mutation_factors=mutation_factors,
                 mutation_is_mutated=mutate,
                 mutated=mutated,
+                evaluation_is_reused=is_reused,
                 survivor_is_new=use_new,
                 population_age=ages,
                 population=population,
@@ -648,6 +757,9 @@ def genetic_algorithm(
         ):
             status = OptimizationStatus.CONVERGED
             break
+    # An incumbent without a finite objective is no usable candidate, whatever ended the loop.
+    if not np.isfinite(best_objective_value):
+        status = OptimizationStatus.NO_FINITE_CANDIDATE
     return _population_result(
         problem,
         best_point,
@@ -665,27 +777,44 @@ def genetic_algorithm(
     )
 
 
-def inverse_fitness(objectives: ArrayLike) -> FloatArray:
-    """Return the reciprocal of each flattened objective value.
+# Declare the barrier capability that penalty_barrier reads. See the Notes of the function.
+genetic_algorithm.supports_infinite_objective = True  # type: ignore[attr-defined]
 
-    Use NumPy division directly without positivity, finiteness, or zero guards. Zero objectives can
-    give infinity and negative objectives can give negative fitness. Weighted selection requires
-    suitable positive objectives; this transform does not enforce that requirement.
+
+def inverse_fitness(objectives: ArrayLike) -> FloatArray:
+    """Return reciprocal fitness scaled by the smallest objective, ``min(f) / f``.
+
+    Smaller objectives receive larger fitness, and the best objective receives fitness one. Fitness
+    is a nonnegative selection weight. An empty input returns an empty vector.
+
+    Roulette selection probabilities depend only on the ratios of the weights. Scaling every
+    reciprocal ``1 / f`` by the same positive factor ``min(f)`` therefore keeps the reciprocal
+    selection probabilities, and the values stay in (0, 1] instead of overflowing for very small
+    objectives. Zero and negative objectives have no meaningful reciprocal weight; they require
+    another fitness transform, for example :func:`normalized_fitness`.
 
     Parameters
     ----------
     objectives : array_like
-        Objective values flattened to one value per individual.
+        Finite, strictly positive objective values, flattened to one value per individual.
 
     Returns
     -------
     FloatArray
-        Reciprocal fitness vector with shape ``(n_individuals,)``. NumPy's
-        division semantics apply to zero and signed objective values.
+        Fitness vector in (0, 1] with shape ``(n_individuals,)``.
+
+    Raises
+    ------
+    ValueError
+        A value is not finite or not strictly positive.
     """
 
     values = as_float_array(objectives, name="objectives").reshape(-1)
-    return 1.0 / values
+    if not np.all(np.isfinite(values)) or np.any(values <= 0.0):
+        raise ValueError("inverse_fitness requires finite strictly positive objective values.")
+    if values.size == 0:
+        return values
+    return float(np.min(values)) / values
 
 
 def arithmetic_crossover(
