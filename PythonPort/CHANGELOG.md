@@ -151,7 +151,8 @@
   - `refresh_component_catalogues` is removed. The quadrotor catalogue cache keeps the facets of each file that it read,
     keyed by the absolute path, the file identity, the size, and the modification time, so an edited or replaced file
     takes effect at the next evaluation. The default data folder is resolved once at import. Before, each model call
-    resolved the folder and each file path, which took 27 of the 47 s of `uav_seed_search`.
+    resolved the folder and each file path and read the five files. Together with the one-time deficit checks of
+    `MappingEvaluator`, `uav_seed_search` ran 42.2 -> 29.5 s; most of the rest is the convex-hull facet scoring.
   - `xray_session.run` raises the controller error when a requested optimization fails, instead of returning normally.
   - `truss_analysis` prints hand-derived member forces beside the computed ones and counts the designs that meet the
     limits.
