@@ -1,7 +1,8 @@
-# C++17 API
+# C++ API
 
-This file describes the integrated C++17 interface. All paths are relative to `RustPort/cpp`.
-Windows release qualification passed all five CTest behavior tests and both console examples with MSVC 14.51.
+This interface requires C++17 or later. All paths are relative to `RustPort/cpp`.
+The same headers and generated facades are qualified in C++17 and C++20 modes on Windows with MSVC 14.51.
+Both modes run the same behavior tests and educational examples against the same native library.
 See [the README](README.md) for build instructions and qualification scope.
 
 Include `<designopt/designopt.hpp>` for generic calls.

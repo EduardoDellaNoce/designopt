@@ -2,7 +2,8 @@
 
 This workspace implements DesignOpt numerical methods in Rust.
 Native numerical crates run without a Python runtime.
-Python, C++17, and Julia interfaces expose native workflows to other languages.
+Python, C++, and Julia interfaces expose native workflows to other languages.
+The C++ interface requires C++17 or later.
 The C++ and Julia interfaces use a shared C application binary interface (ABI), without Python.
 
 The port is under active development. Feature parity is not yet established.
@@ -31,7 +32,7 @@ These checks do not establish complete Python parity. Historical timings do not 
 | [Plotting](crates/designopt-plotting/README.md) | Native SVG scientific figures and design overlays. |
 | [X-Ray](crates/designopt-xray/README.md) | Headless projection/session engine, workbook and session exchange, and optional native desktop interface. |
 | [Python interfaces](python/README.md) | Optional NumPy interfaces over native algorithms. |
-| [C++ interfaces](cpp/README.md) | Header-only C++17 ownership, typed values, callbacks, and generated numerical facades. |
+| [C++ interfaces](cpp/README.md) | Header-only ownership, typed values, callbacks, and generated facades. C++17 minimum; C++20 also qualified. |
 | [Julia interfaces](julia/DesignOptRust/README.md) | Native numerical calls, Julia arrays, scoped callbacks, and copied diagnostic evidence. |
 | [Operation bridge](crates/designopt-bridge/README.md) | Shared native dispatch, typed values, and truthful result/error transport. |
 

@@ -1,11 +1,25 @@
-# DesignOpt C++17 interface
+# DesignOpt C++ interface
 
 This interface calls the native DesignOpt library through its frozen C ABI.
-It uses C++17 and the standard library. It needs no Python runtime, Python build tool, or external C++ package.
+It requires C++17 or later and the standard library. It needs no Python runtime or external C++ package.
 The numerical algorithms remain in Rust. C++ owns input conversion, handle lifetimes, and host callbacks.
 
-Windows release qualification passed all five CTest behavior tests and both console examples with MSVC 14.51.
+Windows release qualification covers C++17 and C++20 with MSVC 14.51.
+Both modes use the same headers, generated facades, behavior tests, examples, and native release library.
 The checks used the native release library. Qualify changed native libraries and wrapper sources together.
+
+## Language standard policy
+
+C++17 is the public minimum. C++20 consumers use the same wrapper without an adapter or alternate implementation.
+`DesignOpt::Cpp` declares the minimum through CMake's `cxx_std_17` compile feature.
+This requirement does not lower a consumer's C++20 setting.
+Select C++20 with `-DCMAKE_CXX_STANDARD=20 -DCMAKE_CXX_STANDARD_REQUIRED=ON`.
+The required setting makes configuration fail when the compiler cannot provide the requested mode.
+
+Keep qualification builds separate for C++17 and C++20. Compile the generator, tests, and examples in each mode.
+Run the same behavior suite and both examples against the same native library.
+This checks newer language-mode compatibility while retaining the C++17 input and ownership contracts.
+The language setting does not change the C application binary interface (ABI) or the numerical algorithms.
 
 ## Start here
 
@@ -323,20 +337,34 @@ No binding status certifies global optimality.
 
 First obtain a qualified native `designopt_c` library and its exact `designopt.h`.
 This CMake project does not invoke Cargo, Python, or a package manager.
-Use a C++17 compiler. Release qualification used MSVC 14.51 with `/W4 /permissive- /EHsc`.
+Use a compiler that supports the selected standard. Release qualification used MSVC 14.51 with `/W4 /permissive- /EHsc`.
 
 From the repository root on Windows:
 
 ```powershell
-$designoptCmakeOutput = Join-Path $PWD ('artifacts/' + (Get-Date -Format 'yyyy-MM-dd-HH-mm-ss') + '_cpp-cmake-qualification')
-cmake -S RustPort/cpp -B $designoptCmakeOutput `
-    -DDESIGNOPT_LIBRARY="$PWD/RustPort/target/release/designopt_c.dll.lib" `
-    -DDESIGNOPT_RUNTIME_LIBRARY="$PWD/RustPort/target/release/designopt_c.dll" `
-    -DDESIGNOPT_CPP_BUILD_TESTS=ON
-cmake --build $designoptCmakeOutput --config Release
-ctest --test-dir $designoptCmakeOutput -C Release --output-on-failure
+$designoptCmakeRoot = Join-Path $PWD ('artifacts/' + (Get-Date -Format 'yyyy-MM-dd-HH-mm-ss') + '_cpp-standards-qualification')
+foreach ($designoptStandard in @(17, 20)) {
+    $designoptCmakeOutput = Join-Path $designoptCmakeRoot "cpp$designoptStandard"
+    New-Item -ItemType Directory -Path $designoptCmakeOutput -ErrorAction Stop | Out-Null
+    Write-Host "Configure and build C++$designoptStandard."
+    cmake -S RustPort/cpp -B $designoptCmakeOutput `
+        -DCMAKE_CXX_STANDARD=$designoptStandard -DCMAKE_CXX_STANDARD_REQUIRED=ON `
+        -DDESIGNOPT_LIBRARY="$PWD/RustPort/target/release/designopt_c.dll.lib" `
+        -DDESIGNOPT_RUNTIME_LIBRARY="$PWD/RustPort/target/release/designopt_c.dll" `
+        -DDESIGNOPT_CPP_BUILD_TESTS=ON `
+        1> "$designoptCmakeOutput/configure.stdout.log" 2> "$designoptCmakeOutput/configure.stderr.log"
+    if ($LASTEXITCODE -ne 0) { throw "C++$designoptStandard configuration failed." }
+    cmake --build $designoptCmakeOutput --config Release `
+        1> "$designoptCmakeOutput/build.stdout.log" 2> "$designoptCmakeOutput/build.stderr.log"
+    if ($LASTEXITCODE -ne 0) { throw "C++$designoptStandard compilation failed." }
+    Write-Host "Run C++$designoptStandard behavior tests."
+    ctest --test-dir $designoptCmakeOutput -C Release --output-on-failure `
+        1> "$designoptCmakeOutput/behavior.stdout.log" 2> "$designoptCmakeOutput/behavior.stderr.log"
+    if ($LASTEXITCODE -ne 0) { throw "C++$designoptStandard behavior tests failed." }
+}
 ```
 
+Run both educational executables from each build as separate package checks. Retain their output and exit codes.
 Keep static, behavior, and package qualification logs separate within the dated artifact folder.
 `DESIGNOPT_C_INCLUDE_DIR` can select another directory containing `designopt.h`.
 On Unix, set `DESIGNOPT_LIBRARY` to the shared library path.
@@ -390,6 +418,8 @@ Link `designopt_c.dll.lib`, and keep the release DLL on `PATH` during execution.
 Restore `PATH` with `try/finally`, as shown above.
 Discover test and example sources from their folders. Do not maintain a manual source inventory.
 Store static, behavior, and package logs separately under the dated artifact folder.
+Repeat the direct checks in a new output directory with `/std:c++20` replacing `/std:c++17`.
+Keep every other compiler, linker, test, and numerical control unchanged.
 
 ## Qualification scope
 

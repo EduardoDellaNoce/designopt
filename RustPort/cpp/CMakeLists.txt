@@ -26,6 +26,8 @@ set_target_properties(designopt_c PROPERTIES IMPORTED_LOCATION "${DESIGNOPT_LIBR
 add_library(designopt_abi INTERFACE)
 target_include_directories(designopt_abi INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${DESIGNOPT_C_INCLUDE_DIR}")
 target_link_libraries(designopt_abi INTERFACE designopt_c)
+# This is the public minimum, not a forced dialect. A consumer can select C++20.
+# Qualification uses CMAKE_CXX_STANDARD_REQUIRED to reject a fallback to an older mode.
 target_compile_features(designopt_abi INTERFACE cxx_std_17)
 
 # Set target-local compiler controls. No machine-wide flags or defaults change.

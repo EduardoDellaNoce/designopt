@@ -229,6 +229,10 @@ Clippy checks unsafe documentation. Source text matching does not certify safety
 
 A successful foreign Cargo run qualifies the selected Rust commands only.
 Run separate C++ compiler, header, link, and runtime tests.
+Keep C++17 as the public minimum. Repeat C++ qualification in explicitly required C++17 and C++20 modes.
+Use separate build directories, the same wrapper sources, and the same native library.
+Compile the generator, current behavior sources, and examples. Run the behavior tests and examples in each mode.
+Follow the [C++ standard qualification instructions](cpp/README.md#build-with-cmake) and retain each mode's compiler flags.
 Run separate Julia precompile and runtime tests.
 The runner invokes neither wrapper. It does not claim those tests ran.
 No coverage threshold, language parity inventory, stored verification total, or asset hash requirement is added.
