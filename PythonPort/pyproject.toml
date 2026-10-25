@@ -155,10 +155,8 @@ select = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-# Require documentation presence in maintained source, not a broad style ratchet.
-# Behavior fixtures can omit documentation to exercise controlled inputs.
-"**/tests/**" = ["D100", "D101", "D102", "D103", "D104"]
-"**/conftest.py" = ["D100", "D101", "D102", "D103", "D104"]
+# Type-checker input files can omit documentation to exercise controlled inputs.
+# Test functions and pytest fixtures follow the same documentation rules as source.
 "tooling/type_fixtures/**" = ["D100", "D101", "D102", "D103", "D104"]
 
 [tool.importlinter]

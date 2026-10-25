@@ -86,6 +86,11 @@ Use fixtures, controlled inputs and resources prepared for tests, to isolate eac
 Register cleanup when allocating resources. This cleanup phase is teardown.
 Teardown must restore changed state and release owned resources after success or failure.
 Tests control inputs and check observable outputs, errors, or cleanup.
+Document tests, fixtures, and local helpers with the same function standards as source.
+Describe fixture inputs, returned or yielded values, and the numerical domain when applicable.
+Each test docstring must contain one concise `Regression:` line that identifies the failure it prevents.
+Explain why its expected result follows from the chosen inputs in `Notes` when needed.
+If no useful behavior needs protection, remove or consolidate the test instead of inventing a rationale.
 Use analytic results, physical expectations, manual calculations, and meaningful invariants.
 Use numerical tolerances appropriate to the arithmetic.
 Do not assert source text, fixed totals, private call sequences, or exhaustive public-symbol inventories.

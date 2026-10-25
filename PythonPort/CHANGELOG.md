@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- Optimization test helpers use immutable starting-point defaults and retain the same starting designs.
+- Test functions and fixtures follow the source documentation rules. Each test states the regression it prevents.
+  Ruff now checks documentation presence in tests and `conftest.py` files.
 - Geometry tests compare four region measures with their analytic values. The earlier Boolean expressions accepted any nonzero value.
+- Optimization test helpers use immutable starting-point defaults and retain the same starting designs.
 
 - Component changes. Each component changelog states the old behavior, the new behavior, and the reason.
   Changed interfaces have no aliases, so update callers together with the upgrade.
