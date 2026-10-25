@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import cast
+from typing import Never, cast
 
 import numpy as np
 import pytest
@@ -34,6 +34,21 @@ from designopt.core.arrays import FloatArray
 
 
 def test_callable_multiple_result_contract() -> None:
+    """Check callable multiple result contract.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Row sums are 3 and 7; row products are 2 and 12. The third tuple field is borrowed output data.
+
+    Regression: Tuple mappings must retain both measure groups and metadata.
+    """
     mapping = CallableMapping(
         lambda sample: (np.sum(sample, axis=1), np.prod(sample, axis=1), {"ok": True}),
         parameter_mode="omit",
@@ -45,6 +60,22 @@ def test_callable_multiple_result_contract() -> None:
 
 
 def test_callable_mapping_preserves_signed_signals_and_absent_group() -> None:
+    """Check callable mapping preserves signed signals and absent group.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Signed infinity is a result signal in nonfinite-permitting mappings. None denotes an absent
+    group and absent metadata.
+
+    Regression: Callable mappings must preserve signed infinity and an absent feasibility group.
+    """
     result = CallableMapping(
         lambda rows: (np.where(rows == 0.0, -np.inf, np.where(rows == 1.0, np.inf, 2.0)), None)
     ).response([[0.0], [1.0], [2.0]])
@@ -56,6 +87,22 @@ def test_callable_mapping_preserves_signed_signals_and_absent_group() -> None:
 
 
 def test_mapping_tuple_none_preserves_an_absent_performance_channel() -> None:
+    """Check mapping tuple none preserves an absent performance channel.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    None differs from a numeric channel; the second tuple entry supplies two unit feasibility
+    responses.
+
+    Regression: An absent performance channel must not erase the available feasibility rows.
+    """
     mapping = CallableMapping(lambda points: (None, np.ones((len(points), 1))))
     result = mapping.response(np.zeros((2, 1)))
     assert result.performance is None
@@ -64,6 +111,24 @@ def test_mapping_tuple_none_preserves_an_absent_performance_channel() -> None:
 
 @pytest.mark.parametrize("shape", [(0, 2), (3, 0)])
 def test_mapping_tuple_preserves_known_empty_channel_axes(shape: tuple[int, int]) -> None:
+    """Check mapping tuple preserves known empty channel axes.
+
+    Parameters
+    ----------
+    shape : tuple[int, int]
+        Declared empty-channel shape: (0, 2) or (3, 0).
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Shapes (0, 2) and (3, 0) carry different schema information and must remain unchanged.
+
+    Regression: Known empty mapping channels must keep their declared row and column axes.
+    """
     samples = np.zeros((shape[0], 1))
     mapping = CallableMapping(lambda points: (np.zeros((len(points), 1)), np.empty(shape)))
     result = mapping.response(samples)
@@ -72,18 +137,64 @@ def test_mapping_tuple_preserves_known_empty_channel_axes(shape: tuple[int, int]
 
 
 def test_mapping_rejects_wrong_rows_even_when_supplied_channel_has_no_columns() -> None:
+    """Check mapping rejects wrong rows even when supplied channel has no columns.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A (2, 0) channel cannot align with three requested designs, despite having no values.
+
+    Regression: Zero-column channels must still validate their row count.
+    """
     mapping = CallableMapping(lambda points: (np.zeros((len(points), 1)), np.empty((2, 0))))
     with pytest.raises(ValueError, match="row"):
         mapping.response(np.zeros((3, 1)))
 
 
 def test_default_feasibility_repeats_for_every_design_row() -> None:
+    """Check default feasibility repeats for every design row.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The vector [-2, -3] supplies two feasibility measures, not two design rows.
+
+    Regression: Default feasibility vectors must repeat for every requested design.
+    """
     mapping = CallableMapping(lambda designs: designs, default_feasibility=[-2.0, -3.0])
     result = mapping.response(np.array([[1.0], [2.0]]))
     assert_allclose(result.physical_feasibility, [[-2.0, -3.0], [-2.0, -3.0]])
 
 
 def test_separate_feasibility_function_receives_its_parameters_and_keeps_outputs() -> None:
+    """Check separate feasibility function receives its parameters and keeps outputs.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Multiplication by two gives performance [2, 4]; addition of three gives feasibility [4, 5]. The
+    two callback payloads remain distinct.
+
+    Regression: Separate feasibility callbacks must keep their parameters and metadata.
+    """
     mapping = CallableMapping(
         lambda designs, scale: (designs * scale, None, "performance output"),
         parameters=2.0,
@@ -101,6 +212,21 @@ def test_separate_feasibility_function_receives_its_parameters_and_keeps_outputs
 
 
 def test_system_feasibility_output_takes_precedence_over_feasibility_function() -> None:
+    """Check system feasibility output takes precedence over feasibility function.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The system supplies -designs, so the fallback value 99 must not replace it.
+
+    Regression: System feasibility must override the separate fallback callback.
+    """
     result = CallableMapping(
         lambda designs: (designs, -designs),
         feasibility_function=lambda designs: np.full_like(designs, 99.0),
@@ -120,15 +246,69 @@ def test_system_feasibility_output_takes_precedence_over_feasibility_function() 
 def test_callable_configuration_fails_at_construction(
     options: dict[str, object], error: type[Exception], token: str
 ) -> None:
+    """Check callable configuration fails at construction.
+
+    Parameters
+    ----------
+    options : dict[str, object]
+        Parameterized option mapping or control value for the stated validation case.
+    error : type[Exception]
+        Expected exception class for this invalid input case.
+    token : str
+        Expected regular-expression fragment in the parameter's error message.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Cases use absent or noncallable functions, an unsupported mode string, or a nonstring mode. Each
+    names its invalid option.
+
+    Regression: Invalid callback and parameter-mode controls must fail during construction.
+    """
     arguments: dict[str, object] = {"system_function": lambda sample: sample} | options
     with pytest.raises(error, match=token):
         CallableMapping(**arguments)  # type: ignore[arg-type]
 
 
 def test_callback_error_propagates_unchanged() -> None:
+    """Check callback error propagates unchanged.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Rewrapping the controlled RuntimeError would lose caller-owned failure identity.
+
+    Regression: User callback failures must propagate as the same exception object.
+    """
     failure = RuntimeError("controlled mapping failure")
 
-    def failed(_: np.ndarray) -> object:
+    def failed(_: np.ndarray) -> Never:
+        """Raise the exact captured callback exception.
+
+        Parameters
+        ----------
+        _ : numpy.ndarray
+            Design matrix supplied by the mapping; deliberately unused.
+
+        Returns
+        -------
+        Never
+            No value; always raises the captured RuntimeError object.
+
+        Notes
+        -----
+        Exception identity exposes wrappers that replace the caller's failure.
+        """
         raise failure
 
     with pytest.raises(RuntimeError) as caught:
@@ -148,6 +328,25 @@ def test_callback_error_propagates_unchanged() -> None:
 def test_mapping_rejects_complex_results_and_defaults_before_conversion(
     invalid: np.ndarray,
 ) -> None:
+    """Check mapping rejects complex results and defaults before conversion.
+
+    Parameters
+    ----------
+    invalid : numpy.ndarray
+        Controlled invalid raw data passed to the validator named by the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Complex arrays remain invalid even when stored as object entries or when the imaginary part is
+    zero.
+
+    Regression: Complex results and defaults must fail before real conversion.
+    """
     with pytest.raises(ValueError, match="performance"):
         CallableMapping(lambda points: invalid).response([[0.0]])
     with pytest.raises(ValueError, match="default_feasibility"):
@@ -155,6 +354,22 @@ def test_mapping_rejects_complex_results_and_defaults_before_conversion(
 
 
 def test_fixed_mapping_reconstructs_columns() -> None:
+    """Check fixed mapping reconstructs columns.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Inserting 10 and 20 at columns one and three leaves the supplied free columns at positions zero
+    and two.
+
+    Regression: Fixed-variable mappings must reconstruct the original column order.
+    """
     mapping = CallableMapping(lambda sample: sample, parameter_mode="omit")
     fixed = FixedVariableMapping(mapping, 4, [1, 3], [10.0, 20.0])
     result = fixed.response(np.array([[1.0, 2.0], [3.0, 4.0]]))
@@ -162,8 +377,40 @@ def test_fixed_mapping_reconstructs_columns() -> None:
 
 
 def test_fixed_mapping_validates_underlying_response_rows() -> None:
+    """Check fixed mapping validates underlying response rows.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The controlled collaborator supplies one row for two free-variable designs.
+
+    Regression: Fixed-variable wrappers must not accept an underlying result with too few rows.
+    """
+
     class WrongRows:
         def response(self, points: FloatArray, /) -> MappingResult:
+            """Return one performance row regardless of the requested design count.
+
+            Parameters
+            ----------
+            points : FloatArray
+                Reconstructed finite full-design matrix; deliberately ignored.
+
+            Returns
+            -------
+            MappingResult
+                MappingResult with the single performance entry four.
+
+            Notes
+            -----
+            The fixed-variable wrapper must reject this row mismatch for a two-row request.
+            """
             return MappingResult([[4.0]])
 
     mapping = FixedVariableMapping(WrongRows(), 2, [0], [3.0])
@@ -183,13 +430,52 @@ def test_fixed_mapping_validates_underlying_response_rows() -> None:
     ],
 )
 def test_fixed_mapping_rejects_lossy_integer_coercions(
-    dimension: object, indices: list[object], token: str
+    dimension: int | float | bool, indices: list[int | float | bool | complex], token: str
 ) -> None:
+    """Check fixed mapping rejects lossy integer coercions.
+
+    Parameters
+    ----------
+    dimension : int | float | bool
+        Parameterized declared dimension or workbook metadata, including invalid cases.
+    indices : list[int | float | bool | complex]
+        Raw index values that must fail the stated integer-domain check.
+    token : str
+        Expected regular-expression fragment in the parameter's error message.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Fractional, Boolean, infinite, and complex indices are invalid. Dimensions must be positive
+    non-Boolean integers.
+
+    Regression: Fixed mapping setup must reject lossy index and dimension coercions.
+    """
     with pytest.raises(ValueError, match=token):
         FixedVariableMapping(CallableMapping(lambda sample: sample), dimension, indices, [1.0])  # type: ignore[arg-type]
 
 
 def test_fixed_mapping_transforms_all_related_design_data() -> None:
+    """Check fixed mapping transforms all related design data.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Free columns zero and two become positions zero and one. A component containing only fixed
+    columns becomes empty.
+
+    Regression: Fixed-column removal must transform all related design data.
+    """
     mapping = FixedVariableMapping.from_mask(
         CallableMapping(lambda sample: sample),
         np.array([False, True, False, True]),
@@ -213,6 +499,23 @@ class _MidpointConsumer:
     """Evaluate the sole functional variable at its midpoint through a response method."""
 
     def response(self, designs: FunctionalDesignBatch, /) -> MappingResult:
+        """Evaluate the first functional variable at its midpoint in every design.
+
+        Parameters
+        ----------
+        designs : FunctionalDesignBatch
+            Batch of designs whose first entry is a real interpolation callable on [0, 1].
+
+        Returns
+        -------
+        MappingResult
+            MappingResult with one performance column containing the evaluations at 0.5.
+
+        Notes
+        -----
+        Linear interpolation at the midpoint averages the two endpoint values independently for each
+        design.
+        """
         return MappingResult(np.array([[float(design[0](0.5))] for design in designs]))
 
 
@@ -221,15 +524,67 @@ class _MidpointConsumer:
     [lambda rows: np.array([[row[0](0.5)] for row in rows]), _MidpointConsumer()],
     ids=["callable", "response-object"],
 )
-def test_continuous_mapping_interpolates_each_design_row_independently(consumer: object) -> None:
-    """Linear interpolation between nodes at 0 and 1 gives the mean of the two nodal values."""
+def test_continuous_mapping_interpolates_each_design_row_independently(
+    consumer: Callable[[FunctionalDesignBatch], np.ndarray] | _MidpointConsumer,
+) -> None:
+    """Check continuous mapping interpolates each design row independently.
+
+    Parameters
+    ----------
+    consumer : Callable[[FunctionalDesignBatch], numpy.ndarray] | _MidpointConsumer
+        Functional-design callback or response object that evaluates the first function at 0.5.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Linear interpolation between nodes at 0 and 1 gives the mean of the two nodal values.
+
+    Regression: Functional interpolation must not share nodal values between design rows.
+    """
     mapping = ContinuousVariableMapping(consumer, (np.array([0.0, 1.0]),))
     result = mapping.response(np.array([[0.0, 2.0], [2.0, 6.0]]))
     assert_allclose(result.performance, [[1.0], [4.0]], rtol=1e-12, atol=1e-14)
 
 
 def test_continuous_mapping_setup_expands_nodes_and_components() -> None:
-    def response(functional_sample: object) -> np.ndarray:
+    """Check continuous mapping setup expands nodes and components.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The two-node first function has midpoint one. The one-node second function is constant three, so
+    its evaluation at ten stays three.
+
+    Regression: Functional node counts must expand bounds, starts, and components together.
+    """
+
+    def response(functional_sample: FunctionalDesignBatch) -> np.ndarray:
+        """Evaluate the two functional variables at their specified query locations.
+
+        Parameters
+        ----------
+        functional_sample : FunctionalDesignBatch
+            Functional-design batch with two interpolation callables per design.
+
+        Returns
+        -------
+        numpy.ndarray
+            Matrix with first-function values at 0.5 and second-function values at 10.
+
+        Notes
+        -----
+        The first function is linear between two nodes; the second has one node and is constant.
+        """
         rows = cast(list[tuple[Callable[[object], np.ndarray], ...]], functional_sample)
         return np.array([[row[0](0.5), row[1](10.0)] for row in rows], dtype=float)
 
@@ -251,6 +606,22 @@ def test_continuous_mapping_setup_expands_nodes_and_components() -> None:
 
 
 def test_fixed_functional_points_replace_free_nodes_and_transform_design_data() -> None:
+    """Check fixed functional points replace free nodes and transform design data.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A repeated fixed location at 0.5 with value 0.8 leaves two free nodes; disagreeing fixed values
+    cannot define a function.
+
+    Regression: Fixed nodes must replace free nodes and reject contradictory values.
+    """
     setup = ContinuousVariableMapping.from_design_spaces(
         lambda rows: np.array([[row[0](0.5)] for row in rows]),
         [[0], [1]],
@@ -277,7 +648,21 @@ def test_fixed_functional_points_replace_free_nodes_and_transform_design_data() 
 
 
 def test_equal_endpoint_location_domain_accepts_one_node_and_rejects_two() -> None:
-    """The one-node midpoint of the domain [2, 2] is 2, so the function is constant there."""
+    """Check equal endpoint location domain accepts one node and rejects two.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The one-node midpoint of the domain [2, 2] is 2, so the function is constant there.
+
+    Regression: Equal-endpoint domains must reject multiple free nodes.
+    """
     setup = ContinuousVariableMapping.from_design_spaces(
         lambda rows: np.array([[row[0](2.0)] for row in rows]),
         [[2.0], [2.0]],
@@ -297,6 +682,22 @@ def test_equal_endpoint_location_domain_accepts_one_node_and_rejects_two() -> No
 
 
 def test_fully_fixed_functional_variable_accepts_zero_free_values() -> None:
+    """Check fully fixed functional variable accepts zero free values.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Its single fixed node defines the constant function 0.8, so evaluation at 0.7 needs no free
+    parameter.
+
+    Regression: A fully fixed functional variable must accept a design with no free values.
+    """
     setup = ContinuousVariableMapping.from_design_spaces(
         lambda rows: np.array([[row[0](0.7)] for row in rows]),
         [[0], [1]],
@@ -311,12 +712,49 @@ def test_fully_fixed_functional_variable_accepts_zero_free_values() -> None:
 
 
 @pytest.mark.parametrize("scalar", [3.0, np.float64(3.0), np.array(3.0)])
-def test_surrogate_mapping_accepts_equivalent_numeric_scalars(scalar: object) -> None:
+def test_surrogate_mapping_accepts_equivalent_numeric_scalars(
+    scalar: float | np.float64 | np.ndarray,
+) -> None:
+    """Check surrogate mapping accepts equivalent numeric scalars.
+
+    Parameters
+    ----------
+    scalar : float | numpy.float64 | numpy.ndarray
+        Equivalent Python, NumPy-scalar, or zero-dimensional prediction value three.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A Python float, NumPy scalar, and zero-dimensional array all encode the single prediction three.
+
+    Regression: Equivalent scalar prediction forms must normalize to one numeric response row.
+    """
     result = SurrogateMapping(performance_model=lambda _: scalar).response(np.array([[0]]))
     assert_allclose(result.performance, [[3]], atol=1e-14)
 
 
 def test_surrogate_mapping_unwraps_prediction_data_field() -> None:
+    """Check surrogate mapping unwraps prediction data field.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The prediction record stores its numeric value in mean, which must become the performance array
+    [[4]].
+
+    Regression: Surrogate results must unwrap a structured prediction's mean field.
+    """
+
     @dataclass
     class Prediction:
         mean: np.ndarray
@@ -329,19 +767,67 @@ def test_surrogate_mapping_unwraps_prediction_data_field() -> None:
 
 @pytest.mark.parametrize("value", [-np.inf, np.inf, np.nan])
 def test_surrogate_predictions_remain_finite(value: float) -> None:
+    """Check surrogate predictions remain finite.
+
+    Parameters
+    ----------
+    value : float
+        Raw input value supplied by the stated valid or invalid parameterized case.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A surrogate prediction has a finite numeric contract, unlike explicit result signals in ordinary
+    mappings.
+
+    Regression: Surrogate predictions must reject infinity and NaN.
+    """
     with pytest.raises(ValueError, match="finite"):
         SurrogateMapping(performance_model=lambda rows: [[value]]).response([[0.0]])
 
 
 def test_design_outside_trusted_range_never_reaches_the_predictor_and_gets_inf() -> None:
-    """The box [0, 1] admits x = 0.5 only. The model predicts 2x and refuses x = 5.
+    """Check design outside trusted range never reaches the predictor and gets inf.
 
-    The design x = 5 is skipped before prediction, so it gets +inf and the refusal never
-    happens. The empty box [inf; -inf] sends a zero-row query, which declares one column.
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The box [0, 1] admits x = 0.5 only. The model predicts 2x and refuses x = 5.
+
+    The design x = 5 is skipped before prediction, so it gets +inf and the refusal never happens.
+    The empty box [inf; -inf] sends a zero-row query, which declares one column.
+
+    Regression: Untrusted rows must skip prediction and receive rejection values.
     """
     queries: list[FloatArray] = []
 
     def model(rows: FloatArray) -> FloatArray:
+        """Record trusted queries and double their design coordinates.
+
+        Parameters
+        ----------
+        rows : FloatArray
+            Real query matrix; valid values are at most one, and empty batches are supported.
+
+        Returns
+        -------
+        FloatArray
+            Matrix equal to twice rows, including its zero-row schema.
+
+        Notes
+        -----
+        Any coordinate above one raises ValueError, making unwanted untrusted prediction observable.
+        """
         queries.append(rows.copy())
         if np.any(rows > 1.0):
             raise ValueError("outside the training range")
@@ -369,6 +855,25 @@ def test_design_outside_trusted_range_never_reaches_the_predictor_and_gets_inf()
 
 @pytest.mark.parametrize("n_sample", [0, 1, 3])
 def test_empty_mapping_group_has_no_columns(n_sample: int) -> None:
+    """Check empty mapping group has no columns.
+
+    Parameters
+    ----------
+    n_sample : int
+        Requested sample-row count: zero, one, or three.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    An empty list denotes zero columns. The separate performance channel still has one column for
+    every requested design.
+
+    Regression: Empty mapping groups must preserve the requested row count.
+    """
     result = coerce_mapping_result((np.ones((n_sample, 1)), []), n_sample)
     assert result.performance is not None and result.performance.shape == (n_sample, 1)
     assert result.physical_feasibility is not None
@@ -385,25 +890,96 @@ def test_empty_mapping_group_has_no_columns(n_sample: int) -> None:
     ids=["column-per-design", "row-for-one-design", "scalar-for-one-design"],
 )
 def test_vector_orientation_follows_the_request_size(
-    value: object, n_sample: int, expected: list[list[float]]
+    value: float | list[float], n_sample: int, expected: list[list[float]]
 ) -> None:
+    """Check vector orientation follows the request size.
+
+    Parameters
+    ----------
+    value : float | list[float]
+        Raw input value supplied by the stated valid or invalid parameterized case.
+    n_sample : int
+        Requested sample-row count: zero, one, or three.
+    expected : list[list[float]]
+        Literal expected values calculated independently for this parameterized case.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Three values are a column for three designs and one row for one design. A scalar is valid for
+    one design only.
+
+    Regression: Vector output orientation must follow the number of requested designs.
+    """
     result = coerce_mapping_result(value, n_sample)
     assert_allclose(result.performance, expected, atol=1e-12)
 
 
 @pytest.mark.parametrize("value", [[1.0, 2.0, 3.0], 4.0], ids=["vector", "scalar"])
-def test_group_without_one_row_per_design_is_rejected(value: object) -> None:
+def test_group_without_one_row_per_design_is_rejected(value: float | list[float]) -> None:
+    """Check group without one row per design is rejected.
+
+    Parameters
+    ----------
+    value : float | list[float]
+        Raw input value supplied by the stated valid or invalid parameterized case.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Neither a scalar nor three values supplies exactly two response rows.
+
+    Regression: Scalar and vector groups must not broadcast to an incompatible design count.
+    """
     with pytest.raises(ValueError, match="performance"):
         coerce_mapping_result(value, 2)
 
 
 def test_one_entry_mapping_tuple_is_the_performance_group() -> None:
+    """Check one entry mapping tuple is the performance group.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The sole tuple entry provides two performance rows; feasibility stays absent.
+
+    Regression: A one-entry mapping tuple must remain a performance-only result.
+    """
     result = coerce_mapping_result(([[1.0], [2.0]],), 2)
     assert_allclose(result.performance, [[1.0], [2.0]], atol=1e-12)
     assert result.physical_feasibility is None
 
 
 def test_mapping_result_rejects_a_deficit_record() -> None:
+    """Check mapping result rejects a deficit record.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Deficits encode normalized violations, which differ from the raw measure domain.
+
+    Regression: Measure coercion must not reinterpret a deficit record as a mapping result.
+    """
     deficits = DesignEvaluation(np.zeros((1, 1)), np.zeros((1, 0)))
     with pytest.raises(TypeError, match="MappingResult"):
         coerce_mapping_result(deficits, 1)
@@ -414,18 +990,69 @@ def test_mapping_result_rejects_a_deficit_record() -> None:
     [MappingResult([[1.0], [np.inf]]), ([[1.0], [np.inf]], None)],
     ids=["record", "tuple"],
 )
-def test_finite_mapping_result_rejects_infinity(value: object) -> None:
+def test_finite_mapping_result_rejects_infinity(
+    value: MappingResult | tuple[list[list[float]], None],
+) -> None:
+    """Check finite mapping result rejects infinity.
+
+    Parameters
+    ----------
+    value : MappingResult | tuple[list[list[float]], None]
+        Raw input value supplied by the stated valid or invalid parameterized case.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The finite keyword tightens the default signal-permitting contract for the performance channel.
+
+    Regression: Finite-only coercion must reject infinite measures in both record and tuple forms.
+    """
     with pytest.raises(ValueError, match="performance"):
         coerce_mapping_result(value, 2, finite=True)
 
 
 def test_default_mapping_result_keeps_signed_infinity() -> None:
+    """Check default mapping result keeps signed infinity.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Negative and positive infinity carry distinct result signals, so neither may become missing data
+    or the opposite sign.
+
+    Regression: Default measure coercion must preserve the sign of infinity.
+    """
     result = coerce_mapping_result(([[-np.inf], [np.inf]], None), 2)
     assert np.isneginf(result.performance[0, 0])
     assert np.isposinf(result.performance[1, 0])
 
 
 def test_sample_evaluation_normalizes_vectorized_and_scalar_callables() -> None:
+    """Check sample evaluation normalizes vectorized and scalar callables.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The sample row sums are three and seven in either callback mode.
+
+    Regression: Vectorized and per-row evaluation must keep aligned results.
+    """
     samples = np.array([[1.0, 2.0], [3.0, 4.0]])
     vectorized = evaluate_samples(lambda value: np.sum(value, axis=1), samples)
     scalar = evaluate_samples(lambda value: np.sum(value), samples, vectorized=False)
@@ -435,12 +1062,63 @@ def test_sample_evaluation_normalizes_vectorized_and_scalar_callables() -> None:
 
 @pytest.mark.parametrize("vectorized", [True, False])
 def test_sample_callbacks_reject_complex_values_before_cast(vectorized: bool) -> None:
+    """Check sample callbacks reject complex values before cast.
+
+    Parameters
+    ----------
+    vectorized : bool
+        Whether the callback processes the full sample matrix or one design at a time.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Both vectorized and per-row evaluation require real callback results.
+
+    Regression: Function adapters must reject complex outputs before floating-point conversion.
+    """
     with pytest.raises(ValueError, match="function output"):
         evaluate_samples(lambda _: np.array([[1 + 2j]]), [[0]], vectorized=vectorized)
 
 
 def test_empty_per_row_evaluation_requires_schema_and_never_calls_function() -> None:
-    def unexpected_call(point: FloatArray) -> object:
+    """Check empty per row evaluation requires schema and never calls function.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    There is no sample from which to infer output shape. Explicit (3, 2) and scalar schemas give (0,
+    3, 2) and (0, 1); negative sizes are invalid.
+
+    Regression: Empty per-row evaluation must use explicit schema without a callback.
+    """
+
+    def unexpected_call(point: FloatArray) -> Never:
+        """Fail if an empty per-row evaluation invokes the user function.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Unexpected individual design vector; deliberately unused.
+
+        Returns
+        -------
+        Never
+            No value; always raises AssertionError with an empty-batch marker.
+
+        Notes
+        -----
+        No sample exists in an empty batch, so only explicit output schema can define its result.
+        """
         raise AssertionError("empty batch must not invoke function")
 
     with pytest.raises(ValueError, match="output_shape"):

@@ -16,11 +16,24 @@ from designopt.core.plotting import marching_tetrahedra
 
 
 def test_marching_tetrahedra_preserves_analytic_plane_position_and_area() -> None:
-    """A complete extracted plane has unit area and x = 0.25 for every vertex.
+    """Check marching tetrahedra preserves analytic plane position and area.
 
-    The level-set extraction has its own geometric contract: its triangles tile the
-    cut of the cube. The public plots expose only projected paths, so this direct
-    test checks the tiling through its exact area.
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A complete extracted plane has unit area and x = 0.25 for every vertex.
+
+    The level-set extraction has its own geometric contract: its triangles tile the cut of the cube.
+    The public plots expose only projected paths, so this direct test checks the tiling through its
+    exact area.
+
+    Regression: Marching tetrahedra must neither shift the plane nor omit or duplicate its area.
     """
     grids = np.meshgrid([0.0, 0.5, 1.0], [0.0, 0.5, 1.0], [0.0, 0.5, 1.0], indexing="ij")
     faces = marching_tetrahedra(*grids, grids[0], 0.25)

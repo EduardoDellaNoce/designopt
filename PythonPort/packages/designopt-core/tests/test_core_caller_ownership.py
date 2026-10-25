@@ -17,7 +17,6 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
@@ -40,8 +39,24 @@ class _NestedRecord(ImmutableArrayRecord):
     opaque: object = field(metadata={"immutable": "opaque"})
 
 
-def _arrays_in(value: object) -> list[NDArray[Any]]:
-    """Collect arrays recursively from one record or immutable container."""
+def _arrays_in(value: object) -> list[NDArray[np.generic]]:
+    """Collect arrays recursively from a record or supported nested container.
+
+    Parameters
+    ----------
+    value : object
+        Controlled immutable record, nested container, array, or scalar leaf to inspect.
+
+    Returns
+    -------
+    list[NDArray[numpy.generic]]
+        List of array objects reached through mappings, sequences, sets, and dataclass fields.
+
+    Notes
+    -----
+    An array is a terminal value; traversal does not inspect its elements or arbitrary object
+    attributes. Inputs are small acyclic fixture structures.
+    """
     if isinstance(value, np.ndarray):
         return [value]
     if isinstance(value, Mapping):
@@ -58,7 +73,21 @@ def _arrays_in(value: object) -> list[NDArray[Any]]:
 
 
 def test_recursive_snapshots_break_aliases_and_reject_nested_mutation() -> None:
-    """Verify that views, lists, mappings, and nested arrays cannot mutate a frozen record."""
+    """Check recursive snapshots break aliases and reject nested mutation.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Verify that views, lists, mappings, and nested arrays cannot mutate a frozen record.
+
+    Regression: Nested snapshots must not retain mutable aliases to caller arrays and containers.
+    """
     source = np.arange(6.0).reshape(3, 2)
     view = source[1:]
     payload = {"history": [view]}
@@ -118,9 +147,30 @@ def test_recursive_snapshots_break_aliases_and_reject_nested_mutation() -> None:
 def test_records_keep_independent_read_only_arrays_before_and_after_pickle(
     record_type: type[ImmutableArrayRecord],
     array_fields: dict[str, list[list[float]] | list[float]],
-    other_fields: dict[str, object],
+    other_fields: dict[str, float | tuple[str, ...]],
 ) -> None:
-    """Caller edits after construction must not reach the stored arrays, also after pickle."""
+    """Check records keep independent read only arrays before and after pickle.
+
+    Parameters
+    ----------
+    record_type : type[ImmutableArrayRecord]
+        Immutable record class selected for the source-alias and serialization check.
+    array_fields : dict[str, list[list[float]] | list[float]]
+        Constructor array values whose independent immutable snapshots are checked.
+    other_fields : dict[str, float | tuple[str, ...]]
+        Nonarray constructor fields required by the selected record class.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Caller edits after construction must not reach the stored arrays, also after pickle.
+
+    Regression: Record arrays must remain independent and read-only after serialization.
+    """
     sources = {name: np.array(value) for name, value in array_fields.items()}
     expected = {name: source.copy() for name, source in sources.items()}
     record = record_type(**sources, **other_fields)
@@ -135,16 +185,43 @@ def test_records_keep_independent_read_only_arrays_before_and_after_pickle(
 
 
 def test_grid_evaluation_data_retains_the_callback_payload_identity() -> None:
-    """Verify that the documented callback payload remains a caller-owned object."""
+    """Check grid evaluation data retains the callback payload identity.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Verify that the documented callback payload remains a caller-owned object.
+
+    Regression: Grid records must retain borrowed callback metadata by identity.
+    """
     callback_data = {"raw": np.array([1.0])}
     grid = DesignSpaceGridData(np.array([[0.0]]), np.array([[0.0]]), evaluation_data=callback_data)
     assert grid.evaluation_data is callback_data
 
 
 def test_automatic_normalization_does_not_mutate_readonly_template() -> None:
-    """Verify that reusing an automatic template computes new factors for each request.
+    """Check automatic normalization does not mutate readonly template.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Verify that reusing an automatic template computes new factors for each request.
 
     NaN entries request an automatic factor. The upper limits 4 and 8 give factors 4 and 8.
+
+    Regression: Automatic normalization must not write into a caller-owned read-only template.
     """
     factor = np.array([np.nan, 2.0])
     factor.setflags(write=False)
@@ -158,7 +235,24 @@ def test_automatic_normalization_does_not_mutate_readonly_template() -> None:
 
 
 def test_logger_only_archive_does_not_redirect_console(tmp_path: Path) -> None:
-    """Verify that an archive can capture a selected logger without process-wide stream changes."""
+    """Check logger only archive does not redirect console.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Verify that an archive can capture a selected logger without process-wide stream changes.
+
+    Regression: Logger-only archive capture must not redirect the process console.
+    """
     logger = logging.Logger("logger-only-archive", level=logging.INFO)
     stdout = sys.stdout
     with RunArchive("logger", root=tmp_path, logger=logger, capture_console=False) as archive:

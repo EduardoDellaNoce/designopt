@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import Any, cast
+from typing import cast
 
 import numpy as np
 import pytest
@@ -19,7 +19,7 @@ from matplotlib.collections import PathCollection
 from matplotlib.colors import ListedColormap
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d import proj3d
-from mpl_toolkits.mplot3d.art3d import Line3DCollection
+from mpl_toolkits.mplot3d.art3d import Line3DCollection, Text3D
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.testing import assert_allclose
 
@@ -28,7 +28,15 @@ from designopt.truss.plotting import plot_truss_deformation, plot_truss_element_
 
 @pytest.fixture
 def figure() -> Iterator[Figure]:
-    """Return a figure with an Agg canvas and clear it after the test."""
+    """Return a figure with an Agg canvas and clear it after the test.
+
+    No inputs.
+
+    Yields
+    ------
+    Figure
+        Figure with a noninteractive Agg canvas; the fixture clears it after the test.
+    """
     figure = Figure()
     FigureCanvasAgg(figure)
     yield figure
@@ -43,9 +51,28 @@ def _assert_projected_geometry(
 ) -> None:
     """Check known three-dimensional endpoints through two independent public projections.
 
-    A camera maps three-dimensional endpoints to the two-dimensional rendered view. This
-    mapping is projection. Two views expose incorrect coordinates that one view could hide
-    through overlapping endpoints.
+    Parameters
+    ----------
+    figure : Figure
+        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+        interface (GUI) window.
+    axes : Axes3D
+        Three-dimensional axes containing the collection under inspection.
+    collection : Line3DCollection
+        Three-dimensional element-line collection whose projected endpoints are checked.
+    expected_segments : np.ndarray
+        Finite endpoint coordinates with shape (n_elements, 2, 3).
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A camera maps three-dimensional endpoints to the two-dimensional rendered view. This mapping is
+    projection. Two views expose incorrect coordinates that one view could hide through overlapping
+    endpoints.
     """
     endpoints = expected_segments.reshape(-1, 3)
     for elevation, azimuth in ((21.0, -37.0), (53.0, 47.0)):
@@ -62,7 +89,24 @@ def _assert_projected_geometry(
 
 
 def test_deformation_scales_width_geometry_options_and_bar_numbers(figure: Figure) -> None:
-    """Verify undeformed and deformed style options override shared styles for each element."""
+    """Verify undeformed and deformed style options override shared styles for each element.
+
+    Parameters
+    ----------
+    figure : Figure
+        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+        interface (GUI) window.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent shared styles from overriding layer styles or moving scaled nodes and bar
+    labels incorrectly.
+    """
     axes = figure.subplots()
     positions = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]])
     connectivity = np.array([[0, 1], [1, 2]])
@@ -105,7 +149,24 @@ def test_deformation_scales_width_geometry_options_and_bar_numbers(figure: Figur
 
 
 def test_deformation_supports_three_dimensional_segments_and_labels(figure: Figure) -> None:
-    """Verify three-dimensional axes receive matching element lines and midpoint labels."""
+    """Verify three-dimensional axes receive matching element lines and midpoint labels.
+
+    Parameters
+    ----------
+    figure : Figure
+        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+        interface (GUI) window.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent three-dimensional bars or midpoint labels from losing their spatial
+    coordinates.
+    """
     axes = figure.add_subplot(projection="3d")
     positions = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [1.0, 1.0, 2.0]])
     connectivity = np.array([[0, 1], [1, 2]])
@@ -130,7 +191,7 @@ def test_deformation_supports_three_dimensional_segments_and_labels(figure: Figu
         annotations = [
             text
             for text in axes.texts
-            if np.allclose(cast(Any, text).get_position_3d(), midpoint, rtol=1e-12, atol=1e-12)
+            if np.allclose(cast(Text3D, text).get_position_3d(), midpoint, rtol=1e-12, atol=1e-12)
         ]
         assert annotations
         assert all(text.get_text().strip() for text in annotations)
@@ -141,7 +202,27 @@ def test_deformation_supports_three_dimensional_segments_and_labels(figure: Figu
 def test_endpoint_markers_follow_element_colors(
     figure: Figure, dimension: int, selection: list[int] | None
 ) -> None:
-    """Verify both selected endpoints inherit their element color."""
+    """Verify both selected endpoints inherit their element color.
+
+    Parameters
+    ----------
+    figure : Figure
+        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+        interface (GUI) window.
+    dimension : int
+        Case value: ``2``, ``3``.
+    selection : list[int] | None
+        Case value: ``None``, ``[2, 3]``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent selected endpoint markers from losing their parent element colors.
+    """
     axes = figure.add_subplot(projection="3d" if dimension == 3 else None)
     nodes = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [1.0, 1.0, 2.0]])[:, :dimension]
     plot_truss_deformation(
@@ -162,7 +243,24 @@ def test_endpoint_markers_follow_element_colors(
 
 
 def test_truss_plotters_return_owned_artists(figure: Figure) -> None:
-    """Verify deformation and response collections remain on the caller's axes."""
+    """Verify deformation and response collections remain on the caller's axes.
+
+    Parameters
+    ----------
+    figure : Figure
+        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+        interface (GUI) window.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent returned truss collections from detaching from the caller's axes or
+    geometry.
+    """
     axes = figure.subplots()
     positions = np.array([[0.0, 0.0], [1.0, 0.0]])
     connectivity = np.array([[0, 1]])
@@ -184,7 +282,24 @@ def test_truss_plotters_return_owned_artists(figure: Figure) -> None:
 
 
 def test_element_response_maps_three_dimensional_colors_and_widths(figure: Figure) -> None:
-    """Verify response extrema map to color-scale extrema and the plot includes a colorbar."""
+    """Verify response extrema map to color-scale extrema and the plot includes a colorbar.
+
+    Parameters
+    ----------
+    figure : Figure
+        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+        interface (GUI) window.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent three-dimensional response plots from losing geometry, area widths, color
+    limits, or their colorbar.
+    """
     axes = figure.add_subplot(projection="3d")
     positions = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [1.0, 1.0, 2.0]])
     connectivity = np.array([[0, 1], [1, 2]])
@@ -218,7 +333,24 @@ def test_element_response_maps_three_dimensional_colors_and_widths(figure: Figur
 
 
 def test_constant_scales_are_finite_and_direct_options_remain_supported(figure: Figure) -> None:
-    """Verify constant areas and responses use finite limits and accept direct style options."""
+    """Verify constant areas and responses use finite limits and accept direct style options.
+
+    Parameters
+    ----------
+    figure : Figure
+        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+        interface (GUI) window.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent constant responses from producing degenerate color limits or ignoring direct
+    linewidth options.
+    """
     axes = figure.subplots()
     collection = plot_truss_element_response(
         axes,
@@ -242,7 +374,23 @@ def test_constant_scales_are_finite_and_direct_options_remain_supported(figure: 
 
 
 def test_origin_based_width_scaling_is_proportional_to_cross_section_area(figure: Figure) -> None:
-    """Verify omitted minimum width maps area from a zero-area, zero-width origin."""
+    """Verify omitted minimum width maps area from a zero-area, zero-width origin.
+
+    Parameters
+    ----------
+    figure : Figure
+        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+        interface (GUI) window.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent default area scaling from assigning nonproportional widths.
+    """
     axes = figure.subplots()
     collection = plot_truss_element_response(
         axes,
@@ -259,8 +407,24 @@ def test_origin_based_width_scaling_is_proportional_to_cross_section_area(figure
 
 
 def test_invalid_plot_inputs_raise_clear_errors(figure: Figure) -> None:
-    """Verify plot inputs reject invalid dimensions, axes, connectivity, areas, displacements,
-    and responses.
+    """Verify plot inputs reject invalid dimensions, axes, connectivity, areas, displacements, and
+    responses.
+
+    Parameters
+    ----------
+    figure : Figure
+        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+        interface (GUI) window.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Reject mismatched dimensions and invalid element data before drawing misleading
+    trusses.
     """
     axes_2d = figure.add_subplot(121)
     axes_3d = figure.add_subplot(122, projection="3d")
@@ -308,9 +472,32 @@ def test_invalid_plot_inputs_raise_clear_errors(figure: Figure) -> None:
     "options,message", [({"markevery": 0}, "markevery"), ({"colors": "not-a-color"}, "not-a-color")]
 )
 def test_invalid_plot_option_preserves_caller_artist_and_limits(
-    figure: Figure, response_plot: bool, options: dict[str, object], message: str
+    figure: Figure, response_plot: bool, options: dict[str, int | str], message: str
 ) -> None:
-    """Verify an invalid marker or collection option leaves the caller's axes unchanged."""
+    """Verify an invalid marker or collection option leaves the caller's axes unchanged.
+
+    Parameters
+    ----------
+    figure : Figure
+        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+        interface (GUI) window.
+    response_plot : bool
+        Case value: ``False``, ``True``.
+    options : dict[str, int | str]
+        Case value: ``{'markevery': 0}``, ``{'colors': 'not-a-color'}``.
+    message : str
+        Case value: ``'markevery'``, ``'not-a-color'``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent invalid collection options from changing caller artists, limits, or
+    collections.
+    """
     axes = figure.subplots()
     (caller,) = axes.plot([0.0, 1.0], [3.0, 4.0])
     axes.set_xlim(-4.0, 5.0)
@@ -341,7 +528,27 @@ def test_unrepresentable_display_geometry_preserves_caller_axes(
     dimension: int,
     coordinate_overflow: bool,
 ) -> None:
-    """Verify scaled-displacement and coordinate overflow raise before changing caller axes."""
+    """Verify scaled-displacement and coordinate overflow raise before changing caller axes.
+
+    Parameters
+    ----------
+    figure : Figure
+        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+        interface (GUI) window.
+    dimension : int
+        Case value: ``2``, ``3``.
+    coordinate_overflow : bool
+        Case value: ``False``, ``True``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent display-coordinate overflow from partially changing caller axes.
+    """
     axes = figure.add_subplot(projection="3d" if dimension == 3 else None)
     if dimension == 3:
         (sentinel,) = axes.plot([0.0, 1.0], [0.0, 1.0], [0.0, 1.0])

@@ -20,7 +20,24 @@ class InterruptingPath(type(Path())):
     """Terminate the process after moving the caller's completed ``Files`` destination."""
 
     def replace(self, target: str | Path) -> Path:
-        """Complete the destination move, then terminate the process before cleanup."""
+        """Move a destination and terminate the probe at the controlled interruption.
+
+        Parameters
+        ----------
+        target : str | Path
+            Destination path accepted by Path.replace.
+
+        Returns
+        -------
+        Path
+            Replacement Path except when moving the requested Files directory, which exits the
+            process with status 73.
+
+        Notes
+        -----
+        Forced exit bypasses cleanup and models a process interruption after the completed
+        destination move. The enclosing test inspects recovery in another process.
+        """
         moved = super().replace(target)
         if self == Path(sys.argv[1]) / "Files":
             os._exit(73)
@@ -28,8 +45,20 @@ class InterruptingPath(type(Path())):
 
 
 def main() -> None:
-    """Attempt an archive addition with the supplied path object that interrupts the destination
-    move.
+    """Start an archive update that interrupts the destination swap.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value on normal return; the controlled move normally terminates the process with status
+        73.
+
+    Notes
+    -----
+    No function arguments. sys.argv[1] names the run directory and sys.argv[2] names the search
+    directory containing uncommitted.txt. The script is only a subprocess fixture.
     """
     archive_files(InterruptingPath(sys.argv[1]), ("uncommitted.txt",), (Path(sys.argv[2]),))
 

@@ -17,7 +17,10 @@ import pytest
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d import proj3d
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.testing import assert_allclose
+from numpy.typing import ArrayLike
 
 from designopt.core.geometry import compute_convex_hull
 from designopt.core.plotting import (
@@ -34,7 +37,19 @@ from designopt.core.plotting import (
 
 @pytest.fixture
 def figure() -> Iterator[Figure]:
-    """Supply a figure with a noninteractive canvas and release its artists afterward."""
+    """Supply a figure with a noninteractive canvas and clear its artists afterward.
+
+    No input arguments.
+
+    Yields
+    ------
+    Figure
+        Figure backed by FigureCanvasAgg; cleanup runs after success or failure.
+
+    Notes
+    -----
+    A directly constructed figure has no pyplot manager or displayed window.
+    """
     owned = Figure()
     FigureCanvasAgg(owned)
     try:
@@ -53,16 +68,55 @@ class _SurfaceAxes:
     def plot_surface(
         self, x: np.ndarray, y: np.ndarray, z: np.ndarray, **options: object
     ) -> _SurfaceAxes:
+        """Record surface coordinates and drawing options without rendering.
+
+        Parameters
+        ----------
+        x : numpy.ndarray
+            Finite x-coordinate surface grid.
+        y : numpy.ndarray
+            Finite y-coordinate grid with the same shape as x.
+        z : numpy.ndarray
+            Finite z-coordinate grid with the same shape as x.
+        **options : object
+            Drawing keyword arguments retained for inspection.
+
+        Returns
+        -------
+        _SurfaceAxes
+            The same recorder, with values and options set to the supplied arguments.
+
+        Notes
+        -----
+        Equal-shaped coordinate grids expose the generated surface equation without private graphics
+        storage.
+        """
         self.values = (x, y, z)
         self.options = options
         return self
 
 
-def _assert_rendered_points(axes: object, artist: object, points: object) -> None:
-    """Find each world-space anchor among the drawn 2-D vertices of a 3-D artist.
+def _assert_rendered_points(axes: Axes3D, artist: Poly3DCollection, points: ArrayLike) -> None:
+    """Assert that world-space anchors occur among rendered three-dimensional path vertices.
 
-    Mapping world coordinates to the drawn view is projection. Projection through the owning
-    axes makes a wrong third coordinate observable without private Matplotlib 3-D storage.
+    Parameters
+    ----------
+    axes : Axes3D
+        Three-dimensional axes that own the artist.
+    artist : Poly3DCollection
+        Path collection drawn on the supplied axes.
+    points : ArrayLike
+        Finite world-space anchor matrix with three coordinates per row.
+
+    Returns
+    -------
+    None
+        No value. A missing projected anchor raises AssertionError.
+
+    Notes
+    -----
+    Projection through the owning axes makes an incorrect third coordinate observable without
+    private artist state. The tolerance is 1e-10 in projected coordinates.
     """
     FigureCanvasAgg(axes.figure).draw()
     vertices = np.vstack([path.vertices for path in artist.get_paths()])
@@ -73,6 +127,24 @@ def _assert_rendered_points(axes: object, artist: object, points: object) -> Non
 
 
 def test_unit_radius_ellipse_vertices_lie_on_unit_circle(figure: Figure) -> None:
+    """Check unit radius ellipse vertices lie on unit circle.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Every plotted vertex must satisfy x**2 + y**2 = 1, including the closing vertex.
+
+    Regression: A scalar ellipse radius must generate unit-circle vertices.
+    """
     patch = plot_ellipse_2d(figure.subplots(), [0.0, 0.0], 1.0, number_points=9)
     assert_allclose(np.sum(patch.get_xy() ** 2, axis=1), 1.0, atol=1e-12)
 
@@ -80,9 +152,25 @@ def test_unit_radius_ellipse_vertices_lie_on_unit_circle(figure: Figure) -> None
 def test_ellipse_plotting_honors_scalar_axes_rotation_and_exact_point_count(
     figure: Figure,
 ) -> None:
-    """The circle of radius 2 at (2, 3) spans [0, 4] x [1, 5].
+    """Check ellipse plotting honors scalar axes rotation and exact point count.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The circle of radius 2 at (2, 3) spans [0, 4] x [1, 5].
 
     A quarter turn of the semi-axes (2, 1) spans [-1, 1] x [-2, 2].
+
+    Regression: Ellipse plotting must retain radius, rotation, and the exact requested vertex count.
     """
     axes = figure.subplots()
     circle = plot_circle_2d(axes, [2.0, 3.0], 2.0, number_points=9, facecolor="none")
@@ -100,8 +188,21 @@ def test_ellipse_plotting_honors_scalar_axes_rotation_and_exact_point_count(
 
 
 def test_ellipsoid_plotting_produces_n_by_n_surfaces_on_the_rotated_boundary() -> None:
-    """The sphere satisfies |x - c|**2 = 4. The rotation angle atan2(0.8, 0.6) is a 3-4-5
-    planar rotation, so the rotated ellipsoid satisfies its inverse-rotated axis equation.
+    """Check ellipsoid plotting produces n by n surfaces on the rotated boundary.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The sphere satisfies |x - c|**2 = 4. The rotation angle atan2(0.8, 0.6) is a 3-4-5 planar
+    rotation, so the rotated ellipsoid satisfies its inverse-rotated axis equation.
+
+    Regression: Surface plotting must keep its grid size, styling, and rotated boundary equation.
     """
     sphere_axes = _SurfaceAxes()
     plot_sphere_3d(
@@ -135,8 +236,24 @@ def test_ellipsoid_plotting_produces_n_by_n_surfaces_on_the_rotated_boundary() -
 
 
 def test_geometry_plotters_return_artists_on_the_supplied_axes(figure: Figure) -> None:
-    """The unit square hull has four unit edges; the shaded band is the line plus and minus
-    the supplied widths 0.1 and 0.2.
+    """Check geometry plotters return artists on the supplied axes.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The unit square hull has four unit edges; the shaded band is the line plus and minus the
+    supplied widths 0.1 and 0.2.
+
+    Regression: Geometry plotters must attach correct edges and shaded widths to the supplied axes.
     """
     axes = figure.subplots()
     points = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
@@ -167,6 +284,25 @@ def test_geometry_plotters_return_artists_on_the_supplied_axes(figure: Figure) -
 
 
 def test_one_and_three_dimensional_plots_keep_their_geometry(figure: Figure) -> None:
+    """Check one and three dimensional plots keep their geometry.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The one-dimensional hull spans [0, 2]. Three-dimensional artists must project the supplied hull
+    vertices and rotated semi-axis endpoints.
+
+    Regression: Projected hull and surface paths must retain their world-space anchors.
+    """
     axes_1d = figure.add_subplot(131)
     line = plot_convex_hull_1d(axes_1d, [[0.0], [2.0]], [[0], [1]])
     assert_allclose(line.get_xdata(), [0.0, 2.0])
@@ -194,6 +330,24 @@ def test_one_and_three_dimensional_plots_keep_their_geometry(figure: Figure) -> 
 
 
 def test_hull_indices_reject_complex_object_values(figure: Figure) -> None:
+    """Check hull indices reject complex object values.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A complex index is invalid even when its imaginary part is zero.
+
+    Regression: Complex indices must fail before plotting casts them to integers.
+    """
     with pytest.raises(ValueError, match="hull_indices"):
         plot_convex_hull_2d(
             figure.subplots(), [[0.0, 0.0], [1.0, 1.0]], np.asarray([[0, 1 + 0j]], dtype=object)

@@ -21,6 +21,7 @@ import pytest
 from matplotlib import rcParams
 from matplotlib.animation import FFMpegWriter
 from matplotlib.artist import Artist
+from matplotlib.backend_bases import RendererBase
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from numpy.testing import assert_allclose
@@ -40,7 +41,19 @@ from designopt.core.plotting import (
 
 @pytest.fixture
 def figure() -> Iterator[Figure]:
-    """Supply a figure with a noninteractive canvas and release its artists afterward."""
+    """Supply a figure with a noninteractive canvas and clear its artists afterward.
+
+    No input arguments.
+
+    Yields
+    ------
+    Figure
+        Figure backed by FigureCanvasAgg; cleanup runs after success or failure.
+
+    Notes
+    -----
+    A directly constructed figure has no pyplot manager or displayed window.
+    """
     owned = Figure()
     FigureCanvasAgg(owned)
     try:
@@ -52,11 +65,44 @@ def figure() -> Iterator[Figure]:
 class _FailingArtist(Artist):
     """Raise a controlled rendering failure after figure formatting."""
 
-    def draw(self, renderer: object) -> None:
+    def draw(self, renderer: RendererBase) -> None:
+        """Raise the controlled render failure when the figure draws this artist.
+
+        Parameters
+        ----------
+        renderer : RendererBase
+            Matplotlib renderer passed by the figure; deliberately unused.
+
+        Returns
+        -------
+        None
+            No value; always raises RuntimeError with the fixture_render_failure marker.
+
+        Notes
+        -----
+        Failure during drawing exercises staged-output recovery after temporary formatting changes.
+        """
         raise RuntimeError("fixture_render_failure")
 
 
 def _decode_first_video_frame(path: Path) -> Image.Image:
+    """Decode the first video frame with the configured FFmpeg executable.
+
+    Parameters
+    ----------
+    path : Path
+        Existing video file produced by the export test.
+
+    Returns
+    -------
+    Image.Image
+        Pillow image backed by the captured PNG bytes; the caller closes it.
+
+    Notes
+    -----
+    Decoding checks usable video content instead of file existence alone. Missing or failing FFmpeg
+    raises its process error; decoding has a thirty-second timeout.
+    """
     decoded = subprocess.run(
         [
             FFMpegWriter.bin_path(),
@@ -80,20 +126,88 @@ def _decode_first_video_frame(path: Path) -> Image.Image:
 
 
 def _is_nonblank(image: Image.Image) -> bool:
+    """Detect spatial variation in an image's red, green, and blue channels.
+
+    Parameters
+    ----------
+    image : Image.Image
+        Nonempty Pillow image, converted to three eight-bit color channels for comparison.
+
+    Returns
+    -------
+    bool
+        True if at least one color channel has a nonzero pixel range; false for a uniform image.
+
+    Notes
+    -----
+    A nonzero channel range distinguishes drawn content from a blank uniform background without
+    depending on a particular palette.
+    """
     return bool(np.any(np.ptp(np.asarray(image.convert("RGB")).reshape(-1, 3), axis=0) > 0))
 
 
 def test_figure_activation_returns_the_supplied_axes(figure: Figure) -> None:
+    """Check figure activation returns the supplied axes.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The returned object must retain caller identity rather than creating a replacement axes.
+
+    Regression: Activating supplied axes must return the same axes object.
+    """
     axes = figure.subplots()
     assert activate_graphics_object(axes) is axes
 
 
 def test_figure_activation_rejects_invalid_graphics_objects() -> None:
+    """Check figure activation rejects invalid graphics objects.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The integer 42 is neither a figure nor axes.
+
+    Regression: Invalid graphics values must raise a named type error.
+    """
     with pytest.raises(TypeError, match="graphics_object"):
         activate_graphics_object(42)  # type: ignore[arg-type]
 
 
 def test_legend_excludes_missing_and_removed_artists(figure: Figure) -> None:
+    """Check legend excludes missing and removed artists.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Only artists still attached to the supplied axes can contribute visible legend entries.
+
+    Regression: Legends must exclude absent and detached artists while keeping valid labels.
+    """
     axes = figure.subplots()
     first = axes.plot([0, 1], [0, 1])[0]
     removed = axes.plot([0, 1], [1, 0])[0]
@@ -115,10 +229,46 @@ def test_legend_excludes_missing_and_removed_artists(figure: Figure) -> None:
 
 
 def test_legend_without_valid_artists_is_not_created(figure: Figure) -> None:
+    """Check legend without valid artists is not created.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    No valid artist means no meaningful legend entry can be constructed.
+
+    Regression: An all-invalid legend request must return None.
+    """
     assert legend_valid(figure.subplots(), [None], ["unused"]) is None
 
 
 def test_figure_text_formatting_applies_title_size_and_interpreter(figure: Figure) -> None:
+    """Check figure text formatting applies title size and interpreter.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Disabling the minimum-size policy permits the exact requested size of 11 points.
+
+    Regression: Title formatting must apply the requested size and disable math parsing.
+    """
     axes = figure.subplots()
     axes.plot([0, 1], [0, 1], label="series")
     axes.set_title("$title$")
@@ -138,6 +288,25 @@ def test_figure_text_formatting_applies_title_size_and_interpreter(figure: Figur
 
 
 def test_figure_text_formatting_changes_only_the_selected_figure(figure: Figure) -> None:
+    """Check figure text formatting changes only the selected figure.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The selected label becomes 19 points. Unrelated labels and Matplotlib configuration must retain
+    their prior values.
+
+    Regression: Figure formatting must not alter another figure or global rendering defaults.
+    """
     axes = figure.subplots()
     axes.set_xlabel("coordinate")
     other = Figure()
@@ -156,7 +325,24 @@ def test_figure_text_formatting_changes_only_the_selected_figure(figure: Figure)
 
 
 def test_axes_grid_disable_and_minimum_tick_sizes_are_honored(figure: Figure) -> None:
-    """A minimum font size raises small text without removing ticks or shrinking larger labels."""
+    """Check axes grid disable and minimum tick sizes are honored.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A minimum font size raises small text without removing ticks or shrinking larger labels.
+
+    Regression: Grid removal and minimum font sizing must preserve tick positions and larger labels.
+    """
     axis = figure.subplots()
     axis.set_xticks([0.0, 0.5, 1.0])
     axis.set_yticks([-1.0, 0.0, 1.0])
@@ -174,17 +360,73 @@ def test_axes_grid_disable_and_minimum_tick_sizes_are_honored(figure: Figure) ->
 
 
 def test_figure_size_in_pixels_uses_the_figure_resolution(figure: Figure) -> None:
+    """Check figure size in pixels uses the figure resolution.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Pixel dimensions equal inch dimensions multiplied by dots per inch. Position must not change
+    that conversion.
+
+    Regression: Pixel sizing must account for the figure resolution.
+    """
     assert set_figure_size(figure, [320, 240], units="pixels", position=[20, 30]) is figure
     assert_allclose(figure.get_size_inches() * figure.dpi, [320, 240])
 
 
 def test_figure_size_in_centimeters_converts_to_inches(figure: Figure) -> None:
-    """One inch is 2.54 centimeters."""
+    """Check figure size in centimeters converts to inches.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    One inch is 2.54 centimeters.
+
+    Regression: Centimeter sizing must use the exact inch conversion.
+    """
     assert set_figure_size(figure, [10, 5], units="centimeters") is figure
     assert_allclose(figure.get_size_inches(), np.array([10, 5]) / 2.54)
 
 
 def test_print_export_creates_each_requested_format(figure: Figure, tmp_path: Path) -> None:
+    """Check print export creates each requested format.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A successful PNG and PDF request returns both file suffixes and creates both files.
+
+    Regression: Static export must write every requested output format.
+    """
     figure.subplots().plot([0, 1], [0, 1])
     created = save_print_figure(
         figure, tmp_path / "print", print_format=("png", "pdf"), resolution=72
@@ -196,7 +438,26 @@ def test_print_export_creates_each_requested_format(figure: Figure, tmp_path: Pa
 def test_print_export_decodes_dotted_alias_and_nonalias_formats(
     figure: Figure, tmp_path: Path
 ) -> None:
-    """Case and leading dots select the same image encoders for both format kinds."""
+    """Check print export decodes dotted alias and nonalias formats.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Case and leading dots select the same image encoders for both format kinds.
+
+    Regression: Format aliases must select the correct nonblank image encoder.
+    """
     figure.set_size_inches(1, 1)
     figure.set_dpi(40)
     figure.subplots().plot([0, 1], [0, 1])
@@ -212,7 +473,24 @@ def test_print_export_decodes_dotted_alias_and_nonalias_formats(
 
 
 def test_unsupported_print_format_is_rejected_before_any_change(tmp_path: Path) -> None:
-    """The figure keeps its size and blue face color, and no file is written."""
+    """Check unsupported print format is rejected before any change.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The figure keeps its size and blue face color, and no file is written.
+
+    Regression: Unsupported formats must fail before changing the figure or writing output.
+    """
     figure = plt.figure(facecolor="blue")
     original_size = figure.get_size_inches().copy()
     with pytest.raises(ValueError, match=re.escape("eps-b&w")):
@@ -225,6 +503,26 @@ def test_unsupported_print_format_is_rejected_before_any_change(tmp_path: Path) 
 
 
 def test_numeric_background_channels_must_be_finite(figure: Figure, tmp_path: Path) -> None:
+    """Check numeric background channels must be finite.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A color channel of NaN cannot define a valid finite background color.
+
+    Regression: Nonfinite background channels must fail validation before rendering.
+    """
     with pytest.raises(ValueError, match="color"):
         save_print_figure(figure, tmp_path / "invalid", color=(0.0, np.nan, 1.0))
 
@@ -232,7 +530,26 @@ def test_numeric_background_channels_must_be_finite(figure: Figure, tmp_path: Pa
 def test_supported_size_and_resolution_affect_written_geometry(
     figure: Figure, tmp_path: Path
 ) -> None:
-    """Doubling the resolution doubles the raster pixels; doubling the size doubles the page."""
+    """Check supported size and resolution affect written geometry.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Doubling the resolution doubles the raster pixels; doubling the size doubles the page.
+
+    Regression: Export size and resolution must affect raster and page geometry independently.
+    """
     save_print_figure(
         figure,
         tmp_path / "small",
@@ -260,7 +577,26 @@ def test_supported_size_and_resolution_affect_written_geometry(
 
 
 def test_savefig_options_override_export_defaults(figure: Figure, tmp_path: Path) -> None:
-    """A 2-inch figure at 60 dots per inch without tight bounds has 120 by 120 pixels."""
+    """Check savefig options override export defaults.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A 2-inch figure at 60 dots per inch without tight bounds has 120 by 120 pixels.
+
+    Regression: Explicit savefig options must override export geometry defaults.
+    """
     figure.set_size_inches(2, 2)
     figure.subplots().plot([0, 1], [0, 1])
     save_figure(
@@ -273,6 +609,24 @@ def test_savefig_options_override_export_defaults(figure: Figure, tmp_path: Path
 
 
 def test_basic_render_failure_preserves_existing_destination(tmp_path: Path) -> None:
+    """Check basic render failure preserves existing destination.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The injected artist raises during drawing, before any destination replacement is committed.
+
+    Regression: Failed rendering must keep old bytes and avoid partial new formats.
+    """
     figure = plt.figure()
     output = tmp_path / "plot.png"
     output.write_bytes(b"previous-completed-output")
@@ -284,6 +638,25 @@ def test_basic_render_failure_preserves_existing_destination(tmp_path: Path) -> 
 
 
 def test_print_render_failure_preserves_destination_and_figure(tmp_path: Path) -> None:
+    """Check print render failure preserves destination and figure.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Failure after temporary size and color changes must recover the original blue figure and
+    completed file.
+
+    Regression: A print render failure must restore figure formatting and preserve output bytes.
+    """
     figure = plt.figure(facecolor="blue")
     output = tmp_path / "plot.png"
     output.write_bytes(b"previous-completed-output")
@@ -297,7 +670,24 @@ def test_print_render_failure_preserves_destination_and_figure(tmp_path: Path) -
 
 
 def test_invalid_second_print_destination_preserves_existing_output(tmp_path: Path) -> None:
-    """A directory at the PDF path stops the export before the PNG bytes are replaced."""
+    """Check invalid second print destination preserves existing output.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A directory at the PDF path stops the export before the PNG bytes are replaced.
+
+    Regression: An invalid later destination must not replace an earlier completed output.
+    """
     figure = plt.figure(facecolor="blue")
     output = tmp_path / "plot.png"
     output.write_bytes(b"previous-completed-output")
@@ -309,7 +699,24 @@ def test_invalid_second_print_destination_preserves_existing_output(tmp_path: Pa
 
 
 def test_rotation_gif_encodes_timing_and_restores_view(tmp_path: Path) -> None:
-    """Two frames per second over one second give two frames of 500 milliseconds each."""
+    """Check rotation GIF encodes timing and restores view.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Two frames per second over one second give two frames of 500 milliseconds each.
+
+    Regression: GIF frames must retain timing, motion, and camera restoration.
+    """
     figure = plt.figure()
     axes = figure.add_subplot(111, projection="3d")
     axes.plot([0, 1], [0, 1], [0, 1])
@@ -340,6 +747,27 @@ def test_rotation_gif_encodes_timing_and_restores_view(tmp_path: Path) -> None:
 
 
 def test_rotation_export_restores_rolled_camera_projection(figure: Figure, tmp_path: Path) -> None:
+    """Check rotation export restores rolled camera projection.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Matching projection matrices capture the full camera geometry, beyond elevation and azimuth
+    alone.
+
+    Regression: Rotation export must restore roll and the selected vertical camera axis.
+    """
     figure.set_size_inches(2, 2)
     axis = figure.add_subplot(projection="3d")
     axis.plot([0, 1], [0, 1], [0, 1])
@@ -357,10 +785,41 @@ def test_rotation_export_restores_rolled_camera_projection(figure: Figure, tmp_p
 
 
 def test_hidden_rotation_capture_preserves_borrowed_figure_selection(tmp_path: Path) -> None:
-    """The controlled canvas fails if the exporter makes the hidden figure visible."""
+    """Check hidden rotation capture preserves borrowed figure selection.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The controlled canvas fails if the exporter makes the hidden figure visible.
+
+    Regression: Hidden rotation capture must preserve visibility and the caller's selected figure.
+    """
 
     class HiddenCanvas(FigureCanvasAgg):
         def draw(self) -> None:
+            """Draw a hidden figure and fail if capture makes it visible.
+
+            No input arguments.
+
+            Returns
+            -------
+            None
+                No value. Raises RuntimeError if the figure is visible before drawing.
+
+            Notes
+            -----
+            The visibility check makes unwanted hidden-figure activation observable during frame
+            capture.
+            """
             if self.figure.get_visible():
                 raise RuntimeError("visible capture")
             super().draw()
@@ -386,6 +845,25 @@ def test_hidden_rotation_capture_preserves_borrowed_figure_selection(tmp_path: P
 
 
 def test_rotation_failure_preserves_output_and_restores_view(tmp_path: Path) -> None:
+    """Check rotation failure preserves output and restores view.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The failing artist triggers cleanup after temporary view changes, so the original 15-degree
+    elevation and 25-degree azimuth must return.
+
+    Regression: Failed rotation export must preserve bytes and restore the camera.
+    """
     figure = plt.figure()
     axes = figure.add_subplot(projection="3d")
     axes.view_init(elev=15.0, azim=25.0)
@@ -409,7 +887,30 @@ def test_rotation_failure_preserves_output_and_restores_view(tmp_path: Path) -> 
         ({"gif_writer_options": ("Quality",)}, "name/value"),
     ],
 )
-def test_rotation_export_rejects_invalid_options(options: dict[str, object], token: str) -> None:
+def test_rotation_export_rejects_invalid_options(
+    options: dict[str, bool | float | tuple[str, ...]], token: str
+) -> None:
+    """Check rotation export rejects invalid options.
+
+    Parameters
+    ----------
+    options : dict[str, bool | float | tuple[str, ...]]
+        Parameterized option mapping or control value for the stated validation case.
+    token : str
+        Expected regular-expression fragment in the parameter's error message.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Cases disable both formats, round the frame count to zero, or provide an incomplete name/value
+    option sequence.
+
+    Regression: Invalid animation controls must fail rather than produce empty or disabled exports.
+    """
     figure = plt.figure()
     axes = figure.add_subplot(111, projection="3d")
     with pytest.raises(ValueError, match=token):
@@ -417,7 +918,24 @@ def test_rotation_export_rejects_invalid_options(options: dict[str, object], tok
 
 
 def test_rotation_video_profile_writes_a_decodable_mpeg4_frame(tmp_path: Path) -> None:
-    """FFmpeg decodes the first frame of the exported MPEG-4 video."""
+    """Check rotation video profile writes a decodable MPEG-4 frame.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    FFmpeg decodes the first frame of the exported MPEG-4 video.
+
+    Regression: The MPEG-4 profile must create a decodable nonblank MP4 frame.
+    """
     figure = plt.figure()
     axes = figure.add_subplot(111, projection="3d")
     axes.plot([0, 1], [0, 1], [0, 1])
@@ -443,6 +961,27 @@ def test_rotation_video_profile_writes_a_decodable_mpeg4_frame(tmp_path: Path) -
 def test_default_jpeg2000_video_decodes_and_restores_the_camera(
     figure: Figure, tmp_path: Path
 ) -> None:
+    """Check default JPEG 2000 video decodes and restores the camera.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The default suffix is .mj2. A decoded nonblank frame verifies usable output rather than only
+    file existence.
+
+    Regression: Default video export must decode JPEG 2000 and restore its camera.
+    """
     figure.set_size_inches(1, 1)
     figure.set_dpi(40)
     axes = figure.add_subplot(projection="3d")

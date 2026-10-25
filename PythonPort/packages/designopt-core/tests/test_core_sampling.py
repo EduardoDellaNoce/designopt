@@ -34,12 +34,41 @@ _STOCHASTIC_SAMPLERS = (random_sample, latin_hypercube_sample, point_hit_and_run
 
 
 def test_full_factorial_first_dimension_changes_fastest() -> None:
+    """Check full factorial first dimension changes fastest.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The unit-square vertices enumerate the first coordinate before the second.
+
+    Regression: Full-factorial output must not reverse its documented coordinate traversal.
+    """
     sample = full_factorial_sample(_UNIT_BOX, 4)
     assert_allclose(sample, [[0, 0], [1, 0], [0, 1], [1, 1]])
 
 
 def test_full_factorial_condensed_levels_avoid_boundaries() -> None:
-    """Two condensed levels lie at one third and two thirds of each side."""
+    """Check full factorial condensed levels avoid boundaries.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Two condensed levels lie at one third and two thirds of each side.
+
+    Regression: Condensed sampling must not place levels on box boundaries.
+    """
     box = Box(np.array([-1.0, 10.0]), np.array([1.0, 20.0]))
     sample = full_factorial_sample(box, 4, condensed=True)
     assert_allclose(
@@ -55,6 +84,21 @@ def test_full_factorial_condensed_levels_avoid_boundaries() -> None:
 
 
 def test_seeded_random_sample_is_reproducible_and_inside_the_box() -> None:
+    """Check seeded random sample is reproducible and inside the box.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Affine scaling of uniform draws maps ten two-dimensional samples into the stated box.
+
+    Regression: Equal random seeds must reproduce feasible samples with the requested shape.
+    """
     box = Box(np.array([-1.0, 2.0]), np.array([1.0, 4.0]))
     first = random_sample(box, 10, rng=np.random.default_rng(123))
     second = random_sample(box, 10, rng=np.random.default_rng(123))
@@ -64,6 +108,22 @@ def test_seeded_random_sample_is_reproducible_and_inside_the_box() -> None:
 
 
 def test_random_rejection_keeps_only_region_points() -> None:
+    """Check random rejection keeps only region points.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The unit-square constraint x + y <= 1 defines the accepted triangle; every returned row must
+    satisfy both constraints.
+
+    Regression: Rejection sampling must not return points outside the requested triangular region.
+    """
     sample = random_sample(
         _UNIT_BOX,
         20,
@@ -79,13 +139,45 @@ def test_random_rejection_keeps_only_region_points() -> None:
 def test_proposal_limit_bounds_region_criterion_evaluations_exactly(
     sampler: Callable[..., np.ndarray],
 ) -> None:
-    """The limit 7 for four rows allows one batch of four rows and one batch of three rows.
+    """Check proposal limit bounds region criterion evaluations exactly.
+
+    Parameters
+    ----------
+    sampler : Callable[..., numpy.ndarray]
+        Parameterized sampling function exercised by this behavior check.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The limit 7 for four rows allows one batch of four rows and one batch of three rows.
 
     The criterion rejects every row, so the sample cannot fill before the limit is spent.
+
+    Regression: A proposal budget must not allow an oversized final predicate batch.
     """
     evaluated_rows: list[int] = []
 
     def reject_every_row(points: np.ndarray) -> np.ndarray:
+        """Reject each proposal and record the evaluated batch size.
+
+        Parameters
+        ----------
+        points : numpy.ndarray
+            Finite proposal matrix with one design per row.
+
+        Returns
+        -------
+        numpy.ndarray
+            Boolean vector with one false label per proposal.
+
+        Notes
+        -----
+        Counting rows makes any proposal-budget overshoot observable.
+        """
         evaluated_rows.append(points.shape[0])
         return np.zeros(points.shape[0], dtype=bool)
 
@@ -101,10 +193,40 @@ def test_proposal_limit_bounds_region_criterion_evaluations_exactly(
 
 
 def test_hit_and_run_step_budget_is_checked_before_the_chain_starts() -> None:
-    """Burn-in 100 and three samples with thinning 10 need 130 steps, one more than 129."""
+    """Check hit and run step budget is checked before the chain starts.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Burn-in 100 and three samples with thinning 10 need 130 steps, one more than 129.
+
+    Regression: An impossible chain-step budget must fail before evaluating the region.
+    """
     evaluated_rows: list[int] = []
 
     def accept_every_row(points: np.ndarray) -> np.ndarray:
+        """Accept proposals and record whether initialization evaluates them.
+
+        Parameters
+        ----------
+        points : numpy.ndarray
+            Finite proposal matrix with one design per row.
+
+        Returns
+        -------
+        numpy.ndarray
+            Boolean vector with one true label per proposal.
+
+        Notes
+        -----
+        The enclosing test expects no call because the chain budget is insufficient.
+        """
         evaluated_rows.append(points.shape[0])
         return np.ones(points.shape[0], dtype=bool)
 
@@ -120,7 +242,21 @@ def test_hit_and_run_step_budget_is_checked_before_the_chain_starts() -> None:
 
 
 def test_random_backend_dtype_controls_precision_and_advances_generator() -> None:
-    """Single-precision draws are unchanged by a float32 round trip."""
+    """Check random backend dtype controls precision and advances generator.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Single-precision draws are unchanged by a float32 round trip.
+
+    Regression: Single-precision draws must retain precision and advance the generator.
+    """
     actual_rng = np.random.default_rng(19)
     actual = random_sample(
         _UNIT_BOX, 8, rng=actual_rng, backend_options=RandomBackendOptions(dtype=np.float32)
@@ -140,7 +276,21 @@ def test_random_backend_dtype_controls_precision_and_advances_generator() -> Non
 
 
 def test_latin_hypercube_occupies_each_stratum_once_per_dimension() -> None:
-    """Ten samples occupy each of ten equal intervals, called strata, once per dimension."""
+    """Check Latin-hypercube occupies each stratum once per dimension.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Ten samples occupy each of ten equal intervals, called strata, once per dimension.
+
+    Regression: Latin-hypercube sampling must not duplicate or omit a marginal stratum.
+    """
     box = Box(np.array([-1.0, 2.0]), np.array([1.0, 4.0]))
     latin = latin_hypercube_sample(box, 10, rng=np.random.default_rng(321))
     assert np.all(box.classify(latin)[0])
@@ -151,10 +301,23 @@ def test_latin_hypercube_occupies_each_stratum_once_per_dimension() -> None:
 
 
 def test_generator_copy_replays_a_latin_hypercube_design_after_earlier_spawns() -> None:
-    """A full generator copy gives the parent's next Latin-hypercube design.
+    """Check generator copy replays a Latin-hypercube design after earlier spawns.
 
-    SciPy's Latin-hypercube sampler spawns a child generator from the seed sequence, so the
-    copy must carry the spawn count as well as the bit state.
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A full generator copy gives the parent's next Latin-hypercube design.
+
+    SciPy's Latin-hypercube sampler spawns a child generator from the seed sequence, so the copy
+    must carry the spawn count as well as the bit state.
+
+    Regression: Generator copies must retain child-spawn history as well as bit state.
     """
     parent = np.random.default_rng(5)
     latin_hypercube_sample(_UNIT_BOX, 4, rng=parent)
@@ -165,7 +328,21 @@ def test_generator_copy_replays_a_latin_hypercube_design_after_earlier_spawns() 
 
 
 def test_strength_two_latin_hypercube_covers_each_coarse_cell_once() -> None:
-    """Nine strength-two samples use three strata per axis, so they fill the 3 * 3 cells."""
+    """Check strength two Latin-hypercube covers each coarse cell once.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Nine strength-two samples use three strata per axis, so they fill the 3 * 3 cells.
+
+    Regression: Strength-two designs must cover each pair of coarse coordinate strata once.
+    """
     box = Box(np.array([-1.0, 2.0]), np.array([1.0, 4.0]))
     orthogonal = latin_hypercube_sample(
         box, 9, rng=np.random.default_rng(322), strength=2, scramble=False
@@ -179,6 +356,22 @@ def test_strength_two_latin_hypercube_covers_each_coarse_cell_once() -> None:
 
 
 def test_latin_hypercube_backend_options_accept_typed_and_named_controls() -> None:
+    """Check Latin-hypercube backend options accept typed and named controls.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The same seed and unscrambled maximin controls must give identical rows. Each coordinate must
+    still occupy all eight strata.
+
+    Regression: Typed and named backend controls must produce the same stratified design.
+    """
     typed = latin_hypercube_sample(
         _UNIT_BOX,
         8,
@@ -203,14 +396,48 @@ def test_latin_hypercube_backend_options_accept_typed_and_named_controls() -> No
 def test_unsupported_backend_option_names_raise_naming_the_option(
     sampler: Callable[..., np.ndarray], key: str
 ) -> None:
+    """Check unsupported backend option names raise naming the option.
+
+    Parameters
+    ----------
+    sampler : Callable[..., numpy.ndarray]
+        Parameterized sampling function exercised by this behavior check.
+    key : str
+        Unsupported backend option name supplied by this parameterized case.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The random and Latin-hypercube backends reject their respective unsupported keys before drawing
+    samples.
+
+    Regression: Unsupported backend controls must fail with the offending option name.
+    """
     with pytest.raises(ValueError, match=key.casefold()):
         sampler(_UNIT_BOX, 1, rng=np.random.default_rng(1), backend_options={key: 0.0})
 
 
 def test_latin_hypercube_iterations_preserve_strata_and_maximin_quality() -> None:
-    """More candidate designs cannot reduce the best smallest pairwise distance.
+    """Check Latin-hypercube iterations preserve strata and maximin quality.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    More candidate designs cannot reduce the best smallest pairwise distance.
 
     The first candidate of both requests comes from the same generator state.
+
+    Regression: Additional maximin candidates must not reduce the best minimum distance.
     """
     box = Box(np.zeros(3), np.ones(3))
     single = latin_hypercube_sample(
@@ -233,12 +460,25 @@ def test_latin_hypercube_iterations_preserve_strata_and_maximin_quality() -> Non
 
 
 def test_maximin_ranking_selects_the_best_unscrambled_four_point_design() -> None:
-    """Rank candidates by their smallest pairwise distance.
+    """Check maximin ranking selects the best unscrambled four point design.
 
-    An unscrambled four-point design puts coordinates at 1/8, 3/8, 5/8, and 7/8. A diagonal
-    design has the smallest distance sqrt(2)/4. The design (1/8, 3/8), (3/8, 7/8), (5/8, 1/8),
-    (7/8, 5/8) reaches the largest possible value sqrt(5)/4. More than 60 percent of single
-    candidates reach it, so all 16 candidates miss it with a probability below 0.4**16 = 4e-7.
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Rank candidates by their smallest pairwise distance.
+
+    An unscrambled four-point design puts coordinates at 1/8, 3/8, 5/8, and 7/8. A diagonal design
+    has the smallest distance sqrt(2)/4. The design (1/8, 3/8), (3/8, 7/8), (5/8, 1/8), (7/8, 5/8)
+    reaches the largest possible value sqrt(5)/4. More than 60 percent of single candidates reach
+    it, so all 16 candidates miss it with a probability below 0.4**16 = 4e-7.
+
+    Regression: Maximin ranking must select the four-point optimum rather than a poorer candidate.
     """
     design = latin_hypercube_sample(
         _UNIT_BOX,
@@ -254,6 +494,22 @@ def test_maximin_ranking_selects_the_best_unscrambled_four_point_design() -> Non
 
 
 def test_hit_and_run_is_reproducible_and_feasible() -> None:
+    """Check hit and run is reproducible and feasible.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The region is the unit disk inside the unit square. Equal seeds must reproduce the chain while
+    its coordinates vary.
+
+    Regression: Seeded hit-and-run must move and keep all returned rows feasible.
+    """
     options = HitAndRunOptions(
         burn_in_steps=5,
         thinning_steps=3,
@@ -265,6 +521,22 @@ def test_hit_and_run_is_reproducible_and_feasible() -> None:
     )
 
     def criterion(points: np.ndarray) -> np.ndarray:
+        """Classify points by membership in the closed unit disk.
+
+        Parameters
+        ----------
+        points : numpy.ndarray
+            Finite matrix of two-dimensional Cartesian design rows.
+
+        Returns
+        -------
+        numpy.ndarray
+            Boolean vector that is true exactly when each squared radius is at most one.
+
+        Notes
+        -----
+        The sum of squared Cartesian coordinates is the squared Euclidean radius.
+        """
         return np.sum(points**2, axis=1) <= 1.0
 
     first = point_hit_and_run_sample(
@@ -283,13 +555,71 @@ def test_hit_and_run_is_reproducible_and_feasible() -> None:
 class _RayMidpointGenerator(np.random.Generator):
     """Draw the lower bound as the random candidate and the positive axis as every direction."""
 
-    def random(self, size: object = None, **_: object) -> object:
+    def random(self, size: int | tuple[int, ...] | None = None, **_: object) -> float | np.ndarray:
+        """Return zeros as controlled uniform draws.
+
+        Parameters
+        ----------
+        size : int | tuple[int, ...] | None
+            Requested draw shape; None selects a scalar.
+        **_ : object
+            Ignored generator options accepted by this controlled replacement.
+
+        Returns
+        -------
+        float | numpy.ndarray
+            Zero scalar for no size; otherwise an array of zeros with the requested shape.
+
+        Notes
+        -----
+        The deterministic draws place random starting candidates at the lower box bound.
+        """
         return 0.0 if size is None else np.zeros(size)
 
-    def integers(self, *args: object, size: object = None, **_: object) -> np.ndarray:
+    def integers(
+        self, *args: int, size: int | tuple[int, ...] | None = None, **_: object
+    ) -> np.ndarray:
+        """Return zeros as controlled integer draws.
+
+        Parameters
+        ----------
+        size : int | tuple[int, ...] | None
+            Requested draw shape; None produces a zero-dimensional array.
+        *args : int
+            Ignored integer bounds from the generator call.
+        **_ : object
+            Ignored generator options accepted by this controlled replacement.
+
+        Returns
+        -------
+        numpy.ndarray
+            Integer zero array with the requested shape.
+
+        Notes
+        -----
+        Zero chooses the first coordinate when the sampler selects a direction.
+        """
         return np.zeros(size, dtype=int)
 
-    def normal(self, *, size: object, **_: object) -> np.ndarray:
+    def normal(self, *, size: int | tuple[int, ...], **_: object) -> np.ndarray:
+        """Return ones as a controlled normal direction.
+
+        Parameters
+        ----------
+        size : int | tuple[int, ...]
+            Requested direction shape.
+        **_ : object
+            Ignored generator options accepted by this controlled replacement.
+
+        Returns
+        -------
+        numpy.ndarray
+            Array of ones with the requested shape.
+
+        Notes
+        -----
+        In the one-dimensional free subspace, this direction follows the positive axis.
+        """
         return np.ones(size)
 
 
@@ -297,13 +627,30 @@ class _RayMidpointGenerator(np.random.Generator):
 def test_hit_and_run_single_point_line_scan_evaluates_the_ray_midpoint(
     grid_points: int, found: bool
 ) -> None:
-    """Only x = 0.5 is feasible, and the preferred start 0.25 is infeasible.
+    """Check hit and run single point line scan evaluates the ray midpoint.
 
-    The second coordinate is fixed at 2. The controlled generator places the random candidate
-    at x = 0 and the scan ray along +x, so the ray crosses [0, 1]. The scan ray has no
-    component along the fixed coordinate; such a component would end the ray at its start.
-    One scan point lies at the ray midpoint 0.5. Two scan points lie at the ray ends 0 and 1
-    and miss the feasible point.
+    Parameters
+    ----------
+    grid_points : int
+        Number of initial line-scan points: one selects the midpoint; two select endpoints.
+    found : bool
+        Whether the chosen scan reaches the only feasible point, x=0.5.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Only x = 0.5 is feasible, and the preferred start 0.25 is infeasible.
+
+    The second coordinate is fixed at 2. The controlled generator places the random candidate at x =
+    0 and the scan ray along +x, so the ray crosses [0, 1]. The scan ray has no component along the
+    fixed coordinate; such a component would end the ray at its start. One scan point lies at the
+    ray midpoint 0.5. Two scan points lie at the ray ends 0 and 1 and miss the feasible point.
+
+    Regression: A one-point initialization scan must use the ray midpoint instead of an endpoint.
     """
     options = HitAndRunOptions(
         initial_point=np.array([0.25, 2.0]),
@@ -315,6 +662,21 @@ def test_hit_and_run_single_point_line_scan_evaluates_the_ray_midpoint(
     )
 
     def sample() -> np.ndarray:
+        """Run the controlled midpoint-initialization sampling case.
+
+        No input arguments.
+
+        Returns
+        -------
+        numpy.ndarray
+            Two design rows with x=0.5 and the fixed second coordinate two, if initialization
+            succeeds.
+
+        Notes
+        -----
+        The captured grid-point count determines whether the scan reaches the only feasible x value.
+        Initialization otherwise raises RuntimeError.
+        """
         return point_hit_and_run_sample(
             Box([0.0, 2.0], [1.0, 2.0]),
             2,
@@ -332,6 +694,25 @@ def test_hit_and_run_single_point_line_scan_evaluates_the_ray_midpoint(
 
 @pytest.mark.parametrize("count", [0, 1])
 def test_hit_and_run_configuration_rejects_mismatched_initial_width(count: int) -> None:
+    """Check hit and run configuration rejects mismatched initial width.
+
+    Parameters
+    ----------
+    count : int
+        Parameterized count or count scale used by the stated numerical case.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Counts zero and one use a two-dimensional box with a one-coordinate start. A mapping is not a
+    HitAndRunOptions instance.
+
+    Regression: Empty requests must not bypass initial-point width and options-type validation.
+    """
     with pytest.raises(ValueError, match="initial_point"):
         point_hit_and_run_sample(
             _UNIT_BOX,
@@ -344,6 +725,22 @@ def test_hit_and_run_configuration_rejects_mismatched_initial_width(count: int) 
 
 
 def test_hit_and_run_options_own_nested_arrays_and_roundtrip_value_equality() -> None:
+    """Check hit and run options own nested arrays and roundtrip value equality.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The point and variance arrays are owned snapshots. A pickle round trip must preserve equality
+    and read-only flags.
+
+    Regression: Caller edits and serialization must not change immutable hit-and-run options.
+    """
     point = np.array([0.25, 0.75])
     variance = np.array([1.0, 2.0])
     options = HitAndRunOptions(initial_point=point, thinning_distance_options={"V": variance})
@@ -374,8 +771,29 @@ def test_hit_and_run_options_own_nested_arrays_and_roundtrip_value_equality() ->
     ],
 )
 def test_hit_and_run_option_ordering_and_types_are_validated(
-    option: dict[str, object], token: str
+    option: dict[str, float | int | bool], token: str
 ) -> None:
+    """Check hit and run option ordering and types are validated.
+
+    Parameters
+    ----------
+    option : dict[str, float | int | bool]
+        Invalid hit-and-run option mapping for the selected ordering or type case.
+    token : str
+        Expected regular-expression fragment in the parameter's error message.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Cases reverse radius or acceptance bounds, set a zero target ratio, or supply integers and
+    Booleans for distinct option domains.
+
+    Regression: Inconsistent adaptation ranges and non-Boolean controls must fail at construction.
+    """
     with pytest.raises(ValueError, match=token):
         HitAndRunOptions(**option)  # type: ignore[arg-type]
 
@@ -384,6 +802,25 @@ def test_hit_and_run_option_ordering_and_types_are_validated(
 def test_empty_sampling_uses_neither_the_generator_nor_the_predicate(
     sampler: Callable[..., np.ndarray],
 ) -> None:
+    """Check empty sampling uses neither the generator nor the predicate.
+
+    Parameters
+    ----------
+    sampler : Callable[..., numpy.ndarray]
+        Parameterized sampling function exercised by this behavior check.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Empty output has two columns. Subsequent generator values must match an untouched generator with
+    the same seed.
+
+    Regression: Zero-count sampling must not draw random values or evaluate the region.
+    """
     actual_rng = np.random.default_rng(17)
     expected_rng = np.random.default_rng(17)
     sample = sampler(
@@ -400,6 +837,24 @@ def test_empty_sampling_uses_neither_the_generator_nor_the_predicate(
 def test_samplers_reject_dimensionless_boxes_and_boolean_counts(
     sampler: Callable[..., np.ndarray],
 ) -> None:
+    """Check samplers reject dimensionless boxes and boolean counts.
+
+    Parameters
+    ----------
+    sampler : Callable[..., numpy.ndarray]
+        Parameterized sampling function exercised by this behavior check.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    These samplers require at least one design variable and an integer count that is not Boolean.
+
+    Regression: Stochastic samplers must not accept dimensionless boxes or Boolean sample counts.
+    """
     with pytest.raises(ValueError, match="design variable"):
         sampler(Box(np.empty(0), np.empty(0)), 1, rng=np.random.default_rng(1))
     with pytest.raises(TypeError, match="integer"):
@@ -407,6 +862,21 @@ def test_samplers_reject_dimensionless_boxes_and_boolean_counts(
 
 
 def test_full_factorial_rejects_dimensionless_boxes_and_boolean_counts() -> None:
+    """Check full factorial rejects dimensionless boxes and boolean counts.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A Cartesian grid requires at least one design variable and a non-Boolean integer count.
+
+    Regression: Factorial sampling must not accept dimensionless boxes or Boolean sample counts.
+    """
     with pytest.raises(ValueError, match="design variable"):
         full_factorial_sample(Box(np.empty(0), np.empty(0)), 1)
     with pytest.raises(TypeError, match="integer"):
@@ -422,6 +892,27 @@ def test_full_factorial_rejects_dimensionless_boxes_and_boolean_counts() -> None
 def test_sampling_callbacks_validate_boolean_cardinality(
     sampler: Callable[..., np.ndarray], callback: Callable[[np.ndarray], np.ndarray]
 ) -> None:
+    """Check sampling callbacks validate boolean cardinality.
+
+    Parameters
+    ----------
+    sampler : Callable[..., numpy.ndarray]
+        Parameterized sampling function exercised by this behavior check.
+    callback : Callable[[numpy.ndarray], numpy.ndarray]
+        Controlled region callback that violates label type or cardinality.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A valid predicate returns one Boolean per requested row. Both controlled callbacks violate this
+    contract.
+
+    Regression: Region callbacks must not accept numeric masks or the wrong number of labels.
+    """
     options = (
         {
             "options": HitAndRunOptions(

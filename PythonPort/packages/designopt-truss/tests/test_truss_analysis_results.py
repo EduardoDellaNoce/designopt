@@ -20,6 +20,15 @@ from designopt.truss import TrussModel, TrussResult, analyze_truss, prepare_trus
 def _inclined_bar() -> TrussModel:
     """Return a unit-modulus, unit-area bar from (0, 0) to (1, 1) with only x free at its end.
 
+    No inputs.
+
+    Returns
+    -------
+    TrussModel
+        Truss geometry, supports, loads, and properties specified above.
+
+    Notes
+    -----
     A unit x load on the free coordinate gives axial force sqrt(2) along the bar.
     """
     return TrussModel(
@@ -33,6 +42,23 @@ def _inclined_bar() -> TrussModel:
 
 
 def test_stiffer_material_on_reused_geometry_halves_displacement_and_keeps_stress() -> None:
+    """Check reused geometry with doubled modulus and unchanged equilibrium-determined stress.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Axial displacement is inversely proportional to modulus. The single-bar force follows from
+    equilibrium alone.
+
+    Regression: Prevent reused geometry from retaining stale stiffness or changing
+    equilibrium-determined stresses.
+    """
     model = _inclined_bar()
     geometry = prepare_truss_geometry(model)
     result = analyze_truss(model, geometry=geometry)
@@ -42,6 +68,22 @@ def test_stiffer_material_on_reused_geometry_halves_displacement_and_keeps_stres
 
 
 def test_truss_result_does_not_alias_caller_arrays() -> None:
+    """Check that truss results copy caller arrays and expose them as read-only.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Changing the source after construction must leave stored displacements unchanged.
+
+    Regression: Prevent caller mutation or writable result exposure from changing stored truss
+    responses.
+    """
     source = np.array([[1.0, 2.0]])
     result = TrussResult(source, source, source[0], source[0], source[0])
     source[:] = 9.0

@@ -1,6 +1,6 @@
 """Check labeled-sample boundaries, distance selections, point paths, and region searches.
 
-A boundary sample is a sample whose nearest neighbor has the opposite label. Small point sets
+Boundary discovery marks samples selected as nearest opposite-label neighbors. Small point sets
 on lines give analytic distances, rankings, and paths.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -27,6 +27,22 @@ from designopt.core.regions import (
 
 
 def test_cross_label_neighbors_are_the_boundary_samples() -> None:
+    """Check cross label neighbors are the boundary samples.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    On the line, samples at 1 and 3 separate the two label groups. A single label has no
+    opposite-label neighbor.
+
+    Regression: Boundary discovery must handle cross-label and uniform-label sets.
+    """
     samples = np.array([[0.0], [1.0], [3.0], [4.0]])
     labels = np.array([False, False, True, True])
     assert_array_equal(
@@ -37,9 +53,22 @@ def test_cross_label_neighbors_are_the_boundary_samples() -> None:
 
 
 def test_boundary_discovery_selects_calculated_opposite_neighbors() -> None:
-    """Each point marks its nearest opposite-label point, here 1, 0, 1, 4, 9, and 16.
+    """Check boundary discovery selects calculated opposite neighbors.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Each point marks its nearest opposite-label point, here 1, 0, 1, 4, 9, and 16.
 
     No point marks 25, because the only point that could, 16, is closer to 9.
+
+    Regression: Blocked discovery must find each nearest opposite-label point.
     """
     actual = closest_points_with_different_labels(
         np.array([[0.0], [1.0], [4.0], [9.0], [16.0], [25.0]]),
@@ -51,7 +80,21 @@ def test_boundary_discovery_selects_calculated_opposite_neighbors() -> None:
 
 
 def test_boundary_discovery_chunking_is_exact_for_every_default_metric() -> None:
-    """Block-wise minimum distances select the same neighbors as a complete distance matrix."""
+    """Check boundary discovery chunking is exact for every default metric.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Block-wise minimum distances select the same neighbors as a complete distance matrix.
+
+    Regression: Boundary blocking must keep labels and reject a zero budget.
+    """
     samples = np.random.default_rng(20260823).normal(size=(23, 4))
     labels = np.array([False, True] * 11 + [False])
     metrics = ("euclidean", "seuclidean", "cityblock", "chebyshev", "mahalanobis")
@@ -73,6 +116,22 @@ def test_boundary_discovery_chunking_is_exact_for_every_default_metric() -> None
 
 
 def test_pooled_boundary_metric_is_independent_of_block_size() -> None:
+    """Check pooled boundary metric is independent of block size.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Fixed variance [1, 4] and pooled sample variance give different known selections, each
+    independent of block size.
+
+    Regression: Scaled boundary metrics must not estimate statistics separately within each block.
+    """
     samples = np.array([[0, 0], [0, 2], [1, 0], [1.5, 2]])
     labels = np.array([True, True, False, False])
     for maximum in (1, 100):
@@ -91,11 +150,24 @@ def test_pooled_boundary_metric_is_independent_of_block_size() -> None:
 
 
 def test_boundary_statistics_reach_only_the_metric_that_uses_them() -> None:
-    """Two rows have zero pooled variance in the second coordinate.
+    """Check boundary statistics reach only the metric that uses them.
 
-    The explicit variance V reaches only standardized Euclidean distance, and the explicit
-    inverse covariance VI reaches only Mahalanobis distance. The other default metrics would
-    reject either keyword.
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Two rows have zero pooled variance in the second coordinate.
+
+    The explicit variance V reaches only standardized Euclidean distance, and the explicit inverse
+    covariance VI reaches only Mahalanobis distance. The other default metrics would reject either
+    keyword.
+
+    Regression: Pooled metric options must not leak into distance functions that reject them.
     """
     assert_array_equal(
         boundary_samples(
@@ -107,7 +179,24 @@ def test_boundary_statistics_reach_only_the_metric_that_uses_them() -> None:
 
 @pytest.mark.parametrize("metric", ["seuclidean", "mahalanobis"])
 def test_singular_distance_estimation_raises_and_names_an_explicit_metric(metric: str) -> None:
-    """Collinear samples have zero variance in the second coordinate."""
+    """Check singular distance estimation raises and names an explicit metric.
+
+    Parameters
+    ----------
+    metric : str
+        Distance metric selected for the stated statistic or validation case.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Collinear samples have zero variance in the second coordinate.
+
+    Regression: Singular metric estimates must raise rather than change metrics.
+    """
     samples = np.array([[0, 0], [1, 0], [2, 0]])
     labels = np.array([True, False, False])
     with pytest.raises(ValueError, match=r"singular.*'euclidean'"):
@@ -119,9 +208,22 @@ def test_singular_distance_estimation_raises_and_names_an_explicit_metric(metric
 
 
 def test_public_metric_preparation_has_analytic_pooled_scale_and_covariance() -> None:
-    """The sample column variances with divisor n - 1 are 0.5625 and 4/3.
+    """Check public metric preparation has analytic pooled scale and covariance.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The sample column variances with divisor n - 1 are 0.5625 and 4/3.
 
     The four axis points have covariance diag(2/3, 2/3), whose inverse is diag(1.5, 1.5).
+
+    Regression: Pooled metric statistics must retain their analytic values.
     """
     metric, options = prepare_distance_metric([[0, 0], [0, 2], [1, 0], [1.5, 2]], "seuclidean")
     assert metric == "seuclidean"
@@ -147,16 +249,54 @@ def test_public_metric_preparation_has_analytic_pooled_scale_and_covariance() ->
     ids=["zero-variance", "complex-variance", "asymmetric", "indefinite", "ill-conditioned"],
 )
 def test_distance_preparation_does_not_repair_invalid_supplied_parameters(
-    metric: str, options: dict[str, object], token: str
+    metric: str, options: dict[str, list[int | complex] | list[list[float]]], token: str
 ) -> None:
-    """The matrix diag(1, 1e-14) has the reciprocal condition 1e-14, below 100 * eps."""
+    """Check distance preparation does not repair invalid supplied parameters.
+
+    Parameters
+    ----------
+    metric : str
+        Distance metric selected for the stated statistic or validation case.
+    options : dict of array_like
+        Parameterized option mapping or control value for the stated validation case.
+    token : str
+        Expected regular-expression fragment in the parameter's error message.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The matrix diag(1, 1e-14) has the reciprocal condition 1e-14, below 100 * eps.
+
+    Regression: Invalid explicit metric parameters must not be silently repaired.
+    """
     with pytest.raises(ValueError, match=token):
         prepare_distance_metric([[0, 0], [1, 1]], metric, options)
 
 
 @pytest.mark.parametrize("operation", ["path", "selection", "boundary"])
 def test_undefined_cosine_distances_raise_owned_error(operation: str) -> None:
-    """The zero vector has no direction, so its cosine distance is undefined."""
+    """Check undefined cosine distances raise owned error.
+
+    Parameters
+    ----------
+    operation : str
+        Selected operation or operation name that must raise the specified error.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The zero vector has no direction, so its cosine distance is undefined.
+
+    Regression: Undefined cosine distances must raise the owned metric error in every consumer.
+    """
     with pytest.raises(DistanceMetricError, match="cosine"):
         if operation == "path":
             sort_min_distance([[0.0], [1.0]], normalize_dimensions=False, metric="cosine")
@@ -169,7 +309,21 @@ def test_undefined_cosine_distances_raise_owned_error(operation: str) -> None:
 
 
 def test_normalization_cannot_silently_erase_finite_cosine_path() -> None:
-    """Normalization maps the first row to the origin, where cosine distance is undefined."""
+    """Check normalization cannot silently erase finite cosine path.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Normalization maps the first row to the origin, where cosine distance is undefined.
+
+    Regression: Coordinate normalization must not silently hide an undefined cosine path.
+    """
     with pytest.raises(DistanceMetricError, match="cosine"):
         sort_min_distance([[1.0, 1.0], [2.0, 3.0]], metric="cosine")
     order, distances = sort_min_distance(
@@ -180,13 +334,41 @@ def test_normalization_cannot_silently_erase_finite_cosine_path() -> None:
 
 
 def test_unrepresentable_euclidean_distance_raises_owned_error() -> None:
-    """The separation 2e308 exceeds the float64 maximum of 1.8e308."""
+    """Check unrepresentable euclidean distance raises owned error.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The separation 2e308 exceeds the float64 maximum of 1.8e308.
+
+    Regression: An overflowing Euclidean separation must raise instead of producing a usable path.
+    """
     with pytest.raises(DistanceMetricError, match="euclidean"):
         sort_min_distance([[-1e308], [1e308]], normalize_dimensions=False)
 
 
 def test_farthest_selection_orders_rows_by_nearest_selected_distance() -> None:
-    """From reference 0, the farthest row is 0.9; then 0.5 is 0.4 from the enlarged set."""
+    """Check farthest selection orders rows by nearest selected distance.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    From reference 0, the farthest row is 0.9; then 0.5 is 0.4 from the enlarged set.
+
+    Regression: Farthest selection must update distances against the enlarged selected set.
+    """
     assert_array_equal(
         select_max_distance([[0]], [[0.1], [0.9], [0.5]], 2, normalize_dimensions=False),
         [1, 2],
@@ -194,7 +376,21 @@ def test_farthest_selection_orders_rows_by_nearest_selected_distance() -> None:
 
 
 def test_farthest_selection_in_two_dimensions_and_zero_count() -> None:
-    """The row (0, 2) is 2 from the origin; then (1, 0) is 1 from the origin."""
+    """Check farthest selection in two dimensions and zero count.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The row (0, 2) is 2 from the origin; then (1, 0) is 1 from the origin.
+
+    Regression: Two-dimensional farthest selection must keep its ranking and support zero requests.
+    """
     selected = select_max_distance(
         [[0.0, 0.0]], [[0.5, 0.0], [1.0, 0.0], [0.0, 2.0]], 2, normalize_dimensions=False
     )
@@ -203,9 +399,22 @@ def test_farthest_selection_in_two_dimensions_and_zero_count() -> None:
 
 
 def test_scaled_max_distance_uses_one_fixed_reference_population() -> None:
-    """Greedy scaled metrics keep the standardization of the initial population.
+    """Check scaled max distance uses one fixed reference population.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Greedy scaled metrics keep the standardization of the initial population.
 
     The Mahalanobis selection is invariant to a common translation of all rows.
+
+    Regression: Greedy selection must keep one fixed reference standardization.
     """
     reference = np.array(
         [
@@ -241,7 +450,24 @@ def test_scaled_max_distance_uses_one_fixed_reference_population() -> None:
 
 @pytest.mark.parametrize("normalize", [True, False])
 def test_path_from_first_point_visits_line_points_in_nearest_order(normalize: bool) -> None:
-    """Normalization divides the unit gaps by the range 3."""
+    """Check path from first point visits line points in nearest order.
+
+    Parameters
+    ----------
+    normalize : bool
+        Whether each coordinate is divided by its observed range before distance evaluation.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Normalization divides the unit gaps by the range 3.
+
+    Regression: Nearest paths must retain ordering and normalized segment lengths.
+    """
     order, distance = sort_min_distance(
         [[0.0], [3.0], [1.0], [2.0]], n_initial_points=1, normalize_dimensions=normalize
     )
@@ -251,12 +477,47 @@ def test_path_from_first_point_visits_line_points_in_nearest_order(normalize: bo
 
 @pytest.mark.parametrize("width", [1, 1_000])
 def test_single_point_path_has_zero_distance(width: int) -> None:
+    """Check single point path has zero distance.
+
+    Parameters
+    ----------
+    width : int
+        Parameterized coordinate width or numerical bound described in Notes.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    With one point, its only index is zero and its initial segment length is zero, regardless of
+    coordinate width.
+
+    Regression: A one-row path must not require another neighbor or report a nonzero segment.
+    """
     order, distances = sort_min_distance(np.full((1, width), 2.0))
     assert_array_equal(order, [0])
     assert_allclose(distances, [0.0], atol=1e-12)
 
 
 def test_path_through_unit_spaced_line_has_unit_segments() -> None:
+    """Check path through unit spaced line has unit segments.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The 128 coordinates are consecutive integers; starting at zero makes each nearest remaining gap
+    one.
+
+    Regression: Long line paths must visit every point with unit segments.
+    """
     rows = np.arange(128, dtype=np.float64)[:, None]
     order, distances = sort_min_distance(rows, n_initial_points=1, normalize_dimensions=False)
     assert set(order) == set(range(128))
@@ -264,7 +525,21 @@ def test_path_through_unit_spaced_line_has_unit_segments() -> None:
 
 
 def test_wide_point_path_segments_have_euclidean_length() -> None:
-    """Unit steps in 1,000 coordinates have length sqrt(1000)."""
+    """Check wide point path segments have euclidean length.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Unit steps in 1,000 coordinates have length sqrt(1000).
+
+    Regression: Wide-vector paths must use the full Euclidean norm.
+    """
     rows = np.repeat(np.array([[0.0], [1.0], [2.0]]), 1_000, axis=1)
     order, distances = sort_min_distance(rows, n_initial_points=1, normalize_dimensions=False)
     assert set(order) == {0, 1, 2}
@@ -280,11 +555,29 @@ def test_wide_point_path_segments_have_euclidean_length() -> None:
     ids=["bracketing", "linear"],
 )
 def test_region_line_search_brackets_the_analytic_boundary(
-    options: dict[str, object], width: float
+    options: dict[str, int | float | str], width: float
 ) -> None:
-    """The step from 0.2 along +1 leaves x <= 0.6 at the step length 0.4.
+    """Check region line search brackets the analytic boundary.
+
+    Parameters
+    ----------
+    options : dict[str, int | float | str]
+        Parameterized option mapping or control value for the stated validation case.
+    width : float
+        Parameterized coordinate width or numerical bound described in Notes.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The step from 0.2 along +1 leaves x <= 0.6 at the step length 0.4.
 
     The bracket width bound allows for the iteration limit when the tolerance is not reached.
+
+    Regression: Region searches must bracket the true boundary within their configured accuracy.
     """
     inside, outside = region_limit_line_search(
         lambda points: points[:, 0] <= 0.6, [[0.2]], [[1.0]], Box([0.0], [1.0]), **options
@@ -295,6 +588,22 @@ def test_region_line_search_brackets_the_analytic_boundary(
 
 
 def test_region_line_search_with_zero_direction_has_no_outside_step() -> None:
+    """Check region line search with zero direction has no outside step.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A zero vector cannot leave the starting point. A valid stopping tolerance must be finite and
+    positive.
+
+    Regression: Zero directions must lack exterior steps; infinite tolerance must fail.
+    """
     space = Box([0.0], [1.0])
     zero, absent = region_limit_line_search(None, [[0.2]], [[0.0]], space)
     assert_allclose(zero, [0.0], rtol=1e-12, atol=1e-12)
