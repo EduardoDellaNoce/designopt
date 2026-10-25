@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Performance: `XRayController.save` renders the figure once at `export_dpi`. It writes that render as
+  `projections.png` and crops each `plot_axis_x-*_y-*.png` image from it. Before, `projections.png` and every
+  projection image rendered the whole figure again. In the `xray_session` example (10 projections at 300 dpi),
+  the images took 8.2 s before; the whole save, with the table and the archive, now takes 3.0 s.
+  `projections.png` is byte-identical. The crops keep their file names and sizes, but their pixels differ slightly:
+  a crop starts at the nearest export pixel, while a `bbox_inches` render started at the exact fractional
+  position. Anti-aliased markers and lines therefore change (mean channel difference about 4/255; about 12 % of the
+  pixels change). A crop now holds exactly the pixels of the figure render. A projection whose tight bounding box
+  extends outside the figure, for example a long axis label at the figure edge, keeps its own `bbox_inches` render,
+  as before; so does `projections.png` under the Matplotlib setting `savefig.bbox="tight"`.
 - Behavior change: the nearest-sample selection no longer records `raw_performance_deficit` and
   `raw_physical_feasibility_deficit`, because `FastForwardEvaluator` no longer predicts out-of-range rows. Measures
   and effective deficits stay. (evaluation-mapping:EM-05)

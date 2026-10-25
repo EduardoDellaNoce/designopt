@@ -14,6 +14,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import argparse
+import io
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -24,6 +25,7 @@ from threading import get_ident
 from typing import Any, cast
 from weakref import ReferenceType, WeakKeyDictionary, WeakValueDictionary, ref
 
+import matplotlib.image as mpimg
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
@@ -847,7 +849,9 @@ class XRayController:
 
         The save validates the size of every export image before writing. No pixel or byte
         limit applies to the images or the written files; an image that does
-        not fit in memory raises the Matplotlib error or ``MemoryError``. The writers fill a
+        not fit in memory raises the Matplotlib error or ``MemoryError``. The figure is rendered
+        once at the export resolution; the per-axis images are crops of that image. The writers
+        fill a
         staged folder, which is renamed into the destination only when every writer
         finished. Failed writers remove their staging folder and do not publish an
         incomplete export.
@@ -865,8 +869,7 @@ class XRayController:
             raise FileExistsError(f"X-Ray save destination already exists: {folder}")
         self._admit_save_canvases()
         with _staged_export(folder) as staging:
-            self.figure.savefig(staging / "projections.png", dpi=self.render_policy.export_dpi)
-            self._save_axis_images(staging)
+            self._save_images(staging)
             if self.runtime.projections:
                 self.runtime.export_results_table(staging / "results.csv")
             self.runtime.export_npz(staging / "data.npz")
@@ -945,12 +948,15 @@ class XRayController:
                 extent = bbox.transformed(self.figure.dpi_scale_trans.inverted())
                 self.render_policy.plan(1, extent.width, extent.height, dpi=dpi)
 
-    def _save_axis_images(self, folder: Path) -> None:
-        """Save one cropped Portable Network Graphics (PNG) image for each projection.
+    def _save_images(self, folder: Path) -> None:
+        """Save the combined figure and one cropped Portable Network Graphics (PNG) image per axes.
 
-        Use ``render_policy.export_dpi``, which defaults to 300 dots per inch (DPI). Name files
-        after their variable pairs. Filter invalid filename characters and add the pair indices, then
-        a counter, when names would collide without regard to letter case.
+        Render the whole figure once at ``render_policy.export_dpi``, which defaults to 300 dots
+        per inch (DPI), and write it as ``projections.png``. Then crop one image for each
+        projection from that render and write it. Name files after their variable pairs, as
+        the axes show them. Filter invalid filename
+        characters and add the pair indices, then a counter, when names would collide without
+        regard to letter case.
 
         Parameters
         ----------
@@ -961,12 +967,44 @@ class XRayController:
         ------
         OSError
             If an image cannot be written.
+        RuntimeError
+            If the render does not have the pixel size of the figure at the export resolution.
 
         Notes
         -----
-        :meth:`save` validates every cropped image size first, in ``_admit_save_canvases``.
+        :meth:`save` validates every image size first, in ``_admit_save_canvases``.
+
+        Each projection image holds the pixels of the render inside the tight bounding box of
+        its axes, the smallest rectangle around the axes, its labels, and its tick labels. The
+        box comes from a draw at the current figure resolution and is converted to export
+        pixels. Its corner is rounded to the nearest pixel, and its width and height are
+        truncated, as Matplotlib sizes an image with ``bbox_inches``. A crop therefore matches
+        a separate ``savefig(..., bbox_inches=extent)`` render to within half a pixel of
+        position, and it costs no second render. Before, each projection rendered the whole
+        figure again.
+
+        Two cases keep a separate render. A box that extends outside the figure, for example
+        with a long axis label at the figure edge, has pixels that the figure render does not
+        hold; that projection image is rendered with ``bbox_inches=extent``, as before. A
+        Matplotlib setting ``savefig.bbox="tight"`` crops a saved figure; ``projections.png``
+        then comes from its own ``savefig`` call, as before, and the crops still come from the
+        whole-figure render.
         """
 
+        dpi = self.render_policy.export_dpi
+        buffer = io.BytesIO()
+        # The crops need the whole figure, whatever the savefig.bbox setting. The explicit
+        # figure bounds override that setting for this call only.
+        self.figure.savefig(buffer, format="rgba", dpi=dpi, bbox_inches=self.figure.bbox_inches)
+        width_inches, height_inches = self.figure.get_size_inches()
+        rows, columns = int(height_inches * dpi), int(width_inches * dpi)
+        if buffer.getbuffer().nbytes != rows * columns * 4:
+            raise RuntimeError("the export render does not have the expected pixel size")
+        image = np.frombuffer(buffer.getbuffer(), dtype=np.uint8).reshape(rows, columns, 4)
+        if plt.rcParams["savefig.bbox"] is None:
+            mpimg.imsave(folder / "projections.png", image, format="png", origin="upper", dpi=dpi)
+        else:
+            self.figure.savefig(folder / "projections.png", dpi=dpi)
         if not self.axes:
             return
         self.figure.canvas.draw()
@@ -990,8 +1028,20 @@ class XRayController:
                     filename = f"{candidate}_{suffix}.png"
                     suffix += 1
             used_filenames.add(filename.casefold())
-            self.figure.savefig(
-                folder / filename, dpi=self.render_policy.export_dpi, bbox_inches=extent
+            left = round(extent.x0 * dpi)
+            width = int(extent.width * dpi)
+            height = int(extent.height * dpi)
+            top = rows - round(extent.y0 * dpi) - height
+            if left < 0 or top < 0 or left + width > columns or top + height > rows:
+                # Part of the box lies outside the figure, so only its own render draws it.
+                self.figure.savefig(folder / filename, dpi=dpi, bbox_inches=extent)
+                continue
+            mpimg.imsave(
+                folder / filename,
+                np.ascontiguousarray(image[top : top + height, left : left + width]),
+                format="png",
+                origin="upper",
+                dpi=dpi,
             )
 
     def show(self, *, block: bool | None = None) -> None:

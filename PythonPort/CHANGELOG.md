@@ -95,7 +95,7 @@
     the window draws projections with the library rule. `XRayViewState` is removed. Audit consolidation: the
     save path no longer limits export bytes, and selections no longer record raw predicted deficits. Audit round 2:
     the panel and raster caps are removed, and an oversized projection configuration reaches the window and fails at
-    the job submission.
+    the job submission. Performance: a save renders the figure once and crops the projection images from it.
 - Examples (the examples project has no changelog of its own):
   - `solution_space_sphere` and `data_to_model_to_solution_space` validate their regions with the new
     `estimate_solution_space_purity`. `solution_space_sphere.run()` returns the box and the estimate, and
