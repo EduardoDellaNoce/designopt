@@ -165,7 +165,7 @@ end
 Return a copy of the last callback failure's raw Julia backtrace in this task.
 Return nothing when the task has no stored callback failure.
 A new outer operation clears this value. The original exception is thrown without wrapping.
-Nested operation rethrows of the same exception keep the inner callback's saved original trace.
+Nested operation rethrows keep the inner callback's trace when the current stack identifies native-wrapper propagation.
 Julia starts the thrown exception's active backtrace after C returns; this function preserves its callback trace.
 """
 function callback_backtrace()
@@ -302,7 +302,14 @@ function _invoke_callback(user_data::Ptr{Cvoid}, args::Ptr{Cvoid},
     catch exception
         try
             saved = get(task_local_storage(), _BACKTRACE_KEY, nothing)
-            trace = saved !== nothing && saved.exception === exception ? saved.backtrace : catch_backtrace()
+            trace = catch_backtrace()
+            # Fieldless immutable exceptions can compare identical after unrelated throws.
+            # Reuse a saved trace only when this stack contains our propagation function.
+            if saved !== nothing && saved.exception === exception &&
+                any(frame -> frame.func == :_throw_callback_failure &&
+                    frame.file == Symbol(@__FILE__), stacktrace(trace))
+                trace = saved.backtrace
+            end
             context === nothing || _latch!(context, exception, trace)
             _set_callback_message(native_scope, exception)
         catch

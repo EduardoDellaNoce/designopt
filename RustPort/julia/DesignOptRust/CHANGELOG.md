@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep later callback backtraces distinct when fieldless exceptions compare identical.
+  Reuse a nested trace only when the current stack identifies the wrapper's propagation function.
 - Accept packed Boolean arrays in pure error evidence without changing the native error category or message.
 - Treat unavailable optional error evidence as nothing and document failed-accessor snapshot replacement.
 - Defer busy finalizers through nonblocking queue locks and re-registration.

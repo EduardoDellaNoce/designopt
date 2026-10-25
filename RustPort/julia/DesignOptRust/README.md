@@ -326,6 +326,7 @@ Its copied evidence remains usable after native handles close or the error moves
 Callback failures with a captured Julia exception throw that original object instead.
 The wrapper does not mutate or wrap arbitrary Julia exceptions to add details.
 callback_backtrace() retains the original callback trace.
+Nested trace reuse also checks the wrapper's propagation frame. Equal fieldless exceptions alone do not select an earlier trace.
 last_error_details() returns an independent pure copy of any accompanying native evidence.
 It returns nothing when evidence is unavailable.
 Each outer call, new_object, or call_method clears the previous task-local snapshot before native work.

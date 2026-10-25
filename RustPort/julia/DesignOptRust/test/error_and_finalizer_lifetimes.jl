@@ -53,6 +53,16 @@ Base.@noinline function throw_inner_callback_exception(original)
     throw(original)
 end
 
+"""Throw a fieldless exception from an earlier nested callback frame."""
+Base.@noinline function throw_earlier_divide_exception()
+    div(1, 0)
+end
+
+"""Throw the same fieldless exception type from a later independent callback frame."""
+Base.@noinline function throw_later_divide_exception()
+    div(1, 0)
+end
+
 with_wrapper_diagnostics_restored() do
     @testset "decoded Boolean-array evidence remains plain error evidence" begin
         stored = DesignOptRust.Value((schema="designopt.error-details/1", mask=[true, false]))
@@ -153,5 +163,40 @@ with_wrapper_diagnostics_restored() do
         @test last_error_details().case_id == "earlier"
         @test_throws InvalidInputError Value(String(UInt8[0xff]))
         @test last_error_details() === nothing
+    end
+
+    @testset "Handled fieldless exceptions do not replace a later callback trace" begin
+        handled_nested = function ()
+            try
+                DesignOptRust._with_operation() do inner_context
+                    callback_boundary_result(Callback(throw_earlier_divide_exception), ())
+                end
+            catch error
+                error isa DivideError || rethrow()
+            end
+            return nothing
+        end
+        for same_callback in (true, false)
+            caught = try
+                DesignOptRust._with_operation() do outer_context
+                    if same_callback
+                        callback_boundary_result(Callback(() -> begin
+                            handled_nested()
+                            throw_later_divide_exception()
+                        end), ())
+                    else
+                        callback_boundary_result(Callback(handled_nested), ())
+                        callback_boundary_result(Callback(throw_later_divide_exception), ())
+                    end
+                end
+                nothing
+            catch error
+                error
+            end
+            @test caught isa DivideError
+            trace = stacktrace(callback_backtrace())
+            @test any(frame -> frame.func == :throw_later_divide_exception, trace)
+            @test !any(frame -> frame.func == :throw_earlier_divide_exception, trace)
+        end
     end
 end
