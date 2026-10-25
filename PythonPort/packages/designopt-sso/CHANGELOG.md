@@ -1,6 +1,13 @@
 # Changelog
 
 ## Unreleased
+- Performance: `MappingEvaluator` keeps one checked `DeficitConversionPolicy` per response group, built at construction,
+  and `FastForwardEvaluator` builds its base `MappingEvaluator` once. An evaluation then checks only the returned measures;
+  before, each evaluation validated and expanded the limits, factors, and weights again and recomputed the automatic
+  factors. Invalid settings still fail at construction, also for a changed copy from `dataclasses.replace`. A one-row
+  evaluation ran 356 -> 211 microseconds; point optimizers make one such call per design. A vector `weight` that
+  `weight_lower_limit` and `weight_upper_limit` both override no longer sets the provisional measure width, so it no longer
+  raises a spurious length error at construction. Deficits and factors do not change.
 
 - New: `TrimmingTimings` reports the wall-clock seconds of the three steps of a component trimming search: the regions
   propose cuts (`propose`), the search ranks the proposals (`rank`), and it applies the selected cuts (`apply`).

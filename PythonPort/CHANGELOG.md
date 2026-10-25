@@ -16,7 +16,8 @@
     filter continuation state, and `marching_tetrahedra`. Audit round 2: an explicit hull tolerance skips the unused
     automatic allowance, and `numdiff` checks only the fitted stencils, so a fully fixed call with an unusable
     requested stencil returns zero derivatives. Performance: `box_volumes` measures many boxes at once, and
-    `Box.contains` tests membership without scores.
+    `Box.contains` tests membership without scores. `DeficitConversionPolicy` checks and prepares its settings at
+    construction, so restrictive infinite limits fail there.
   - Point: see [packages/designopt-point/CHANGELOG.md](packages/designopt-point/CHANGELOG.md). Result signals:
     steepest descent, conjugate gradient, quasi-Newton, and modified Newton report `STALLED`, not success, when the
     objective-change stop fires away from a stationary point; budget stops are never a success; SciPy work limits
@@ -72,6 +73,7 @@
     slower with 2), and box component trimming ranks proposals on `trial_membership` (619 -> 25 s on a 15-variable case).
     Behavior change: `trim_box` converts every `slack` with `float(slack)`, so its type no longer changes the interpolation.
     New: `TrimmingTimings` splits component trimming time into its propose, rank, and apply steps.
+    Mapping evaluators check their deficit settings once, at construction (one-row evaluation 356 -> 211 microseconds).
   - Surrogate: see [packages/designopt-surrogate/CHANGELOG.md](packages/designopt-surrogate/CHANGELOG.md).
     Top-down learning skips unscheduled rounds and reports its region fallback truthfully; Gaussian-process searches
     score only folds of the named kernel and count only fits that run. New: `LearningStopReason` and
