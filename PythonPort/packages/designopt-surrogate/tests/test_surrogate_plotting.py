@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Never
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -62,9 +63,23 @@ def assert_surface_projects_to_polygon(
 ) -> None:
     """Check a formula-based planar polygon from two public camera projections.
 
-    The rendered triangle paths must stay inside the expected polygon and
-    reach every corner. Two views distinguish spatial coordinates without
-    depending on Matplotlib's private storage or triangulation order.
+    Parameters
+    ----------
+    surface : Poly3DCollection | Sequence[Poly3DCollection]
+        One or more three-dimensional boundary surface collections on the same axes.
+    corners : np.ndarray
+        Finite three-dimensional polygon corners defining the expected planar surface.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The rendered triangle paths must stay inside the expected polygon and reach every corner. Two
+    views distinguish spatial coordinates without depending on Matplotlib's private storage or
+    triangulation order.
     """
     surfaces = [surface] if isinstance(surface, Poly3DCollection) else list(surface)
     assert surfaces, "the requested boundary has no surface artists"
@@ -88,7 +103,18 @@ def assert_surface_projects_to_polygon(
 
 
 def sum_plane_corners(level: float) -> np.ndarray:
-    """Return manually specified unit-cube intersections of the plane x + y + z = level."""
+    """Return manually specified unit-cube intersections of the plane x + y + z = level.
+
+    Parameters
+    ----------
+    level : float
+        Supported plane level: 0.4, 0.5, 1.25, or 1.5.
+
+    Returns
+    -------
+    np.ndarray
+        Three or six polygon corners, with shape (n_corners, 3), on the requested sum plane.
+    """
     corners = {
         0.4: [[0.4, 0, 0], [0, 0.4, 0], [0, 0, 0.4]],
         0.5: [[0.5, 0, 0], [0, 0.5, 0], [0, 0, 0.5]],
@@ -99,7 +125,20 @@ def sum_plane_corners(level: float) -> np.ndarray:
 
 
 def assert_sum_contour(contour: QuadContourSet, coordinate_sum: float) -> None:
-    """Require a nondegenerate formula-based contour x + y = sum across the unit square."""
+    """Require a nondegenerate formula-based contour x + y = sum across the unit square.
+
+    Parameters
+    ----------
+    contour : QuadContourSet
+        Rendered two-dimensional contour to inspect through its public paths.
+    coordinate_sum : float
+        Coordinate sum defining the analytic line within the unit square.
+
+    Returns
+    -------
+    None
+        No return value.
+    """
     vertices = np.concatenate([path.vertices for path in contour.get_paths()])
     assert vertices.size
     assert_allclose(vertices.sum(axis=1), coordinate_sum, atol=1e-10)
@@ -108,7 +147,19 @@ def assert_sum_contour(contour: QuadContourSet, coordinate_sum: float) -> None:
 
 
 def contours_of(figures: Sequence[Figure]) -> list[QuadContourSet]:
-    """Return the contour sets drawn on every axes of the figures."""
+    """Return the contour sets drawn on every axes of the figures.
+
+    Parameters
+    ----------
+    figures : Sequence[Figure]
+        Figures whose public axes collections are searched; no new figure is created.
+
+    Returns
+    -------
+    list[QuadContourSet]
+        ``[artist for figure in figures for axis in figure.axes for artist in axis.collections if
+        isinstance(artist, QuadContourSet)]``.
+    """
     return [
         artist
         for figure in figures
@@ -119,7 +170,20 @@ def contours_of(figures: Sequence[Figure]) -> list[QuadContourSet]:
 
 
 def surfaces_of(figures: Sequence[Figure], gid: str | None = None) -> list[Poly3DCollection]:
-    """Return the surface collections drawn on the figures, optionally with one identifier."""
+    """Return the surface collections drawn on the figures, optionally with one identifier.
+
+    Parameters
+    ----------
+    figures : Sequence[Figure]
+        Figures whose public axes collections are searched; no new figure is created.
+    gid : str | None, default=None
+        Public artist group identifier to retain; None accepts every surface group.
+
+    Returns
+    -------
+    list[Poly3DCollection]
+        The surface collections drawn on the figures, optionally with one identifier.
+    """
     return [
         artist
         for figure in figures
@@ -136,12 +200,36 @@ class CoordinateSumModel:
     design_samples: FloatArray
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> CoordinateSumModel:
-        """Retain the supplied training designs."""
+        """Retain the supplied training designs.
+
+        Parameters
+        ----------
+        design_samples : FloatArray
+            Design coordinates with one row per sample and one column per coordinate.
+        measures : FloatArray
+            Observed responses aligned with design rows; vectors represent one output.
+
+        Returns
+        -------
+        CoordinateSumModel
+            This instance after accepting the supplied observations.
+        """
         self.design_samples = np.asarray(design_samples, dtype=float)
         return self
 
     def predict(self, design_samples: FloatArray) -> Prediction:
-        """Return the coordinate sum of every queried design."""
+        """Return the coordinate sum of every queried design.
+
+        Parameters
+        ----------
+        design_samples : FloatArray
+            Design coordinates with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        Prediction
+            The coordinate sum of every queried design.
+        """
         return Prediction(np.sum(np.asarray(design_samples, dtype=float), axis=1, keepdims=True))
 
 
@@ -153,7 +241,18 @@ class ScaledSumModel:
     measures: FloatArray | None = None
 
     def predict(self, design_samples: FloatArray) -> Prediction:
-        """Return scaled coordinate sums for every output."""
+        """Return scaled coordinate sums for every output.
+
+        Parameters
+        ----------
+        design_samples : FloatArray
+            Design coordinates with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        Prediction
+            Scaled coordinate sums for every output.
+        """
         total = np.sum(np.asarray(design_samples, dtype=float), axis=1)
         columns = 2 if self.measures is None else self.measures.shape[1]
         return Prediction(np.column_stack([float(index + 1) * total for index in range(columns)]))
@@ -167,7 +266,18 @@ class AffineField:
     scale: float = 1.0
 
     def predict(self, x: np.ndarray) -> Prediction:
-        """Return the scaled first coordinate."""
+        """Return the scaled first coordinate.
+
+        Parameters
+        ----------
+        x : np.ndarray
+            Finite real design matrix, with one row per observation or query.
+
+        Returns
+        -------
+        Prediction
+            The scaled first coordinate.
+        """
         return Prediction(self.scale * x[:, :1])
 
 
@@ -175,6 +285,19 @@ class PlanarClassifier:
     """Score designs by their coordinate sum minus half the dimension."""
 
     def decision_function(self, design_samples: np.ndarray) -> np.ndarray:
+        """Return coordinate sum minus half the dimension as a signed planar decision score.
+
+        Parameters
+        ----------
+        design_samples : np.ndarray
+            Design coordinates with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        np.ndarray
+            ``np.sum(design_samples, axis=1) - design_samples.shape[1] / 2.0``, using the controlled
+            values described above.
+        """
         return np.sum(design_samples, axis=1) - design_samples.shape[1] / 2.0
 
 
@@ -182,15 +305,52 @@ class FirstCoordinateModel:
     """Retain observations and predict the first coordinate with unit uncertainty."""
 
     def __init__(self) -> None:
+        """Initialize empty retained designs and measures for the first-coordinate predictor.
+
+        No inputs beyond the instance.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         self.design_samples: FloatArray | None = None
         self.measures: FloatArray | None = None
 
     def fit(self, designs: FloatArray, measures: FloatArray) -> FirstCoordinateModel:
+        """Copy the supplied design rows and retain their aligned output matrix.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Design coordinates with one row per sample and one column per coordinate.
+        measures : FloatArray
+            Observed responses aligned with design rows; vectors represent one output.
+
+        Returns
+        -------
+        FirstCoordinateModel
+            This instance after accepting the supplied observations.
+        """
         self.design_samples = np.asarray(designs, dtype=float).copy()
         self.measures = np.asarray(measures, dtype=float).reshape(self.design_samples.shape[0], -1)
         return self
 
     def update(self, designs: FloatArray, measures: FloatArray) -> FirstCoordinateModel:
+        """Return a new model containing the previous observations and the supplied new rows.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Design coordinates with one row per sample and one column per coordinate.
+        measures : FloatArray
+            Observed responses aligned with design rows; vectors represent one output.
+
+        Returns
+        -------
+        FirstCoordinateModel
+            A new model containing the previous observations and the supplied new rows.
+        """
         assert self.design_samples is not None and self.measures is not None
         return FirstCoordinateModel().fit(
             np.vstack((self.design_samples, designs)),
@@ -198,12 +358,35 @@ class FirstCoordinateModel:
         )
 
     def predict(self, designs: FloatArray) -> Prediction:
+        """Return the first design coordinate as the mean with unit standard deviation.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Design coordinates with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        Prediction
+            The first design coordinate as the mean with unit standard deviation.
+        """
         mean = np.asarray(designs, dtype=float)[:, :1]
         return Prediction(mean, np.ones_like(mean))
 
 
 def single_iteration_result(dimension: int) -> TopDownActiveLearningResult:
-    """Build a one-round top-down result for the coordinate sum on the unit cube."""
+    """Build a one-round top-down result for the coordinate sum on the unit cube.
+
+    Parameters
+    ----------
+    dimension : int
+        Positive number of design coordinates supported by the controlled fixture.
+
+    Returns
+    -------
+    TopDownActiveLearningResult
+        A one-round top-down result for the coordinate sum on the unit cube.
+    """
     train = np.vstack((np.zeros(dimension), np.ones(dimension)))
     model = CoordinateSumModel(train)
     iteration = TopDownIteration(
@@ -230,6 +413,20 @@ def single_iteration_result(dimension: int) -> TopDownActiveLearningResult:
 def multi_output_result(dimension: int, rounds: int = 3) -> TopDownActiveLearningResult:
     """Build a result with outputs s and 2s, where s is the coordinate sum.
 
+    Parameters
+    ----------
+    dimension : int
+        Positive number of design coordinates supported by the controlled fixture.
+    rounds : int, default=3
+        Positive number of synthetic iteration records, each containing a model snapshot.
+
+    Returns
+    -------
+    TopDownActiveLearningResult
+        A result with outputs s and 2s, where s is the coordinate sum.
+
+    Notes
+    -----
     Every one of the ``rounds`` records keeps a model snapshot.
     """
     train = np.vstack((np.zeros(dimension), np.ones(dimension)))
@@ -262,7 +459,20 @@ def multi_output_result(dimension: int, rounds: int = 3) -> TopDownActiveLearnin
 
 
 def test_surrogate_boundary_locates_both_quadratic_roots() -> None:
-    """Quadratic interpolation locates both roots of x squared equal to 0.25."""
+    """Quadratic interpolation locates both roots of x squared equal to 0.25.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent one-dimensional quadratic boundary plotting from omitting either analytic
+    root.
+    """
     x = np.linspace(-1, 1, 10)[:, None]
     model = PolynomialSurrogate(2).fit(x, x**2)
     _, axes = plt.subplots()
@@ -278,7 +488,25 @@ def test_surrogate_boundary_locates_both_quadratic_roots() -> None:
 def test_one_dimensional_boundary_uses_the_requested_or_default_y_value(
     options: dict[str, float], expected_y: float
 ) -> None:
-    """The crossing of y = x with the level 0.5 is drawn at x = 0.5 and the requested height."""
+    """The crossing of y = x with the level 0.5 is drawn at x = 0.5 and the requested height.
+
+    Parameters
+    ----------
+    options : dict[str, float]
+        Case value: ``{'y_value': 2.5}``, ``{}``.
+    expected_y : float
+        Case value: ``2.5``, ``0.0``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent one-dimensional crossings from ignoring the requested or default display
+    height.
+    """
     _, axes = plt.subplots()
     artists = plot_surrogate_boundary(
         axes, CoordinateSumModel(np.array([[0.0], [1.0]])), 0.5, **options
@@ -293,7 +521,20 @@ def test_one_dimensional_boundary_uses_the_requested_or_default_y_value(
 
 
 def test_surrogate_boundary_returns_usable_contour_and_interpolated_root() -> None:
-    """A two-dimensional contour is drawn, and a root on a grid node appears once."""
+    """A two-dimensional contour is drawn, and a root on a grid node appears once.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent contour plotting from returning unusable artists or duplicating an exact
+    grid-node root.
+    """
     model = LinearSurrogate().fit(
         np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]), np.array([0.0, 1.0, 1.0])
     )
@@ -308,7 +549,22 @@ def test_surrogate_boundary_returns_usable_contour_and_interpolated_root() -> No
 
 @pytest.mark.parametrize("scale", [1.0, 1e-200, 1e200])
 def test_affine_boundary_root_is_independent_of_response_scale(scale: float) -> None:
-    """Off-grid roots remain at x = 0 despite sign-product underflow or overflow."""
+    """Off-grid roots remain at x = 0 despite sign-product underflow or overflow.
+
+    Parameters
+    ----------
+    scale : float
+        Case value: ``1.0``, ``1e-200``, ``1e+200``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent tiny or huge affine response scales from shifting off-grid boundary roots.
+    """
     axes = Figure().subplots()
     artists = plot_surrogate_boundary(
         axes, AffineField(np.array([[-1.0], [1.0]]), scale), 0.0, interpolation_points=4
@@ -318,7 +574,26 @@ def test_affine_boundary_root_is_independent_of_response_scale(scale: float) -> 
 
 @pytest.mark.parametrize("shape", [(3,), (1, 3), (3, 1)])
 def test_boundary_fixed_slice_accepts_vector_orientations(shape: tuple[int, ...]) -> None:
-    """With fixed coordinates 0.1 and 0.2, the sum 0.75 has its root at x = 0.45."""
+    """With fixed coordinates 0.1 and 0.2, the sum 0.75 has its root at x = 0.45.
+
+    Parameters
+    ----------
+    shape : tuple[int, ...]
+        Case value: ``(3,)``, ``(1, 3)``, ``(3, 1)``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent fixed-coordinate vector orientation from changing the displayed boundary
+    location.
+
+    The fixed coordinates sum to 0.3. Subtracting them from the requested total 0.75 gives the
+    free-coordinate root 0.45.
+    """
     axes = Figure().subplots()
     artists = plot_surrogate_boundary(
         axes,
@@ -336,15 +611,45 @@ def test_three_free_dimensions_preserve_unrestricted_and_fixed_planes(
 ) -> None:
     """Render the sum plane 1.5 with and without a fixed fourth coordinate.
 
-    Fixing the fourth coordinate at 0.25 reduces the displayed coordinate sum
-    from 1.5 to 1.25. Both planes must retain their extent and supplied style.
+    Parameters
+    ----------
+    dimension : int
+        Case value: ``3``, ``4``.
+    displayed_sum : float
+        Case value: ``1.5``, ``1.25``.
+    resolution : int
+        Case value: ``6``, ``5``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Fixing the fourth coordinate at 0.25 reduces the displayed coordinate sum from 1.5 to 1.25. Both
+    planes must retain their extent and supplied style.
+
+    Regression: Prevent fixed slices or unrestricted three-dimensional plotting from truncating
+    sum planes or losing styles.
     """
 
     class FixedSliceModel(CoordinateSumModel):
         """Reject queries outside the caller's fixed quarter-unit slice."""
 
         def predict(self, design_samples: FloatArray) -> Prediction:
-            """Evaluate the coordinate sum on the requested fixed slice."""
+            """Evaluate the coordinate sum on the requested fixed slice.
+
+            Parameters
+            ----------
+            design_samples : FloatArray
+                Design coordinates with one row per sample and one column per coordinate.
+
+            Returns
+            -------
+            Prediction
+                Evaluate the coordinate sum on the requested fixed slice.
+            """
             assert_allclose(design_samples[:, 3], 0.25, atol=1e-12)
             return CoordinateSumModel.predict(self, design_samples)
 
@@ -375,7 +680,19 @@ def test_three_free_dimensions_preserve_unrestricted_and_fixed_planes(
 
 
 def test_more_than_three_free_dimensions_are_rejected() -> None:
-    """Four free variables exceed the supported plotting dimensions and raise an error."""
+    """Four free variables exceed the supported plotting dimensions and raise an error.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent unsupported plots with more than three free coordinates from being accepted.
+    """
     model = CoordinateSumModel(np.array([[0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0]]))
     axes = plt.figure().add_subplot(projection="3d")
     with pytest.raises(ValueError):
@@ -383,7 +700,19 @@ def test_more_than_three_free_dimensions_are_rejected() -> None:
 
 
 def test_boundary_failure_preserves_existing_artists_on_borrowed_axes() -> None:
-    """An invalid artist option cannot destroy the caller's plotted data."""
+    """An invalid artist option cannot destroy the caller's plotted data.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent failed boundary drawing from removing existing caller-owned artists.
+    """
     axes = Figure().subplots()
     sentinel = axes.plot([0.0, 1.0], [1.0, 0.0])[0]
     with pytest.raises(AttributeError):
@@ -399,13 +728,37 @@ def test_boundary_failure_preserves_existing_artists_on_borrowed_axes() -> None:
 
 
 def test_classifier_two_dimensional_contour_lies_on_the_affine_level() -> None:
-    """A three-by-three grid of the score x places the 0.25 contour at x = 0.25."""
+    """A three-by-three grid of the score x places the 0.25 contour at x = 0.25.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent classifier contour interpolation from shifting a known affine score level.
+    """
 
     @dataclass
     class FirstCoordinateScore:
         design_samples: FloatArray
 
         def decision_function(self, designs: FloatArray) -> FloatArray:
+            """Return the first coordinate as the signed classifier score for each query.
+
+            Parameters
+            ----------
+            designs : FloatArray
+                Design coordinates with one row per sample and one column per coordinate.
+
+            Returns
+            -------
+            FloatArray
+                ``designs[:, 0]``.
+            """
             return designs[:, 0]
 
     figure = Figure()
@@ -421,7 +774,20 @@ def test_classifier_two_dimensional_contour_lies_on_the_affine_level() -> None:
 
 
 def test_two_dimensional_classifier_boundary_returns_configured_artists() -> None:
-    """The supplied plotting style preserves the contour where coordinate sums equal one."""
+    """The supplied plotting style preserves the contour where coordinate sums equal one.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent configured classifier contour styles from changing the analytic boundary
+    geometry.
+    """
     _, axes = plt.subplots()
     artists = plot_classifier_decision_boundary_2d(
         axes,
@@ -442,7 +808,20 @@ def test_two_dimensional_classifier_boundary_returns_configured_artists() -> Non
 
 
 def test_three_dimensional_classifier_boundary_returns_surface_collection() -> None:
-    """A styled surface retains its unit-cube sum plane on borrowed axes."""
+    """A styled surface retains its unit-cube sum plane on borrowed axes.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent three-dimensional classifier surfaces from detaching from caller axes or
+    losing geometry and styles.
+    """
     axes = plt.figure().add_subplot(projection="3d")
     axes.view_init(elev=11.0, azim=23.0)
     surface = plot_classifier_decision_boundary_3d(
@@ -475,8 +854,27 @@ def test_three_dimensional_boundaries_survive_translation_and_scaling(
 ) -> None:
     """Preserve the location and full extent of translated and scaled affine planes.
 
-    The zero score occurs at normalized x = 0.5. Tiny scores make products of
-    same-sign corner scores underflow, which must not create extra crossings.
+    Parameters
+    ----------
+    origin : float
+        Case value: ``0.0``, ``1000000.0``.
+    scale : float
+        Case value: ``1.0``, ``1e-08``.
+    score_scale : float
+        Case value: ``1.0``, ``1e-200``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The zero score occurs at normalized x = 0.5. Tiny scores make products of same-sign corner
+    scores underflow, which must not create extra crossings.
+
+    Regression: Prevent coordinate translation, geometry scaling, or tiny scores from adding
+    false surface crossings.
     """
     samples = origin + scale * np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
     corners = origin + scale * np.array(
@@ -487,7 +885,19 @@ def test_three_dimensional_boundaries_survive_translation_and_scaling(
         """Expose the analytic score for the normalized x = 0.5 plane."""
 
         def decision_function(self, points: np.ndarray) -> np.ndarray:
-            """Return scaled signed distance along the normalized x coordinate."""
+            """Return scaled signed distance along the normalized x coordinate.
+
+            Parameters
+            ----------
+            points : np.ndarray
+                Finite real query coordinates, with one row per point.
+
+            Returns
+            -------
+            np.ndarray
+                ``score_scale * ((points[:, 0] - origin) / scale - 0.5)``, using the controlled
+                values described above.
+            """
             return score_scale * ((points[:, 0] - origin) / scale - 0.5)
 
     figure = Figure()
@@ -499,10 +909,34 @@ def test_three_dimensional_boundaries_survive_translation_and_scaling(
 
 
 def test_bad_score_shape_is_rejected() -> None:
-    """A score function that returns one row too few is rejected."""
+    """A score function that returns one row too few is rejected.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent malformed classifier score rows from reaching boundary rendering.
+    """
 
     class BadClassifier:
         def decision_function(self, design_samples: np.ndarray) -> np.ndarray:
+            """Return one score row fewer than requested to simulate malformed classifier output.
+
+            Parameters
+            ----------
+            design_samples : np.ndarray
+                Design coordinates with one row per sample and one column per coordinate.
+
+            Returns
+            -------
+            np.ndarray
+                ``np.ones((design_samples.shape[0] - 1, 1))``.
+            """
             return np.ones((design_samples.shape[0] - 1, 1))
 
     _, axes = plt.subplots()
@@ -515,8 +949,20 @@ def test_bad_score_shape_is_rejected() -> None:
 def test_real_classifier_training_composes_with_boundary_plotting() -> None:
     """Fit square-corner labels and render their separating line at x = 0.5.
 
-    The symmetric training data place the linear support-vector machine (SVM)
-    boundary halfway between the two x coordinates.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The symmetric training data place the linear support-vector machine (SVM) boundary halfway
+    between the two x coordinates.
+
+    Regression: Prevent fitted classifier integration from losing the separating line or original
+    support-vector coordinates.
     """
     samples = np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]])
     classifier = train_svm_classifier(
@@ -538,9 +984,22 @@ def test_real_classifier_training_composes_with_boundary_plotting() -> None:
 
 
 def test_training_points_and_support_vectors_plot_in_two_and_three_dimensions() -> None:
-    """The SVM training-data routes keep true labels, false labels, and support points distinct.
+    """The support-vector machine (SVM) training-data routes keep true labels, false labels, and
+    support points distinct.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     Support vectors are selected training points that define the fitted SVM boundary.
+
+    Regression: Prevent training plots from mixing true labels, false labels, and support-vector
+    coordinates.
     """
     samples_2d = np.array([[0.0, 0.0], [1.0, 1.0], [0.4, 0.6]])
     labels = np.array([False, True, True])
@@ -566,7 +1025,20 @@ def test_training_points_and_support_vectors_plot_in_two_and_three_dimensions() 
 
 
 def test_training_plot_option_precedence_and_support_coordinates() -> None:
-    """Per-series styles override overall styles without moving support vectors."""
+    """Per-series styles override overall styles without moving support vectors.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent overall plot styles from overriding per-series styles or moving
+    support-vector data.
+    """
     _, axes = plt.subplots()
     true_artist, false_artist, support_artist = plot_classifier_training_data_2d(
         axes,
@@ -588,7 +1060,20 @@ def test_training_plot_option_precedence_and_support_coordinates() -> None:
 
 
 def test_data_cross_validation_and_section_plots_show_the_affine_data() -> None:
-    """Scatter, held-out prediction, and section plots all reproduce y = 2x + 3."""
+    """Scatter, held-out prediction, and section plots all reproduce y = 2x + 3.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent scatter, validation, and section plots from swapping coordinates or changing
+    affine response values.
+    """
     x = np.linspace(-1.0, 1.0, 9)[:, None]
     y = 2.0 * x + 3.0
     model = LinearSurrogate().fit(x, y)
@@ -602,6 +1087,21 @@ def test_data_cross_validation_and_section_plots_show_the_affine_data() -> None:
     sections = plot_surrogate_sections(model, line_options={"gid": "response-section"})
 
     def collections(figure: Figure, gid: str) -> list[Collection]:
+        """Collect figure artists carrying the requested public group identifier.
+
+        Parameters
+        ----------
+        figure : Figure
+            Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+            interface (GUI) window.
+        gid : str
+            Public artist group identifier to retain; None accepts every surface group.
+
+        Returns
+        -------
+        list[Collection]
+            ``[a for axis in figure.axes for a in axis.collections if a.get_gid() == gid]``.
+        """
         return [a for axis in figure.axes for a in axis.collections if a.get_gid() == gid]
 
     data_artists = collections(scatter, "observations")
@@ -626,7 +1126,20 @@ def test_data_cross_validation_and_section_plots_show_the_affine_data() -> None:
 
 
 def test_section_plot_renders_analytic_output_values() -> None:
-    """The third output's section through the center is 3 * (x + 0.5)."""
+    """The third output's section through the center is 3 * (x + 0.5).
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent output-section plotting from using another output or the wrong
+    fixed-coordinate slice.
+    """
     train = np.array([[0.0, 0.0], [1.0, 1.0]])
     total = np.sum(train, axis=1)
     model = ScaledSumModel(train, np.column_stack((total, 2.0 * total, 3.0 * total)))
@@ -645,14 +1158,43 @@ def test_section_plot_renders_analytic_output_values() -> None:
 
 
 def test_failed_section_predictions_do_not_leak_figures() -> None:
-    """A failed plot closes the figures that the plotting function created."""
+    """A failed plot closes the figures that the plotting function created.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent prediction failures during section plotting from leaking figures.
+    """
     model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([0.0, 1.0]))
 
     class Broken:
         design_samples = model.design_samples
         measures = model.measures
 
-        def predict(self, designs: np.ndarray) -> object:
+        def predict(self, designs: np.ndarray) -> Never:
+            """Raise ValueError to simulate a prediction failure during figure construction.
+
+            Parameters
+            ----------
+            designs : np.ndarray
+                Design coordinates with one row per sample and one column per coordinate.
+
+            Returns
+            -------
+            Never
+                Does not return. Raises ValueError when invoked.
+
+            Raises
+            ------
+            ValueError
+                The deliberate failure occurs whenever this callback is invoked.
+            """
             raise ValueError("prediction failure")
 
     before = set(plt.get_fignums())
@@ -662,7 +1204,19 @@ def test_failed_section_predictions_do_not_leak_figures() -> None:
 
 
 def test_two_dimensional_progress_draws_both_limit_contours() -> None:
-    """The limits 0.5 and 1.5 become the contours x + y = 0.5 and x + y = 1.5."""
+    """The limits 0.5 and 1.5 become the contours x + y = 0.5 and x + y = 1.5.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent two-dimensional progress plots from omitting either response-limit contour.
+    """
     contours = contours_of(
         plot_top_down_iteration_progress(single_iteration_result(2), interpolation_points=8)
     )
@@ -676,7 +1230,19 @@ def test_two_dimensional_progress_draws_both_limit_contours() -> None:
 def test_three_dimensional_progress_draws_both_limit_boundaries() -> None:
     """Finite lower and upper limits become isosurfaces with their own artist options.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     An isosurface contains points with the same predicted response.
+
+    Regression: Prevent three-dimensional progress plots from omitting lower or upper
+    response-limit surfaces.
     """
     figures = plot_top_down_iteration_progress(
         single_iteration_result(3),
@@ -694,7 +1260,19 @@ def test_three_dimensional_progress_draws_both_limit_boundaries() -> None:
 
 
 def test_two_dimensional_progress_plot_renders_multi_output_histories() -> None:
-    """Each output keeps its own boundaries: 0.8 and 2.5 on 2s are the sums 0.4 and 1.25."""
+    """Each output keeps its own boundaries: 0.8 and 2.5 on 2s are the sums 0.4 and 1.25.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent multioutput two-dimensional progress from sharing the wrong output limits.
+    """
     contours = contours_of(
         plot_top_down_iteration_progress(
             multi_output_result(2), interpolation_points=6, isosurface_points=5
@@ -710,7 +1288,19 @@ def test_two_dimensional_progress_plot_renders_multi_output_histories() -> None:
 def test_three_dimensional_progress_plot_renders_multi_output_histories() -> None:
     """Every response figure pairs one output's limits; both outputs appear among figures.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     One retained snapshot gives one figure per output, which keeps the isosurface work small.
+
+    Regression: Prevent multioutput three-dimensional progress from losing or mixing per-output
+    limit pairs.
     """
     figures = plot_top_down_iteration_progress(
         multi_output_result(3, rounds=1),
@@ -738,7 +1328,19 @@ def test_three_dimensional_progress_plot_renders_multi_output_histories() -> Non
 
 
 def test_isosurface_points_are_validated() -> None:
-    """A degenerate isosurface grid is rejected before any prediction."""
+    """A degenerate isosurface grid is rejected before any prediction.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent degenerate isosurface grids from reaching prediction work.
+    """
     with pytest.raises(ValueError):
         plot_top_down_iteration_progress(single_iteration_result(3), isosurface_points=1)
 
@@ -749,7 +1351,25 @@ def test_isosurface_points_are_validated() -> None:
 def test_two_dimensional_progress_contour_uses_the_explicit_plot_domain(
     domain: str, expected: list[float]
 ) -> None:
-    """The displayed plane extent reflects training bounds or the full box."""
+    """The displayed plane extent reflects training bounds or the full box.
+
+    Parameters
+    ----------
+    domain : str
+        Case value: ``'training'``, ``'design_space'``.
+    expected : list[float]
+        Case value: ``[0.2, 0.8]``, ``[0.0, 1.0]``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent progress contours from ignoring the requested training or full-box display
+    domain.
+    """
     result = train_top_down(
         LinearSurrogate,
         lambda x: x[:, :1],
@@ -771,9 +1391,36 @@ def test_two_dimensional_progress_contour_uses_the_explicit_plot_domain(
 
 
 def test_top_down_progress_plot_renders_model_boundaries_and_sample_sets() -> None:
-    """The retained first-coordinate model has vertical limits and distinct sample sets."""
+    """The retained first-coordinate model has vertical limits and distinct sample sets.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent retained-history plots from losing model boundaries or misaligning initial
+    and selected sample sets.
+    """
 
     def strategy(request: CandidateRequest) -> CandidateSelection:
+        """Select the two-dimensional midpoint with a unit acquisition score.
+
+        Parameters
+        ----------
+        request : CandidateRequest
+            Candidate request containing the model, bounds, response region, generator, and
+            eligibility controls.
+
+        Returns
+        -------
+        CandidateSelection
+            ``CandidateSelection(np.array([[0.5, 0.5]]), np.array([1.0]))``, using the controlled
+            values described above.
+        """
         return CandidateSelection(np.array([[0.5, 0.5]]), np.array([1.0]))
 
     result = train_top_down(
@@ -815,7 +1462,19 @@ def test_top_down_progress_plot_renders_model_boundaries_and_sample_sets() -> No
 def test_top_down_progress_plot_requires_model_snapshots() -> None:
     """A metrics-only run explains how to keep the history that progress plots need.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     The default policy keeps full models; this run selects metrics only explicitly.
+
+    Regression: Prevent progress plots from attempting model-boundary reconstruction without
+    retained model snapshots.
     """
     result = train_top_down(
         FirstCoordinateModel,
