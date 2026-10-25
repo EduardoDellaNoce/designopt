@@ -11,6 +11,8 @@
 
 ## Unreleased
 
+- Add localized Rust Basics Teaching (`RBT`) comments and an ordered source-reading roadmap.
+  Keep language explanations separate from mathematical documentation and preserve all algorithm tokens.
 - Add row-wise `box_volumes` with checked scalar or per-row factors, including empty-batch validation.
   Preserve the scalar compensated kernel, final infinity/subnormal signals, and positive dimension requirement.
 - Prepare owned deficit-conversion settings once for mapped and prediction evaluators.

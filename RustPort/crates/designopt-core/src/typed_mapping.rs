@@ -111,6 +111,16 @@ pub enum CallableMappingMetadata<S, F> {
     Combined(CallableMappingOutput<S, F>),
 }
 
+// RBT-12 (Rust Basics Teaching): Separate input and stored lifetimes.
+// for<'sample> requires a callable that accepts views for any valid input lifetime.
+// This requirement is a higher-ranked lifetime bound; RBT-10 uses the same form with 'a.
+// References stored inside the callback must remain valid for 'callback.
+// The lifetime annotation does not extend their validity.
+// CallableMapping owns its stored callback through Box; dyn hides the callback's concrete type.
+// The new implementation below selects 'static for the unused optional callback slot.
+// S has no 'static bound and can still borrow caller state.
+// FM = () gives feasibility metadata an empty-tuple default, called the unit type.
+
 /// Mutable feasibility callback receiving finite sample-major designs and returning values plus optional typed metadata.
 pub type FeasibilityFunction<'callback, M> =
     dyn for<'sample> FnMut(ArrayView2<'sample, f64>) -> Result<MeasureOutput<M>> + 'callback;

@@ -11,6 +11,12 @@
 
 ## Unreleased
 
+### Learn Rust through the core crate
+
+- Add separate Rust Basics Teaching (`RBT`) comments at selected core language mechanisms.
+- Add an ordered source roadmap covering ownership, borrowing, typed errors, traits, lifetimes, and compile-time choices.
+  Preserve existing algorithm tokens and numerical documentation.
+
 ### C++ and Julia native interfaces
 
 - Add a safe typed operation bridge and C ABI v1.0 for native numerical workflows.

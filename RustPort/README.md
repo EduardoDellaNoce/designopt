@@ -38,6 +38,23 @@ These checks do not establish complete Python parity. Historical timings do not 
 Start with the [native tutorials and applications](crates/designopt-examples/README.md).
 Each component owns its numerical tests and states its remaining limits.
 
+## Learn Rust through the core crate
+
+RBT means Rust Basics Teaching.
+Separate `// RBT-` comment blocks explain language mechanisms at selected uses in `designopt-core`.
+Mathematical and public interface documentation stays separate.
+Follow the [ordered core roadmap](crates/designopt-core/README.md#rust-basics-teaching-path):
+
+1. Read the crate map, typed errors, records, ownership, borrows, and local variables.
+2. Follow sample lists, optional evidence, and pattern matching.
+3. Read traits, generic callbacks, trait objects, and stored lifetimes.
+4. Inspect shadowing, slices, fixed arrays, tests, documentation, and compile-time features.
+
+Each stop names an existing symbol. Each language lesson appears at one selected use.
+The teaching comments stay inside the core crate and preserve its numerical steps.
+Continue with the [Python guide](python/README.md), [operation bridge](crates/designopt-bridge/README.md),
+[C++ guide](cpp/README.md), or [Julia guide](julia/DesignOptRust/README.md) after the core path.
+
 ## Use C++ or Julia
 
 Build the shared native library with `cargo build --release -p designopt-capi` from `RustPort`.

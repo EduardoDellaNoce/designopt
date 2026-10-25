@@ -394,6 +394,14 @@ fn fill_domain_norms(
     }
 }
 
+// RBT-14 (Rust Basics Teaching): Read contiguous chunks.
+// &[f64] lends a contiguous sequence with a known length. Rust calls this a slice.
+// [0.0_f64; 4] creates a fixed-size array containing four initialized values.
+// as_chunks::<4>() returns full four-entry chunks and a shorter remainder.
+// The size 4 is a compile-time argument, called a const generic argument.
+// let (first_chunks, first_remainder) extracts the two returned tuple members.
+// The numerical comments below explain the existing guards and addition order.
+
 /// Return the squared distance for two equal-width contiguous rows in the whole-input norm domain.
 /// Four positive partial sums keep the guarded path's coordinate order and final addition order.
 /// Each nonzero product is normal. The finite output is positive exactly when the rows differ.

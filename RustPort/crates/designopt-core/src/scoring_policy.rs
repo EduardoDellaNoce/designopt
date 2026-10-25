@@ -147,6 +147,12 @@ where
     }
 }
 
+// RBT-11 (Rust Basics Teaching): Select an implementation at runtime.
+// &mut dyn DeficitScore lends a scorer through its interface without naming the concrete type.
+// A method table selects the implementation at runtime. Rust calls this dynamic dispatch.
+// The generic forms in RBT-10 select concrete implementations during compilation.
+// This reference borrows the callback; ownership remains with its caller.
+
 /// Label deficit rows and rank them with optional mutable good-design and bad-design callbacks.
 ///
 /// Input validation, signed infinity signals, and labels follow `score_deficits`.

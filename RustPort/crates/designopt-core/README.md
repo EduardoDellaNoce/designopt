@@ -3,6 +3,86 @@
 This crate supplies Rust-native numerical contracts. It has no Python or sibling-crate dependency.
 All numerical matrices use `ndarray` 0.17 and `f64`. Each sample occupies one row.
 
+## Rust Basics Teaching path
+
+Read this path to learn Rust through the existing numerical code.
+RBT means Rust Basics Teaching.
+Search for `// RBT-` to find the ordinary teaching comments.
+The first RBT comment in each source file expands the prefix.
+Follow the numbered order below; it differs from the file order.
+
+For broader language explanations, read [The Rust Programming Language](https://doc.rust-lang.org/book/).
+Use the source roadmap below to connect those explanations to DesignOpt.
+
+Ordinary `//` comments explain language mechanisms.
+The `//!` comments describe a module. The `///` comments document the following item.
+Rust documentation tools collect these documentation comments.
+Keep the numerical domains, theory, assumptions, and result signals in those API comments when reading a method.
+
+### Start with values and owned data
+
+| Stop | Exact symbol and source | Language focus |
+| --- | --- | --- |
+| RBT-01 | [lib.rs](src/lib.rs): `pub use ndarray;` and `mod typed_mapping;` | workspace, crate, module, use, reexport, paths. |
+| RBT-02 | [lib.rs](src/lib.rs): `DesignOptError` and `Result<T>` | enum, String, Result, type alias, attributes, derive, macro invocation. |
+| RBT-03 | [lib.rs](src/lib.rs): `DesignBox` and `DesignBox::new` | struct, fields, impl, Self, function syntax, f64, ownership, move, return expression. |
+| RBT-04 | [lib.rs](src/lib.rs): `DesignBox::lower` and `DesignBox::contains` | shared borrow, reference lifetime, ndarray view, strides, bool, indexing. |
+| RBT-05 | [lib.rs](src/lib.rs): `DesignBox::grow` | let, mutability, Clone, Copy, for, range, if expression. |
+| RBT-06 | [lib.rs](src/lib.rs): `DesignEvaluation::new` | iterator, chain, any, closure, zip, enumerate, patterns. |
+
+### Build samples and reusable model interfaces
+
+| Stop | Exact symbol and source | Language focus |
+| --- | --- | --- |
+| RBT-07 | [sampling.rs](src/sampling.rs): `sample_latin_hypercube` | ?, Vec, collect, exclusive borrow, into_iter, usize, numeric casts, explicit type arguments. |
+| RBT-08 | [sampling.rs](src/sampling.rs): `RejectionSamplingOptions`, `SamplingResult`, `SamplingTermination` | Default, Option, Some, None, termination enum. |
+| RBT-09 | [conversion.rs](src/conversion.rs): `expand` | match, pattern guards, wildcards. |
+| RBT-10 | [lib.rs](src/lib.rs): `DesignEvaluator` and `impl<F> DesignEvaluator for F` | trait, generic implementation, where bounds, FnMut, static dispatch. |
+| RBT-11 | [scoring_policy.rs](src/scoring_policy.rs): `score_deficits_with_callbacks` | trait object, dynamic dispatch. |
+| RBT-12 | [typed_mapping.rs](src/typed_mapping.rs): `FeasibilityFunction` and `CallableMapping` | higher-ranked lifetime bound, stored callback lifetime, Box, static lifetime bound, default type parameter, unit type. |
+
+### Follow a prepared setting and an optimized kernel
+
+| Stop | Exact symbol and source | Language focus |
+| --- | --- | --- |
+| RBT-13 | [conversion.rs](src/conversion.rs): `PreparedDeficitConversion::prepare` | shadowing. |
+| RBT-14 | [distance.rs](src/distance.rs): `domain_unscaled_sum` | slice, fixed array, const generic argument, tuple destructuring. |
+
+RBT-13 follows the borrowed setting into `PreparedDeficitConversion::prepare` and its new owned array.
+Then read the public `PreparedDeficitConversion::new` and `convert` methods in the same file.
+Their numerical documentation explains the retained settings and per-batch validation.
+RBT-14 is optional on your first pass. Keep its existing guards and arithmetic order when studying the syntax.
+
+### Read tests and compile-time choices
+
+RBT-15 is a reading stop in [shared_contract.rs](tests/shared_contract.rs).
+Start with `box_boundaries_fixed_coordinates_and_extreme_sampling`.
+Then read `mutable_evaluator_preserves_rows_and_validates_deficits` to see a closure update a captured counter.
+Top-level files in `tests` compile as separate test crates and call the library's public interface.
+`#[test]` marks a test function. `array!`, `assert!`, and `assert_eq!` expand as macros.
+`unwrap()` extracts an `Ok` value and panics on `Err`; that panic fails a fixture expected to be valid.
+`expect("reason")` also panics on `Err`, using its message.
+In production, its stated invariant must rule that failure out.
+Production methods return typed failures where their public contract permits failure.
+
+RBT-16 starts at `#[cfg(test)]` in [distance_matrices.rs](src/distance_matrices.rs).
+This attribute includes the following fixture module only in test builds.
+`#[path = ...]` selects that module's source file.
+The optional [Python crate root](../designopt-python/src/lib.rs) uses `#[cfg(feature = "python")]`.
+Its [Cargo manifest](../designopt-python/Cargo.toml) declares that feature and its optional dependencies.
+Cargo features select compiled code. A runtime `if` does not remove a module from compilation.
+
+### Transfer the same mechanisms
+
+- [BottomUpMapping](src/mapping.rs) uses the trait and closure pattern from RBT-10.
+- [FunctionalCurve](src/functional_factory.rs) uses the stored callback and lifetime pattern from RBT-12.
+- [evaluate_samples](src/function_evaluation.rs) combines callback bounds, optional shapes, and borrowed slices.
+- [StencilEvaluationAdapter](src/stencil_differentiation.rs) borrows a model through the trait-object form from RBT-11.
+- [box_volumes](src/geometry.rs) combines borrowed matrix views with owned results.
+
+After the core path, read the [operation bridge](../designopt-bridge/README.md),
+[C++ guide](../../cpp/README.md), and [Julia guide](../../julia/DesignOptRust/README.md).
+
 ## Design domains and evaluations
 
 `DesignBox::new` validates finite, nonempty, ordered bounds. Equal bounds define fixed coordinates.

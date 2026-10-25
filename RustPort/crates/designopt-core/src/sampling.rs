@@ -11,6 +11,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{DesignBox, DesignOptError, Result, sample_box};
 
+// RBT-07 (Rust Basics Teaching): Build a sampling work list.
+// validate_size(...)? continues with its Ok value or returns its error from this function.
+// Vec<usize> owns a growable index list. collect builds it from the integer range.
+// &mut lends the random generator for exclusive access during this borrow; the caller keeps ownership.
+// into_iter consumes order and yields its owned indices. See RBT-06 for iter, which borrows entries.
+// usize stores counts and indices. as f64 converts an index for arithmetic and can round large integers.
+// random::<f64>() selects its generic type explicitly. Rust calls the ::<...> form turbofish syntax.
+
 /// Draw a randomized Latin hypercube with one sample in each equal-width coordinate interval.
 ///
 /// Return `count` finite sample rows. Each free coordinate uses every interval exactly once.
@@ -84,6 +92,14 @@ pub fn sample_full_factorial(
     }
     Ok(samples)
 }
+
+// RBT-08: Read defaults and missing evidence.
+// RejectionSamplingOptions::default() constructs the settings in its Default implementation.
+// SamplingResult.history can hold Some(record) or None.
+// Rust represents this choice with Option<SamplingHistory>.
+// None means evidence is unavailable. Some with empty arrays still holds an available record.
+// SamplingTermination names why sampling stopped.
+// Exhausting a proposal budget can return an ordinary Ok result.
 
 /// Settings for uniform proposals followed by a supplied region-membership test.
 #[derive(Debug, Clone, Serialize, Deserialize)]

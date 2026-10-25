@@ -4,6 +4,14 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+// RBT-01 (Rust Basics Teaching): Find crate and module boundaries.
+// This package builds a library. Rust calls that compiled library a crate.
+// Cargo.toml groups packages into a workspace; lib.rs starts this crate.
+// mod typed_mapping loads a child module from typed_mapping.rs.
+// use makes a path available here. pub use also exposes that item to callers.
+// crate:: starts at this crate's root. super:: starts at the parent module.
+// The package name designopt-core becomes designopt_core in Rust imports.
+
 pub use ndarray;
 
 mod typed_mapping;
@@ -136,6 +144,15 @@ pub use stencil_differentiation::{
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rand::Rng;
 
+// RBT-02: Read a typed failure.
+// A failure selects one named alternative and its String message. These alternatives form an enum.
+// String owns text. The .into() calls below convert quoted text into the required String.
+// Result<T> holds either Ok(T) or Err(DesignOptError); T names the returned value's type.
+// #[...] attaches information to the next item. Rust calls this an attribute.
+// derive generates implementations for the listed traits. thiserror::Error supplies the error interface.
+// format! builds a message. The ! marks a macro call, which expands code during compilation.
+// An Ok value can still hold incomplete work. Read the method's result fields.
+
 /// A typed failure in configuration, numerical arithmetic, evaluation, or input/output.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DesignOptError {
@@ -155,6 +172,17 @@ pub enum DesignOptError {
 
 /// A successful value of type `T`, or a typed DesignOpt failure.
 pub type Result<T> = std::result::Result<T, DesignOptError>;
+
+// RBT-03: Construct an owned record.
+// The lower and upper fields form one record, called a struct.
+// Private fields keep construction inside this crate.
+// impl attaches functions to this type. Self names DesignBox within that implementation.
+// fn declares a function. In new, lower: Array1<f64> gives a parameter's name and type.
+// -> Result<Self> gives its return type.
+// f64 stores 64-bit floating-point values. Array1<f64> owns a one-axis array of those values.
+// Passing these arrays by value transfers their ownership into this call.
+// Moving them into Self transfers their buffers without cloning them.
+// The final expression has no semicolon, so its value becomes the function result.
 
 /// A nonempty axis-aligned box with finite, inclusive, ordered coordinate bounds.
 /// A coordinate can be fixed by setting both bounds to the same value.
@@ -182,6 +210,14 @@ impl DesignBox {
         }
         Ok(Self { lower, upper })
     }
+
+    // RBT-04: Borrow stored arrays.
+    // The accessors lend their arrays instead of transferring ownership.
+    // &self and the returned &Array1 are shared references.
+    // Their use must end before the borrowed box becomes invalid. This bound is a reference's lifetime.
+    // contains below accepts ArrayView2<'_, f64>, a two-axis borrowed array view.
+    // '_ asks the compiler to infer that view's lifetime. Strides may separate adjacent entries.
+    // contains returns one bool per row: true or false. Array indices start at zero.
 
     /// Return the finite lower coordinate bounds without copying them.
     pub fn lower(&self) -> &Array1<f64> {
@@ -234,6 +270,13 @@ impl DesignBox {
                 "growth requires equal dimensions and a finite nonnegative rate".into(),
             ));
         }
+        // RBT-05: Change local buffers.
+        // A local name cannot be reassigned unless its binding is mutable: let mut.
+        // clone creates separate owned arrays here. Updating them leaves self's bound arrays intact.
+        // f64 implements Copy, so scalar assignment copies a value without moving an array buffer.
+        // for visits 0..self.dimension(); this range excludes its upper endpoint.
+        // The if ... else expression produces the value assigned to step.
+
         let mut lower = self.lower.clone();
         let mut upper = self.upper.clone();
         for index in 0..self.dimension() {
@@ -273,6 +316,13 @@ impl DesignEvaluation {
                 "deficit groups require equal row counts".into(),
             ));
         }
+        // RBT-06: Visit entries with a closure.
+        // iter visits borrowed entries one at a time. This visiting mechanism is an iterator.
+        // chain visits both groups without joining their array storage. any stops at the first true result.
+        // |x| x.is_nan() supplies a small callable expression, called a closure.
+        // In DesignBox::new, zip pairs entries and enumerate adds each zero-based index.
+        // Its (index, (&low, &high)) pattern extracts names and copied values from the nested tuple.
+
         if performance_deficit
             .iter()
             .chain(physical_feasibility_deficit.iter())
@@ -303,6 +353,13 @@ impl DesignEvaluation {
         self.performance_deficit.nrows()
     }
 }
+
+// RBT-10: Share a callable interface.
+// Models supply evaluate through a common interface. Rust calls this interface a trait.
+// impl<F> ... for F supplies that method for every callable type F satisfying the where requirements.
+// F stands for a concrete type chosen during compilation. These requirements are generic trait bounds.
+// FnMut permits a callable to update captured state, such as a counter. The wrapper calls it directly.
+// RBT-12 explains for<'a>. sample_box below uses the same compile-time type selection through impl Rng.
 
 /// Evaluate design rows with a mutable model or closure, without thread-safety requirements.
 pub trait DesignEvaluator {

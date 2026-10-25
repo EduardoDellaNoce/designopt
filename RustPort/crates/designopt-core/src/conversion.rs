@@ -137,6 +137,11 @@ impl PreparedDeficitConversion {
         let stored_width = width.unwrap_or(1);
         let (lower, upper) = limits(policy, stored_width)?;
         let mut factors = checked_factors(policy, stored_width)?;
+        // RBT-13 (Rust Basics Teaching): Resolve a borrowed setting into owned data.
+        // The next let reuses lower_weight for the expanded owned array.
+        // It hides the earlier Option<&Array1<f64>> binding. Rust calls this shadowing.
+        // A new binding can have a new type. Assignment with = keeps the existing binding and its type.
+
         let lower_weight = expand(lower_weight, stored_width, 1.0, "lower-limit weight")?;
         let upper_weight = expand(upper_weight, stored_width, 1.0, "upper-limit weight")?;
         if !policy.normalize_with_measure {
@@ -312,6 +317,12 @@ pub fn measure_normalization_factors(
     );
     Ok(factors)
 }
+
+// RBT-09: Select one matching case.
+// The match expression selects the first matching branch, called an arm, and covers every input case.
+// Some(value) binds the borrowed array. A following if adds a condition, called a pattern guard.
+// Some(_) accepts any remaining present value without naming it. _ is a wildcard pattern.
+// Each arm returns Result<Array1<f64>>. None selects the documented default.
 
 /// Expand one optional scalar or column-width vector into an owned per-measure array.
 fn expand(
