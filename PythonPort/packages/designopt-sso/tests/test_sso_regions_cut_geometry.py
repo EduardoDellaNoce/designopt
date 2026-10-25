@@ -236,11 +236,11 @@ def test_planar_variant_score_and_convex_hull_slice() -> None:
         [[0, 0], [0, 1], [0.75, 0], [0.75, 1]],
     )
     assert index.size > 0
-    assert measure or pytest.approx(0.75, abs=1e-7) == 0.0
+    assert measure == pytest.approx(0.75, abs=1e-7)
     slice_points, slice_index, slice_measure = clipped.convex_hull(fixed_variables=[np.nan, 0.5])
     np.testing.assert_allclose(slice_points.ravel(), [0.0, 0.75])
     assert slice_index.size > 0
-    assert slice_measure or pytest.approx(0.75, abs=1e-7) == 0.0
+    assert slice_measure == pytest.approx(0.75, abs=1e-7)
     with pytest.raises(ValueError, match="one value per design variable"):
         clipped.convex_hull(fixed_variables=[np.nan, 0.5, 0.75])
 
@@ -258,7 +258,7 @@ def test_planar_convex_hull_with_many_cuts_matches_cut_cube_corner() -> None:
     points, _, measure = region.convex_hull()
     # The tetrahedron with these four vertices has volume 1/6.
     np.testing.assert_allclose(points[np.lexsort(points.T[::-1])], corner, atol=1e-12)
-    assert measure or pytest.approx(1.0 / 6.0, abs=1e-12) == 0.0
+    assert measure == pytest.approx(1.0 / 6.0, abs=1e-12)
 
 
 def test_planar_hull_and_fixed_slice_have_literal_measure() -> None:

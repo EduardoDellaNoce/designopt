@@ -231,7 +231,7 @@ def test_convex_hull_shape_marks_only_vertices_and_uses_physical_units() -> None
         np.ones(4, dtype=bool),
         normalize_variables=True,
     )
-    assert hull.measure or pytest.approx(500.0, abs=1e-7) == 0.0
+    assert hull.measure == pytest.approx(500.0, abs=1e-7)
     assert hull.definition is not None
     np.testing.assert_array_equal(hull.definition.is_shape, [True, True, True, False])
     np.testing.assert_array_equal(

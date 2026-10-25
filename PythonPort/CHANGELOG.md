@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Geometry tests compare four region measures with their analytic values. The earlier Boolean expressions accepted any nonzero value.
+
 - Component changes. Each component changelog states the old behavior, the new behavior, and the reason.
   Changed interfaces have no aliases, so update callers together with the upgrade.
   - Core: see [packages/designopt-core/CHANGELOG.md](packages/designopt-core/CHANGELOG.md). Correctness fixes:
