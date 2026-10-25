@@ -23,7 +23,7 @@ import numpy as np
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
 
 from ._component_regions import _numeric_region_measure, _require_trimming_capabilities
-from ._sample_contracts import _trim_inputs
+from ._sample_contracts import _binary_labels, _trim_inputs
 from .geometry_policy import GeometryEvidence, GeometryUnavailableError
 from .models import TrimmingPasses, TrimmingTimings
 from .regions import (
@@ -1087,9 +1087,12 @@ def _component_trim_pass(
     Other regions can refit their geometry, so each proposal is ranked on a trial copy,
     ``apply_trimming(..., trial=True)``. A region whose ``trial_membership`` gives the exact trial
     membership, such as the built-in box region, is ranked on that membership; its trial copy is
-    built only when a ranking reads a measure. In all cases the selected cut is then applied in
-    full; the kept membership and diagnostics describe that applied region. A mask and the applied
-    membership can differ only for a row within rounding of the new boundary.
+    built only when a ranking reads a measure. Its returned mask must contain one Boolean per
+    sample. The selected shortcut membership must equal the full apply on current members;
+    a mismatch raises ValueError. In all cases the kept membership and diagnostics describe
+    the applied region. Exact proposal masks can still differ from applied membership for a row
+    within rounding of the new boundary. The strict equality check applies only when
+    ``trial_membership`` returned a mask.
     A cut's region measures are computed only when a ranking reads them (see
     :class:`CutDiagnostics`). The default rankings use only counts, so mask ranking builds no
     region. A ranking that reads a measure builds the trial copy of that proposal.
@@ -1110,9 +1113,11 @@ def _component_trim_pass(
     for remove_index in column:
         if not combined_inside[remove_index]:
             continue
-        # Each offer holds a component, its best cut, diagnostics, labels, and whether the cut
-        # keeps the anchor.
-        component_proposals: list[tuple[int, object, CutDiagnostics, BoolArray, bool]] = []
+        # Each offer holds a component, cut, diagnostics, labels, anchor status, and the
+        # expected membership when an exact trial shortcut was used.
+        component_proposals: list[
+            tuple[int, object, CutDiagnostics, BoolArray, bool, BoolArray | None]
+        ] = []
         regions_before = tuple(current)
         for component, (region, indices) in enumerate(zip(current, layout.indices, strict=True)):
             local = points[:, indices]
@@ -1143,12 +1148,15 @@ def _component_trim_pass(
             ranking_start = perf_counter()
             work.propose_seconds += ranking_start - start
             # Best anchor-keeping (key True) and best anchor-violating (key False) proposal.
-            best_by_anchor: dict[bool, tuple[tuple[float, ...], object, CutDiagnostics, BoolArray]]
+            best_by_anchor: dict[
+                bool, tuple[tuple[float, ...], object, CutDiagnostics, BoolArray, BoolArray | None]
+            ]
             best_by_anchor = {}
             for candidate_index, cut in enumerate(payloads):
                 work.completed += 1
                 labels = inside_component[:, component] & ~removal_masks[:, candidate_index]
                 trial = _TrialRegion(region, local, labels, cut, work)
+                expected_membership: BoolArray | None = None
                 if exact_masks:
                     # The mask gives the trial membership; the region is built only on demand.
                     component_inside = labels
@@ -1157,12 +1165,25 @@ def _component_trim_pass(
                     membership = (
                         None if trial_membership is None else trial_membership(local, labels)
                     )
+                    uses_trial_shortcut = membership is not None
                     if membership is None:
                         proposal = trial()
                         if proposal is None:
                             continue
                         membership = proposal.classify(local).is_inside
+                    else:
+                        raw_membership = np.asarray(membership)
+                        if raw_membership.dtype.kind != "b":
+                            raise ValueError(
+                                "trial_membership must return a Boolean mask with one entry "
+                                "per sample"
+                            )
+                        membership = _binary_labels(
+                            raw_membership, local.shape[0], "trial_membership"
+                        )
                     component_inside = inside_component[:, component] & membership
+                    if uses_trial_shortcut:
+                        expected_membership = component_inside
                     if component_inside[remove_index]:
                         continue
                 # A proposal violates the anchor when it removes the anchor from this
@@ -1188,13 +1209,26 @@ def _component_trim_pass(
                 # An exact tie keeps the earlier proposal (first-tie rule, see Notes).
                 incumbent = best_by_anchor.get(keeps_anchor)
                 if incumbent is None or ranking > incumbent[0]:
-                    best_by_anchor[keeps_anchor] = (ranking, cut, diagnostic, labels)
+                    best_by_anchor[keeps_anchor] = (
+                        ranking,
+                        cut,
+                        diagnostic,
+                        labels,
+                        expected_membership,
+                    )
             # Anchor relaxation: offer a violating proposal only without an anchor-keeping one.
             offer = best_by_anchor.get(True, best_by_anchor.get(False))
             if offer is not None:
-                _, offer_cut, offer_diagnostic, offer_labels = offer
+                _, offer_cut, offer_diagnostic, offer_labels, offer_membership = offer
                 component_proposals.append(
-                    (component, offer_cut, offer_diagnostic, offer_labels, True in best_by_anchor)
+                    (
+                        component,
+                        offer_cut,
+                        offer_diagnostic,
+                        offer_labels,
+                        True in best_by_anchor,
+                        offer_membership,
+                    )
                 )
             work.rank_seconds += perf_counter() - ranking_start
         start = perf_counter()
@@ -1216,7 +1250,14 @@ def _component_trim_pass(
             for index in pool[1:]:
                 if ranked[index][0] > ranked[best][0]:
                     best = index
-            proposal_component, proposal_cut, _, proposal_labels, _ = ranked.pop(best)[1]
+            (
+                proposal_component,
+                proposal_cut,
+                _,
+                proposal_labels,
+                _,
+                expected_membership,
+            ) = ranked.pop(best)[1]
             # Apply the selected cut without the trial shortcuts. The membership and the
             # diagnostics then describe the region that the pass keeps. If its geometry is
             # unavailable, the reason is recorded and the next-ranked component competes,
@@ -1232,6 +1273,14 @@ def _component_trim_pass(
             proposal_inside = (
                 inside_component[:, proposal_component] & applied.classify(local).is_inside
             )
+            # Only the optional shortcut promises equality with this full-apply membership.
+            if expected_membership is not None and not np.array_equal(
+                proposal_inside, expected_membership
+            ):
+                work.apply_seconds += perf_counter() - start
+                raise ValueError(
+                    "trial_membership must match the applied region membership on current members"
+                )
             work.apply_seconds += perf_counter() - start
             work.diagnostics_generated += 1
             if work.retain_diagnostics:
@@ -1339,7 +1388,8 @@ def trim_components(
         If samples, labels, or orders are invalid, ``passes`` is a string that names no
         ``TrimmingPasses`` value, the region and component counts differ, a region lacks the
         trimming methods, or a ranking strategy returns an empty tuple or a value that is not
-        finite.
+        finite. Also raised when ``trial_membership`` returns a non-Boolean or misaligned mask,
+        or its selected shortcut membership differs from the applied region on current members.
 
     Notes
     -----

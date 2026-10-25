@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix `box_volumes` raw-factor validation before broadcasting.
+  Reject complex factors and invalid scalar factors even when the box batch is empty.
+  Valid volume arithmetic and rounding remain unchanged.
+
 - Behavior change and performance: `DeficitConversionPolicy` validates and prepares every setting at construction. A lower
   limit of `+inf`, an upper limit of `-inf`, and two vector settings with different entry counts now raise `ValueError` when
   the policy is built, with the messages of `measure_to_deficit`; before, they raised at the first `convert`. Without

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Enforce the exact `trial_membership` shortcut contract before ranking and after selected full application.
+  Reject non-Boolean or misaligned masks and selected membership disagreements with `ValueError`.
+  Reuse the existing final classification without new provider calls. Keep proposal-mask rounding rules unchanged.
+
 - Performance: sampled cut-region measure estimates calculate the native envelope volume once per request.
   Sampling, cache keys, confidence intervals, and classification counts are unchanged.
   Custom `Box` subclasses retain their separate measure-property reads.

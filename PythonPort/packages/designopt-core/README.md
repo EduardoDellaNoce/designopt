@@ -223,6 +223,9 @@ Wide and thin sides, such as 1e-200 and 1e200, then compensate without an interm
 For ordinary boxes with unit weights, the result equals the plain product bit for bit. A weight other than one changes it at about 1e-15 relative.
 `box_volumes(lower, upper, factors=1.0)` measures many boxes at once, one per row, with unit weights and no reference box.
 Each entry equals `box_measure` for that box bit for bit, because the same steps act on all rows together.
+Factors must be real, finite, and nonnegative. They are checked before broadcasting to box rows.
+An empty batch cannot hide a negative, NaN, or infinite scalar factor.
+Complex factors fail without discarding their imaginary components, including zero-imaginary complex arrays.
 `Box.contains(samples)` returns the inclusive membership of `Box.classify` without the violation scores.
 Scaling each unit coordinate and adding its lower bound forms an affine transformation.
 Per-coordinate bounds apply across sample rows through NumPy broadcasting, which expands compatible shapes during arithmetic.

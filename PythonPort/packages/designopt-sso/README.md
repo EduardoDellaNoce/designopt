@@ -466,6 +466,11 @@ A planar mask uses the same plane test as membership. The applied region keeps t
 If the selected cut cannot be applied, the next-ranked component competes.
 Box and hull regions refit their geometry to the kept rows, so component trimming applies each of their proposals to a separate trial copy before it ranks the proposal.
 A built-in box region reports the exact trial membership with `trial_membership` instead, so its proposals are ranked without a trial copy.
+An optional shortcut must return `None` or one Boolean per sample. `None` keeps the trial-region fallback.
+The selected shortcut must match the full update's membership on the component's current members.
+A mismatched, non-Boolean, or misaligned shortcut raises `ValueError`.
+Verification reuses the full update's existing classification and adds no provider query.
+The exact proposal-mask path retains its permitted boundary-rounding behavior.
 A cut's region measures (`CutDiagnostics.component_measure` and `total_measure`) are computed only when a ranking reads them.
 The default rankings use only sample counts, so mask ranking builds no trial region and computes no Monte Carlo measure.
 A ranking that reads a measure builds the trial copy of that proposal.
