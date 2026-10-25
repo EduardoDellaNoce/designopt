@@ -16,6 +16,7 @@ import logging
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from time import perf_counter
+from typing import NamedTuple
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -1040,6 +1041,27 @@ def _record(
     )
 
 
+class _BoxTrimTimes(NamedTuple):
+    """Seconds of the trimming stages of one box iteration.
+
+    Attributes
+    ----------
+    trimming_order : float
+        Removal order of the trimming search.
+    trim : float
+        Check of the order, the trimming function, and the checks of its result.
+    leanness : float
+        Iteration leanness pass with its own order.
+    measure : float
+        Measurement of the lean box.
+    """
+
+    trimming_order: float = 0.0
+    trim: float = 0.0
+    leanness: float = 0.0
+    measure: float = 0.0
+
+
 def _trim_box_candidate(
     samples: FloatArray,
     labels: DesignLabels,
@@ -1052,7 +1074,7 @@ def _trim_box_candidate(
     measure: BoxMeasure,
     orderer: Callable[..., np.ndarray],
     trimmer: Callable[..., tuple[Box, float] | BoxTrimResult],
-) -> BoxTrimResult:
+) -> tuple[BoxTrimResult, _BoxTrimTimes]:
     """Apply configured trimming and optional per-iteration leanness.
 
     A rollback keeps the current box without trimming. Otherwise order the nonacceptable
@@ -1090,6 +1112,9 @@ def _trim_box_candidate(
     BoxTrimResult
         Trimmed (and possibly lean) box, its measure, and the trimming diagnostics with the
         count of requested exclusions still inside.
+    _BoxTrimTimes
+        Seconds of the removal order, the trimming function with the order and result checks,
+        the leanness pass, and the lean-box measurement. A rollback reports zeros.
 
     Raises
     ------
@@ -1099,13 +1124,16 @@ def _trim_box_candidate(
     """
 
     if rollback:
-        return BoxTrimResult(current, current_measure)
+        return BoxTrimResult(current, current_measure), _BoxTrimTimes()
+    start = perf_counter()
     order = orderer(
         ~labels.is_acceptable,
         labels.score,
         mode=options.trimming_order,
         rng=rng,
     )
+    order_time = perf_counter() - start
+    start = perf_counter()
     _, _, order = _trim_inputs(
         samples, labels.is_acceptable_and_useful, order, before.dimension, "is_viable"
     )
@@ -1143,18 +1171,20 @@ def _trim_box_candidate(
         raise ValueError("trimmer measure must be finite and nonnegative")
     residual = int(np.count_nonzero(after.contains(samples)[np.unique(order)]))
     diagnostics = replace(diagnostics, residual_exclusions=residual)
+    trim_time = perf_counter() - start
     if options.apply_leanness is not LeannessPolicy.ALWAYS:
-        return diagnostics
-    after, lean_measure = _apply_box_leanness(
+        return diagnostics, _BoxTrimTimes(order_time, trim_time)
+    after, lean_measure, lean_times = _apply_box_leanness(
         samples, labels, after, options, rng, measure, orderer
     )
-    return BoxTrimResult(
+    lean_result = BoxTrimResult(
         after,
         lean_measure,
         diagnostics.passes_completed,
         diagnostics.search_complete,
         diagnostics.residual_exclusions,
     )
+    return lean_result, lean_times._replace(trimming_order=order_time, trim=trim_time)
 
 
 def _apply_box_leanness(
@@ -1165,7 +1195,7 @@ def _apply_box_leanness(
     rng: np.random.Generator,
     measure: BoxMeasure,
     orderer: Callable[..., np.ndarray],
-) -> tuple[Box, float]:
+) -> tuple[Box, float, _BoxTrimTimes]:
     """Apply per-iteration leanness to one box and measure the lean box.
 
     Order the rows that are not useful from low to high score, remove the boundaries that
@@ -1193,15 +1223,17 @@ def _apply_box_leanness(
 
     Returns
     -------
-    tuple[Box, float]
-        Lean box, which keeps every acceptable and useful row of ``box``, and its finite
-        nonnegative measure.
+    tuple[Box, float, _BoxTrimTimes]
+        Lean box, which keeps every acceptable and useful row of ``box``, its finite
+        nonnegative measure, and the seconds of the leanness pass (``leanness``) and of the
+        lean-box measurement (``measure``).
 
     Raises
     ------
     ValueError
         If the measure function returns a value that is not a finite nonnegative real scalar.
     """
+    start = perf_counter()
     lean_order = orderer(
         ~labels.is_useful,
         labels.score,
@@ -1215,12 +1247,15 @@ def _apply_box_leanness(
         box,
         slack=options.trimming_slack,
     )
+    leanness_time = perf_counter() - start
+    start = perf_counter()
     inside = lean.contains(samples)
     inside_count = int(np.count_nonzero(inside))
     useful_fraction = (
         np.count_nonzero(inside & labels.is_useful) / inside_count if inside_count else 0.0
     )
-    return lean, _measure_value(measure, lean, useful_fraction)
+    lean_measure = _measure_value(measure, lean, useful_fraction)
+    return lean, lean_measure, _BoxTrimTimes(leanness=leanness_time, measure=perf_counter() - start)
 
 
 def _box_geometry_change(prior: Box, current: Box, domain: Box, options: BoxSsoOptions) -> float:
@@ -1628,7 +1663,6 @@ def optimize_box(
                     if growth_rate_after_rollback is None
                     else f"; the growth rate is reduced to {growth_rate_after_rollback:g}",
                 )
-            start = perf_counter()
             purity_satisfied = (
                 phase is OptimizationPhase.CONSOLIDATION
                 and purity >= config.consolidation_purity
@@ -1641,16 +1675,17 @@ def optimize_box(
             if not rollback:
                 last_leanness_data = (samples, labels)
             trimming_result = None
+            trim_times = _BoxTrimTimes()
             if purity_satisfied:
                 # Purity skips ordinary trimming, not leanness: under ALWAYS, the pure batch
                 # still removes boundaries that no acceptable and useful row supports.
                 after, measure_after = current, measure_before
                 if config.apply_leanness is LeannessPolicy.ALWAYS:
-                    after, measure_after = _apply_box_leanness(
+                    after, measure_after, trim_times = _apply_box_leanness(
                         samples, labels, current, config, generator, measure_fn, orderer
                     )
             else:
-                trimming_result = _trim_box_candidate(
+                trimming_result, trim_times = _trim_box_candidate(
                     samples,
                     labels,
                     before,
@@ -1665,7 +1700,6 @@ def optimize_box(
                 )
                 after = trimming_result.candidate_box
                 measure_after = trimming_result.measure
-            trim_time = perf_counter() - start
             start = perf_counter()
             # The boundary comparison serves exploration convergence, so it runs for an
             # accepted exploration batch when convergence stopping is enabled. The
@@ -1694,8 +1728,10 @@ def optimize_box(
                 evaluate=evaluate_time,
                 label=label_time,
                 count=count_time,
-                measure=measure_time,
-                trim=trim_time,
+                measure=measure_time + trim_times.measure,
+                trimming_order=trim_times.trimming_order,
+                trim=trim_times.trim,
+                leanness=trim_times.leanness,
                 convergence=convergence_time,
                 total=perf_counter() - start_total,
             )

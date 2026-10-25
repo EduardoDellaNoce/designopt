@@ -749,15 +749,17 @@ class IterationTimings:
     prepare : float
         Seconds spent assembling the trimming sample set.  Component runs only.
     trimming_order : float
-        Seconds spent computing the removal order.  Component runs only; the
-        box workflow includes its ordering in ``trim``.
+        Seconds spent computing the removal order.
     trim : float
-        Seconds spent trimming the candidate region.
+        Seconds spent trimming the candidate region: the check of the removal order, the
+        trimming function, and the checks of its result. The removal order itself and the
+        leanness pass are not included.
     leanness : float
-        Seconds spent applying the leanness pass.  Component runs only; the
-        box workflow includes its leanness pass in ``trim``.
+        Seconds spent applying the iteration leanness pass, with its own order. The
+        measurement of the lean region counts in ``measure``.
     measure : float
-        Seconds spent measuring the candidate region.
+        Seconds spent measuring the candidate region, including the lean region after
+        an iteration leanness pass.
     convergence : float
         Seconds spent checking convergence.
     total : float

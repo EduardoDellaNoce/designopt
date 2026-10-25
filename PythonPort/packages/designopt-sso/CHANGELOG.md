@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+
+- Behavior change: box SSO records the trimming stages apart, as component SSO does.
+  `IterationTimings.trimming_order` holds the removal order, `trim` the order check, the trimming function, and the checks
+  of its result, and `leanness` the iteration leanness pass; the measurement of the lean box adds to `measure`. Before, box
+  SSO counted all of these in `trim` and left `trimming_order` and `leanness` at zero. `total` does not change.
 - Performance: `MappingEvaluator` keeps one checked `DeficitConversionPolicy` per response group, built at construction,
   and `FastForwardEvaluator` builds its base `MappingEvaluator` once. An evaluation then checks only the returned measures;
   before, each evaluation validated and expanded the limits, factors, and weights again and recomputed the automatic
@@ -16,7 +21,6 @@
   as for the skipped duplicate passes, this requires a measure that returns the same value for the same inputs. With
   shared sample rows, the two-variable car-crash settings ran 0.57 -> 0.35 s and the 15-variable brachistochrone settings
   1.55 -> 1.02 s; the trimming of the `solution_space_sphere` example ran 5.4 -> 2.6 s.
-
 - New: `TrimmingTimings` reports the wall-clock seconds of the three steps of a component trimming search: the regions
   propose cuts (`propose`), the search ranks the proposals (`rank`), and it applies the selected cuts (`apply`).
   `ComponentTrimResult.timings` and `ComponentIterationRecord.trimming_timings` hold them, or `None` for a custom trimmer

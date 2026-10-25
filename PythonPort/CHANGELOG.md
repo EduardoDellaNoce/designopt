@@ -76,6 +76,7 @@
     Performance: an anchored box-trimming pass starts where its unanchored pass excluded the anchor (CarCrash2D
     settings 0.57 -> 0.35 s, 15-variable brachistochrone settings 1.55 -> 1.02 s), with identical results.
     Mapping evaluators check their deficit settings once, at construction (one-row evaluation 356 -> 211 microseconds).
+    Box SSO times its trimming order, trim, and leanness apart, as component SSO does.
   - Surrogate: see [packages/designopt-surrogate/CHANGELOG.md](packages/designopt-surrogate/CHANGELOG.md).
     Top-down learning skips unscheduled rounds and reports its region fallback truthfully; Gaussian-process searches
     score only folds of the named kernel and count only fits that run. New: `LearningStopReason` and
