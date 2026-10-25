@@ -220,6 +220,50 @@ pub fn box_measure(
     Ok(value)
 }
 
+/// Return one scaled volume per row of finite, ordered box bounds.
+///
+/// `lower` and `upper` must have equal `(box_count, dimension)` shapes with positive dimension.
+/// Zero rows are valid. Zero-dimensional boxes remain unsupported, as in [`DesignBox::new`].
+/// Omitted `factors` use one. A single finite nonnegative factor broadcasts to every row.
+/// Otherwise, provide one finite nonnegative factor per row. Validate supplied values even for zero rows.
+/// The output has `box_count` entries. Fixed coordinates and zero factors give zero.
+/// Final overflow gives positive infinity. Final underflow can give zero or a rounded subnormal value.
+///
+/// Each row calls [`box_measure`] with unit weights and no reference box, in the original coordinate order.
+/// This preserves the scalar kernel's bits, compensated widths, and final binary scaling.
+/// This batch interface copies row bounds. It makes no performance claim over repeated scalar calls.
+pub fn box_volumes(
+    lower: ArrayView2<'_, f64>,
+    upper: ArrayView2<'_, f64>,
+    factors: Option<ArrayView1<'_, f64>>,
+) -> Result<Array1<f64>> {
+    if lower.dim() != upper.dim() || lower.ncols() == 0 {
+        return Err(DesignOptError::InvalidInput(
+            "batch box bounds must have equal shapes and a positive coordinate dimension".into(),
+        ));
+    }
+    if factors.is_some_and(|values| {
+        (values.len() != 1 && values.len() != lower.nrows())
+            || values
+                .iter()
+                .any(|value| !value.is_finite() || *value < 0.0)
+    }) {
+        return Err(DesignOptError::InvalidInput(
+            "batch box factors must be finite and nonnegative, with one entry or one per row"
+                .into(),
+        ));
+    }
+    let mut volumes = Array1::zeros(lower.nrows());
+    for row in 0..lower.nrows() {
+        let bounds = DesignBox::new(lower.row(row).to_owned(), upper.row(row).to_owned())?;
+        let factor = factors.map_or(1.0, |values| {
+            values[if values.len() == 1 { 0 } else { row }]
+        });
+        volumes[row] = box_measure(&bounds, factor, None, None)?;
+    }
+    Ok(volumes)
+}
+
 /// Measure positive widths with unit weights after validating a positive factor and optional positive reference widths.
 /// Preserve the general path's width division, fraction multiplication, and final floating-point scaling order.
 /// Only the sum of integer binary exponents changes representation; this path needs no heap storage.

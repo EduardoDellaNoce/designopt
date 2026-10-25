@@ -277,6 +277,36 @@ fn py_pairwise_distances<'py>(
     )
 }
 
+/// Return one native scalar-kernel volume per row of finite, ordered box bounds.
+///
+/// Copy equal-shape `(box_count, dimension)` real matrices, including strided arrays.
+/// Require positive dimension; zero rows return an empty float64 vector.
+/// `factors` defaults to one and accepts a finite nonnegative scalar or one-dimensional array.
+/// One entry broadcasts. Otherwise, require one factor per row. Validate factors even for zero rows.
+/// Reject complex, string, object, and Boolean scalar inputs. Boolean arrays follow the numeric-array policy.
+/// Fixed sides and zero factors give zero. Final overflow gives infinity; final underflow rounds to subnormal or zero.
+/// Each row preserves the native scalar kernel's coordinate order and compensated binary arithmetic.
+#[pyfunction(
+    name = "box_volumes",
+    signature = (lower, upper, factors = super::RealArray(ndarray::arr0(1.0).into_dyn())),
+    text_signature = "(lower, upper, factors=1.0)"
+)]
+fn py_box_volumes<'py>(
+    py: Python<'py>,
+    lower: RealArray2,
+    upper: RealArray2,
+    factors: super::RealArrayDyn,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let factors = super::scalar_or_vector(Some(factors), "factors")?;
+    Ok(designopt_core::box_volumes(
+        lower.as_array(),
+        upper.as_array(),
+        factors.as_ref().map(|values| values.view()),
+    )
+    .map_err(native_error)?
+    .into_pyarray(py))
+}
+
 /// Register checked native geometry, interpolation records, functional reconstruction, and distances.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyInterpolationCurve>()?;
@@ -284,5 +314,6 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyEllipsoid>()?;
     module.add_function(wrap_pyfunction!(build_functional_samples, module)?)?;
     module.add_function(wrap_pyfunction!(py_pairwise_distances, module)?)?;
+    module.add_function(wrap_pyfunction!(py_box_volumes, module)?)?;
     Ok(())
 }

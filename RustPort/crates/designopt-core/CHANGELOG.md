@@ -11,6 +11,13 @@
 
 ## Unreleased
 
+- Add row-wise `box_volumes` with checked scalar or per-row factors, including empty-batch validation.
+  Preserve the scalar compensated kernel, final infinity/subnormal signals, and positive dimension requirement.
+- Prepare owned deficit-conversion settings once for mapped and prediction evaluators.
+  Reject invalid settings before model work. Keep standalone mutable policies free of hidden caches.
+  Infer widths from effective side weights while validating every supplied value.
+  Reject reversed finite scalar limits even when the output group has zero columns.
+
 ### Geometry interface decisions
 
 - Avoid heap allocation for box measures with omitted or exactly-one weights.

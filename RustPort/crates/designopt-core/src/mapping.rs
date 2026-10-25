@@ -8,10 +8,8 @@ use std::time::Instant;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use serde::Serialize;
 
-use crate::{
-    DeficitConversionPolicy, DesignEvaluation, DesignEvaluator, DesignOptError, Result,
-    measure_to_deficit,
-};
+use crate::conversion::PreparedDeficitConversion;
+use crate::{DeficitConversionPolicy, DesignEvaluation, DesignEvaluator, DesignOptError, Result};
 
 /// Physical response measures with one sample per row and two requirement groups.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -270,10 +268,11 @@ pub struct MappingDiagnostics {
 
 /// Evaluate a physical response model and convert each response group to signed deficits.
 /// Positive-infinity model responses explicitly reject designs, independently of active limits.
+/// Construction checks and owns both conversion policies before any model call.
 pub struct MappedDesignEvaluator<M> {
     mapping: M,
-    performance_policy: DeficitConversionPolicy,
-    physical_policy: DeficitConversionPolicy,
+    performance_conversion: PreparedDeficitConversion,
+    physical_conversion: PreparedDeficitConversion,
     diagnostics: Option<MappingDiagnostics>,
 }
 
@@ -281,6 +280,8 @@ impl<M> MappedDesignEvaluator<M> {
     /// Construct an evaluator with separate performance and physical conversion policies.
     /// Reject observed-scale normalization because stochastic batches must not redefine requirement scales.
     /// Use explicit factors to retain scales estimated from a fixed training data set.
+    /// Check limits, factors, effective side-weight widths, and all supplied weight values before any model call.
+    /// Return an owned evaluator or an input error. Changed requirements need a new evaluator.
     pub fn new(
         mapping: M,
         performance_policy: DeficitConversionPolicy,
@@ -291,10 +292,12 @@ impl<M> MappedDesignEvaluator<M> {
                 "mapped evaluators require batch-independent normalization factors".into(),
             ));
         }
+        let performance_conversion = PreparedDeficitConversion::new(&performance_policy)?;
+        let physical_conversion = PreparedDeficitConversion::new(&physical_policy)?;
         Ok(Self {
             mapping,
-            performance_policy,
-            physical_policy,
+            performance_conversion,
+            physical_conversion,
             diagnostics: None,
         })
     }
@@ -317,6 +320,8 @@ impl<M> MappedDesignEvaluator<M> {
 }
 
 impl<M: BottomUpMapping> DesignEvaluator for MappedDesignEvaluator<M> {
+    /// Evaluate finite sample-major designs and convert aligned response rows with prepared settings.
+    /// Return signed deficits for both response groups, preserving positive-infinity model rejection.
     fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
         if samples.iter().any(|value| !value.is_finite()) {
             return Err(DesignOptError::InvalidInput(
@@ -330,16 +335,14 @@ impl<M: BottomUpMapping> DesignEvaluator for MappedDesignEvaluator<M> {
                 "mapping returned a different sample row count".into(),
             ));
         }
-        let mut performance = measure_to_deficit(
-            response.performance_measure().view(),
-            &self.performance_policy,
-        )?
-        .0;
-        let mut physical = measure_to_deficit(
-            response.physical_feasibility_measure().view(),
-            &self.physical_policy,
-        )?
-        .0;
+        let mut performance = self
+            .performance_conversion
+            .convert(response.performance_measure().view())?
+            .0;
+        let mut physical = self
+            .physical_conversion
+            .convert(response.physical_feasibility_measure().view())?
+            .0;
         // A mapping uses positive infinity for model rejection, even under inactive or lower-only limits.
         for (deficit, measure) in performance
             .iter_mut()

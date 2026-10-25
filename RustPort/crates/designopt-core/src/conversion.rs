@@ -15,6 +15,7 @@ use crate::{DesignOptError, Result};
 /// NaN lower or upper limits disable that side. Restrictive infinite limits are configuration errors.
 /// Positive finite normalization factors fix each scale. Omitted or NaN factors request automatic scales.
 /// Weights must be positive and finite. Side-specific weights override the shared `weight`.
+/// This configuration remains mutable. Construct `PreparedDeficitConversion` to retain checked, owned settings.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DeficitConversionPolicy {
     /// Lower response limits. `None` means no lower limit.
@@ -32,6 +33,180 @@ pub struct DeficitConversionPolicy {
     /// Permit observed range and absolute mean as automatic-scale fallbacks.
     /// These fallbacks make scales depend on the entire current sample batch.
     pub normalize_with_measure: bool,
+}
+
+/// Owned signed deficits and the normalization factors used for one measure batch.
+///
+/// The first array has one sample per row and one response per column.
+/// The second array has one positive finite factor per response column.
+/// Signed infinity in deficits retains its requirement meaning. No output contains NaN.
+pub type DeficitConversion = (Array2<f64>, Array1<f64>);
+
+/// Checked, owned settings for repeated measure-to-deficit conversion.
+///
+/// Construction copies the policy arrays. Later policy changes cannot change this conversion.
+/// Scalar settings accept any response width. Used vectors fix the required response width.
+/// Side-specific weights override the shared weight, including its length, but every supplied weight must be valid.
+/// Without observed normalization, automatic factors depend only on limits and are calculated once.
+/// With observed normalization, unresolved factors are calculated independently for each measure batch.
+/// Private fields prevent changes that could invalidate the prepared settings.
+#[derive(Debug, Clone)]
+pub struct PreparedDeficitConversion {
+    lower: Array1<f64>,
+    upper: Array1<f64>,
+    factors: Array1<f64>,
+    lower_weight: Array1<f64>,
+    upper_weight: Array1<f64>,
+    width: Option<usize>,
+    normalize_with_measure: bool,
+}
+
+impl PreparedDeficitConversion {
+    /// Check a conversion policy and copy its effective settings for repeated use.
+    ///
+    /// Accept scalar or compatible response-width vectors, including empty vectors for zero-column groups.
+    /// Reject restrictive infinite limits, reversed finite limits, invalid factors, and invalid weights.
+    /// Infer width from limits, factors, and effective side weights. Ignore an overridden shared weight's length.
+    /// Return owned settings, or an input error before any measure or model evaluation is needed.
+    pub fn new(policy: &DeficitConversionPolicy) -> Result<Self> {
+        Self::prepare(policy, None)
+    }
+
+    /// Convert sample-major measures and return owned deficits and the factors used.
+    ///
+    /// Accept signed infinity but reject NaN. Used vector settings must match the measure column count.
+    /// Scalar-only settings also accept zero-column groups. Empty batches retain their declared shape.
+    /// Normalize active-side differences, multiply positive deficits by weights, and divide nonpositive deficits.
+    /// Keep the larger side deficit. Both inactive sides give negative infinity.
+    /// Ordinary conversion follows the limits for infinite measures. Mapping adapters preserve explicit model rejection separately.
+    /// Recover overflowing finite differences by subtracting normalized values instead.
+    /// Unrepresentable finite results and positive-deficit underflow return numerical errors.
+    pub fn convert(&self, measure: ArrayView2<'_, f64>) -> Result<DeficitConversion> {
+        if measure.iter().any(|value| value.is_nan()) {
+            return Err(DesignOptError::InvalidInput(
+                "measures must not contain NaN".into(),
+            ));
+        }
+        self.convert_non_nan(measure)
+    }
+
+    /// Copy policy settings for a declared width, or infer the width when it is absent.
+    /// Return checked rows and precomputed limit-based factors, with no references to mutable policy arrays.
+    fn prepare(policy: &DeficitConversionPolicy, width: Option<usize>) -> Result<Self> {
+        // Check raw weights before expansion can erase a scalar in a zero-column group.
+        for values in [
+            &policy.weight,
+            &policy.weight_lower_limit,
+            &policy.weight_upper_limit,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if values
+                .iter()
+                .any(|value| !value.is_finite() || *value <= 0.0)
+            {
+                return Err(DesignOptError::InvalidInput(
+                    "deficit weights must be positive and finite".into(),
+                ));
+            }
+        }
+        let lower_weight = policy
+            .weight_lower_limit
+            .as_ref()
+            .or(policy.weight.as_ref());
+        let upper_weight = policy
+            .weight_upper_limit
+            .as_ref()
+            .or(policy.weight.as_ref());
+        let width = width.or_else(|| {
+            [
+                policy.lower_limit.as_ref(),
+                policy.upper_limit.as_ref(),
+                policy.normalization_factor.as_ref(),
+                lower_weight,
+                upper_weight,
+            ]
+            .into_iter()
+            .flatten()
+            .map(|values| values.len())
+            .filter(|count| *count != 1)
+            .max()
+        });
+        // A scalar-only conversion stores one shared entry instead of choosing a response width.
+        let stored_width = width.unwrap_or(1);
+        let (lower, upper) = limits(policy, stored_width)?;
+        let mut factors = checked_factors(policy, stored_width)?;
+        let lower_weight = expand(lower_weight, stored_width, 1.0, "lower-limit weight")?;
+        let upper_weight = expand(upper_weight, stored_width, 1.0, "upper-limit weight")?;
+        if !policy.normalize_with_measure {
+            fill_automatic_factors(
+                Array2::zeros((0, stored_width)).view(),
+                &mut factors,
+                &lower,
+                &upper,
+                false,
+            );
+        }
+        Ok(Self {
+            lower,
+            upper,
+            factors,
+            lower_weight,
+            upper_weight,
+            width,
+            normalize_with_measure: policy.normalize_with_measure,
+        })
+    }
+
+    /// Convert a measure matrix already checked for NaN, and reject incompatible response widths.
+    /// Return independent arrays so a caller cannot change later conversion results through earlier outputs.
+    fn convert_non_nan(&self, measure: ArrayView2<'_, f64>) -> Result<DeficitConversion> {
+        let width = measure.ncols();
+        if self.width.is_some_and(|required| required != width) {
+            return Err(DesignOptError::InvalidInput(format!(
+                "prepared conversion requires {} measure columns, received {width}",
+                self.lower.len()
+            )));
+        }
+        let mut factors = if self.width.is_none() {
+            Array1::from_elem(width, self.factors[0])
+        } else {
+            self.factors.clone()
+        };
+        if self.normalize_with_measure {
+            fill_automatic_factors(measure, &mut factors, &self.lower, &self.upper, true);
+        }
+        let mut deficits = Array2::zeros(measure.raw_dim());
+        for ((row, column), output) in deficits.indexed_iter_mut() {
+            let setting = if self.width.is_none() { 0 } else { column };
+            let response = measure[(row, column)];
+            let low = side_deficit(
+                self.lower[setting],
+                response,
+                factors[column],
+                self.lower_weight[setting],
+                true,
+            )?;
+            let high = side_deficit(
+                self.upper[setting],
+                response,
+                factors[column],
+                self.upper_weight[setting],
+                false,
+            )?;
+            *output = low.max(high);
+            if response.is_finite()
+                && (self.lower[setting].is_finite() || self.upper[setting].is_finite())
+                && !output.is_finite()
+            {
+                return Err(DesignOptError::Numerical(format!(
+                    "finite measure conversion produced an unrepresentable deficit at row {row}, column {column}"
+                )));
+            }
+        }
+        Ok((deficits, factors))
+    }
 }
 
 /// Translate signed requirement deficits into finite weighted inequality residuals for a solver.
@@ -100,95 +275,18 @@ pub fn finite_solver_residuals(
 /// Ordinary conversion follows the limits for infinite measures. Mapping adapters separately preserve explicit model rejection.
 /// Skip inactive sides before arithmetic to avoid undefined infinity subtraction.
 /// Finite-input overflow and positive-deficit underflow return numerical errors.
+/// Prepare the current policy on every call. Mutable policy changes therefore take effect immediately.
+/// Use `PreparedDeficitConversion` when unchanged settings should be checked and expanded only once.
 pub fn measure_to_deficit(
     measure: ArrayView2<'_, f64>,
     policy: &DeficitConversionPolicy,
-) -> Result<(Array2<f64>, Array1<f64>)> {
+) -> Result<DeficitConversion> {
     if measure.iter().any(|value| value.is_nan()) {
         return Err(DesignOptError::InvalidInput(
             "measures must not contain NaN".into(),
         ));
     }
-    let width = measure.ncols();
-    // Validate supplied values before scalar expansion, which can erase them for zero-column groups.
-    for values in [
-        &policy.weight,
-        &policy.weight_lower_limit,
-        &policy.weight_upper_limit,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if values
-            .iter()
-            .any(|value| !value.is_finite() || *value <= 0.0)
-        {
-            return Err(DesignOptError::InvalidInput(
-                "deficit weights must be positive and finite".into(),
-            ));
-        }
-    }
-    let (lower, upper) = limits(policy, width)?;
-    let factors = resolve_factors(measure, policy, &lower, &upper)?;
-    let weight = expand(policy.weight.as_ref(), width, 1.0, "weight")?;
-    let lower_weight = if policy.weight_lower_limit.is_some() {
-        expand(
-            policy.weight_lower_limit.as_ref(),
-            width,
-            1.0,
-            "lower-limit weight",
-        )?
-    } else {
-        weight.clone()
-    };
-    let upper_weight = if policy.weight_upper_limit.is_some() {
-        expand(
-            policy.weight_upper_limit.as_ref(),
-            width,
-            1.0,
-            "upper-limit weight",
-        )?
-    } else {
-        weight.clone()
-    };
-    for values in [&weight, &lower_weight, &upper_weight] {
-        if values
-            .iter()
-            .any(|value| !value.is_finite() || *value <= 0.0)
-        {
-            return Err(DesignOptError::InvalidInput(
-                "deficit weights must be positive and finite".into(),
-            ));
-        }
-    }
-    let mut deficits = Array2::zeros(measure.raw_dim());
-    for ((row, column), output) in deficits.indexed_iter_mut() {
-        let response = measure[(row, column)];
-        let low = side_deficit(
-            lower[column],
-            response,
-            factors[column],
-            lower_weight[column],
-            true,
-        )?;
-        let high = side_deficit(
-            upper[column],
-            response,
-            factors[column],
-            upper_weight[column],
-            false,
-        )?;
-        *output = low.max(high);
-        if response.is_finite()
-            && (lower[column].is_finite() || upper[column].is_finite())
-            && !output.is_finite()
-        {
-            return Err(DesignOptError::Numerical(format!(
-                "finite measure conversion produced an unrepresentable deficit at row {row}, column {column}"
-            )));
-        }
-    }
-    Ok((deficits, factors))
+    PreparedDeficitConversion::prepare(policy, Some(measure.ncols()))?.convert_non_nan(measure)
 }
 
 /// Return positive finite normalization factors for each measure column.
@@ -204,7 +302,15 @@ pub fn measure_normalization_factors(
     policy: &DeficitConversionPolicy,
 ) -> Result<Array1<f64>> {
     let (lower, upper) = limits(policy, measure.ncols())?;
-    resolve_factors(measure, policy, &lower, &upper)
+    let mut factors = checked_factors(policy, measure.ncols())?;
+    fill_automatic_factors(
+        measure,
+        &mut factors,
+        &lower,
+        &upper,
+        policy.normalize_with_measure,
+    );
+    Ok(factors)
 }
 
 /// Expand one optional scalar or column-width vector into an owned per-measure array.
@@ -225,6 +331,7 @@ fn expand(
 }
 
 /// Resolve inactive limit signals and reject reversed finite limits for the requested width.
+/// Check supplied scalar limits before expansion can erase them for a zero-column group.
 fn limits(policy: &DeficitConversionPolicy, width: usize) -> Result<(Array1<f64>, Array1<f64>)> {
     if policy
         .lower_limit
@@ -236,6 +343,25 @@ fn limits(policy: &DeficitConversionPolicy, width: usize) -> Result<(Array1<f64>
             .is_some_and(|values| values.iter().any(|value| *value == f64::NEG_INFINITY))
     {
         return Err(DesignOptError::InvalidInput("a lower limit of +infinity or upper limit of -infinity is invalid; use NaN or the opposite infinity for an inactive limit".into()));
+    }
+    let scalar_lower = match &policy.lower_limit {
+        None => Some(f64::NEG_INFINITY),
+        Some(values) if values.len() == 1 => Some(values[0]),
+        Some(_) => None,
+    };
+    let scalar_upper = match &policy.upper_limit {
+        None => Some(0.0),
+        Some(values) if values.len() == 1 => Some(values[0]),
+        Some(_) => None,
+    };
+    if let (Some(lower), Some(upper)) = (scalar_lower, scalar_upper)
+        && lower.is_finite()
+        && upper.is_finite()
+        && lower > upper
+    {
+        return Err(DesignOptError::InvalidInput(
+            "finite limits are reversed at column 0".into(),
+        ));
     }
     let mut lower = expand(
         policy.lower_limit.as_ref(),
@@ -262,13 +388,9 @@ fn limits(policy: &DeficitConversionPolicy, width: usize) -> Result<(Array1<f64>
     Ok((lower, upper))
 }
 
-/// Choose explicit or automatic finite positive factors, preserving one result per measure column.
-fn resolve_factors(
-    measure: ArrayView2<'_, f64>,
-    policy: &DeficitConversionPolicy,
-    lower: &Array1<f64>,
-    upper: &Array1<f64>,
-) -> Result<Array1<f64>> {
+/// Validate raw normalization values and return owned factors for the requested response width.
+/// Positive finite entries remain fixed. NaN entries request automatic factors, including in an empty batch.
+fn checked_factors(policy: &DeficitConversionPolicy, width: usize) -> Result<Array1<f64>> {
     if policy.normalization_factor.as_ref().is_some_and(|values| {
         values
             .iter()
@@ -278,25 +400,33 @@ fn resolve_factors(
             "normalization factors must be positive finite values or NaN".into(),
         ));
     }
-    let mut factors = expand(
+    expand(
         policy.normalization_factor.as_ref(),
-        measure.ncols(),
+        width,
         f64::NAN,
         "normalization factor",
-    )?;
+    )
+}
+
+/// Replace automatic NaN factors using limits, optional observations, and a final unit fallback.
+/// Limits have one shared entry or one entry per response. Factors have one entry per measure column.
+/// Explicit factors stay unchanged. Observed fallbacks ignore nonfinite values and belong only to this batch.
+fn fill_automatic_factors(
+    measure: ArrayView2<'_, f64>,
+    factors: &mut Array1<f64>,
+    lower: &Array1<f64>,
+    upper: &Array1<f64>,
+    normalize_with_measure: bool,
+) {
     for (column, factor) in factors.iter_mut().enumerate() {
         if !factor.is_nan() {
-            if !factor.is_finite() || *factor <= 0.0 {
-                return Err(DesignOptError::InvalidInput(
-                    "normalization factors must be positive finite values or NaN".into(),
-                ));
-            }
             continue;
         }
+        let setting = if lower.len() == 1 { 0 } else { column };
         let candidates = [
-            upper[column] - lower[column],
-            upper[column].abs(),
-            lower[column].abs(),
+            upper[setting] - lower[setting],
+            upper[setting].abs(),
+            lower[setting].abs(),
         ];
         if let Some(candidate) = candidates
             .into_iter()
@@ -305,7 +435,7 @@ fn resolve_factors(
             *factor = candidate;
             continue;
         }
-        if policy.normalize_with_measure {
+        if normalize_with_measure {
             let observations = measure.column(column);
             let mut low = f64::INFINITY;
             let mut high = f64::NEG_INFINITY;
@@ -338,7 +468,6 @@ fn resolve_factors(
         }
         *factor = 1.0;
     }
-    Ok(factors)
 }
 
 /// Calculate one weighted side deficit with explicit infinity handling and overflow recovery.

@@ -88,13 +88,13 @@ pub use functional_factory::{ContinuousVariableMappingWithFactory, FunctionalCur
 mod integration;
 mod interpolation;
 pub use conversion::{
-    DeficitConversionPolicy, finite_solver_residuals, measure_normalization_factors,
-    measure_to_deficit,
+    DeficitConversion, DeficitConversionPolicy, PreparedDeficitConversion, finite_solver_residuals,
+    measure_normalization_factors, measure_to_deficit,
 };
 pub use functional_setup::{ContinuousMappingOptions, ContinuousMappingSetup};
 pub use geometry::{
-    Ellipsoid, bounding_boxes, box_measure, box_relative_change, circle_2d, ellipse_2d,
-    ellipsoid_3d, sphere_3d,
+    Ellipsoid, bounding_boxes, box_measure, box_relative_change, box_volumes, circle_2d,
+    ellipse_2d, ellipsoid_3d, sphere_3d,
 };
 pub use integration::{
     AuxiliaryOutputPolicy, IntegrationOptions, IntegrationResult, IntegrationStage,

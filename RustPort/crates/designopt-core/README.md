@@ -10,6 +10,14 @@ All numerical matrices use `ndarray` 0.17 and `f64`. Each sample occupies one ro
 `sample_box` draws finite uniform rows using a caller-owned `rand` generator.
 Fixed coordinates stay exact. Convex interpolation avoids overflowing opposite-bound differences.
 
+`box_volumes(lower, upper, factors)` measures one box per matrix row.
+Bounds must have equal shapes, finite ordered values, and a positive coordinate dimension.
+Zero rows are valid. Omitted factors use one. A single factor broadcasts across rows.
+Otherwise, provide one factor per row. Supplied factors are checked even for an empty batch.
+Each result uses the existing scalar unit-weight kernel and its coordinate multiplication order.
+Fixed sides and zero factors return zero. Final overflow returns positive infinity.
+Final underflow rounds to a subnormal value or zero. This batch interface makes no speedup claim.
+
 `DesignEvaluation::new` validates equal row counts and rejects NaN deficits.
 Empty requirement groups are valid. `DesignEvaluator` supports mutable closures without thread-safety constraints.
 Solvers must check that an evaluator returns one row per input sample.
@@ -44,6 +52,15 @@ Automatic scales try the positive finite limit span, absolute upper limit, and a
 The final fallback is one. `normalize_with_measure` permits observed range and absolute mean before this fallback.
 Observed factors depend on all batch rows. Avoid these factors inside stochastic evaluators.
 Explicit factors permit stable batch-independent normalization.
+
+`PreparedDeficitConversion::new(&policy)` owns checked settings for repeated conversions.
+Its `convert` method validates each response batch and returns owned deficits and factors.
+Mapped and prediction evaluators prepare these settings before their first model call.
+Their automatic factors depend on limits, not on later batches.
+The public mutable policy remains ordinary configuration. It holds no hidden cache.
+Rebuild preparation after changing that configuration.
+When both side weights override a shared weight, the unused shared length does not set the width.
+Every supplied weight value still receives validation.
 
 Zero-row batches validate options and return their declared width. Zero-column batches retain their row count.
 Finite arithmetic failures return `DesignOptError::Numerical`; they do not silently reject valid finite input.
