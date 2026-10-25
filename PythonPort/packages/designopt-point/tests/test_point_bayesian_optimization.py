@@ -9,12 +9,13 @@ Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
+from typing import NoReturn
 
 import numpy as np
 import pytest
-from numpy.random import default_rng
+from numpy.random import Generator, default_rng
 from numpy.testing import assert_allclose
 
 from designopt.core.arrays import FloatArray
@@ -34,7 +35,7 @@ from designopt.point.problem import (
     NonlinearConstraints,
     OptimizationProblem,
 )
-from designopt.point.results import IterationRecord, OptimizationStatus
+from designopt.point.results import BayesianOptimizationResult, IterationRecord, OptimizationStatus
 
 
 def _observation_stream(
@@ -42,13 +43,46 @@ def _observation_stream(
 ) -> Callable[[FloatArray], FloatArray]:
     """Return successive noisy measurements for each actual evaluated row.
 
-    Use a local cursor and repeat later_value after the supplied observations.
-    Coordinate equality does not imply observation equality for this stream.
+    Parameters
+    ----------
+    values : list[float]
+        Finite measurement sequence returned once per actual evaluated row.
+    later_value : float
+        Measurement returned after the finite supplied observation stream is exhausted.
+
+    Returns
+    -------
+    Callable[[FloatArray], FloatArray]
+        Stateful callback returning successive measurements, then the configured fallback
+        value.
+
+    Notes
+    -----
+    Use a local cursor and repeat later_value after the supplied observations. Coordinate
+    equality does not imply observation equality for this stream.
     """
     offset = 0
 
     def evaluate(points: FloatArray) -> FloatArray:
-        """Return the next supplied measurement for every requested design row."""
+        """Return the next supplied measurement for every requested design row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design matrix whose row count selects the number of observations. Coordinate
+            values and width do not affect the stream.
+
+        Returns
+        -------
+        FloatArray
+            Length-n_samples vector of successive measurements. Use later_value after
+            exhausting the captured values list.
+
+        Notes
+        -----
+        Advance the captured cursor by the number of actual requested rows. Repeated coordinates
+        intentionally need not share a value.
+        """
         nonlocal offset
         result = np.array(
             [
@@ -67,8 +101,20 @@ def test_compact_gaussian_process_and_acquisitions() -> None:
     """The Gaussian process (GP) interpolates stored data within numerical tolerance.
     Acquisition scores match literal Gaussian reference values.
 
-    Prediction means and variances determine these next-evaluation scores.
-    Positive variance represents uncertainty. Zero variance represents a fixed predicted value.
+    Regression: Acquisition formulas must preserve Gaussian and zero-uncertainty limits, including
+    tiny positive deviations.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Prediction means and variances determine these next-evaluation scores. Positive variance
+    represents uncertainty. Zero variance represents a fixed predicted value.
     """
 
     points = np.array([[-1.0], [0.0], [1.0]])
@@ -81,9 +127,30 @@ def test_compact_gaussian_process_and_acquisitions() -> None:
         """Use supplied query coordinates as controlled acquisition prediction moments."""
 
         def predict(
-            self, points: np.ndarray, *, uncertainty_kind: str = "response"
+            self, points: FloatArray, *, uncertainty_kind: str = "response"
         ) -> GaussianProcessPrediction:
-            """Use each query row as a supplied mean and standard deviation."""
+            """Use each query row as a supplied mean and standard deviation.
+
+            Parameters
+            ----------
+            points : FloatArray
+                Real two-column query matrix containing a mean and nonnegative standard
+                deviation in each row.
+            uncertainty_kind : str, optional
+                Requested predictive quantity; ignored by this controlled callback.
+
+            Returns
+            -------
+            GaussianProcessPrediction
+                One predictive mean and standard deviation per query row, using the stated
+                controlled moments and the default response uncertainty label.
+
+            Notes
+            -----
+            Query rows contain mean and nonnegative deviation, including zero deviation. The
+            uncertainty-kind argument is accepted but intentionally does not alter these controlled
+            moments.
+            """
             return GaussianProcessPrediction(points[:, 0], points[:, 1])
 
     queries = np.array([[-1.0, 1.0], [-1.0, 0.0], [0.0, 0.0], [1.0, 0.0]])
@@ -113,9 +180,21 @@ def test_compact_gaussian_process_and_acquisitions() -> None:
 
 
 def test_gp_response_default_and_acquisition_latent_quantity() -> None:
-    """Public noisy-response variance and latent expected improvement (EI) use distinct declared
-    quantities.
+    """Public noisy-response variance and latent expected improvement (EI) use distinct
+    declared quantities.
 
+    Regression: Acquisitions must use latent uncertainty while public predictions retain observation
+    noise.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     Response variance includes observation noise. Expected improvement uses latent function
     variance.
     """
@@ -137,11 +216,27 @@ def test_gaussian_process_predictions_do_not_depend_on_coordinate_or_response_un
 ) -> None:
     """Standardized data give the same literal two-point posterior in every unit system.
 
+    Regression: Standardization must preserve physical predictions and the likelihood's response-
+    unit correction.
+
+    Parameters
+    ----------
+    scale : float
+        Positive common multiplier of the training coordinates and response values.
+        Cases: ``1e-06``, ``1.0``, ``1000000.0``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     The two designs standardize to -1/sqrt(2) and 1/sqrt(2), a distance sqrt(2), so the unit
-    length scale gives the correlation exp(-1). The responses standardize to -/+1/sqrt(2), and
-    by symmetry the generalized least-squares (GLS) constant is their mean. Rescaling the
-    responses by ``scale`` rescales the mean offset and the deviation by ``scale`` and shifts the
-    log likelihood by ``-2 * log(scale)``.
+    length scale gives the correlation exp(-1). The responses standardize to -/+1/sqrt(2),
+    and by symmetry the generalized least-squares (GLS) constant is their mean. Rescaling
+    the responses by ``scale`` rescales the mean offset and the deviation by ``scale`` and
+    shifts the log likelihood by ``-2 * log(scale)``.
     """
     points = scale * np.array([[0.0], [1.0]])
     values = scale * np.array([0.0, 1.0])
@@ -169,13 +264,25 @@ def test_gaussian_process_predictions_do_not_depend_on_coordinate_or_response_un
 def test_gaussian_process_keeps_a_near_constant_coordinate_in_design_units() -> None:
     """A coordinate whose deviation is below sqrt(eps) stays unscaled.
 
+    Regression: Near-constant coordinates must follow the declared design-unit standardization
+    threshold.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     The designs 0 and 2e-9 have the sample standard deviation 1.41e-9, below ``sqrt(eps)``
-    (about 1.49e-8). The standardization rule keeps such a coordinate in
-    design units: input scale 1. The unit length scale then sees designs 2e-9 apart, so every
-    correlation rounds to one, and the midpoint latent variance is ``1 - 2 / (2 + noise)``. With
-    ``std_y = 1 / sqrt(2)``, the response deviation is
-    ``std_y * sqrt(noise + 1 - 2 / (2 + noise)) = 0.0865307``. Dividing the coordinate by its
-    own deviation would stretch it to unit spread and give 0.254575 instead.
+    (about 1.49e-8). The standardization rule keeps such a coordinate
+    in design units: input scale 1. The unit length scale then sees designs 2e-9 apart, so
+    every correlation rounds to one, and the midpoint latent variance is ``1 - 2 / (2 +
+    noise)``. With ``std_y = 1 / sqrt(2)``, the response deviation is ``std_y * sqrt(noise +
+    1 - 2 / (2 + noise)) = 0.0865307``. Dividing the coordinate by its own deviation would
+    stretch it to unit spread and give 0.254575 instead.
     """
     model = GaussianProcess.fit(
         np.array([[0.0], [2e-9]]),
@@ -192,6 +299,18 @@ def test_gaussian_process_keeps_a_near_constant_coordinate_in_design_units() -> 
 def test_gaussian_process_constant_mean_is_the_generalized_least_squares_coefficient() -> None:
     """With a fixed covariance, the constant mean is the GLS coefficient of the raw responses.
 
+    Regression: The Gaussian-process constant mean must use covariance weighting rather than the
+    sample mean.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     The GLS coefficient ``(1' K^-1 y) / (1' K^-1 1)`` does not change when the covariance is
     scaled, so response standardization adds no hidden intercept. Far from every design the
     correlation is zero, and the prediction equals that coefficient, not the sample mean.
@@ -221,6 +340,25 @@ def test_gaussian_process_rejects_data_outside_the_float64_range(
 ) -> None:
     """Data whose mean or standard deviation overflows raise an owned range error.
 
+    Regression: Overflowing standardization statistics must raise actionable range errors.
+
+    Parameters
+    ----------
+    points : list[list[float]]
+        One-coordinate training rows, with extreme finite values in the input-range case.
+    values : list[float]
+        One response per training row, with extreme finite values in the response-range case.
+    message : str
+        Expected diagnostic expression naming the overflowing training-data channel. Cases:
+        ``'training_values.*numerical range'``, ``'training_points.*numerical range'``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     Standardization uses plain mean and standard-deviation formulas; data outside ordinary
     engineering magnitudes receive an actionable error instead of rescue arithmetic.
     """
@@ -229,7 +367,22 @@ def test_gaussian_process_rejects_data_outside_the_float64_range(
 
 
 def test_gp_rejects_nonfinite_configuration_and_bad_queries() -> None:
-    """Invalid public Gaussian process (GP) inputs fail before numerical factorization."""
+    """Invalid public Gaussian process (GP) inputs fail before numerical factorization.
+
+    Regression: Invalid kernel controls and query widths must fail before corrupting predictions.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A positive finite length scale defines the covariance; prediction rows must match the
+    fitted design width.
+    """
     with pytest.raises(ValueError, match="length_scale"):
         GaussianProcess(np.array([[0.0], [1.0]]), np.array([0.0, 1.0]), length_scale=np.nan)
     model = GaussianProcess(np.array([[0.0], [1.0]]), np.array([0.0, 1.0]))
@@ -242,8 +395,21 @@ def test_gp_rejects_nonfinite_configuration_and_bad_queries() -> None:
 def test_gaussian_process_hyperparameter_fit_improves_likelihood() -> None:
     """Log-space fitting keeps parameters positive and improves a poor fixed model.
 
+    Regression: Hyperparameter fitting must retain positive parameters and improve the starting
+    likelihood.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     Logarithmic parameter coordinates enforce positivity during likelihood optimization. The
-    fitted noise standard deviation respects the default lower bound max(1e-3, 0.01 * std(y)).
+    fitted noise standard deviation respects the default lower bound max(1e-3, 0.01 *
+    std(y)).
     """
 
     points = np.linspace(-2.0, 2.0, 15).reshape(-1, 1)
@@ -265,11 +431,22 @@ def test_gaussian_process_hyperparameter_fit_improves_likelihood() -> None:
 def test_gaussian_process_noise_lower_bound_applies_in_response_units() -> None:
     """The default noise floor is the absolute 1e-3 for a small-unit response.
 
+    Regression: Noise floors must apply in response units rather than standardized units.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     A response that varies by about 1e-6 has ``0.01 * std(y)`` far below 1e-3, so the fitted
     noise standard deviation stays at least 1e-3 in response units, the documented
-    default. A smaller explicit bound lets the noise follow the response scale. The data-based
-    noise start ``max(1e-3, std(y) / sqrt(2))`` also has the absolute part 1e-3, so the free
-    fit starts from explicit near-interpolating settings instead.
+    default. A smaller explicit bound lets the noise follow the response scale. The data-
+    based noise start ``max(1e-3, std(y) / sqrt(2))`` also has the absolute part 1e-3, so
+    the free fit starts from explicit near-interpolating settings instead.
     """
     points = np.linspace(-2.0, 2.0, 15).reshape(-1, 1)
     values = 1e-6 * np.sin(2.5 * points[:, 0])
@@ -289,11 +466,23 @@ def test_gaussian_process_noise_lower_bound_applies_in_response_units() -> None:
 def test_gaussian_process_default_fixed_settings_are_the_documented_start() -> None:
     """Without fitting, the default settings are the documented data-based start values.
 
-    The twelve designs have coordinates of very different spreads, so standardization rescales
-    both. Each standardized column then has the sample standard deviation 1, so the start
-    length scale ``max(1e-3, mean(std(u_j)))`` is 1. The signal and noise standard deviations
-    both start at ``std(y) / sqrt(2)``. In standardized units, divided by ``std(y)`` and
-    squared, the signal and noise variances are therefore both 0.5.
+    Regression: Fixed Gaussian-process defaults must preserve the declared data-based starting
+    scales.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The twelve designs have coordinates of very different spreads, so standardization
+    rescales both. Each standardized column then has the sample standard deviation 1, so the
+    start length scale ``max(1e-3, mean(std(u_j)))`` is 1. The signal and noise standard
+    deviations both start at ``std(y) / sqrt(2)``. In standardized units, divided by
+    ``std(y)`` and squared, the signal and noise variances are therefore both 0.5.
     """
     rng = default_rng(0)
     points = rng.random((12, 2)) * np.array([10.0, 0.1])
@@ -310,12 +499,24 @@ def test_gaussian_process_default_fixed_settings_are_the_documented_start() -> N
 def test_gaussian_process_constant_response_uses_the_signal_floor() -> None:
     """A constant response lowers the signal deviation to the kernel floor 1e-6.
 
+    Regression: Constant-response fitting must use a signal-deviation floor rather than a larger
+    variance floor.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     Three equal responses leave zero residuals, so the likelihood rises as the signal and
     noise variances fall. The fit only bounds the
     signal standard deviation at 1e-6 in response units, and the noise standard deviation
-    stops at its floor 1e-3. The far response deviation is then
-    ``sqrt(1e-12 + 1e-6) = 0.00100000`` and the log likelihood is about 17.9664. A hard
-    signal-variance floor of 1e-6 would give 0.00141421 and 17.2733 instead.
+    stops at its floor 1e-3. The far response deviation is then ``sqrt(1e-12 + 1e-6) =
+    0.00100000`` and the log likelihood is about 17.9664. A hard signal-variance floor of
+    1e-6 would give 0.00141421 and 17.2733 instead.
     """
     fitted = GaussianProcess.fit(np.array([[0.0], [1.0], [2.0]]), np.full(3, 5.0))
     assert 1e-6 * (1.0 - 1e-9) <= fitted.signal_standard_deviation < 1e-5
@@ -325,7 +526,23 @@ def test_gaussian_process_constant_response_uses_the_signal_floor() -> None:
 
 
 def test_bayesian_optimizer_expands_training_data_and_returns_surrogate() -> None:
-    """Record Bayesian acquisition trials and refit the final Gaussian process (GP)."""
+    """Record Bayesian acquisition trials and refit the final Gaussian process (GP).
+
+    Regression: Bayesian iterations must append measured rows and return a surrogate fitted to the
+    completed data.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Three initial observations plus two one-row acquisitions give five training rows with
+    their literal quadratic objectives.
+    """
 
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 0.2) ** 2,
@@ -364,7 +581,23 @@ def test_bayesian_optimizer_expands_training_data_and_returns_surrogate() -> Non
 
 
 def test_bayesian_optimizer_can_fit_surrogate_hyperparameters() -> None:
-    """Bayesian options drive likelihood fitting for every objective-model refit."""
+    """Bayesian options produce a fitted final objective surrogate with improved likelihood.
+
+    Regression: Bayesian fit options must improve the final surrogate over the configured poor
+    fixed model.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The final fitted likelihood must exceed the poor fixed model while its noise remains
+    above the response-unit floor.
+    """
 
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: np.sin(3.0 * points[:, 0]) + points[:, 0] ** 2,
@@ -396,8 +629,24 @@ def test_bayesian_optimizer_can_fit_surrogate_hyperparameters() -> None:
     assert result.surrogate.noise_standard_deviation >= floor * (1.0 - 1e-9)
 
 
-def _seeded_bayesian_result() -> object:
-    """Run the selected solver-to-drawing routine integration test case."""
+def _seeded_bayesian_result() -> BayesianOptimizationResult:
+    """Return a seeded two-iteration Bayesian result for a scalar shifted-square objective.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    BayesianOptimizationResult
+        Seeded scalar result with measured rows, two acquisition records, and their fitted
+        objective surrogates.
+
+    Notes
+    -----
+    The objective (x - 0.25)**2 is evaluated on [-1, 1] from initial design zero.
+
+    Four initial observations and two acquisition iterations fit a scalar shifted-square
+    model using a local seeded generator.
+    """
 
     problem = OptimizationProblem.from_bounds(
         lambda points: np.sum((points - 0.25) ** 2, axis=1),
@@ -417,7 +666,23 @@ def _seeded_bayesian_result() -> object:
 
 
 def test_iteration_records_retain_their_refit_surrogates() -> None:
-    """Every iteration and the initial design keep a usable surrogate."""
+    """Every iteration and the initial design keep a usable surrogate.
+
+    Regression: Retained iteration surrogates must describe their own cumulative observation
+    prefixes.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Each refit uses observations available through that record, rather than data from a
+    later acquisition.
+    """
 
     result = _seeded_bayesian_result()
     assert result.initial_surrogate is not None
@@ -442,29 +707,114 @@ def test_iteration_records_retain_their_refit_surrogates() -> None:
 
 
 def test_bayesian_callbacks_update_exploration_and_report_infeasibility() -> None:
-    """Controlled callbacks retain phases, exploration values and infeasible outcomes."""
+    """Controlled callbacks retain phases, exploration values and infeasible outcomes.
+
+    Regression: Bayesian extension callbacks must retain phase payloads and updated exploration
+    values.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The update halves exploration from 0.2 to 0.1; budget completion remains MAX_ITERATIONS
+    despite infeasible observations.
+    """
 
     phases: list[str] = []
     updates: list[tuple[float, float, int]] = []
 
     def sampler(
-        _bounds: object,
+        _bounds: Bounds,
         count: int,
-        _generator: object,
+        _generator: Generator,
         phase: str,
-    ) -> np.ndarray:
+    ) -> FloatArray:
+        """Record the Bayesian sampling phase and return a fixed scalar grid.
+
+        Parameters
+        ----------
+        _bounds : Bounds
+            Required design bounds callback argument; unused by this controlled callback.
+        count : int
+            Requested number of sample or velocity rows to return.
+        _generator : Generator
+            Required random number generator argument; this deterministic callback does not draw
+            from it.
+        phase : str
+            Sampling phase label, initial or trial, retained in the local call log.
+
+        Returns
+        -------
+        FloatArray
+            Numerical result ``np.linspace(-0.5, 0.5, count).reshape(-1, 1)``.
+
+        Notes
+        -----
+        The count controls a grid from -0.5 to 0.5; the generator and supplied bounds are
+        unused.
+        """
         phases.append(phase)
         return np.linspace(-0.5, 0.5, count).reshape(-1, 1)
 
     def acquisition_optimizer(
-        _objective: object,
-        start: np.ndarray,
-        _bounds: object,
-        _constraints: object,
-    ) -> np.ndarray:
+        _objective: Callable[[FloatArray], float],
+        start: FloatArray,
+        _bounds: Bounds,
+        _constraints: Sequence[dict[str, object]],
+    ) -> FloatArray:
+        """Return the supplied acquisition start unchanged.
+
+        Parameters
+        ----------
+        _objective : Callable[[FloatArray], float]
+            Required scalar acquisition callback; the controlled optimizer does not evaluate it.
+        start : FloatArray
+            Finite acquisition starting vector returned unchanged.
+        _bounds : Bounds
+            Required design bounds callback argument; unused by this controlled callback.
+        _constraints : Sequence[dict[str, object]]
+            Sequence of acquisition constraint dictionaries required by the callback
+            interface; unused by this fixture.
+
+        Returns
+        -------
+        FloatArray
+            Numerical result ``start``.
+
+        Notes
+        -----
+        This controlled optimizer performs no merit or constraint queries and exposes repeat-
+        handling behavior.
+        """
         return start
 
     def exploration_update(initial: float, current: float, iteration: int) -> float:
+        """Record exploration-update arguments and halve the current exploration value.
+
+        Parameters
+        ----------
+        initial : float
+            Initial exploration coefficient supplied by the Bayesian method.
+        current : float
+            Current finite exploration coefficient to halve.
+        iteration : int
+            One-based completed Bayesian iteration number supplied to the exploration update.
+
+        Returns
+        -------
+        float
+            Half the current exploration coefficient, with the arguments also appended to the
+            local log.
+
+        Notes
+        -----
+        The deterministic update makes successive record values 0.2 and 0.1 observable.
+        """
         updates.append((initial, current, iteration))
         return current / 2.0
 
@@ -501,7 +851,21 @@ def test_bayesian_callbacks_update_exploration_and_report_infeasibility() -> Non
 
 
 def test_bayesian_zero_iterations_keep_empty_history() -> None:
-    """A zero outer iteration budget retains no completed generation records."""
+    """A zero outer iteration budget retains no completed generation records.
+
+    Regression: A zero Bayesian iteration cap must not invent completed acquisition records.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Initial observations can exist without an outer acquisition iteration.
+    """
 
     no_iterations = bayesian_optimization(
         OptimizationProblem.from_bounds(
@@ -526,9 +890,28 @@ def test_bayesian_known_designs_are_not_repeated_unless_noisy_mode_is_explicit(
 ) -> None:
     """Repeated acquisition optima do not spend extra default training work.
 
+    Regression: Known acquisition designs must not consume repeated objective work unless explicitly
+    enabled.
+
+    Parameters
+    ----------
+    repeat : bool
+        Allow repeated evaluation of known acquisition designs when true. Cases: ``False``,
+        ``True``.
+    expected_rows : int
+        Expected total number of actually evaluated objective rows for the repeat policy.
+        Cases: ``1``, ``3``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     Without repeats, the first acquisition returns only the known design 0.5. That iteration
-    did real acquisition work, so it counts in ``n_iterations`` and keeps a record with its two
-    candidates and no evaluated point.
+    did real acquisition work, so it counts in ``n_iterations`` and keeps a record with its
+    two candidates and no evaluated point.
     """
     problem = OptimizationProblem(lambda x: x[:, 0] ** 2, [[0.5]], Bounds([0.0], [1.0]))
     result = bayesian_optimization(
@@ -559,6 +942,20 @@ def test_bayesian_known_designs_are_not_repeated_unless_noisy_mode_is_explicit(
 def test_bayesian_budget_completion_is_feasible_with_or_without_harmless_constraints() -> None:
     """A feasible zero-generation result can be useful while its iteration budget prevents
     convergence.
+
+    Regression: Feasible Bayesian budget completion must not be reported as convergence.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A zero iteration cap permits initial observation and qualification, but supplies no
+    convergence criterion or objective threshold certificate.
     """
     problem = OptimizationProblem(lambda x: x[:, 0] ** 2, [[0.0]], Bounds([-1.0], [1.0]))
     free = bayesian_optimization(
@@ -579,31 +976,115 @@ def test_bayesian_budget_completion_is_feasible_with_or_without_harmless_constra
 def test_bayesian_zero_history_keeps_actual_work_and_current_callback_records(
     stop_early: bool,
 ) -> None:
-    """No-history mode preserves evaluated rows, completed cycles and stop decisions."""
+    """No-history mode preserves evaluated rows, completed cycles and stop decisions.
+
+    Regression: Disabling Bayesian history must not lose actual work counts or current callback
+    records.
+
+    Parameters
+    ----------
+    stop_early : bool
+        Request termination from the first iteration callback when true. Cases: ``False``,
+        ``True``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Callback delivery and completed iteration counts follow executed work, independently of
+    retained history length.
+    """
     objective_rows = 0
     constraint_rows = 0
     observed_iterations: list[int] = []
 
     def objective(points: FloatArray) -> FloatArray:
-        """Count real objective rows and return a known quadratic value."""
+        """Count real objective rows and return a known quadratic value.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        FloatArray
+            Numerical result ``points[:, 0] ** 2``.
+
+        Notes
+        -----
+        The scalar domain is [0, 1]. Squaring gives objective 0.16 at the controlled acquisition
+        point 0.4 while the local counter records every row.
+        """
         nonlocal objective_rows
         objective_rows += len(points)
         return points[:, 0] ** 2
 
     def inequality(points: FloatArray) -> FloatArray:
-        """Count directly evaluated rows on a harmless inequality."""
+        """Count directly evaluated rows on a harmless inequality.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        FloatArray
+            Numerical result ``-np.ones(len(points))``.
+
+        Notes
+        -----
+        Residual -1 satisfies every submitted scalar row. Each actual inequality callback
+        contributes its sample count to the local constraint total.
+        """
         nonlocal constraint_rows
         constraint_rows += len(points)
         return -np.ones(len(points))
 
     def equality(points: FloatArray) -> FloatArray:
-        """Count the separate equality callback on an identically feasible residual."""
+        """Count the separate equality callback on an identically feasible residual.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        FloatArray
+            Numerical result ``np.zeros(len(points))``.
+
+        Notes
+        -----
+        Residual zero satisfies every submitted scalar row. This separate callback contributes
+        its own row count to the same constraint-work total.
+        """
         nonlocal constraint_rows
         constraint_rows += len(points)
         return np.zeros(len(points))
 
     def callback(record: IterationRecord) -> bool:
-        """Observe each public current record even when no record is retained."""
+        """Observe each public current record even when no record is retained.
+
+        Parameters
+        ----------
+        record : IterationRecord
+            Current completed iteration record delivered to the stop callback.
+
+        Returns
+        -------
+        bool
+            The captured stop_early policy after recording the current iteration.
+
+        Notes
+        -----
+        The controlled incumbent is x = 0.4 with value 0.16. The captured stop_early flag
+        controls termination independently of saved history.
+        """
         observed_iterations.append(record.iteration)
         assert record.objective_value == pytest.approx(0.16, abs=1e-9)
         np.testing.assert_allclose(record.point, [0.4], atol=1e-9)
@@ -644,9 +1125,21 @@ def test_bayesian_zero_history_keeps_actual_work_and_current_callback_records(
 def test_bayesian_stop_request_is_no_success_after_a_fresh_threshold_observation() -> None:
     """A stop request keeps STOPPED, also when the fresh final observation meets the threshold.
 
+    Regression: A fresh threshold certificate must not overwrite an explicit callback stop.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     The initial objective 0.36 at x=0.8 is above the threshold 0.1. The first acquisition
-    evaluates x=0.4 with objective 0.04, and the callback stops the run there. The fresh final
-    observation of x=0.4 also meets the threshold, but a stop request claims no success.
+    evaluates x=0.4 with objective 0.04, and the callback stops the run there. The fresh
+    final observation of x=0.4 also meets the threshold, but a stop request claims no
+    success. The status stays STOPPED.
     """
     result = bayesian_optimization(
         OptimizationProblem.from_bounds(
@@ -680,7 +1173,26 @@ def test_bayesian_success_requires_a_final_feasible_threshold_certificate(
 ) -> None:
     """Initial threshold attainment survives only the configured final feasibility check.
 
-    Without best-feasible selection, the solver-run status equals the returned-design status.
+    Regression: Threshold attainment must not certify a design that fails final feasibility.
+
+    Parameters
+    ----------
+    constraint_residual : float
+        Constant inequality residual used for final threshold qualification. Cases:
+        ``-1.0``, ``5e-07``.
+    expected : bool
+        Independent expected result supplied by the parametrized case. Cases: ``True``,
+        ``False``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Without best-feasible selection, the solver-run status equals the returned-design
+    status.
     """
     result = bayesian_optimization(
         OptimizationProblem(
@@ -715,8 +1227,33 @@ def test_duplicate_coordinates_retain_the_selected_feasible_observation(
 ) -> None:
     """Select objective one with its feasible residual in either observation order.
 
-    A later constraint-only measurement would reject the same coordinate.
-    Final qualification must therefore use the selected row's original evidence.
+    Regression: Duplicate coordinates must not mix an objective with another observation's
+    residuals.
+
+    Parameters
+    ----------
+    reverse : bool
+        Reverse the order of the two noisy objective and residual observations. Cases:
+        ``False``, ``True``.
+    threshold : float
+        Objective threshold compared with the selected complete observation. Cases: ``3.0``,
+        ``0.5``.
+    successful : bool
+        Whether the selected feasible objective satisfies this case's threshold. Cases:
+        ``True``, ``False``.
+    budgeted : bool
+        Restrict total work to the initial objective and constraint observations when true.
+        Cases: ``False``, ``True``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A later constraint-only measurement would reject the same coordinate. Final
+    qualification must therefore use the selected row's original evidence.
     """
     objectives = [2.0, 1.0] if reverse else [1.0, 2.0]
     inequalities = [1.0, -1.0] if reverse else [-1.0, 1.0]
@@ -758,6 +1295,22 @@ def test_noisy_acquisition_repeat_preserves_an_earlier_feasible_incumbent(
 ) -> None:
     """An infeasible later observation cannot replace an earlier feasible record.
 
+    Regression: A noisy repeated design must not replace an earlier feasible observation with an
+    infeasible one.
+
+    Parameters
+    ----------
+    history_limit : int | None
+        Retained-record cap for this case; None keeps all records and zero keeps none.
+        Cases: ``None``, ``0``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     History retention changes saved acquisition records, not observation selection.
     """
     result = bayesian_optimization(
@@ -791,8 +1344,20 @@ def test_noisy_acquisition_repeat_preserves_an_earlier_feasible_incumbent(
 def test_infeasible_observation_is_not_certified_by_a_later_measurement() -> None:
     """Preserve infeasible evidence when a hypothetical later observation would pass.
 
-    Feasibility belongs to the recorded objective and constraint observation.
-    A constraint-only later measurement cannot certify its historical objective.
+    Regression: A later passing residual must not certify an earlier infeasible objective
+    observation.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Feasibility belongs to the recorded objective and constraint observation. A constraint-
+    only later measurement cannot certify its historical objective.
     """
     result = bayesian_optimization(
         OptimizationProblem(
@@ -821,8 +1386,23 @@ def test_selected_observation_preserves_source_tolerance_or_explicit_override(
 ) -> None:
     """A configured global tolerance applies to selection and final qualification.
 
-    Without an override, a residual of 5e-7 fails its source tolerance of 1e-10.
-    With an explicit 1e-6 override, the same recorded observation is feasible.
+    Regression: Observation selection and final qualification must use the same tolerance policy.
+
+    Parameters
+    ----------
+    override : float | None
+        Optional global feasibility tolerance; None keeps the source's own tolerance. Cases:
+        ``None``, ``1e-06``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Without an override, a residual of 5e-7 fails its source tolerance of 1e-10. With an
+    explicit 1e-6 override, the same recorded observation is feasible.
     """
     result = bayesian_optimization(
         OptimizationProblem(
@@ -849,12 +1429,39 @@ def test_selected_observation_preserves_source_tolerance_or_explicit_override(
 def test_duplicate_observations_keep_combined_equality_evidence() -> None:
     """Select the feasible equality row even when the infeasible row has lower objective.
 
+    Regression: Duplicate-coordinate selection must preserve combined equality evidence.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     Equal coordinates do not permit swapping equality residuals between observations.
     """
     residuals = _observation_stream([0.0, 1.0], 1.0)
 
     def combined(points: FloatArray) -> tuple[FloatArray, FloatArray]:
-        """Return no inequalities and one noisy equality for every observation."""
+        """Return no inequalities and one noisy equality for every observation.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Numerical result ``(np.empty((len(points), 0)), residuals(points))``.
+
+        Notes
+        -----
+        The captured equality stream changes by observation rather than coordinate. The absent
+        inequality group remains aligned with all requested rows.
+        """
         return np.empty((len(points), 0)), residuals(points)
 
     result = bayesian_optimization(
@@ -880,12 +1487,45 @@ def test_duplicate_observations_keep_combined_equality_evidence() -> None:
 def test_observation_only_run_fits_no_model() -> None:
     """A run that needs no model does not fit one, so singular data cannot make it fail.
 
-    Without acquisition iterations and without retained models, the solver skips the fit. The
-    trainer here raises if the solver calls it. The result then keeps no model.
+    Regression: Observation-only runs must not fit an unused surrogate.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Without acquisition iterations and without retained models, the solver skips the fit.
+    The trainer here raises if the solver calls it. The result then keeps no model.
     """
 
-    def failing_trainer(points: FloatArray, values: FloatArray, options: BayesianOptions) -> object:
-        """Fail the test when the solver fits a model that no step needs."""
+    def failing_trainer(
+        points: FloatArray, values: FloatArray, options: BayesianOptions
+    ) -> NoReturn:
+        """Fail the test when the solver fits a model that no step needs.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+        values : FloatArray
+            Numerical values consumed by the callback or supplied by the parametrized case.
+        options : BayesianOptions
+            Bayesian fitting options; this forbidden trainer raises without using them.
+
+        Returns
+        -------
+        NoReturn
+            Does not return. Raises AssertionError if this forbidden callback is invoked.
+
+        Notes
+        -----
+        No acquisition or retained surrogate needs a fit. Raising exposes any unnecessary
+        trainer call without depending on a particular singular-data failure.
+        """
         raise AssertionError("the solver must not fit a model for an observation-only run")
 
     result = bayesian_optimization(
@@ -907,6 +1547,18 @@ def test_observation_only_run_fits_no_model() -> None:
 def test_training_window_fits_the_newest_observations_with_a_structural_model() -> None:
     """``max_training_samples`` passes only the newest rows to the model trainer.
 
+    Regression: Training windows must use newest observations without restricting incumbent
+    selection.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     The trainer returns an object that is not a GaussianProcess but has ``predict``, the
     structural SurrogateModel contract. Incumbent selection still uses every observation.
     """
@@ -918,14 +1570,54 @@ def test_training_window_fits_the_newest_observations_with_a_structural_model() 
         def predict(
             self, points: FloatArray, *, uncertainty_kind: str = "response"
         ) -> GaussianProcessPrediction:
-            """Return zero means and unit deviations aligned with the query rows."""
+            """Return zero means and unit deviations aligned with the query rows.
+
+            Parameters
+            ----------
+            points : FloatArray
+                Finite design vector or sample-major matrix. Only the normalized row
+                count affects this constant prediction.
+            uncertainty_kind : str, optional
+                Requested response or latent uncertainty label, copied to the prediction.
+
+            Returns
+            -------
+            GaussianProcessPrediction
+                One predictive mean and standard deviation per query row, using the stated
+                controlled moments.
+
+            Notes
+            -----
+            Both one-vector and sample-major queries normalize to rows. The returned uncertainty
+            label follows the caller's requested response or latent quantity.
+            """
             query = np.atleast_2d(np.asarray(points, dtype=float))
             return GaussianProcessPrediction(
                 np.zeros(query.shape[0]), np.ones(query.shape[0]), uncertainty_kind=uncertainty_kind
             )
 
     def trainer(points: FloatArray, values: FloatArray, options: BayesianOptions) -> ConstantModel:
-        """Record the training rows and return the structural model."""
+        """Record the training rows and return the structural model.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+        values : FloatArray
+            Training objective values aligned with points; ignored by the constant model.
+        options : BayesianOptions
+            Bayesian fitting options supplied by the solver; ignored by this trainer.
+
+        Returns
+        -------
+        ConstantModel
+            Structural surrogate exposing constant-mean prediction for the training-window test.
+
+        Notes
+        -----
+        Copy each training batch into the local log. The constant structural model isolates row-
+        window selection from Gaussian-process fitting behavior.
+        """
         received.append(points.copy())
         return ConstantModel()
 
@@ -967,11 +1659,37 @@ def test_fresh_final_observation_confirms_or_withdraws_threshold_success(
 ) -> None:
     """``reevaluate_final_candidate`` returns a fresh observation of the selected design.
 
+    Regression: Fresh final observations must withdraw failed threshold or feasibility claims and
+    respect evaluation budgets.
+
+    Parameters
+    ----------
+    fresh_objective : float
+        Objective returned by the fresh final observation. Cases: ``1.0``, ``2.0``.
+    fresh_residual : float
+        Inequality residual returned by the same fresh final observation. Cases: ``-1.0``,
+        ``1.0``.
+    budget : int | None
+        Optional total row budget; two permits only the initial complete observation. Cases:
+        ``None``, ``2``.
+    expected_status : OptimizationStatus
+        Qualification status expected after the final observation or denied budget request.
+    expected_feasible : bool | None
+        Expected feasibility; None marks unavailable final qualification. Cases: ``True``,
+        ``False``, ``None``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     The first observation (objective 1, feasible) reaches the threshold 1.5. The fresh noisy
-    observation confirms success, withdraws it with FINAL_OBJECTIVE_THRESHOLD_FAILED (objective
-    above the threshold), or withdraws it with FINAL_FEASIBILITY_FAILED (violated constraint).
-    A budget that denies the fresh observation keeps the
-    selected observation with unavailable feasibility.
+    observation confirms success, withdraws it with FINAL_OBJECTIVE_THRESHOLD_FAILED
+    (objective above the threshold), or withdraws it with FINAL_FEASIBILITY_FAILED (violated
+    constraint). A budget that denies the fresh
+    observation keeps the selected observation with unavailable feasibility.
     """
     problem = OptimizationProblem(
         _observation_stream([1.0, fresh_objective], 100.0),

@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
+from typing import NoReturn
 
 import numpy as np
 import pytest
@@ -27,6 +28,7 @@ from designopt.point.methods.active_set import (
     solve_quadratic_program,
 )
 from designopt.point.methods.augmented_lagrangian import (
+    AugmentedLagrangianIteration,
     AugmentedLagrangianOptions,
     augmented_lagrangian,
 )
@@ -77,7 +79,21 @@ from designopt.point.results import (
 
 
 def _equality_problem() -> OptimizationProblem:
-    """Return a one-variable problem whose constrained optimum is one."""
+    """Return a one-variable problem whose constrained optimum is one.
+
+    This function takes no arguments.
+
+    Returns
+    -------
+    OptimizationProblem
+        Controlled problem with the stated objective, coordinate domain, and
+        optional constraints.
+
+    Notes
+    -----
+    The equality x = 1 fixes the feasible design of (x - 2)**2 on [-3, 3], started
+    at zero. The objective is one there, with equality multiplier two.
+    """
     return OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 2.0) ** 2,
         initial_design=[0.0],
@@ -91,7 +107,29 @@ def _bounded_problem(
     objective: Callable[[FloatArray], FloatArray] | None = None,
     constraints: NonlinearConstraints | None = None,
 ) -> OptimizationProblem:
-    """Create a controlled one-dimensional local or population problem."""
+    """Create a controlled one-dimensional local or population problem.
+
+    Parameters
+    ----------
+    objective : Callable[[FloatArray], FloatArray] | None
+        Objective callback evaluated on design rows; None selects the fixture's sum-
+        of-squares default.
+    constraints : NonlinearConstraints | None
+        Optional nonlinear residual callbacks. None creates no nonlinear
+        requirements.
+
+    Returns
+    -------
+    OptimizationProblem
+        Controlled problem with the stated objective, coordinate domain, and
+        optional constraints.
+
+    Notes
+    -----
+    The domain is [-2, 2] with initial design zero. The default objective x**2 has
+    its zero minimum there; supplied callbacks replace the objective or add
+    nonlinear requirements.
+    """
     return OptimizationProblem.from_bounds(
         objective or (lambda points: points[:, 0] ** 2),
         [[0.0]],
@@ -102,7 +140,21 @@ def _bounded_problem(
 
 
 def _active_boundary_problem() -> OptimizationProblem:
-    """Return a one-dimensional problem with optimum at the active boundary x=1."""
+    """Return a one-dimensional problem with optimum at the active boundary x=1.
+
+    This function takes no arguments.
+
+    Returns
+    -------
+    OptimizationProblem
+        Controlled problem with the stated objective, coordinate domain, and
+        optional constraints.
+
+    Notes
+    -----
+    The domain is [0, 3], started at 0.25, with inequality x <= 1. The unconstrained
+    minimum two projects to constrained optimum one with objective one.
+    """
 
     return OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 2.0) ** 2,
@@ -117,8 +169,19 @@ def _active_boundary_problem() -> OptimizationProblem:
 def test_equality_solution_and_multiplier_match_analytic_optimum() -> None:
     """The equality optimum has objective one and multiplier two.
 
-    The objective gradient at the start x = 0 is -4, so the stationarity threshold is the
-    tolerance 1e-5 times max(1, 4).
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The objective gradient at the start x = 0 is -4, so the stationarity threshold
+    is the tolerance 1e-5 times max(1, 4).
+
+    Regression: Prevent lost equality multipliers or incorrect stationarity scaling.
     """
     result = augmented_lagrangian(_equality_problem())
     assert result.success
@@ -132,8 +195,20 @@ def test_equality_solution_and_multiplier_match_analytic_optimum() -> None:
 def test_augmented_lagrangian_accepts_outward_infinite_bounds() -> None:
     """An unbounded box is a valid augmented-Lagrangian problem.
 
-    Minimize (x - 2)**2 subject to x = 1 on (-inf, inf). The default inner quasi-Newton solver
-    accepts the unbounded box, and the run converges to the constrained optimum x = 1.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Minimize (x - 2)**2 subject to x = 1 on (-inf, inf). The default inner quasi-
+    Newton solver accepts the unbounded box, and the run converges to the
+    constrained optimum x = 1.
+
+    Regression: Prevent infinite bounds from blocking augmented-Lagrangian equality solves.
     """
     problem = replace(_equality_problem(), bounds=Bounds([-np.inf], [np.inf]))
     result = augmented_lagrangian(problem)
@@ -144,10 +219,22 @@ def test_augmented_lagrangian_accepts_outward_infinite_bounds() -> None:
 def test_augmented_lagrangian_narrow_box_does_not_certify_a_nonstationary_design() -> None:
     """A box narrower than the tolerance cannot hide a large Lagrangian gradient.
 
-    Minimize -x on [0, 1e-8] with the inactive inequality -1 <= 0. The inner solver returns its
-    start x = 0, where the gradient -1 points into the box. The mapping x - clip(x - g) is only
-    the box width 1e-8 there, below the tolerance. The projected gradient keeps gradient units:
-    its norm is one, so the run must not report convergence.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Minimize -x on [0, 1e-8] with the inactive inequality -1 <= 0. The inner solver
+    returns its start x = 0, where the gradient -1 points into the box. The mapping
+    x - clip(x - g) is only the box width 1e-8 there, below the tolerance. The
+    projected gradient keeps gradient units: its norm is one, so the run must not
+    report convergence.
+
+    Regression: Prevent narrow boxes from hiding nonzero Lagrangian gradients.
     """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: -points[:, 0],
@@ -174,8 +261,19 @@ def test_augmented_lagrangian_narrow_box_does_not_certify_a_nonstationary_design
 def test_first_outer_step_records_penalty_used_and_multiplier_update() -> None:
     """For penalty two, the first unconstrained subproblem minimizes at 1.5.
 
-    The stored penalty describes the solved subproblem. Its residual determines the next
-    multiplier.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The stored penalty describes the solved subproblem. Its residual determines the
+    next multiplier.
+
+    Regression: Prevent confusion between the solved penalty and updated multipliers.
     """
     result = augmented_lagrangian(
         _equality_problem(),
@@ -196,15 +294,44 @@ def test_first_outer_step_records_penalty_used_and_multiplier_update() -> None:
 def test_subproblems_use_the_shifted_multiplier_objective() -> None:
     """Each inner objective matches the Powell-Hestenes-Rockafellar (PHR) formula.
 
-    With penalty r, inequality multiplier m, and equality multiplier e, the inner objective adds
-    (max(0, m + r*g)**2 - m**2) / (2*r) + e*h + r*h**2/2 to the base objective.
-    The first inner result x = 0.25 updates m and e to 0 + 2 * 0.25 = 0.5 at penalty r = 2.
-    At x = -2, m + r*g = -3.5 is negative, so the inactive inequality adds the constant -m**2/(2*r).
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    With penalty r, inequality multiplier m, and equality multiplier e, the inner
+    objective adds (max(0, m + r*g)**2 - m**2) / (2*r) + e*h + r*h**2/2 to the base
+    objective. The first inner result x = 0.25 updates m and e to 0 + 2 * 0.25 = 0.5
+    at penalty r = 2. At x = -2, m + r*g = -3.5 is negative, so the inactive
+    inequality adds the constant -m**2/(2*r).
+
+    Regression: Prevent shifted inequality models from losing inactive constant terms.
     """
     probes: list[FloatArray] = []
 
     def inner(subproblem: OptimizationProblem) -> OptimizationResult:
-        """Probe the subproblem objective, then return a controlled candidate."""
+        """Probe the subproblem objective, then return a controlled candidate.
+
+        Parameters
+        ----------
+        subproblem : OptimizationProblem
+            Transformed scalar problem supplied by the outer constrained solver.
+
+        Returns
+        -------
+        OptimizationResult
+            Controlled solve result with its returned design, objective, termination
+            status, and available evidence.
+
+        Notes
+        -----
+        The fixture controls the returned evidence explicitly. Its status is test input
+        and does not certify an independent production solve.
+        """
         probes.append(np.asarray(subproblem.objective(np.array([[-2.0], [1.0]]))))
         target = 0.25 if len(probes) == 1 else 0.0
         start = replace(subproblem, initial_design=np.array([[target]]))
@@ -236,7 +363,22 @@ def test_subproblems_use_the_shifted_multiplier_objective() -> None:
 
 
 def test_active_and_inactive_inequalities_have_correct_multipliers() -> None:
-    """An upper bound at one is active, while a lower limit at minus one is inactive."""
+    """An upper bound at one is active, while a lower limit at minus one is inactive.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    At x = 1, the objective gradient is -2. The active upper inequality needs
+    multiplier two, while the lower inequality is slack and has multiplier zero.
+
+    Regression: Prevent nonzero inactive multipliers or lost complementarity.
+    """
     problem = replace(
         _equality_problem(),
         constraints=NonlinearConstraints(
@@ -251,7 +393,22 @@ def test_active_and_inactive_inequalities_have_correct_multipliers() -> None:
 
 
 def test_mixed_constraints_and_box_stationarity() -> None:
-    """An equality fixes the first variable and a box bound limits the second."""
+    """An equality fixes the first variable and a box bound limits the second.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The equality fixes x0 = 0.5. The second objective coordinate wants three but is
+    capped at one, giving the joint optimum (0.5, 1).
+
+    Regression: Prevent equality and active box constraints from losing their combined optimum.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: np.sum((points - [2.0, 3.0]) ** 2, axis=1),
         initial_design=[0.0, 0.0],
@@ -268,7 +425,22 @@ def test_mixed_constraints_and_box_stationarity() -> None:
 
 
 def test_linear_and_nonlinear_constraints_are_both_enforced() -> None:
-    """Combined constraint construction preserves each family's feasible set."""
+    """Combined constraint construction preserves each family's feasible set.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The linear equality fixes x0 = 1 and the nonlinear inequality caps x1 at 0.5.
+    Squared distance to (2, 2) is then 1 + 2.25 = 3.25.
+
+    Regression: Prevent merged linear/nonlinear constraints from losing either restriction.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: np.sum((points - 2.0) ** 2, axis=1),
         initial_design=[0.0, 0.0],
@@ -290,7 +462,19 @@ def test_linear_and_nonlinear_constraints_are_both_enforced() -> None:
 def test_inaccurate_inner_solver_cannot_claim_feasible_stagnation_as_success() -> None:
     """A feasible but nonstationary frozen inner iterate must not converge.
 
-    Feasibility alone does not rule out significant first-order descent along feasible directions.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Feasibility alone does not rule out significant first-order descent along
+    feasible directions.
+
+    Regression: Prevent a frozen feasible inner design from being certified without stationarity.
     """
     problem = replace(
         _equality_problem(),
@@ -309,10 +493,43 @@ def test_inaccurate_inner_solver_cannot_claim_feasible_stagnation_as_success() -
 
 
 def test_callback_and_sparse_history_keep_complete_outer_transitions() -> None:
-    """Callbacks see every outer solve even when stored history is sparse."""
+    """Callbacks see every outer solve even when stored history is sparse.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The callback stops after four complete outer solves. Sparse history must still
+    keep the fourth transition and its origin at the third accepted point.
+
+    Regression: Prevent sparse retention from losing callback transitions or their origins.
+    """
     observed = []
 
-    def stop(record: object) -> bool:
+    def stop(record: AugmentedLagrangianIteration) -> bool:
+        """Record every outer transition and request termination at the fourth one.
+
+        Parameters
+        ----------
+        record : AugmentedLagrangianIteration
+            Completed outer iteration or solver record appended to the captured
+            observation list.
+
+        Returns
+        -------
+        bool
+            True only when the fourth outer transition has been appended; False on the
+            earlier transitions.
+
+        Notes
+        -----
+        The literal output is ``len(observed) == 4``.
+        """
         observed.append(record)
         return len(observed) == 4
 
@@ -327,14 +544,68 @@ def test_callback_and_sparse_history_keep_complete_outer_transitions() -> None:
 
 
 def test_accounting_includes_inner_solves_and_stationarity_probes() -> None:
-    """Reported callback rows equal independent counts at the user-model boundary."""
+    """Reported callback rows equal independent counts at the user-model boundary.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Outer work includes transformed inner solves and separate final stationarity
+    probes. Independent user counters measure both without relying on nested result
+    totals.
+
+    Regression: Prevent outer counts from omitting inner-solve or stationarity-probe work.
+    """
     counts = {"objective": 0, "constraints": 0}
 
-    def objective(points: np.ndarray) -> np.ndarray:
+    def objective(points: FloatArray) -> FloatArray:
+        """Count objective rows while evaluating (x - 2)**2.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``(points[:, 0] - 2.0) ** 2``, with one output row per input
+            design.
+
+        Notes
+        -----
+        The objective gradient at the start is -4. Independent row totals include inner
+        optimization and outer stationarity probes.
+        """
         counts["objective"] += points.shape[0]
         return (points[:, 0] - 2.0) ** 2
 
-    def equality(points: np.ndarray) -> np.ndarray:
+    def equality(points: FloatArray) -> FloatArray:
+        """Count equality rows while evaluating x - 1.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``points[:, :1] - 1.0``, with one output row per input
+            design.
+
+        Notes
+        -----
+        The equality residual vanishes at x = 1, fixing objective value one. Counting
+        this separate callback exposes missing constraint work.
+        """
         counts["constraints"] += points.shape[0]
         return points[:, :1] - 1.0
 
@@ -362,13 +633,54 @@ def test_accounting_includes_inner_solves_and_stationarity_probes() -> None:
     ],
 )
 def test_augmented_lagrangian_rejects_invalid_controls(name: str, value: float) -> None:
-    """Invalid controls fail before any user objective is evaluated."""
+    """Invalid controls fail before any user objective is evaluated.
+
+    Parameters
+    ----------
+    name : str
+        Selected registry name or option field; the parameter table defines the
+        exercised cases. Cases: ``'initial_penalty'``, ``'penalty_growth'``,
+        ``'required_progress'``, ``'maximum_penalty'``, ``'gradient_step'``,
+        ``'constraint_tolerance'``, ``'history_stride'``.
+    value : float
+        Deliberately invalid control from the parameter table, rather than a
+        supported numerical input. Cases: ``0.0``, ``1.0``, ``float('nan')``,
+        ``-1.0``, ``0``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Penalty factors and growth, progress fractions, derivative steps, tolerances,
+    and history strides each have distinct valid domains. The selected invalid field
+    must be named in its error.
+
+    Regression: Prevent invalid penalty, tolerance, or retention controls from being accepted.
+    """
     with pytest.raises((ValueError, TypeError), match=name):
         AugmentedLagrangianOptions(**{name: value})
 
 
 def test_zero_budget_preserves_initial_point_without_outer_history() -> None:
-    """A zero outer budget returns the original objective and initial feasibility."""
+    """A zero outer budget returns the original objective and initial feasibility.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    No outer subproblem is solved at a zero cap. The initial equality-problem design
+    zero retains original objective four and an empty outer history.
+
+    Regression: Prevent zero outer iterations from losing start costs or inventing history.
+    """
     result = augmented_lagrangian(
         _equality_problem(), options=AugmentedLagrangianOptions(max_iterations=0)
     )
@@ -380,10 +692,48 @@ def test_zero_budget_preserves_initial_point_without_outer_history() -> None:
 
 @pytest.mark.parametrize("status", [OptimizationStatus.STOPPED, OptimizationStatus.NUMERICAL_ERROR])
 def test_explicit_inner_termination_propagates_to_outer_result(status: OptimizationStatus) -> None:
-    """A stopped or numerically failed inner solve cannot become outer success."""
+    """A stopped or numerically failed inner solve cannot become outer success.
+
+    Parameters
+    ----------
+    status : OptimizationStatus
+        Expected or injected termination status for the selected controlled case.
+        Cases: ``OptimizationStatus.STOPPED``,
+        ``OptimizationStatus.NUMERICAL_ERROR``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    STOPPED and NUMERICAL_ERROR describe an explicit inner termination. The outer
+    result must preserve that cause instead of declaring convergence.
+
+    Regression: Prevent explicit inner stop or numerical failure from becoming outer success.
+    """
 
     def inner(problem: OptimizationProblem) -> OptimizationResult:
-        """Represent a caller-supplied solver terminating with the requested status."""
+        """Represent a caller-supplied solver terminating with the requested status.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Optimization problem whose callbacks, bounds, and initial design the fixture
+            uses.
+
+        Returns
+        -------
+        OptimizationResult
+            Controlled solve result with its returned design, objective, termination
+            status, and available evidence.
+
+        Notes
+        -----
+        The fixture controls the returned evidence explicitly. Its status is test input
+        and does not certify an independent production solve.
+        """
         return replace(quasi_newton(problem, options=LocalOptions(max_iterations=0)), status=status)
 
     result = augmented_lagrangian(_equality_problem(), inner_optimizer=inner)
@@ -393,11 +743,51 @@ def test_explicit_inner_termination_propagates_to_outer_result(status: Optimizat
 
 
 @pytest.mark.parametrize("candidate", [np.array([4.0]), np.array([np.nan]), np.array([1.0, 2.0])])
-def test_invalid_inner_candidate_is_rejected(candidate: np.ndarray) -> None:
-    """The outer solver validates caller-supplied points instead of trusting solver metadata."""
+def test_invalid_inner_candidate_is_rejected(candidate: FloatArray) -> None:
+    """The outer solver validates caller-supplied points instead of trusting solver
+    metadata.
+
+    Parameters
+    ----------
+    candidate : FloatArray
+        Injected inner design or combined design/artificial vector, intentionally
+        malformed in the selected case. Cases: ``np.array([4.0])``,
+        ``np.array([np.nan])``, ``np.array([1.0, 2.0])``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    An inner solver's result metadata cannot validate its coordinates. The outer
+    problem still requires finite values, matching dimension, and membership in [-3,
+    3].
+
+    Regression: Prevent nonfinite, out-of-box, or wrong-width inner candidates from being trusted.
+    """
 
     def inner(problem: OptimizationProblem) -> OptimizationResult:
-        """Return a solver candidate that the outer solver must validate."""
+        """Return a solver candidate that the outer solver must validate.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Optimization problem whose callbacks, bounds, and initial design the fixture
+            uses.
+
+        Returns
+        -------
+        OptimizationResult
+            Controlled solve result with its returned design, objective, termination
+            status, and available evidence.
+
+        Notes
+        -----
+        The fixture controls the returned evidence explicitly. Its status is test input
+        and does not certify an independent production solve.
+        """
         return replace(
             quasi_newton(problem, options=LocalOptions(max_iterations=0)), point=candidate
         )
@@ -408,8 +798,29 @@ def test_invalid_inner_candidate_is_rejected(candidate: np.ndarray) -> None:
 
 @pytest.mark.parametrize("fixed_point,success", [(1.0, True), (0.0, False)])
 def test_all_fixed_box_requires_constraint_feasibility(fixed_point: float, success: bool) -> None:
-    """Fixed variables allow no box-feasible movement, but their constraint residuals must still be
-    feasible.
+    """Fixed variables allow no box-feasible movement, but their constraint residuals
+    must still be feasible.
+
+    Parameters
+    ----------
+    fixed_point : float
+        Sole permitted coordinate, one for the feasible equality or zero for its
+        violated counterpart. Cases: ``1.0``, ``0.0``.
+    success : bool
+        Expected success flag after evaluating the sole permitted design's equality
+        residual. Cases: ``True``, ``False``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A singleton box has no feasible direction, but equality x = 1 still applies.
+    Only the fixed design one can satisfy both requirements.
+
+    Regression: Prevent fixed bounds from certifying a design that violates its equality constraint.
     """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 2.0) ** 2,
@@ -428,16 +839,47 @@ def test_outer_methods_preserve_unavailable_inner_derivative_counts(
 ) -> None:
     """Unavailable solver derivative accounting cannot become a measured zero.
 
-    Unknown work inside the supplied function is reported as unavailable, not as a measured zero
-    count.
+    Parameters
+    ----------
+    solver : Callable[..., OptimizationResult]
+        Solver selected by the parameter table; every case must satisfy the stated
+        result contract. Cases: ``penalty_barrier``, ``augmented_lagrangian``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Unknown work inside the supplied function is reported as unavailable, not as a
+    measured zero count.
+
+    Regression: Prevent unavailable inner derivative counts from becoming measured zero work.
     """
     problem = _bounded_problem(
         constraints=NonlinearConstraints(inequality=lambda points: -np.ones(points.shape[0])),
     )
 
     def stopped(subproblem: OptimizationProblem) -> OptimizationResult:
-        """Return a finite stopped incumbent (best candidate so far) with unavailable derivative
-        counts.
+        """Return a finite stopped incumbent (best candidate so far) with unavailable
+        derivative counts.
+
+        Parameters
+        ----------
+        subproblem : OptimizationProblem
+            Transformed scalar problem supplied by the outer constrained solver.
+
+        Returns
+        -------
+        OptimizationResult
+            Controlled solve result with its returned design, objective, termination
+            status, and available evidence.
+
+        Notes
+        -----
+        The fixture controls the returned evidence explicitly. Its status is test input
+        and does not certify an independent production solve.
         """
         return OptimizationResult(
             problem=subproblem,
@@ -464,16 +906,45 @@ def test_outer_methods_preserve_unavailable_inner_derivative_counts(
 def test_penalty_stop_request_takes_priority_over_a_failed_inner_solve() -> None:
     """An outer stop request decides the status of its completed outer iteration.
 
-    The inner solve reports NUMERICAL_ERROR, and the outer stop callback returns True for the same
-    outer record. The run stops with STOPPED, as the augmented Lagrangian method and its
-    stop rule (STOPPED before the failure rule) do.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The inner solve reports NUMERICAL_ERROR, and the outer stop callback returns
+    True for the same outer record. The run stops with STOPPED, as the augmented
+    Lagrangian method and its stop rule (STOPPED before the
+    failure rule) do.
+
+    Regression: Prevent an inner numerical failure from overriding an explicit outer stop request.
     """
     problem = _bounded_problem(
         constraints=NonlinearConstraints(inequality=lambda points: -np.ones(points.shape[0])),
     )
 
     def failed(subproblem: OptimizationProblem) -> OptimizationResult:
-        """Return a finite design with a reported numerical failure."""
+        """Return a finite design with a reported numerical failure.
+
+        Parameters
+        ----------
+        subproblem : OptimizationProblem
+            Transformed scalar problem supplied by the outer constrained solver.
+
+        Returns
+        -------
+        OptimizationResult
+            Controlled solve result with its returned design, objective, termination
+            status, and available evidence.
+
+        Notes
+        -----
+        The fixture controls the returned evidence explicitly. Its status is test input
+        and does not certify an independent production solve.
+        """
         return OptimizationResult(
             problem=subproblem,
             point=np.array([0.0]),
@@ -497,9 +968,41 @@ def test_penalty_stop_request_takes_priority_over_a_failed_inner_solve() -> None
 
 
 def test_penalty_controller_composes_with_base_optimizer() -> None:
-    """Penalty/barrier works with different solvers that follow the common result rules."""
+    """Penalty/barrier works with different solvers that follow the common result
+    rules.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Regression: Prevent custom base solvers from losing raw costs or constrained progress.
+    """
 
     def base_optimizer(problem: OptimizationProblem) -> OptimizationResult:
+        """Solve a penalty subproblem with at most ten quasi-Newton iterations.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Optimization problem whose callbacks, bounds, and initial design the fixture
+            uses.
+
+        Returns
+        -------
+        OptimizationResult
+            Controlled solve result with its returned design, objective, termination
+            status, and available evidence.
+
+        Notes
+        -----
+        This fixture runs a real quasi-Newton inner solve with objective tolerance 1e-8.
+        The outer controller owns penalty updates and final constraint qualification.
+        """
         return quasi_newton(
             problem,
             options=LocalOptions(max_iterations=10, objective_tolerance=1e-8),
@@ -526,7 +1029,19 @@ def test_penalty_controller_composes_with_base_optimizer() -> None:
 
 
 def test_penalty_barrier_default_optimizer_makes_constrained_progress() -> None:
-    """Omitting the inner optimizer still improves toward the constrained optimum."""
+    """Omitting the inner optimizer still improves toward the constrained optimum.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Regression: Prevent default inner solves from losing progress or misreporting success.
+    """
 
     result = penalty_barrier(
         _active_boundary_problem(),
@@ -559,26 +1074,72 @@ def test_penalty_barrier_default_optimizer_makes_constrained_progress() -> None:
 
 
 def test_penalty_factor_update_has_the_analytic_value() -> None:
-    """Controlled penalty coefficients produce the documented update."""
+    """Controlled penalty coefficients produce the documented update.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The documented schedule maps initial factor ten and current factor five at
+    iteration four to 2.5. This literal case fixes the update's coefficient
+    convention.
+
+    Regression: Prevent the penalty-factor schedule from returning the wrong analytic coefficient.
+    """
 
     assert penalty_factor_update(10.0, 5.0, 4) == pytest.approx(2.5, abs=1e-12)
 
 
 def test_stationarity_check_keeps_the_stricter_tolerance_of_combined_sources() -> None:
-    """A loose nonlinear source cannot certify a design that a strict linear row rejects.
+    """A loose nonlinear source cannot certify a design that a strict linear row
+    rejects.
 
-    Minimize x on [-1, 1] subject to the linear row -x <= 0 (tolerance 1e-8) and the inactive
-    nonlinear row x - 0.5 <= 0 (tolerance 1e-2). The minimum is x = 0. The base optimizer keeps
-    the start x = 1e-4, so the penalty method claims convergence at the second, unchanged
-    subproblem result (the first comparison is with an infinite previous objective).
-    The linear row is 1e-4 inside its bound, which is far outside its own tolerance 1e-8, so it
-    is not active, and the direction toward x = 0 still decreases the objective. The final
-    first-order check must therefore reject the claim with STALLED: the stop rule fired, but the
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Minimize x on [-1, 1] subject to the linear row -x <= 0 (tolerance 1e-8) and the
+    inactive nonlinear row x - 0.5 <= 0 (tolerance 1e-2). The minimum is x = 0. The
+    base optimizer keeps the start x = 1e-4, so the penalty method claims
+    convergence at the second, unchanged subproblem result (the first comparison is
+    with an infinite previous objective). The linear row is 1e-4 inside its bound,
+    which is far outside its own tolerance 1e-8, so it is not active, and the
+    direction toward x = 0 still decreases the objective. The final first-order
+    check must therefore reject the claim with STALLED: the stop rule fired, but the
     design is not stationary.
+
+    Regression: Prevent loose nonlinear tolerances from activating stricter linear rows early.
     """
 
     def keep_start(subproblem: OptimizationProblem) -> OptimizationResult:
-        """Return the start of the subproblem as its result."""
+        """Return the start of the subproblem as its result.
+
+        Parameters
+        ----------
+        subproblem : OptimizationProblem
+            Transformed scalar problem supplied by the outer constrained solver.
+
+        Returns
+        -------
+        OptimizationResult
+            Controlled solve result with its returned design, objective, termination
+            status, and available evidence.
+
+        Notes
+        -----
+        The fixture controls the returned evidence explicitly. Its status is test input
+        and does not certify an independent production solve.
+        """
         return sampling_optimization(
             subproblem, options=SamplingOptions(points=subproblem.initial_design)
         )
@@ -601,7 +1162,24 @@ def test_stationarity_check_keeps_the_stricter_tolerance_of_combined_sources() -
 
 
 def _keep_start(subproblem: OptimizationProblem) -> OptimizationResult:
-    """Return the start of a penalty subproblem as its result (a frozen inner solver)."""
+    """Return the start of a penalty subproblem as its result (a frozen inner solver).
+
+    Parameters
+    ----------
+    subproblem : OptimizationProblem
+        Transformed scalar problem supplied by the outer constrained solver.
+
+    Returns
+    -------
+    OptimizationResult
+        Controlled solve result with its returned design, objective, termination
+        status, and available evidence.
+
+    Notes
+    -----
+    The fixture controls the returned evidence explicitly. Its status is test input
+    and does not certify an independent production solve.
+    """
     return sampling_optimization(
         subproblem, options=SamplingOptions(points=subproblem.initial_design)
     )
@@ -631,14 +1209,44 @@ def test_constrained_stationarity_measures_descent_over_the_unit_l1_ball(
     upper: list[float],
     status: OptimizationStatus,
 ) -> None:
-    """The final check minimizes g @ d over norm(d, 1) <= 1, without truncation at inactive bounds.
+    """The final check minimizes g @ d over norm(d, 1) <= 1, without truncation at
+    inactive bounds.
 
-    Both cases use the gradient-method tolerance 1e-6. In the box [0, 1e-8], -x has gradient -1
-    at the interior design 2.5e-9: a unit direction still descends, although the box is narrower
-    than the tolerance, so the claim is STALLED. The gradient (6e-7, 6e-7) has the infinity norm
-    6e-7, below 1e-6 * max(1, ||pg_0||_inf) = 1e-6, so the claim stands, as in the
-    projected-gradient test of the line-search methods. A per-coordinate unit box would give
-    -1.2e-6 and reject it. The constraint is inactive in both.
+    Parameters
+    ----------
+    design : list[float]
+        Finite initial design vector, or one scalar line-search design inside the
+        declared interval. Cases: ``[2.5e-09]``, ``[0.0, 0.0]``.
+    objective : Callable[[FloatArray], FloatArray]
+        Objective callback evaluated on design rows; None selects the fixture's sum-
+        of-squares default. Cases: ``lambda x: -x[:, 0]``, ``lambda x: 6e-07 * (x[:,
+        0] + x[:, 1])``.
+    lower : list[float]
+        Coordinate lower bounds. Outward negative infinity denotes an absent lower
+        face. Cases: ``[0.0]``, ``[-1.0, -1.0]``.
+    upper : list[float]
+        Coordinate upper bounds. Outward positive infinity denotes an absent upper
+        face. Cases: ``[1e-08]``, ``[1.0, 1.0]``.
+    status : OptimizationStatus
+        Expected or injected termination status for the selected controlled case.
+        Cases: ``OptimizationStatus.STALLED``, ``OptimizationStatus.CONVERGED``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Both cases use the gradient-method tolerance 1e-6. In the box [0, 1e-8], -x has
+    gradient -1 at the interior design 2.5e-9: a unit direction still descends,
+    although the box is narrower than the tolerance, so the claim is STALLED. The
+    gradient (6e-7, 6e-7) has the infinity norm 6e-7, below 1e-6 * max(1,
+    ||pg_0||_inf) = 1e-6, so the claim stands, as in the projected-gradient test of
+    the line-search methods. A per-coordinate unit box would give -1.2e-6 and reject
+    it. The constraint is inactive in both.
+
+    Regression: Prevent box width or coordinate-wise norms from changing L1 stationarity.
     """
     problem = OptimizationProblem(
         objective,
@@ -665,11 +1273,30 @@ def test_barrier_convergence_waits_for_the_duality_gap(
 ) -> None:
     """A box bound that holds the design fixed does not end barrier continuation early.
 
-    Minimize 0.1 * (x - 2)**2 subject to x <= 1 on [0, 3] with a frozen inner solver at x = 0.
-    The residual is -1, so both barriers give the gap factor * 1. With halving from factor 1,
-    the gap first reaches 1e-6 at factor 2**-20, the 21st subproblem. The first subproblem value
-    is 0.4 plus the barrier value at -1: 0 for -log(-c) and 1 for -1/c. Penalty mode stops at the
-    second subproblem, the first one compared with a solved predecessor.
+    Parameters
+    ----------
+    barrier_function : Callable[[FloatArray], FloatArray]
+        Logarithmic or inverse barrier applied to nonpositive inequality residuals.
+        Cases: ``logarithmic_barrier``, ``inverse_barrier``.
+    first_subproblem_value : float
+        Analytic first inner merit: 0.4 for the logarithmic barrier or 1.4 for the
+        inverse barrier. Cases: ``0.4``, ``1.4``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Minimize 0.1 * (x - 2)**2 subject to x <= 1 on [0, 3] with a frozen inner solver
+    at x = 0. The residual is -1, so both barriers give the gap factor * 1. With
+    halving from factor 1, the gap first reaches 1e-6 at factor 2**-20, the 21st
+    subproblem. The first subproblem value is 0.4 plus the barrier value at -1: 0
+    for -log(-c) and 1 for -1/c. Penalty mode stops at the second subproblem, the
+    first one compared with a solved predecessor.
+
+    Regression: Prevent unchanged barrier designs from stopping before a small duality gap.
     """
     problem = OptimizationProblem(
         lambda x: 0.1 * (x[:, 0] - 2.0) ** 2,
@@ -694,13 +1321,26 @@ def test_barrier_convergence_waits_for_the_duality_gap(
 
 
 def test_barrier_stationarity_keeps_a_nearby_inequality_active() -> None:
-    """A barrier design just inside its active inequality passes the final stationarity check.
+    """A barrier design just inside its active inequality passes the final stationarity
+    check.
 
-    Minimize 0.1 * (x - 2)**2 subject to x <= 1 on [0, 3] with a frozen inner solver at
-    x = 1 - 5e-6. The duality gap reaches 1e-6 at factor 2**-20, the 21st subproblem. The residual
-    -5e-6 lies outside the activity tolerance 1e-6, so without a multiplier the gradient -0.2
-    would show as descent. The multiplier estimate factor / 5e-6, about 0.19, times the row norm 1
-    exceeds the threshold 1e-3, so the inequality counts as active and the claim stands.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Minimize 0.1 * (x - 2)**2 subject to x <= 1 on [0, 3] with a frozen inner solver
+    at x = 1 - 5e-6. The duality gap reaches 1e-6 at factor 2**-20, the 21st
+    subproblem. The residual -5e-6 lies outside the activity tolerance 1e-6, so
+    without a multiplier the gradient -0.2 would show as descent. The multiplier
+    estimate factor / 5e-6, about 0.19, times the row norm 1 exceeds the threshold
+    1e-3, so the inequality counts as active and the claim stands.
+
+    Regression: Prevent nearby inequalities from losing barrier multiplier activity evidence.
     """
     problem = OptimizationProblem(
         lambda x: 0.1 * (x[:, 0] - 2.0) ** 2,
@@ -715,14 +1355,43 @@ def test_barrier_stationarity_keeps_a_nearby_inequality_active() -> None:
 
 
 def test_penalty_preserves_inner_stop_and_scalarizes_vectors_per_row() -> None:
-    """A stopped scalar or batched inner solver yields the same scalarized merit."""
+    """A stopped scalar or batched inner solver yields the same scalarized merit.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Regression: Prevent lost per-row scalarization or explicit inner-stop status.
+    """
     problem = _bounded_problem(
         lambda points: np.column_stack((points[:, 0], 2 * points[:, 0])),
         NonlinearConstraints(inequality=lambda points: points[:, 0] - 1),
     )
 
     def stopped(subproblem: OptimizationProblem) -> OptimizationResult:
-        """Verify a literal multiresponse sum and return a user-requested stop."""
+        """Verify a literal multiresponse sum and return a user-requested stop.
+
+        Parameters
+        ----------
+        subproblem : OptimizationProblem
+            Transformed scalar problem supplied by the outer constrained solver.
+
+        Returns
+        -------
+        OptimizationResult
+            Controlled solve result with its returned design, objective, termination
+            status, and available evidence.
+
+        Notes
+        -----
+        The fixture controls the returned evidence explicitly. Its status is test input
+        and does not certify an independent production solve.
+        """
         np.testing.assert_allclose(
             subproblem.objective(np.array([[0.0], [0.5]])), [0.0, 1.5], atol=1e-12
         )
@@ -756,9 +1425,52 @@ def test_penalty_preserves_inner_stop_and_scalarizes_vectors_per_row() -> None:
 def test_barrier_rejects_undeclared_solver_before_model_work(
     base_optimizer: Callable[[OptimizationProblem], OptimizationResult],
 ) -> None:
-    """A solver without the declared barrier capability fails before random trials."""
+    """A solver without the declared barrier capability fails before random trials.
 
-    def objective(points: np.ndarray) -> np.ndarray:
+    Parameters
+    ----------
+    base_optimizer : Callable[[OptimizationProblem], OptimizationResult]
+        Injected solver without a declared infinite-objective capability, which
+        barrier preflight must reject. Cases: ``steepest_descent``,
+        ``partial(differential_evolution)``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A barrier assigns infinite merit outside its interior domain. A solver without
+    declared support for such values must fail capability validation before model
+    work.
+
+    Regression: Prevent undeclared barrier capabilities from reaching model evaluation.
+    """
+
+    def objective(points: FloatArray) -> NoReturn:
+        """Fail if an incompatible barrier solver reaches model evaluation.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        None
+            This callback never returns.
+
+        Raises
+        ------
+        AssertionError
+            Any invocation means that validation failed to reject the input first.
+
+        Notes
+        -----
+        The barrier capability check must fail before any objective callback runs.
+        """
         raise AssertionError("model must not run for incompatible configuration")
 
     problem = OptimizationProblem(
@@ -772,9 +1484,22 @@ def test_barrier_rejects_undeclared_solver_before_model_work(
 
 
 def test_barrier_continuation_rejects_samples_and_retains_feasible_seed() -> None:
-    """A declared partial of differential evolution keeps a feasible seed beside rejected rows.
+    """A declared partial of differential evolution keeps a feasible seed beside
+    rejected rows.
 
-    With zero inner generations, comparison alone must reject infinite transformed objectives.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    With zero inner generations, comparison alone must reject infinite transformed
+    objectives.
+
+    Regression: Prevent infinite-merit infeasible samples from replacing feasible seeds.
     """
     problem = OptimizationProblem(
         lambda points: points[:, 0] ** 2,
@@ -802,9 +1527,21 @@ def test_barrier_continuation_rejects_samples_and_retains_feasible_seed() -> Non
 
 
 def test_default_barrier_solver_accepts_a_feasible_fixed_design() -> None:
-    """The default solver supports a barrier problem without extra capability configuration.
+    """The default solver supports a barrier problem without extra capability
+    configuration.
 
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
     Fixed bounds leave only x=0.5, so the original objective is exactly its square.
+
+    Regression: Prevent the default barrier solver from rejecting a feasible fully fixed design.
     """
     problem = OptimizationProblem(
         lambda points: points[:, 0] ** 2,
@@ -822,7 +1559,22 @@ def test_default_barrier_solver_accepts_a_feasible_fixed_design() -> None:
 
 
 def test_slp_sqp_and_mma_make_feasible_progress() -> None:
-    """All constrained solvers approach the active-boundary solution."""
+    """All constrained solvers approach the active-boundary solution.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    All three methods minimize (x - 2)**2 subject to x <= 1. The constrained optimum
+    is one with objective one, despite different local subproblem models.
+
+    Regression: Prevent native constrained methods from losing feasible boundary progress.
+    """
 
     cases = (
         sequential_linear_programming(
@@ -846,22 +1598,35 @@ def test_slp_sqp_and_mma_make_feasible_progress() -> None:
 
 
 def test_slp_reaches_the_projection_onto_a_linear_constraint() -> None:
-    """The optimum is the projection of (1, 2) onto x + y = 1: point (0, 1), objective 2.
+    """The optimum is the projection of (1, 2) onto x + y = 1: point (0, 1), objective
+    2.
 
-    The constraint multiplier there is 2, above the initial penalty weight 1, so a trial can
-    leave the feasible region. The merit ratio test and the penalty steering bring the iterates
-    back, and the run converges near the projection.
+    This test takes no arguments.
 
-    The optimum has one active constraint in two variables, so it is not a vertex of the linear
-    subproblem. Every step along x + y = 1 has the same linearized merit, and the simplex returns
-    a corner of the move box. Only the ratio test limits that step. On the line, the objective is
-    2 + 2 * delta**2 at the design (-delta, 1 + delta), so a trial is accepted when
-    2 * delta**2 is at most 0.9 times the predicted merit decrease. The step to (0, 1) uses a
-    finite-difference Jacobian and leaves a residual of about 8e-12, which predicts a decrease of
-    about 7e-11. The halved move limits therefore stop at delta = 2**-18, about 3.8e-6, with an
-    objective error of 2.9e-11. The design error follows
-    the accepted move limit, not the objective tolerance, so the design check allows 1e-5. The
-    objective and the feasibility keep 1e-8.
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The constraint multiplier there is 2, above the initial penalty weight 1, so a
+    trial can leave the feasible region. The merit ratio test and the penalty
+    steering bring the iterates back, and the run converges near the projection.
+
+    The optimum has one active constraint in two variables, so it is not a vertex of
+    the linear subproblem. Every step along x + y = 1 has the same linearized merit,
+    and the simplex returns a corner of the move box. Only the ratio test limits
+    that step. On the line, the objective is 2 + 2 * delta**2 at the design (-delta,
+    1 + delta), so a trial is accepted when 2 * delta**2 is at most 0.9 times the
+    predicted merit decrease. The step to (0, 1) uses a finite-difference Jacobian
+    and leaves a residual of about 8e-12, which predicts a decrease of about 7e-11.
+    The halved move limits therefore stop at delta = 2**-18, about 3.8e-6, with an
+    objective error of 2.9e-11. The design
+    error follows the accepted move limit, not the objective tolerance, so the
+    design check allows 1e-5. The objective and the feasibility keep 1e-8.
+
+    Regression: Prevent linearized merit steering from missing the constrained projection minimum.
     """
 
     problem = OptimizationProblem(
@@ -878,15 +1643,57 @@ def test_slp_reaches_the_projection_onto_a_linear_constraint() -> None:
 
 
 def test_slp_move_limit_function_overrides_built_in_selection() -> None:
-    """An explicit move-limit callback controls the step interval."""
+    """An explicit move-limit callback controls the step interval.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The supplied move interval [0.25, 0.30] differs from the default. The local
+    decreasing objective must take its upper endpoint 0.30.
+
+    Regression: Prevent built-in move-limit selection from overriding a supplied interval callback.
+    """
 
     def custom_move_limit(
-        point: object,
-        move_limit: object,
-        lower: object,
-        upper: object,
+        point: FloatArray,
+        move_limit: float | FloatArray,
+        lower: FloatArray,
+        upper: FloatArray,
     ) -> Bounds:
-        """Restrict this single step to a small interval distinct from the default."""
+        """Restrict this single step to a small interval distinct from the default.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Current single-coordinate design at x = 0.25; ignored because this fixture
+            supplies a fixed move interval.
+        move_limit : float | FloatArray
+            Finite scalar or per-coordinate move fraction accepted by the interface but
+            ignored by this fixed interval fixture.
+        lower : FloatArray
+            One-coordinate lower design bound, zero; accepted for interface
+            compatibility and unused.
+        upper : FloatArray
+            One-coordinate upper design bound, three; accepted for interface
+            compatibility and unused.
+
+        Returns
+        -------
+        Bounds
+            Controlled coordinate bounds; the move-limit fixture always returns [0.25,
+            0.30].
+
+        Notes
+        -----
+        The explicit interval [0.25, 0.30] differs from the built-in move box. A
+        decreasing model must take its upper endpoint.
+        """
         return Bounds([0.25], [0.30])
 
     result = sequential_linear_programming(
@@ -901,8 +1708,20 @@ def test_slp_move_limit_function_overrides_built_in_selection() -> None:
 def test_absolute_move_limits_use_a_fraction_of_the_design_width() -> None:
     """The absolute move parameter is a dimensionless fraction of the design-box width.
 
-    For x = 5 in [2, 8] with parameter 0.1, the absolute distance is 0.1 * 6 = 0.6, so the box
-    is [4.4, 5.6]. The relative distance is 0.1 * max(5, 1) = 0.5.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    For x = 5 in [2, 8] with parameter 0.1, the absolute distance is 0.1 * 6 = 0.6,
+    so the box is [4.4, 5.6]. The relative distance
+    is 0.1 * max(5, 1) = 0.5.
+
+    Regression: Prevent absolute width fractions from using relative-coordinate scaling.
     """
     absolute = absolute_move_limits([5.0], 0.1, [2.0], [8.0])
     relative = relative_move_limits([5.0], 0.1, [2.0], [8.0])
@@ -911,9 +1730,21 @@ def test_absolute_move_limits_use_a_fraction_of_the_design_width() -> None:
 
 
 def _unbounded_half_plane_problem() -> OptimizationProblem:
-    """Return min (x0 - 2)**2 + (x1 + 1)**2 subject to x0 + x1 <= 0 on an unbounded box.
+    """Return min (x0 - 2)**2 + (x1 + 1)**2 subject to x0 + x1 <= 0 on an unbounded
+    box.
 
-    The constrained optimum is the projection of (2, -1) onto the line x0 + x1 = 0: (1.5, -1.5).
+    This function takes no arguments.
+
+    Returns
+    -------
+    OptimizationProblem
+        Controlled problem with the stated objective, coordinate domain, and
+        optional constraints.
+
+    Notes
+    -----
+    The constrained optimum is the projection of (2, -1) onto the line x0 + x1 = 0:
+    (1.5, -1.5).
     """
     return OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 2.0) ** 2 + (points[:, 1] + 1.0) ** 2,
@@ -939,11 +1770,29 @@ def _unbounded_half_plane_problem() -> OptimizationProblem:
 def test_constrained_methods_accept_outward_infinite_bounds(
     solver: Callable[[OptimizationProblem], ConstrainedOptimizationResult],
 ) -> None:
-    """SLP, SQP, augmented Lagrangian, and penalty with quasi-Newton solve an unbounded problem.
+    """sequential linear programming (SLP), sequential quadratic programming (SQP),
+    augmented Lagrangian, and penalty with quasi-Newton solve an unbounded problem.
 
-    Each method needs a finite box only where its steps need one: the SLP relative move box is
-    finite, the SQP subproblem has free coordinates, and the quasi-Newton inner solves accept
-    rays without a bound.
+    Parameters
+    ----------
+    solver : Callable[[OptimizationProblem], ConstrainedOptimizationResult]
+        Solver selected by the parameter table; every case must satisfy the stated
+        result contract. Cases: ``sequential_linear_programming``,
+        ``sequential_quadratic_programming``, ``augmented_lagrangian``,
+        ``partial(penalty_barrier, base_optimizer=quasi_newton)``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Each method needs a finite box only where its steps need one: the SLP relative
+    move box is finite, the SQP subproblem has free coordinates, and the quasi-
+    Newton inner solves accept rays without a bound.
+
+    Regression: Prevent outward infinite bounds from breaking constrained step construction.
     """
     result = solver(_unbounded_half_plane_problem())
     assert_allclose(result.point, [1.5, -1.5], atol=1e-4)
@@ -951,7 +1800,23 @@ def test_constrained_methods_accept_outward_infinite_bounds(
 
 
 def test_slp_absolute_move_limits_reject_an_infinite_width() -> None:
-    """Absolute move limits scale by the design width, so an infinite width gives no move box."""
+    """Absolute move limits scale by the design width, so an infinite width gives no
+    move box.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Absolute move distance multiplies the design-box width. An infinite width cannot
+    define the finite local box required by this linear subproblem policy.
+
+    Regression: Prevent infinite design widths from defining an invalid absolute move box.
+    """
     with pytest.raises(ValueError, match="move box must be finite"):
         sequential_linear_programming(_unbounded_half_plane_problem(), relative_move_limit=False)
 
@@ -959,9 +1824,21 @@ def test_slp_absolute_move_limits_reject_an_infinite_width() -> None:
 def test_slp_restores_an_equality_outside_the_first_move_box() -> None:
     """An infeasible start moves through infeasible designs to the equality x = 2.
 
-    The first move box from x = 0 reaches only x = 0.5, so no step can satisfy the linearized
-    equality. The elastic linear program still gives a step that reduces the violation, and the
-    steering raises the penalty weight above its initial value 1 before the run converges.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The first move box from x = 0 reaches only x = 0.5, so no step can satisfy the
+    linearized equality. The elastic linear program still gives a step that reduces
+    the violation, and the steering raises the penalty weight above its initial
+    value 1 before the run converges.
+
+    Regression: Prevent distant equalities from stopping elastic feasibility restoration.
     """
     problem = OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2,
@@ -978,11 +1855,24 @@ def test_slp_restores_an_equality_outside_the_first_move_box() -> None:
 
 
 def test_slp_impossible_constraint_stops_infeasible_at_a_zero_step() -> None:
-    """A constraint that no design satisfies ends with INFEASIBLE, not with a false success.
+    """A constraint that no design satisfies ends with INFEASIBLE, not with a false
+    success.
 
-    The elastic linear program absorbs the constant violation 1, so the method minimizes the
-    objective x**2 and reaches x = 0. There the linearized merit predicts no decrease: the zero
-    step would repeat, and the stopping rule passed at an infeasible design.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The elastic linear program absorbs the constant violation 1, so the method
+    minimizes the objective x**2 and reaches x = 0. There the linearized merit
+    predicts no decrease: the zero step would repeat, and the stopping rule passed
+    at an infeasible design.
+
+    Regression: Prevent a zero step at an impossible constraint from being reported as success.
     """
 
     problem = OptimizationProblem.from_bounds(
@@ -1007,13 +1897,29 @@ def test_constrained_local_objective_probes_call_no_constraint_callback(
 ) -> None:
     """Objective-only probes leave fewer constraint rows than objective rows.
 
-    The analytic optimum of (x - 1)**2 subject to x <= 0.5 is x = 0.5 with objective 0.25.
-    The objective slope there is 1. The default objective-change tolerance 1e-6 therefore
-    matches a design and objective tolerance of 1e-6.
-    The analytic Jacobian removes constraint finite differences. Constraint rows then come only
-    from iterates, merit trials, and final checks. Objective gradient probes add objective rows.
-    An evaluator that also called the constraints at each objective probe would make the
-    constraint count at least the objective count.
+    Parameters
+    ----------
+    solver : Callable[..., OptimizationResult]
+        Solver selected by the parameter table; every case must satisfy the stated
+        result contract. Cases: ``sequential_quadratic_programming``,
+        ``method_of_moving_asymptotes``, ``sequential_linear_programming``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The analytic optimum of (x - 1)**2 subject to x <= 0.5 is x = 0.5 with objective
+    0.25. The objective slope there is 1. The default objective-change tolerance
+    1e-6 therefore matches a design and objective tolerance of 1e-6. The analytic
+    Jacobian removes constraint finite differences. Constraint rows then come only
+    from iterates, merit trials, and final checks. Objective gradient probes add
+    objective rows. An evaluator that also called the constraints at each objective
+    probe would make the constraint count at least the objective count.
+
+    Regression: Prevent objective derivative probes from calling independent constraints.
     """
     problem = OptimizationProblem(
         lambda points: (points[:, 0] - 1.0) ** 2,
@@ -1029,13 +1935,26 @@ def test_constrained_local_objective_probes_call_no_constraint_callback(
 
 
 def test_numerical_constraint_jacobian_evaluates_each_probe_design_once() -> None:
-    """A numerical Jacobian adds 2 probe designs per variable, each calling both callbacks once.
+    """A numerical Jacobian adds 2 probe designs per variable, each calling both
+    callbacks once.
 
-    The minimum of (x0 - 1)**2 + (x1 - 2)**2 subject to x0 + x1 <= 2 and x0 = x1 is (1, 1).
-    The constraints are linear, so one accepted SLP trial reaches it with either Jacobian. Both
-    runs then evaluate the same designs, apart from the stencil probes.
-    The interior start (0.5, 0.5) gives central stencils with 2 probes per variable.
-    With 2 variables and 2 callbacks, the numerical route adds 2 * 2 * 2 = 8 constraint rows.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The minimum of (x0 - 1)**2 + (x1 - 2)**2 subject to x0 + x1 <= 2 and x0 = x1 is
+    (1, 1). The constraints are linear, so one accepted sequential linear
+    programming (SLP) trial reaches it with either Jacobian. Both runs then evaluate
+    the same designs, apart from the stencil probes. The interior start (0.5, 0.5)
+    gives central stencils with 2 probes per variable. With 2 variables and 2
+    callbacks, the numerical route adds 2 * 2 * 2 = 8 constraint rows.
+
+    Regression: Prevent repeated constraint callback work at identical Jacobian probes.
     """
     problem = OptimizationProblem(
         lambda x: (x[:, 0] - 1.0) ** 2 + (x[:, 1] - 2.0) ** 2,
@@ -1060,7 +1979,22 @@ def test_numerical_constraint_jacobian_evaluates_each_probe_design_once() -> Non
 
 
 def test_constrained_stationarity_uses_scalarized_vector_objective() -> None:
-    """Opposing objective columns are checked using the same sum as the solve."""
+    """Opposing objective columns are checked using the same sum as the solve.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Summing the vector objective columns -x and 2*x gives x. At lower bound zero,
+    this scalarized objective has no feasible descent direction.
+
+    Regression: Prevent final stationarity from changing the solve's vector scalarization.
+    """
     problem = OptimizationProblem(
         lambda x: np.column_stack((-x[:, 0], 2.0 * x[:, 0])),
         [[0.0]],
@@ -1074,7 +2008,23 @@ def test_constrained_stationarity_uses_scalarized_vector_objective() -> None:
 
 
 def test_final_stationarity_preserves_selected_derivative_providers() -> None:
-    """Analytic providers remain authoritative during convergence verification."""
+    """Analytic providers remain authoritative during convergence verification.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The caller deliberately supplies a zero gradient provider. Final verification
+    must use that selected provider instead of silently recomputing a different
+    finite-difference gradient.
+
+    Regression: Prevent final verification from replacing selected analytic derivatives.
+    """
     constraints = NonlinearConstraints(inequality=lambda points: points[:, 0] - 1)
     problem = _bounded_problem(lambda points: points[:, 0], constraints)
     result = sequential_linear_programming(
@@ -1092,9 +2042,22 @@ def test_final_stationarity_preserves_selected_derivative_providers() -> None:
 
 
 def test_native_constrained_zero_iterations_preserve_an_honest_budget_result() -> None:
-    """A zero outer budget evaluates the initial design without claiming first-order optimality.
+    """A zero outer budget evaluates the initial design without claiming first-order
+    optimality.
 
-    Evaluating a design alone cannot establish optimality without a stationarity check.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Evaluating a design alone cannot establish optimality without a stationarity
+    check.
+
+    Regression: Prevent zero constrained iterations from claiming unverified first-order optimality.
     """
     problem = OptimizationProblem(
         lambda x: x[:, 0] ** 2,
@@ -1116,11 +2079,23 @@ def test_native_constrained_zero_iterations_preserve_an_honest_budget_result() -
 
 
 def test_default_sqp_safeguards_indefinite_hessian_and_reaches_a_bounded_optimum() -> None:
-    """Negative objective curvature produces a real step and a valid first-order optimum.
+    """Negative objective curvature produces a real step and a valid first-order
+    optimum.
 
-    The Hessian of -x**2 is -2. The diagonal shift raises it to the floor 1e-8, so the shift is
-    about 2 and the result reports it. The strict policy passes -2 unchanged, and the quadratic
-    program rejects the indefinite model.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The Hessian of -x**2 is -2. The diagonal shift raises it to the floor 1e-8, so
+    the shift is about 2 and the result reports it. The strict policy passes -2
+    unchanged, and the quadratic program rejects the indefinite model.
+
+    Regression: Prevent failed curvature safeguards or bypassed strict-Hessian rejection.
     """
     problem = OptimizationProblem(
         lambda x: -(x[:, 0] ** 2),
@@ -1143,10 +2118,23 @@ def test_default_sqp_safeguards_indefinite_hessian_and_reaches_a_bounded_optimum
 
 
 def test_sqp_rejected_merit_search_keeps_the_design_and_stops() -> None:
-    """A rejected line search does not move the design, and the run stops without convergence.
+    """A rejected line search does not move the design, and the run stops without
+    convergence.
 
-    From x = 0.25 on (x - 2)**2 with x <= 1, the step model reaches x = 1 with the multiplier
-    lambda = 2. The merit weight is lambda + max(1, lambda) = 4, strictly above the multiplier.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    From x = 0.25 on (x - 2)**2 with x <= 1, the step model reaches x = 1 with the
+    multiplier lambda = 2. The merit weight is lambda + max(1, lambda) = 4, strictly
+    above the multiplier.
+
+    Regression: Prevent rejected merit searches from moving the design or claiming convergence.
     """
 
     def reject(
@@ -1155,7 +2143,34 @@ def test_sqp_rejected_merit_search_keeps_the_design_and_stops() -> None:
         direction: FloatArray,
         maximum: float,
     ) -> LineSearchResult:
-        """Return the full step, but report that the search rejected it."""
+        """Return the full step, but report that the search rejected it.
+
+        Parameters
+        ----------
+        merit : Callable[[FloatArray], float]
+            Scalar merit callback required by the line-search interface; this controlled
+            search does not evaluate it.
+        point : FloatArray
+            Finite real design vector, shape (1,), for the stated polynomial or
+            derivative callback.
+        direction : FloatArray
+            Finite line-search direction, accepted by the callback interface but unused
+            by this controlled search.
+        maximum : float
+            Nonnegative permitted step length; cap the fixture's fixed step at this
+            value.
+
+        Returns
+        -------
+        LineSearchResult
+            Controlled step length, empty trial history, and the explicitly selected
+            acceptance flag.
+
+        Notes
+        -----
+        The literal output is ``LineSearchResult(step_size=maximum, iterations=(),
+        converged=False)``.
+        """
         return LineSearchResult(step_size=maximum, iterations=(), converged=False)
 
     problem = _active_boundary_problem()
@@ -1178,17 +2193,59 @@ def test_sqp_rejected_merit_search_keeps_the_design_and_stops() -> None:
 def test_sqp_failed_subproblem_keeps_its_result_without_a_budget_signal(
     qp_status: OptimizationStatus, sqp_status: OptimizationStatus
 ) -> None:
-    """A failed step subproblem stops SQP at the start with its own status and evidence.
+    """A failed step subproblem stops sequential quadratic programming (SQP) at the
+    start with its own status and evidence.
 
-    The fixture QP solver reports ``qp_status`` without success. An infeasible linearization
-    gives NO_FEASIBLE_STEP. A QP iteration limit or an unbounded QP model is not an SQP budget
-    stop or an unbounded objective, so both give NUMERICAL_ERROR,
-    and ``budget_exhausted`` stays False. The result keeps the failed QP result.
+    Parameters
+    ----------
+    qp_status : OptimizationStatus
+        Injected failed quadratic-program status; this is not an outer iteration
+        budget. Cases: ``OptimizationStatus.MAX_ITERATIONS``,
+        ``OptimizationStatus.UNBOUNDED``, ``OptimizationStatus.INFEASIBLE``.
+    sqp_status : OptimizationStatus
+        Expected sequential quadratic programming status after the injected
+        subproblem failure. Cases: ``OptimizationStatus.NUMERICAL_ERROR``,
+        ``OptimizationStatus.NO_FEASIBLE_STEP``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The fixture QP solver reports ``qp_status`` without success. An infeasible
+    linearization gives NO_FEASIBLE_STEP. A QP iteration limit or an unbounded QP
+    model is not an SQP budget stop or an unbounded objective, so both give
+    NUMERICAL_ERROR, and ``budget_exhausted`` stays False. The result keeps the
+    False. The result keeps the failed QP result.
+
+    Regression: Prevent failed quadratic models from becoming outer budget stops.
     """
     failures: list[QuadraticProgrammingResult] = []
 
     def failing_solver(program: QuadraticProgram, start: FloatArray) -> QuadraticProgrammingResult:
-        """Solve the step model, then report it as failed with the requested status."""
+        """Solve the step model, then report it as failed with the requested status.
+
+        Parameters
+        ----------
+        program : QuadraticProgram
+            Convex quadratic step program solved before its result status is
+            deliberately replaced.
+        start : FloatArray
+            Finite initial design of the quadratic step subproblem.
+
+        Returns
+        -------
+        QuadraticProgrammingResult
+            Solved quadratic-program record with deliberately injected failure status
+            and retained numerical evidence.
+
+        Notes
+        -----
+        The fixture controls the returned evidence explicitly. Its status is test input
+        and does not certify an independent production solve.
+        """
         failed = replace(
             solve_quadratic_program(program, start),
             status=qp_status,
@@ -1214,7 +2271,23 @@ def test_sqp_failed_subproblem_keeps_its_result_without_a_budget_signal(
 
 
 def test_sqp_backtracking_restores_a_linear_equality_with_default_subsolver() -> None:
-    """Strict merit weights give an infeasible linear start a useful restoring step."""
+    """Strict merit weights give an infeasible linear start a useful restoring step.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The equality fixes x = 1 from an infeasible start zero. Strict merit weights
+    must reward restoring that equality despite an increase in the raw linear
+    objective.
+
+    Regression: Prevent insufficient merit weights from blocking restoration of a linear equality.
+    """
     problem = OptimizationProblem(
         lambda x: x[:, 0],
         [[0.0]],
@@ -1230,7 +2303,24 @@ def test_sqp_backtracking_restores_a_linear_equality_with_default_subsolver() ->
 
 
 def test_sqp_bfgs_iterates_do_not_depend_on_callback_output_buffer_reuse() -> None:
-    """Callbacks that overwrite one output array give the same BFGS iterates as fresh arrays."""
+    """Callbacks that overwrite one output array give the same Broyden-Fletcher-
+    Goldfarb-Shanno (BFGS) iterates as fresh arrays.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    BFGS uses differences between successive gradients and Jacobians. Stored
+    derivative evidence must be copied before a later callback overwrites the same
+    output buffer.
+
+    Regression: Prevent reused callback output buffers from corrupting stored BFGS gradient changes.
+    """
     problem = OptimizationProblem.from_bounds(
         lambda points: 0.5 * points[:, 0] ** 2 + 2.0 * points[:, 1] ** 2,
         [1.0, 1.0],
@@ -1242,19 +2332,78 @@ def test_sqp_bfgs_iterates_do_not_depend_on_callback_output_buffer_reuse() -> No
     )
 
     def iterates(reuse: bool) -> FloatArray:
-        """Run two short BFGS iterations; return the retained designs."""
+        """Run two short Broyden-Fletcher-Goldfarb-Shanno (BFGS) iterations; return the
+        retained designs.
+
+        Parameters
+        ----------
+        reuse : bool
+            True returns the same overwritten derivative buffers; False returns fresh
+            copies with identical values.
+
+        Returns
+        -------
+        FloatArray
+            Retained two-coordinate designs from the short sequential quadratic
+            programming run, one row per completed iteration.
+
+        Notes
+        -----
+        The literal output is ``np.array([record.point for record in result.history])``.
+        """
         gradient_buffer = np.zeros(2)
         jacobian_buffer = np.zeros((1, 2))
 
         def gradient(scalar: Callable[[FloatArray], float], point: FloatArray) -> FloatArray:
-            """Return the exact objective gradient (x, 4 y)."""
+            """Return the exact objective gradient (x, 4 y).
+
+            Parameters
+            ----------
+            scalar : Callable[[FloatArray], float]
+                Scalar objective callback required by the derivative or line-search
+                interface; analytic fixtures do not call it.
+            point : FloatArray
+                Finite real design vector, shape (2,), for the stated polynomial or
+                derivative callback.
+
+            Returns
+            -------
+            FloatArray
+                Gradient vector [x, 4*y], shape (2,). Return the reused buffer or a copy
+                according to the captured reuse flag.
+
+            Notes
+            -----
+            The literal output is ``gradient_buffer if reuse else gradient_buffer.copy()``.
+            """
             gradient_buffer[:] = [point[0], 4.0 * point[1]]
             return gradient_buffer if reuse else gradient_buffer.copy()
 
         def jacobian(
             problem: OptimizationProblem, point: FloatArray
         ) -> tuple[FloatArray, FloatArray]:
-            """Return no inequality rows and the equality Jacobian row (2 x, 1)."""
+            """Return no inequality rows and the equality Jacobian row (2 x, 1).
+
+            Parameters
+            ----------
+            problem : OptimizationProblem
+                Optimization problem whose callbacks, bounds, and initial design the fixture
+                uses.
+            point : FloatArray
+                Finite real design vector, shape (2,), for the stated polynomial or
+                derivative callback.
+
+            Returns
+            -------
+            tuple[FloatArray, FloatArray]
+                Empty inequality Jacobian of shape (0, 2), followed by equality row [2*x, 1]
+                of shape (1, 2). Reuse affects only buffer ownership.
+
+            Notes
+            -----
+            The literal output is ``(np.empty((0, 2)), jacobian_buffer if reuse else
+            jacobian_buffer.copy())``.
+            """
             jacobian_buffer[:] = [[2.0 * point[0], 1.0]]
             return np.empty((0, 2)), jacobian_buffer if reuse else jacobian_buffer.copy()
 
@@ -1264,7 +2413,35 @@ def test_sqp_bfgs_iterates_do_not_depend_on_callback_output_buffer_reuse() -> No
             direction: FloatArray,
             maximum: float,
         ) -> LineSearchResult:
-            """Accept a fixed short step, so the second step depends on the BFGS update."""
+            """Accept a fixed short step, so the second step depends on the Broyden-Fletcher-
+            Goldfarb-Shanno (BFGS) update.
+
+            Parameters
+            ----------
+            merit : Callable[[FloatArray], float]
+                Scalar merit callback required by the line-search interface; this controlled
+                search does not evaluate it.
+            point : FloatArray
+                Finite real design vector, shape (2,), for the stated polynomial or
+                derivative callback.
+            direction : FloatArray
+                Finite line-search direction, accepted by the callback interface but unused
+                by this controlled search.
+            maximum : float
+                Nonnegative permitted step length; cap the fixture's fixed step at this
+                value.
+
+            Returns
+            -------
+            LineSearchResult
+                Controlled step length, empty trial history, and the explicitly selected
+                acceptance flag.
+
+            Notes
+            -----
+            The literal output is ``LineSearchResult(step_size=min(0.1, maximum),
+            iterations=(), converged=True)``.
+            """
             return LineSearchResult(step_size=min(0.1, maximum), iterations=(), converged=True)
 
         result = sequential_quadratic_programming(
@@ -1280,7 +2457,24 @@ def test_sqp_bfgs_iterates_do_not_depend_on_callback_output_buffer_reuse() -> No
 
 
 def test_failed_linearized_step_does_not_certify_nonlinear_infeasibility() -> None:
-    """A failed nonlinear step reports no feasible step, not a certified infeasible model."""
+    """A failed nonlinear step reports no feasible step, not a certified infeasible
+    model.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The nonlinear inequality x**2 + 1 <= 0 has a failed local linearization. A local
+    subproblem failure alone supplies no general nonlinear infeasibility
+    certificate.
+
+    Regression: Prevent failed linearized steps from certifying nonlinear infeasibility.
+    """
     problem = _bounded_problem(
         constraints=NonlinearConstraints(inequality=lambda points: points[:, 0] ** 2 + 1)
     )
@@ -1295,7 +2489,22 @@ def test_failed_linearized_step_does_not_certify_nonlinear_infeasibility() -> No
 
 
 def test_default_mma_handles_multiple_inequalities_and_equalities() -> None:
-    """The real reciprocal solver reaches an analytic feasible constrained minimum."""
+    """The real reciprocal solver reaches an analytic feasible constrained minimum.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Projecting (0.3, 0.7) onto x + y = 0.8 gives (0.2, 0.6). Both inequalities are
+    inactive there, and the squared objective is 0.02.
+
+    Regression: Prevent reciprocal solves from losing inequalities or the equality optimum.
+    """
     problem = OptimizationProblem(
         lambda x: (x[:, 0] - 0.3) ** 2 + (x[:, 1] - 0.7) ** 2,
         [[0.5, 0.5]],
@@ -1313,7 +2522,23 @@ def test_default_mma_handles_multiple_inequalities_and_equalities() -> None:
 
 
 def test_mma_fixed_coordinate_matches_the_free_problem_without_invalid_arithmetic() -> None:
-    """An irrelevant fixed coordinate does not alter reciprocal optimization."""
+    """An irrelevant fixed coordinate does not alter reciprocal optimization.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Adding an irrelevant coordinate fixed at seven must leave the free problem
+    unchanged. Fixed coordinates must be removed before reciprocal denominators are
+    formed.
+
+    Regression: Prevent fixed coordinates from changing reciprocal solves or causing NaNs.
+    """
     constraints = NonlinearConstraints(inequality=lambda x: np.full(len(x), -1.0))
     free = OptimizationProblem(
         lambda x: (x[:, 0] - 0.3) ** 2, [[0.8]], Bounds([0.0], [1.0]), constraints
@@ -1333,13 +2558,26 @@ def test_mma_fixed_coordinate_matches_the_free_problem_without_invalid_arithmeti
 def test_mma_interior_optimum_converges_with_regularized_approximation() -> None:
     """Reach an optimum strictly inside the move bounds.
 
-    Minimize ``(x - 0.3)**2`` subject to the inactive ``x - 0.9 <= 0`` on [0, 1] from x = 0.8. The
-    coefficients of Svanberg (2007) give each coordinate an upper and a lower reciprocal term, so a
-    step can stop inside its move bounds. Near the optimum the approximation curvature is about
-    ``4 * raa0 / (w * d)`` for the asymptote distance d and the design width w = 1. The error
-    shrinks when this exceeds half the objective curvature 2. The distance d can contract to 0.01,
-    so convergence needs raa0 above ``0.01 * 2 / 8 = 2.5e-3`` (see the module theory). The test
-    uses the default ``raa0 = 1e-2``. The run must converge with a passed stationarity check.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Minimize ``(x - 0.3)**2`` subject to the inactive ``x - 0.9 <= 0`` on [0, 1]
+    from x = 0.8. The coefficients of Svanberg (2007) give each coordinate an upper
+    and a lower reciprocal term, so a step can stop inside its move bounds. Near the
+    optimum the approximation curvature is about ``4 * raa0 / (w * d)`` for the
+    asymptote distance d and the design width w = 1. The error shrinks when this
+    exceeds half the objective curvature 2. The distance d can contract to 0.01, so
+    convergence needs raa0 above ``0.01 * 2 / 8 = 2.5e-3`` (see the module theory).
+    The test uses the default ``raa0 = 1e-2``. The run must converge with a passed
+    stationarity check.
+
+    Regression: Prevent weak approximation curvature from blocking interior convergence.
     """
     problem = OptimizationProblem(
         lambda x: (x[:, 0] - 0.3) ** 2,
@@ -1355,7 +2593,22 @@ def test_mma_interior_optimum_converges_with_regularized_approximation() -> None
 
 
 def test_mma_all_fixed_coordinates_have_a_finite_stationary_result() -> None:
-    """A fully fixed model is a legitimate bounded optimization problem."""
+    """A fully fixed model is a legitimate bounded optimization problem.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The singleton design seven satisfies the inactive inequality. No feasible
+    descent exists, and its original objective is (7 - 2)**2 = 25.
+
+    Regression: Prevent fully fixed reciprocal models from giving nonfinite stationary results.
+    """
     problem = OptimizationProblem(
         lambda x: (x[:, 0] - 2.0) ** 2,
         [[7.0]],
@@ -1370,7 +2623,23 @@ def test_mma_all_fixed_coordinates_have_a_finite_stationary_result() -> None:
 
 
 def test_mma_asymptote_distances_stay_within_their_bounds() -> None:
-    """An initial asymptote fraction of 5 widths is clamped to the largest distance, 1 width."""
+    """An initial asymptote fraction of 5 widths is clamped to the largest distance, 1
+    width.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The current design is 0.8 and the permitted maximum asymptote distance is one
+    box width. Clamping therefore gives lower -0.2 and upper 1.8.
+
+    Regression: Prevent initial asymptotes from exceeding configured width fractions.
+    """
     problem = OptimizationProblem(
         lambda x: (x[:, 0] - 0.3) ** 2,
         [[0.8]],
@@ -1390,10 +2659,24 @@ def test_mma_asymptote_distances_stay_within_their_bounds() -> None:
 
 
 def test_mma_asymptote_controls_accept_both_endpoints_of_their_domains() -> None:
-    """asymptote_update lies in (0, 1] and asymptote_relaxation_exponent is at least zero.
+    """asymptote_update lies in (0, 1] and asymptote_relaxation_exponent is at least
+    zero.
 
-    The update 1 keeps the asymptote distances fixed, and the exponent 0 disables relaxation;
-    both define valid MMA variants. Values outside the domains raise ValueError.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The update 1 keeps the asymptote distances fixed, and the exponent 0 disables
+    relaxation; both define valid method of moving asymptotes (MMA) variants.
+    Values outside the
+    domains raise ValueError.
+
+    Regression: Prevent rejected valid asymptote endpoints or accepted out-of-domain controls.
     """
     MmaOptions(asymptote_update=1.0, asymptote_relaxation_exponent=0.0)
     for name, value in (
@@ -1406,16 +2689,30 @@ def test_mma_asymptote_controls_accept_both_endpoints_of_their_domains() -> None
 
 
 def test_mma_impossible_constraint_keeps_a_feasible_subproblem() -> None:
-    """A constraint that no design satisfies does not stop the run at its first subproblem.
+    """A constraint that no design satisfies does not stop the run at its first
+    subproblem.
 
-    The artificial variable y absorbs the constant violation 1, so every subproblem is feasible
-    and the objective x**2 still decreases. The final feasibility signal reports the violation.
+    This test takes no arguments.
 
-    The constraint g = 1 has zero gradient, so the Svanberg 2007 coefficients reduce to
-    p = rho * (U - x_k)**2 and q = rho * (x_k - L)**2 with rho = raa0 / w. The approximation
-    equals 1 at the expansion point x_k and rises away from it by
-    rho * (x - x_k)**2 * (U - L) / ((U - x) * (x - L)). The cost 1000 * y makes y equal this
-    approximated value at the subproblem design, slightly above the true violation 1.
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The artificial variable y absorbs the constant violation 1, so every subproblem
+    is feasible and the objective x**2 still decreases. The final feasibility signal
+    reports the violation.
+
+    The constraint g = 1 has zero gradient, so the Svanberg 2007 coefficients reduce
+    to p = rho * (U - x_k)**2 and q = rho * (x_k - L)**2 with rho = raa0 / w. The
+    approximation equals 1 at the expansion point x_k and rises away from it by rho
+    * (x - x_k)**2 * (U - L) / ((U - x) * (x - L)). The cost 1000 * y makes y equal
+    this approximated value at the subproblem design, slightly above the true
+    violation 1.
+
+    Regression: Prevent impossible constraints from defeating relaxed subproblem feasibility.
     """
     problem = OptimizationProblem(
         lambda x: x[:, 0] ** 2,
@@ -1445,7 +2742,24 @@ def test_mma_impossible_constraint_keeps_a_feasible_subproblem() -> None:
 
 
 def test_mma_subproblem_reaches_the_analytic_constrained_minimum() -> None:
-    """A reciprocal inequality moves the separable subproblem minimizer to its boundary."""
+    """A reciprocal inequality moves the separable subproblem minimizer to its
+    boundary.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The reciprocal inequality requires x >= 0.5, while the objective increases above
+    zero. Thus x = 0.5 gives 16/15 with zero artificial slack under a sufficiently
+    large penalty.
+
+    Regression: Prevent reciprocal solves from losing the boundary optimum or exact penalty.
+    """
 
     subproblem = mma_subproblem(
         np.array([0.9]),
@@ -1484,15 +2798,58 @@ def test_mma_subproblem_rejects_malformed_inputs(
     candidate: list[float] | None,
     error: str,
 ) -> None:
-    """A negative coefficient makes a reciprocal term concave, so the subproblem is not convex.
+    """A negative coefficient makes a reciprocal term concave, so the subproblem is not
+    convex.
 
-    A custom solver returns ``w = [x, y]``, here one design variable and one artificial
-    variable. A w with another length, or a design outside the subproblem bounds [-1, 1], is
-    not a solution and raises ValueError.
+    Parameters
+    ----------
+    positive : list[list[float]]
+        Reciprocal coefficients divided by upper-asymptote distance; a negative
+        entry is intentionally invalid. Cases: ``[[-1.0], [0.0]]``, ``[[1.0],
+        [0.0]]``.
+    negative : list[list[float]]
+        Reciprocal coefficients divided by lower-asymptote distance; a negative
+        entry is intentionally invalid. Cases: ``[[1.0], [1.0]]``, ``[[1.0],
+        [-1.0]]``.
+    candidate : list[float] | None
+        Injected inner design or combined design/artificial vector, intentionally
+        malformed in the selected case. Cases: ``None``, ``[0.5, 0.0, 0.0]``,
+        ``[1.5, 0.0]``.
+    error : str
+        Expected exception class or message fragment for the selected invalid-domain
+        case. Cases: ``'nonnegative'``, ``'one finite design'``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A custom solver returns ``w = [x, y]``, here one design variable and one
+    artificial variable. A w with another length, or a design outside the subproblem
+    bounds [-1, 1], is not a solution and raises ValueError.
+    ``InvalidSubproblemDesign``).
+
+    Regression: Prevent negative reciprocal coefficients or malformed custom-solver designs.
     """
 
     def run() -> MmaSubproblemResult:
-        """Solve the analytic subproblem with the case coefficients and optional candidate."""
+        """Solve the analytic subproblem with the case coefficients and optional candidate.
+
+        This function takes no arguments.
+
+        Returns
+        -------
+        MmaSubproblemResult
+            Reciprocal subproblem result if validation accepts the supplied coefficients
+            and optional injected design.
+
+        Notes
+        -----
+        The fixture controls the returned evidence explicitly. Its status is test input
+        and does not certify an independent production solve.
+        """
         return mma_subproblem(
             np.array([0.9]),
             np.array(positive),
@@ -1512,7 +2869,24 @@ def test_mma_subproblem_rejects_malformed_inputs(
 
 
 def test_mma_reported_subproblem_failure_stops_with_numerical_error() -> None:
-    """A subproblem solver that reports failure ends the run at the last accepted design."""
+    """A subproblem solver that reports failure ends the run at the last accepted
+    design.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A custom subproblem solver explicitly returns success False. The outer method
+    must keep start 0.8 and report numerical failure rather than accept that
+    proposal.
+
+    Regression: Prevent subproblem failure from moving the last accepted outer design.
+    """
     problem = OptimizationProblem(
         lambda x: (x[:, 0] - 0.3) ** 2,
         [[0.8]],

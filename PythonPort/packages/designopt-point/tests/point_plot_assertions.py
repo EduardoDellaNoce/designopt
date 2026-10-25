@@ -14,16 +14,36 @@ import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.contour import QuadContourSet
 from mpl_toolkits.mplot3d import proj3d
+from numpy.typing import ArrayLike
+
+from designopt.core.arrays import FloatArray
 
 
-def assert_xy_data(axes: Iterable[Axes], identifier: str, expected: object) -> None:
+def assert_xy_data(axes: Iterable[Axes], identifier: str, expected: ArrayLike) -> None:
     """Check expected coordinate rows in a line or scatter with the supplied artist identifier.
 
+    Parameters
+    ----------
+    axes : Iterable[Axes]
+        Matplotlib axes to search for the caller-tagged numerical series.
+    identifier : str
+        Artist identifier to match exactly with ``get_gid()``.
+    expected : ArrayLike
+        Real coordinates convertible to a matrix with two columns; repeated rows remain
+        significant.
+
+    Returns
+    -------
+    None
+        No return value. Raise AssertionError if no tagged series matches the coordinates.
+
+    Notes
+    -----
     Compare lines in chronological order. Compare scatter rows as a multiset, independent of
     grouping.
 
-    A multiset retains duplicate coordinate rows but ignores their order.
-    This permits equivalent scatter grouping while detecting missing or repeated points.
+    A multiset retains duplicate coordinate rows but ignores their order. This permits
+    equivalent scatter grouping while detecting missing or repeated points.
     """
     expected = np.asarray(expected, dtype=float).reshape(-1, 2)
     line_candidates = []
@@ -61,9 +81,23 @@ def assert_xy_data(axes: Iterable[Axes], identifier: str, expected: object) -> N
     assert chronological_match or marker_match, f"wrong data for {identifier}"
 
 
-def contour_vertices(axes: Iterable[Axes], identifier: str | None = None) -> np.ndarray:
+def contour_vertices(axes: Iterable[Axes], identifier: str | None = None) -> FloatArray:
     """Return vertices from matching, nonempty public contour paths.
 
+    Parameters
+    ----------
+    axes : Iterable[Axes]
+        Matplotlib axes to search for the caller-tagged numerical series.
+    identifier : str | None, optional
+        Artist identifier to match with ``get_gid()``. None selects all contour sets.
+
+    Returns
+    -------
+    FloatArray
+        Stacked two-column coordinate vertices from nonempty matching contour paths.
+
+    Notes
+    -----
     Combine the vertices of each matching contour path. Require at least one nonempty path.
     """
     paths = [
@@ -79,10 +113,30 @@ def contour_vertices(axes: Iterable[Axes], identifier: str | None = None) -> np.
     return np.vstack(paths)
 
 
-def assert_projected_vector(axis: Axes, identifier: str, start: object, delta: object) -> None:
-    """Compare a plotted vector shaft with the projected endpoints of a controlled three-dimensional
-    vector.
+def assert_projected_vector(
+    axis: Axes, identifier: str, start: ArrayLike, delta: ArrayLike
+) -> None:
+    """Compare a plotted vector shaft with the projected endpoints of a controlled three-
+    dimensional vector.
 
+    Parameters
+    ----------
+    axis : Axes
+        Matplotlib axes containing the artists or projection inspected by this helper.
+    identifier : str
+        Artist identifier of the projected vector collection to inspect.
+    start : ArrayLike
+        Finite three-component spatial origin of the vector.
+    delta : ArrayLike
+        Finite three-component displacement of the known spatial vector.
+
+    Returns
+    -------
+    None
+        No return value. Raise AssertionError if the tagged vector shaft does not match.
+
+    Notes
+    -----
     Project known spatial endpoints with the axes projection and compare either shaft
     orientation.
     """

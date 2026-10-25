@@ -11,7 +11,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import pickle
-from collections.abc import Callable
 from dataclasses import FrozenInstanceError, replace
 
 import numpy as np
@@ -62,22 +61,76 @@ from designopt.point.workflow_logging import ObjectiveLog
 
 
 def _distance_to_point_two(points: FloatArray) -> FloatArray:
-    """Return (x - 0.2)**2 for each one-dimensional design row; pickle needs a module function."""
+    """Return (x - 0.2)**2 for each one-dimensional design row; pickle needs a module
+    function.
+
+    Parameters
+    ----------
+    points : FloatArray
+        Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+        residual callback.
+
+    Returns
+    -------
+    FloatArray
+        Callback values ``(points[:, 0] - 0.2) ** 2``, with one output row per input
+        design.
+
+    Notes
+    -----
+    The polynomial is nonnegative and vanishes only at x = 0.2. A module-level
+    callback also lets retained workflow results pickle.
+    """
     return (points[:, 0] - 0.2) ** 2
 
 
 def _at_least_point_four(points: FloatArray) -> FloatArray:
-    """Return the inequality residual 0.4 - x, so x >= 0.4 is feasible."""
+    """Return the inequality residual 0.4 - x, so x >= 0.4 is feasible.
+
+    Parameters
+    ----------
+    points : FloatArray
+        Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+        residual callback.
+
+    Returns
+    -------
+    FloatArray
+        Callback values ``0.4 - points[:, :1]``, with one output row per input
+        design.
+
+    Notes
+    -----
+    Nonpositive residual means x >= 0.4. A module-level callback keeps recovered
+    workflow results serializable.
+    """
     return 0.4 - points[:, :1]
 
 
 def _outside_design_solver(
-    problem: OptimizationProblem, *, options: object | None = None
+    problem: OptimizationProblem, *, options: dict[str, int] | None = None
 ) -> OptimizationResult:
     """Custom solver for a SolverSpec: evaluate x = 0.5 and x = 3, then return x = 3.
 
-    The returned design lies outside the bounds [0, 1] of the test problem. ``options`` is
-    unused; the workflow passes it to every solver of a SolverSpec.
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem whose callbacks, bounds, and initial design the fixture
+        uses.
+    options : dict[str, int] | None
+        Method options or controlled payload accepted through the solver callback
+        interface.
+
+    Returns
+    -------
+    OptimizationResult
+        Controlled solve result with its returned design, objective, termination
+        status, and available evidence.
+
+    Notes
+    -----
+    The returned design lies outside the bounds [0, 1] of the test problem.
+    ``options`` is unused; the workflow passes it to every solver of a SolverSpec.
     """
     points = np.array([[0.5], [3.0]])
     values = problem.objective(points)
@@ -98,7 +151,28 @@ def _outside_design_solver(
 def _quasi_newton_pair(
     problem: OptimizationProblem, *, options: LocalOptions | None = None
 ) -> OptimizationResult:
-    """Custom solver for a SolverSpec: a quasi-Newton search refined by quasi-Newton."""
+    """Custom solver for a SolverSpec: a quasi-Newton search refined by quasi-Newton.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem whose callbacks, bounds, and initial design the fixture
+        uses.
+    options : LocalOptions | None
+        Method options or controlled payload accepted through the solver callback
+        interface.
+
+    Returns
+    -------
+    OptimizationResult
+        Controlled solve result with its returned design, objective, termination
+        status, and available evidence.
+
+    Notes
+    -----
+    The same LocalOptions configure both phases. This fixture supplies nested
+    retained results for recursive callback restoration checks.
+    """
     return solve(
         problem,
         "quasi-newton",
@@ -120,8 +194,39 @@ def _quasi_newton_pair(
         ),
     ],
 )
-def test_named_box_methods_find_known_minimum(solver: str, options: object) -> None:
-    """Public solver selection preserves the known minimum for each Python method."""
+def test_named_box_methods_find_known_minimum(
+    solver: str,
+    options: TrustRegionOptions
+    | LimitedMemoryBFGSOptions
+    | NelderMeadOptions
+    | CovarianceMatrixAdaptationOptions,
+) -> None:
+    """Public solver selection preserves the known minimum for each Python method.
+
+    Parameters
+    ----------
+    solver : str
+        Solver selected by the parameter table; every case must satisfy the stated
+        result contract. Cases: ``'trust-region'``, ``'limited-memory-bfgs'``,
+        ``'nelder-mead'``, ``'covariance-matrix-adaptation'``.
+    options : options record
+        Selected method options or custom-solver payload, passed unchanged by the
+        caller. Cases: ``TrustRegionOptions()``, ``LimitedMemoryBFGSOptions()``,
+        ``NelderMeadOptions()``,
+        ``CovarianceMatrixAdaptationOptions(rng=np.random.default_rng(35))``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The convex scalar square on [0, 1] has unique minimum 0.3. Dispatch must select
+    each named method with its own option record without changing that problem.
+
+    Regression: Prevent named box methods from losing matching options or the known minimum.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 0.3) ** 2,
         initial_design=[0.9],
@@ -136,7 +241,22 @@ def test_named_box_methods_find_known_minimum(solver: str, options: object) -> N
 
 
 def test_augmented_lagrangian_dispatch_keeps_original_objective() -> None:
-    """The public constrained route reports the raw cost at the equality optimum."""
+    """The public constrained route reports the raw cost at the equality optimum.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The equality fixes x = 1. Its original objective (x - 2)**2 is one, regardless
+    of the inner augmented merit used to reach it.
+
+    Regression: Prevent constrained dispatch from returning merit as the original objective.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 2.0) ** 2,
         initial_design=[0.0],
@@ -156,8 +276,32 @@ def test_augmented_lagrangian_dispatch_keeps_original_objective() -> None:
         ("levenberg_marquardt", LevenbergMarquardtOptions()),
     ],
 )
-def test_named_residual_methods_fit_inconsistent_data(solver: str, options: object) -> None:
-    """A valid least-squares optimum can have nonzero residual and cost."""
+def test_named_residual_methods_fit_inconsistent_data(
+    solver: str, options: GaussNewtonOptions | LevenbergMarquardtOptions
+) -> None:
+    """A valid least-squares optimum can have nonzero residual and cost.
+
+    Parameters
+    ----------
+    solver : str
+        Solver selected by the parameter table; every case must satisfy the stated
+        result contract. Cases: ``'gauss-newton'``, ``'levenberg_marquardt'``.
+    options : GaussNewtonOptions | LevenbergMarquardtOptions
+        Selected method options or custom-solver payload, passed unchanged by the
+        caller. Cases: ``GaussNewtonOptions()``, ``LevenbergMarquardtOptions()``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Residuals x - 1 and x - 3 cannot vanish together. Their mean squared cost is
+    minimized at x = 2 with cost one.
+
+    Regression: Prevent nonzero optimal residuals from being treated as least-squares failure.
+    """
     problem = LeastSquaresProblem(
         residual=lambda points: points[:, :1] - np.array([1.0, 3.0]),
         initial_design=np.array([0.0]),
@@ -169,7 +313,23 @@ def test_named_residual_methods_fit_inconsistent_data(solver: str, options: obje
 
 
 def test_dispatch_rejects_incompatible_problem_and_option_families() -> None:
-    """Reject incompatible residual or scalar problems and method options."""
+    """Reject incompatible residual or scalar problems and method options.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Residual solvers require LeastSquaresProblem, and scalar methods require
+    OptimizationProblem. Method-specific options must match that same dispatched
+    family.
+
+    Regression: Prevent incompatible problem or option families from reaching a solver.
+    """
     residual_problem = LeastSquaresProblem(lambda points: points, np.array([1.0]))
     scalar_problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 2,
@@ -188,7 +348,22 @@ def test_dispatch_rejects_incompatible_problem_and_option_families() -> None:
 
 
 def test_dispatch_rejects_integer_local_solvers_and_runs_sampling() -> None:
-    """Unsupported mixed-integer flows fail clearly while supported ones run."""
+    """Unsupported mixed-integer flows fail clearly while supported ones run.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Local continuous methods do not enforce integer coordinates. Sampling projects
+    supplied rows 0.2 and 1.8 to integer candidates, whose best square is zero.
+
+    Regression: Prevent unsupported integer local solves or missing sampling projection.
+    """
 
     problem = OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2,
@@ -208,6 +383,22 @@ def test_dispatch_rejects_integer_local_solvers_and_runs_sampling() -> None:
 
 
 def test_workflow_options_require_a_named_solver() -> None:
+    """Reject workflow controls for anonymous solvers and residual problems.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Logging needs the supported named scalar workflow. Anonymous callable dispatch
+    and residual solvers do not provide that workflow.
+
+    Regression: Prevent anonymous or residual routes from accepting scalar workflow controls.
+    """
     problem = OptimizationProblem(lambda x: x[:, 0] ** 2, [[0.5]], Bounds([-1.0], [1.0]))
     with pytest.raises(ValueError, match="workflow"):
         solve(problem, lambda current: solve(current), log_evaluations=True)
@@ -217,7 +408,22 @@ def test_workflow_options_require_a_named_solver() -> None:
 
 
 def test_solver_spec_loads_a_small_existing_adapter_with_capability_validation() -> None:
-    """A passed read-only spec selects a solver and enforces its option rules."""
+    """A passed read-only spec selects a solver and enforces its option rules.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A SolverSpec loads an existing callable and its declared option type. Its read-
+    only description does not grant permission to pass another solver's options.
+
+    Regression: Prevent custom solver descriptions from bypassing options-class validation.
+    """
     spec = SolverSpec(
         "analytic-local",
         "designopt.point.adapters.scipy_minimize",
@@ -234,8 +440,20 @@ def test_solver_spec_loads_a_small_existing_adapter_with_capability_validation()
 def test_solve_selects_the_scipy_method_and_seeds_differential_evolution() -> None:
     """The options records reach SciPy: the method choice and the random generator.
 
-    Powell reports its final direction set ``direc``; SLSQP, the default method, does not.
-    Two differential-evolution runs with equal fresh generators draw the same populations.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Powell reports its final direction set ``direc``; sequential least squares
+    programming (SLSQP), the default method, does not. Two differential-evolution
+    runs with equal fresh generators draw the same populations.
+
+    Regression: Prevent dispatch from ignoring the selected SciPy method or seeded random generator.
     """
     problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 0.3) ** 2 + (points[:, 1] - 0.4) ** 2,
@@ -262,7 +480,23 @@ def test_solve_selects_the_scipy_method_and_seeds_differential_evolution() -> No
 
 
 def test_solver_descriptions_drive_a_bounded_solve() -> None:
-    """Read-only discovery exposes usable option references without an attempted solve."""
+    """Read-only discovery exposes usable option references without an attempted solve.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Discovery normalizes solver names and exposes loadable references. Family
+    filters must distinguish scalar optimization from least-squares residual solvers
+    without executing either.
+
+    Regression: Prevent mutable solver descriptions or unusable discovery references.
+    """
     problem = OptimizationProblem.from_bounds(
         lambda points: np.sum(points**2, axis=1), [0.5], [0.0], [1.0]
     )
@@ -288,7 +522,22 @@ def test_solver_descriptions_drive_a_bounded_solve() -> None:
 
 
 def test_solver_requests_reject_unknown_names_and_problem_families() -> None:
-    """Malformed solver requests fail before any solver execution."""
+    """Malformed solver requests fail before any solver execution.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Solver and family names select explicit registry entries. Unknown names cannot
+    define a valid callable or problem contract.
+
+    Regression: Prevent unknown solver names or problem families from reaching solver execution.
+    """
     problem = OptimizationProblem(lambda x: x[:, 0] ** 2, [[0.5]], Bounds([-1.0], [1.0]))
     with pytest.raises(ValueError, match="solver"):
         solve(problem, "missing-solver")
@@ -312,9 +561,45 @@ def test_solver_requests_reject_unknown_names_and_problem_families() -> None:
     ],
 )
 def test_solver_options_reject_invalid_iteration_and_tolerance_controls(
-    factory: Callable[..., object], keywords: dict[str, object]
+    factory: type[LocalOptions]
+    | type[ActiveSetOptions]
+    | type[SlpOptions]
+    | type[SqpOptions]
+    | type[MmaOptions]
+    | type[BayesianOptions]
+    | type[ParticleSwarmOptions],
+    keywords: dict[str, int | float | FloatArray],
 ) -> None:
-    """Invalid types and domains fail before an algorithm starts."""
+    """Invalid types and domains fail before an algorithm starts.
+
+    Parameters
+    ----------
+    factory : type
+        Options constructor selected by pytest to validate the accompanying invalid
+        control. Cases: ``LocalOptions``, ``ActiveSetOptions``, ``SlpOptions``,
+        ``SqpOptions``, ``MmaOptions``, ``BayesianOptions``,
+        ``ParticleSwarmOptions``.
+    keywords : dict[str, int | float | FloatArray]
+        Deliberately invalid keyword values. The test checks the named field and
+        documented exception family. Cases: ``{'max_iterations': 1.5}``,
+        ``{'max_iterations': -1}``, ``{'lagrange_tolerance': 0.0}``,
+        ``{'move_limit_update': 1.0}``, ``{'tolerance': np.inf}``,
+        ``{'move_limit_fraction': 1.0}``, ``{'kernel_length_scale': 0.0}``,
+        ``{'velocity_bounds': np.array([[1.0], [-1.0]])}``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Counts need integer domains; tolerances and move fractions need their finite
+    positive or bounded domains. Validation errors identify the malformed control
+    before solving.
+
+    Regression: Prevent invalid iteration, tolerance, or population controls from being accepted.
+    """
     with pytest.raises((TypeError, ValueError), match=next(iter(keywords))):
         factory(**keywords)
 
@@ -322,25 +607,95 @@ def test_solver_options_reject_invalid_iteration_and_tolerance_controls(
 def test_custom_solver_reports_the_user_rows_it_caused() -> None:
     """A custom solver receives the counted problem and its options value unchanged.
 
-    The solver sweeps x = 0 and x = 1 for the minimum of (x - 1)**2 subject to x <= 0.8.
-    Only x = 0 is feasible, so the result is x = 0 with objective 1. The counts report the two
-    objective rows of the sweep, and the constraint rows of the sweep plus the final check.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The solver sweeps x = 0 and x = 1 for the minimum of (x - 1)**2 subject to x <=
+    0.8. Only x = 0 is feasible, so the result is x = 0 with objective 1. The counts
+    report the two objective rows of the sweep, and the constraint rows of the sweep
+    plus the final check.
+
+    Regression: Prevent custom dispatch from losing options payloads or callback row counts.
     """
     rows = {"objective": 0, "constraints": 0}
-    received: list[object] = []
+    received: list[dict[str, int]] = []
 
     def objective(points: FloatArray) -> FloatArray:
-        """Count rows of (x - 1)**2."""
+        """Count rows of (x - 1)**2.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``(points[:, 0] - 1.0) ** 2``, with one output row per input
+            design.
+
+        Notes
+        -----
+        Only the supplied sweep rows x = 0 and x = 1 are used. Their costs are one and
+        zero, respectively.
+        """
         rows["objective"] += len(points)
         return (points[:, 0] - 1.0) ** 2
 
     def inequality(points: FloatArray) -> FloatArray:
-        """Count rows of the residual x - 0.8."""
+        """Count rows of the residual x - 0.8.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``points[:, [0]] - 0.8``, with one output row per input
+            design.
+
+        Notes
+        -----
+        Residual x - 0.8 is nonpositive only for the feasible sweep row x = 0.
+        """
         rows["constraints"] += len(points)
         return points[:, [0]] - 0.8
 
-    def custom_solver(problem: OptimizationProblem, *, options: object) -> OptimizationResult:
-        """Sweep two designs with the bundled sampling method."""
+    def custom_solver(
+        problem: OptimizationProblem, *, options: dict[str, int]
+    ) -> OptimizationResult:
+        """Sweep two designs with the bundled sampling method.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Optimization problem whose callbacks, bounds, and initial design the fixture
+            uses.
+        options : dict[str, int]
+            Method options or controlled payload accepted through the solver callback
+            interface.
+
+        Returns
+        -------
+        OptimizationResult
+            Controlled solve result with its returned design, objective, termination
+            status, and available evidence.
+
+        Notes
+        -----
+        The literal sweep evaluates x = 0 and x = 1 through the counted problem. The
+        payload is observed unchanged but does not alter sampling.
+        """
         received.append(options)
         return sampling_optimization(
             problem, options=SamplingOptions(points=np.array([[0.0], [1.0]]))
@@ -366,7 +721,23 @@ def test_custom_solver_reports_the_user_rows_it_caused() -> None:
 
 
 def test_workflow_options_reach_each_named_solver() -> None:
-    """Feasible-start and best-feasible options run the requested methods to the minimum."""
+    """Feasible-start and best-feasible options run the requested methods to the
+    minimum.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Scalar methods minimize the same nonnegative square at 0.2. The two-objective
+    tradeoff retains both extreme designs and excludes dominated archive members.
+
+    Regression: Prevent workflow controls from breaking scalar minima or Pareto extremes.
+    """
 
     scalar = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 0.2) ** 2,
@@ -430,7 +801,23 @@ def test_workflow_options_reach_each_named_solver() -> None:
 
 
 def test_feasible_start_moves_an_infeasible_start_before_the_solver() -> None:
-    """The minimum of (x - 1)**2 subject to x <= 0.8 is x = 0.8; the start 0.9 violates it."""
+    """The minimum of (x - 1)**2 subject to x <= 0.8 is x = 0.8; the start 0.9 violates
+    it.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The infeasible start 0.9 violates x <= 0.8. Recovery must update the main start
+    before optimization, whose constrained square minimum is 0.8.
+
+    Regression: Prevent feasible-start recovery from leaving the main solver's start infeasible.
+    """
     problem = OptimizationProblem(
         lambda x: (x[:, 0] - 1.0) ** 2,
         [[0.9]],
@@ -448,7 +835,23 @@ def test_feasible_start_moves_an_infeasible_start_before_the_solver() -> None:
 
 
 def test_seeded_integer_recovery_reuses_generator_and_retains_controls() -> None:
-    """Equal fresh seeds reproduce the full recovery/main workflow's observable result."""
+    """Equal fresh seeds reproduce the full recovery/main workflow's observable result.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    One shared generator advances through integer recovery and the main genetic
+    search. Equal fresh seeds and equal controls must reproduce both final designs
+    and callback counts.
+
+    Regression: Prevent integer recovery from losing seeded results or retained controls.
+    """
     problem = OptimizationProblem(
         lambda points: (points[:, 0] - 3.0) ** 2,
         [[0.0]],
@@ -479,7 +882,22 @@ def test_seeded_integer_recovery_reuses_generator_and_retains_controls() -> None
 
 
 def test_recovery_has_an_independent_hard_callback_budget() -> None:
-    """Preparation terminates within its own cap before the main solver begins."""
+    """Preparation terminates within its own cap before the main solver begins.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Feasible-start preparation owns a separate total-row cap. Once its single
+    admitted objective row is spent, another callback batch must be denied.
+
+    Regression: Prevent feasibility preparation from exceeding its independent hard callback budget.
+    """
     problem = OptimizationProblem(
         lambda points: points[:, 0] ** 2,
         [[0.0]],
@@ -498,10 +916,21 @@ def test_recovery_has_an_independent_hard_callback_budget() -> None:
 def test_best_feasible_selection_replaces_an_infeasible_final_design() -> None:
     """The start x = 0 is the only feasible candidate after one step to x = 1.
 
-    The default penalty constant is zero, so the steepest-descent merit is -x and ignores
-    x**2 <= 0.25. On the interval [0, 1] of step lengths, a decreasing linear merit has its
-    minimum at the upper end. Thus the one step reaches the bound x = 1, which violates the
-    constraint.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The default penalty constant is zero, so the steepest-descent merit is -x and
+    ignores x**2 <= 0.25. On the interval [0, 1] of step lengths, a decreasing
+    linear merit has its minimum at the upper end. Thus the one step reaches the
+    bound x = 1, which violates the constraint.
+
+    Regression: Prevent an infeasible terminal design from replacing an available feasible start.
     """
     problem = OptimizationProblem(
         lambda x: -x[:, 0],
@@ -529,11 +958,30 @@ def test_best_feasible_selection_replaces_an_infeasible_final_design() -> None:
 def test_best_feasible_selection_status_describes_the_returned_design(
     options: LocalOptions, solver_status: OptimizationStatus
 ) -> None:
-    """The merit -x drives steepest descent to the bound x = 1, which violates x**2 <= 0.25.
+    """The merit -x drives steepest descent to the bound x = 1, which violates x**2 <=
+    0.25.
 
-    One step stops at the iteration budget. With the default budget the projected gradient is
-    zero at the bound, so the solver converges to an infeasible design. Only the start x = 0
-    is feasible, and the solver did not stop there.
+    Parameters
+    ----------
+    options : LocalOptions
+        Selected method options or custom-solver payload, passed unchanged by the
+        caller. Cases: ``LocalOptions(max_iterations=1)``, ``LocalOptions()``.
+    solver_status : OptimizationStatus
+        Termination of the original solver before best-feasible replacement. Cases:
+        ``OptimizationStatus.MAX_ITERATIONS``, ``OptimizationStatus.INFEASIBLE``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    One step stops at the iteration budget. With the default budget the projected
+    gradient is zero at the bound, so the solver converges to an infeasible design.
+    Only the start x = 0 is feasible, and the solver did not stop there.
+
+    Regression: Prevent earlier feasible selections from claiming another design's convergence.
     """
     problem = OptimizationProblem(
         lambda x: -x[:, 0],
@@ -551,7 +999,23 @@ def test_best_feasible_selection_status_describes_the_returned_design(
 
 
 def test_best_feasible_selection_keeps_a_feasible_converged_result() -> None:
-    """The minimum of (x - 0.2)**2 on [0, 1] is x = 0.2; no earlier design is better."""
+    """The minimum of (x - 0.2)**2 on [0, 1] is x = 0.2; no earlier design is better.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The feasible convex square already converges at 0.2. Selecting the best feasible
+    design should preserve the convergence certificate attached to that exact
+    terminal point.
+
+    Regression: Prevent best-feasible selection from downgrading a converged feasible optimum.
+    """
     problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 0.2) ** 2, [0.8], [0.0], [1.0]
     )
@@ -566,12 +1030,23 @@ def test_best_feasible_selection_keeps_a_feasible_converged_result() -> None:
 def test_best_feasible_selection_replaces_a_final_design_outside_the_bounds() -> None:
     """A solver that evaluates x = 0.5 and x = 3 for -x on [0, 1] returns x = 3.
 
-    The final design x = 3 has the lower objective -3, but it lies outside the bounds.
-    Selection must treat that final design as infeasible and return x = 0.5, the best design
-    inside the domain, even though its objective -0.5 is higher. The fixture solver stands for
-    any solver that can return a design outside the domain; sampling no longer does so while an
-    inside row is feasible. Workflow options apply only to named solvers, so a SolverSpec
-    selects the fixture.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The final design x = 3 has the lower objective -3, but it lies outside the
+    bounds. Selection must treat that final design as infeasible and return x = 0.5,
+    the best design inside the domain, even though its objective -0.5 is higher. The
+    fixture solver stands for any solver that can return a design outside the
+    domain; sampling no longer does so while an inside row is feasible. Workflow
+    options apply only to named solvers, so a SolverSpec selects the fixture.
+
+    Regression: Prevent out-of-bounds designs from winning feasible selection on cost alone.
     """
 
     spec = SolverSpec("outside-design", f"{__name__}._outside_design_solver", None)
@@ -586,7 +1061,22 @@ def test_best_feasible_selection_replaces_a_final_design_outside_the_bounds() ->
 
 
 def test_pattern_search_workflow_stops_at_the_linear_constraint() -> None:
-    """The minimum of (x - 0.9)**2 subject to x <= 0.5 is x = 0.5 with objective 0.16."""
+    """The minimum of (x - 0.9)**2 subject to x <= 0.5 is x = 0.5 with objective 0.16.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The unconstrained square minimum 0.9 violates x <= 0.5. Its closest feasible
+    endpoint 0.5 has objective (0.5 - 0.9)**2 = 0.16.
+
+    Regression: Prevent the pattern-search workflow from ignoring an active linear inequality.
+    """
 
     problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 0.9) ** 2,
@@ -609,6 +1099,22 @@ def test_pattern_search_workflow_stops_at_the_linear_constraint() -> None:
 
 
 def test_refinement_requires_a_scalar_solver_and_its_own_name() -> None:
+    """Reject refinement without a named scalar solver and matching options.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Refinement composes two named scalar solves. A Pareto result has no unique
+    scalar design to refine.
+
+    Regression: Prevent invalid refinement families or orphan refinement options.
+    """
     problem = OptimizationProblem(lambda x: x[:, 0] ** 2, [[0.5]], Bounds([-1.0], [1.0]))
     with pytest.raises(ValueError, match="refinement"):
         solve(problem, "pattern-search", refinement="pareto-search")
@@ -630,7 +1136,22 @@ def test_refinement_requires_a_scalar_solver_and_its_own_name() -> None:
 
 
 def test_repaired_sequential_initial_point_and_value_form_one_coherent_record() -> None:
-    """The public initial pair describes the recovered search start."""
+    """The public initial pair describes the recovered search start.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Recovery changes the search start. A public initial pair must use that recovered
+    coordinate and its own square, not the unrecovered start's objective.
+
+    Regression: Prevent recovered sequential starts from retaining the unrecovered cost.
+    """
     problem = OptimizationProblem(
         lambda x: x[:, 0] ** 2,
         [[0.0]],
@@ -654,6 +1175,17 @@ def test_repaired_sequential_initial_point_and_value_form_one_coherent_record() 
 def test_feasible_start_logging_and_refinement_retain_each_phase() -> None:
     """Sequential least squares programming (SLSQP) receives a feasible start, and the
     refinement workflow retains both phases.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Regression: Prevent recovery or refinement from losing phase results and start continuity.
     """
 
     problem = OptimizationProblem.from_bounds(
@@ -712,9 +1244,20 @@ def test_feasible_start_logging_and_refinement_retain_each_phase() -> None:
 def test_refinement_merit_matches_its_objective_value() -> None:
     """The merit of a refinement result uses the scalarizer of the refinement phase.
 
-    The scalarizer 10 * x**2 + (x - 1)**2 has its minimum 10/11 at x = 1/11. The default sum
-    x**2 + (x - 1)**2 would give 101/121 there instead, so a merit that fell back to the
-    default policy would disagree with ``objective_value``.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The scalarizer 10 * x**2 + (x - 1)**2 has its minimum 10/11 at x = 1/11. The
+    default sum x**2 + (x - 1)**2 would give 101/121 there instead, so a merit that
+    fell back to the default policy would disagree with ``objective_value``.
+
+    Regression: Prevent the refinement merit callback from reverting to the default scalarizer.
     """
     problem = OptimizationProblem(
         lambda points: np.column_stack((points[:, 0] ** 2, (points[:, 0] - 1.0) ** 2)),
@@ -737,19 +1280,49 @@ def test_refinement_merit_matches_its_objective_value() -> None:
 
 
 def test_retained_workflow_results_use_caller_callbacks_after_the_budget_is_used() -> None:
-    """Retained phase and recovery results call the caller's model, not the counted run.
+    """Retained phase and recovery results call the caller's model, not the counted
+    run.
 
-    The refinement workflow starts at the infeasible x = 0.1, so the search phase recovers a
-    feasible start first. The second run gets a total budget equal to the objective and
-    constraint rows of the first run, so it uses its whole budget. Afterwards, the merit of the
-    retained refinement result
-    still returns its objective value: it does not charge the finished run. Module-level
-    callbacks let the whole result pickle. The restored recovery result evaluates the violation
-    of the caller's constraint, 0.4 - 0.1 = 0.3 at the start.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The refinement workflow starts at the infeasible x = 0.1, so the search phase
+    recovers a feasible start first. The second run gets a total budget equal to the
+    objective and constraint rows of the first run, so it uses its whole budget.
+    Afterwards, the merit of the retained refinement result still returns its
+    objective value: it does not charge the finished run. Module-level callbacks let
+    the whole result pickle. The restored recovery result evaluates the violation of
+    the caller's constraint, 0.4 - 0.1 = 0.3 at the start.
+
+    Regression: Prevent retained phases from charging spent budgets or breaking serialization.
     """
 
     def problem_with(budget: EvaluationBudget | None) -> OptimizationProblem:
-        """Return min (x - 0.2)**2 subject to x >= 0.4 on [0, 1], started at x = 0.1."""
+        """Return min (x - 0.2)**2 subject to x >= 0.4 on [0, 1], started at x = 0.1.
+
+        Parameters
+        ----------
+        budget : EvaluationBudget | None
+            Optional EvaluationBudget that limits actual callback rows. None disables
+            that hard cap.
+
+        Returns
+        -------
+        OptimizationProblem
+            Controlled problem with the stated objective, coordinate domain, and
+            optional constraints.
+
+        Notes
+        -----
+        The objective and constraints are literal analytic fixtures. Creating this
+        problem does not run a solver.
+        """
         return OptimizationProblem(
             _distance_to_point_two,
             [[0.1]],
@@ -790,11 +1363,24 @@ def test_retained_workflow_results_use_caller_callbacks_after_the_budget_is_used
 
 
 def test_nested_workflow_phases_use_caller_callbacks() -> None:
-    """The phases of a workflow result that a custom solver returns also call the caller's model.
+    """The phases of a workflow result that a custom solver returns also call the
+    caller's model.
 
-    The custom solver runs its own refinement workflow on the counted problem that it receives.
-    The outer workflow rebuilds its retained results recursively. A nested phase that kept a
-    counted callback, a local function, would make ``pickle`` fail.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The custom solver runs its own refinement workflow on the counted problem that
+    it receives. The outer workflow rebuilds its retained results recursively. A
+    nested phase that kept a counted callback, a local function, would make
+    ``pickle`` fail.
+
+    Regression: Prevent nested phases from retaining unserializable counted callbacks.
     """
     spec = SolverSpec(
         "quasi-newton-pair",
@@ -817,7 +1403,20 @@ def test_nested_workflow_phases_use_caller_callbacks() -> None:
 
 
 def test_sequential_history_uses_completed_search_work_after_retention_cap() -> None:
-    """A capped search history cannot restart or shorten the refinement time coordinate."""
+    """A capped search history cannot restart or shorten the refinement time
+    coordinate.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Regression: Prevent capped search history from restarting the refinement iteration coordinate.
+    """
     problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 0.37) ** 2, [0.9], [0.0], [1.0]
     )
@@ -839,18 +1438,70 @@ def test_sequential_history_uses_completed_search_work_after_retention_cap() -> 
 
 
 def test_refinement_caps_combined_logs_without_losing_evaluated_rows() -> None:
-    """A final call-record cap includes both phases while work counts remain complete."""
+    """A final call-record cap includes both phases while work counts remain complete.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Retention caps discard call records, not work. Combined logs must sum both phase
+    row totals while keeping the latest refinement call as their final retained
+    record.
+
+    Regression: Prevent log caps from losing row totals or the refinement's final call.
+    """
     objective_rows = 0
     constraint_rows = 0
 
     def objective(points: FloatArray) -> FloatArray:
-        """Count real model rows and return an analytic bounded quadratic."""
+        """Count real model rows and return an analytic bounded quadratic.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``(points[:, 0] - 0.4) ** 2``, with one output row per input
+            design.
+
+        Notes
+        -----
+        The quadratic has its zero minimum at x = 0.4 inside [0, 1]. The local counter
+        remains complete after log entries are discarded.
+        """
         nonlocal objective_rows
         objective_rows += len(points)
         return (points[:, 0] - 0.4) ** 2
 
     def constraint(points: FloatArray) -> FloatArray:
-        """Count independently called nonlinear rows on a harmless inequality."""
+        """Count independently called nonlinear rows on a harmless inequality.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``-np.ones(len(points))``, with one output row per input
+            design.
+
+        Notes
+        -----
+        Residual -1 satisfies the inequality for every query. Independent row counts
+        detect work omitted by combined logs.
+        """
         nonlocal constraint_rows
         constraint_rows += len(points)
         return -np.ones(len(points))
@@ -901,7 +1552,23 @@ def test_refinement_caps_combined_logs_without_losing_evaluated_rows() -> None:
 
 
 def test_logged_problem_keeps_one_residual_per_linear_constraint() -> None:
-    """The logged copy keeps x <= 1.5 once, so the bounded minimum of (x - 2)**2 is x = 1.5."""
+    """The logged copy keeps x <= 1.5 once, so the bounded minimum of (x - 2)**2 is x =
+    1.5.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The linear inequality x <= 1.5 has one residual column. The closest feasible
+    design to two is 1.5, where that single residual vanishes.
+
+    Regression: Prevent logging from duplicating affine constraint rows in the returned problem.
+    """
     problem = OptimizationProblem(
         lambda x: (x[:, 0] - 2.0) ** 2,
         [[1.0]],
@@ -926,7 +1593,31 @@ def test_logged_problem_keeps_one_residual_per_linear_constraint() -> None:
 def test_evaluation_logging_leaves_returned_design_and_counts_unchanged(
     solver: str, return_best_feasible: bool
 ) -> None:
-    """A logged run repeats the unlogged arithmetic, so 1e-15 relative covers its results."""
+    """A logged run repeats the unlogged arithmetic, so 1e-15 relative covers its
+    results.
+
+    Parameters
+    ----------
+    solver : str
+        Solver selected by the parameter table; every case must satisfy the stated
+        result contract. Cases: ``'scipy-minimize'``, ``'pattern-search'``.
+    return_best_feasible : bool
+        Whether the workflow selects the best feasible observed design. Cases:
+        ``False``, ``True``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Logging wraps existing callback calls without adding model arithmetic. Equal
+    inputs and controls should therefore preserve final designs, objective values,
+    row counts, and batch counts.
+
+    Regression: Prevent optional logging from changing designs, objective values, or work.
+    """
     problem = OptimizationProblem(
         lambda points: (points[:, 0] - 1.0) ** 2,
         [[0.0]],
@@ -946,26 +1637,93 @@ def test_evaluation_logging_leaves_returned_design_and_counts_unchanged(
 
 
 def test_logging_counts_each_call_of_separate_constraint_callbacks() -> None:
-    """Logged and unlogged runs count exactly the rows that the user callbacks received.
+    """Logged and unlogged runs count exactly the rows that the user callbacks
+    received.
 
-    SciPy SLSQP requests the inequality and the equality group in separate calls. The logger
-    keeps the two user callbacks separate, so each runs only for its own group, as without
-    logging. The constraint log holds one entry per user-callback call.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    SciPy sequential least squares programming (SLSQP) requests the inequality and
+    the equality group in separate calls. The logger keeps the two user callbacks
+    separate, so each runs only for its own group, as without logging. The
+    constraint log holds one entry per user-callback call.
+
+    Regression: Prevent logging from merging separate constraint calls or miscounting rows.
     """
     received = {"objective": 0, "inequality": 0, "equality": 0}
 
     def objective(points: FloatArray) -> FloatArray:
-        """Count rows and return the squared distance to (0.3, 0.4)."""
+        """Count rows and return the squared distance to (0.3, 0.4).
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``(points[:, 0] - 0.3) ** 2 + (points[:, 1] - 0.4) ** 2``,
+            with one output row per input design.
+
+        Notes
+        -----
+        Squared distance to (0.3, 0.4) has a unique zero unconstrained minimum. The
+        equality and inequality shift the feasible minimum to (0.3, 0.3).
+        """
         received["objective"] += len(points)
         return (points[:, 0] - 0.3) ** 2 + (points[:, 1] - 0.4) ** 2
 
     def inequality(points: FloatArray) -> FloatArray:
-        """Count rows and return x + y - 0.6, which is feasible when nonpositive."""
+        """Count rows and return x + y - 0.6, which is feasible when nonpositive.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``points[:, :1] + points[:, 1:2] - 0.6``, with one output
+            row per input design.
+
+        Notes
+        -----
+        The residual is nonpositive for x + y <= 0.6. Keeping this callback separate
+        exposes duplicate group evaluation.
+        """
         received["inequality"] += len(points)
         return points[:, :1] + points[:, 1:2] - 0.6
 
     def equality(points: FloatArray) -> FloatArray:
-        """Count rows and return x - 0.3, which is feasible when zero."""
+        """Count rows and return x - 0.3, which is feasible when zero.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``points[:, :1] - 0.3``, with one output row per input
+            design.
+
+        Notes
+        -----
+        The zero residual fixes x = 0.3. With x + y <= 0.6, the closest feasible design
+        to (0.3, 0.4) is (0.3, 0.3).
+        """
         received["equality"] += len(points)
         return points[:, :1] - 0.3
 
@@ -1001,17 +1759,75 @@ def test_logging_counts_each_call_of_separate_constraint_callbacks() -> None:
 def test_generated_population_skips_absent_start_and_checks_restrictions(
     multiobjective: bool,
 ) -> None:
-    """Generated designs satisfy bounds, integer coordinates, and both constraint sources."""
+    """Generated designs satisfy bounds, integer coordinates, and both constraint
+    sources.
 
-    def objective(points: np.ndarray) -> np.ndarray:
-        """Return a finite scalar or two finite opposing objectives for every requested row."""
+    Parameters
+    ----------
+    multiobjective : bool
+        True returns two response columns; False returns one scalar objective per
+        design row. Cases: ``False``, ``True``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    An empty initial matrix means no supplied design. Generated rows still need
+    bounds, integer projection, and both linear and nonlinear constraint
+    qualification.
+
+    Regression: Prevent absent starts from causing empty callbacks or bypassed restrictions.
+    """
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Return a finite scalar or two finite opposing objectives for every requested
+        row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            One sum-of-squares value per row, or two opposing columns x0**2 and (1 -
+            x0)**2 when multiobjective is True.
+
+        Notes
+        -----
+        The literal output is ``np.sum(points ** 2, axis=1)``.
+        """
         assert len(points) > 0, "an absent initial design must not reach the objective"
         if multiobjective:
             return np.column_stack((points[:, 0] ** 2, (1.0 - points[:, 0]) ** 2))
         return np.sum(points**2, axis=1)
 
-    def inequality(points: np.ndarray) -> np.ndarray:
-        """Accept bounded first coordinates and reject an unexpected empty preparation batch."""
+    def inequality(points: FloatArray) -> FloatArray:
+        """Accept bounded first coordinates and reject an unexpected empty preparation
+        batch.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``points[:, :1] - 1.0``, with one output row per input
+            design.
+
+        Notes
+        -----
+        Generated rows lie in [0, 1] in each coordinate, so this inequality is
+        satisfied. Empty input would expose unwanted preparation of an absent start.
+        """
         assert len(points) > 0, "an absent initial design must not reach the constraint"
         return points[:, :1] - 1.0
 
@@ -1055,10 +1871,46 @@ def test_generated_population_skips_absent_start_and_checks_restrictions(
 
 @pytest.mark.parametrize("multiobjective", [False, True])
 def test_generated_population_does_not_invent_feasibility(multiobjective: bool) -> None:
-    """An always-violated requirement remains infeasible after generating a population."""
+    """An always-violated requirement remains infeasible after generating a population.
 
-    def objective(points: np.ndarray) -> np.ndarray:
-        """Return finite objectives so the constraint determines the acceptance outcome."""
+    Parameters
+    ----------
+    multiobjective : bool
+        True returns two response columns; False returns one scalar objective per
+        design row. Cases: ``False``, ``True``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The constant residual 0.5 violates every generated row. Population construction
+    alone cannot turn an absent feasible candidate into evidence of feasibility.
+
+    Regression: Prevent generated populations from certifying an always-violated requirement.
+    """
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Return finite objectives so the constraint determines the acceptance outcome.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            One x**2 value per row, or two opposing columns x and 1 - x when
+            multiobjective is True.
+
+        Notes
+        -----
+        The literal output is ``points[:, 0] ** 2``.
+        """
         if multiobjective:
             return np.column_stack((points[:, 0], 1.0 - points[:, 0]))
         return points[:, 0] ** 2
@@ -1093,10 +1945,46 @@ def test_generated_population_does_not_invent_feasibility(multiobjective: bool) 
 
 
 def test_final_check_rejects_a_fractional_returned_integer_design() -> None:
-    """Final qualification overrides claimed convergence for a fractional integer proposal."""
+    """Final qualification overrides claimed convergence for a fractional integer
+    proposal.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The returned coordinate 0.5 lies inside the box but violates its integer
+    restriction. Final domain qualification must override the backend's convergence
+    claim.
+
+    Regression: Prevent backend claims from certifying fractional returned integer designs.
+    """
 
     def fractional_solver(problem: OptimizationProblem) -> OptimizationResult:
-        """Represent a backend that claims convergence without enforcing integer restrictions."""
+        """Represent a backend that claims convergence without enforcing integer
+        restrictions.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Optimization problem whose callbacks, bounds, and initial design the fixture
+            uses.
+
+        Returns
+        -------
+        OptimizationResult
+            Controlled solve result with its returned design, objective, termination
+            status, and available evidence.
+
+        Notes
+        -----
+        The fixture returns x = 0.5 with a convergence claim despite an integer
+        restriction. Final workflow qualification must reject that claim.
+        """
         point = np.array([0.5])
         return OptimizationResult(
             problem=problem,

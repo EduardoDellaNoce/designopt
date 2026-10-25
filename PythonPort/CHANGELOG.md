@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Optimization test helpers use immutable starting-point defaults and retain the same starting designs.
 - Geometry tests compare four region measures with their analytic values. The earlier Boolean expressions accepted any nonzero value.
 
 - Component changes. Each component changelog states the old behavior, the new behavior, and the reason.

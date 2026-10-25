@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from typing import NoReturn
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -25,6 +26,7 @@ from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.random import default_rng
 from numpy.testing import assert_allclose
+from numpy.typing import ArrayLike
 from point_plot_assertions import assert_xy_data, contour_vertices
 from point_plot_fixtures import (
     bayesian_stage_result,
@@ -85,8 +87,26 @@ from designopt.point.results import (
 )
 
 
-def _shifted_bowl(initial: object = np.array([[-1.5, 1.5]])) -> OptimizationProblem:
-    """Return a simple bounded two-dimensional bowl."""
+def _shifted_bowl(initial: ArrayLike = ((-1.5, 1.5),)) -> OptimizationProblem:
+    """Return a simple bounded two-dimensional bowl.
+
+    Parameters
+    ----------
+    initial : ArrayLike, optional
+        Finite initial design rows with two coordinates inside [-2, 2] per coordinate.
+        The default is [[-1.5, 1.5]].
+
+    Returns
+    -------
+    OptimizationProblem
+        Squared-distance problem on [-2, 2] in each coordinate, with the supplied
+        initial rows, minimum at (0.25, -0.5), and no nonlinear constraints.
+
+    Notes
+    -----
+    The objective is squared distance to (0.25, -0.5) on [-2, 2] in each coordinate.
+    Drawing tests compare recorded values with this analytic formula.
+    """
 
     center = np.array([0.25, -0.5])
     return OptimizationProblem.from_bounds(
@@ -99,7 +119,21 @@ def _shifted_bowl(initial: object = np.array([[-1.5, 1.5]])) -> OptimizationProb
 
 
 def _active_boundary_problem() -> OptimizationProblem:
-    """Return a one-dimensional problem with optimum at the active boundary x=1."""
+    """Return a one-dimensional problem with optimum at the active boundary x=1.
+
+    This function takes no arguments.
+
+    Returns
+    -------
+    OptimizationProblem
+        Controlled problem with the stated objective, coordinate domain, and
+        optional constraints.
+
+    Notes
+    -----
+    The domain is [0, 3], started at 0.25, with inequality x <= 1. The unconstrained
+    minimum two projects to constrained optimum one with objective one.
+    """
 
     return OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 2.0) ** 2,
@@ -114,7 +148,32 @@ def _active_boundary_problem() -> OptimizationProblem:
 def _recorded_result(
     points: list[list[float]], lower: list[float], upper: list[float]
 ) -> OptimizationResult:
-    """Build a scalar quadratic trace with controlled domains and histories."""
+    """Build a scalar quadratic trace with controlled domains and histories.
+
+    Parameters
+    ----------
+    points : list[list[float]]
+        Nonempty finite trajectory rows of equal width; the first row is the start
+        and later rows are retained iterations.
+    lower : list[float]
+        Coordinate lower bounds. Outward negative infinity denotes an absent lower
+        face.
+    upper : list[float]
+        Coordinate upper bounds. Outward positive infinity denotes an absent upper
+        face.
+
+    Returns
+    -------
+    OptimizationResult
+        Controlled solve result with its returned design, objective, termination
+        status, and available evidence.
+
+    Notes
+    -----
+    The objective is the sum of squared coordinates. Literal records separate
+    rendering behavior from optimization, including degenerate or infinite display
+    bounds.
+    """
     history = np.asarray(points)
     problem = OptimizationProblem.from_bounds(
         objective=lambda samples: np.sum(samples**2, axis=1),
@@ -142,8 +201,30 @@ def _recorded_result(
     )
 
 
-def _assert_line_data(plot: object, x: object, y: object) -> None:
-    """Require a plotted series without depending on artist or panel placement."""
+def _assert_line_data(plot: PlotResult, x: ArrayLike, y: ArrayLike) -> None:
+    """Require a plotted series without depending on artist or panel placement.
+
+    Parameters
+    ----------
+    plot : PlotResult
+        PlotResult whose public axes and artists contain the numerical evidence to
+        inspect.
+    x : ArrayLike
+        Expected line abscissas, in the same order as the expected ordinates.
+    y : ArrayLike
+        Expected line ordinates; NaN denotes unavailable evidence and compares equal
+        to NaN here.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Compare numerical evidence through public artist data. Artist grouping and panel
+    placement do not define the expected values.
+    """
     expected_x = np.asarray(x, dtype=float)
     expected_y = np.asarray(y, dtype=float)
     assert any(
@@ -156,8 +237,28 @@ def _assert_line_data(plot: object, x: object, y: object) -> None:
     ), "Required numerical series is absent from the plot."
 
 
-def _assert_scatter_data(plot: object, expected: object) -> None:
-    """Require the coordinate multiset independently of artist grouping and row order."""
+def _assert_scatter_data(plot: PlotResult, expected: ArrayLike) -> None:
+    """Require the coordinate multiset independently of artist grouping and row order.
+
+    Parameters
+    ----------
+    plot : PlotResult
+        PlotResult whose public axes and artists contain the numerical evidence to
+        inspect.
+    expected : ArrayLike
+        Expected scatter rows with two coordinates; repeated rows require repeated
+        plotted occurrences.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Compare numerical evidence through public artist data. Artist grouping and panel
+    placement do not define the expected values.
+    """
     expected = np.asarray(expected, dtype=float)
     offsets = [
         np.asarray(collection.get_offsets(), dtype=float)
@@ -175,8 +276,27 @@ def _assert_scatter_data(plot: object, expected: object) -> None:
         remaining = np.delete(remaining, matches[0], axis=0)
 
 
-def _assert_result_histories(plot: object, result: OptimizationResult) -> None:
-    """Require objective and every design-coordinate history in a generic plot."""
+def _assert_result_histories(plot: PlotResult, result: OptimizationResult) -> None:
+    """Require objective and every design-coordinate history in a generic plot.
+
+    Parameters
+    ----------
+    plot : PlotResult
+        PlotResult whose public axes and artists contain the numerical evidence to
+        inspect.
+    result : OptimizationResult
+        Recorded optimization result supplying the expected histories.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Compare numerical evidence through public artist data. Artist grouping and panel
+    placement do not define the expected values.
+    """
     iterations = [0, *(record.iteration for record in result.history)]
     _assert_line_data(plot, iterations, result.objective_history)
     for coordinate in result.point_history.T:
@@ -184,7 +304,22 @@ def _assert_result_histories(plot: object, result: OptimizationResult) -> None:
 
 
 def test_generic_and_specialized_plots_return_figure_axes() -> None:
-    """Local, population, and Bayesian results drive their visualizations."""
+    """Local, population, and Bayesian results drive their visualizations.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Line and scatter coordinates must equal recorded optimization evidence. A
+    posterior curve must evaluate the retained model across its own finite domain.
+
+    Regression: Prevent specialized plots from losing histories, samples, or predictions.
+    """
 
     local = steepest_descent(_shifted_bowl(), options=LocalOptions(max_iterations=2))
     population = genetic_algorithm(
@@ -261,7 +396,22 @@ def test_generic_and_specialized_plots_return_figure_axes() -> None:
 
 
 def test_generic_plot_consumes_every_major_native_result_family() -> None:
-    """The base plot interface accepts Python specialized result subclasses unchanged."""
+    """The base plot interface accepts Python specialized result subclasses unchanged.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Specialized native results inherit the common history contract. Generic drawing
+    must use their actual objective and design histories without a conversion solve.
+
+    Regression: Prevent native result subclasses from losing histories in generic dashboards.
+    """
 
     local = steepest_descent(_shifted_bowl(), options=LocalOptions(max_iterations=1))
     population = genetic_algorithm(
@@ -320,19 +470,74 @@ def test_generic_plot_consumes_every_major_native_result_family() -> None:
 
 
 @pytest.mark.parametrize("plotter", [plot_results, plot_point_optimization_results])
-def test_sparse_dashboard_uses_recorded_iteration_coordinates(plotter: object) -> None:
-    """History panels use retained iteration coordinates [0,1,3,6]."""
+def test_sparse_dashboard_uses_recorded_iteration_coordinates(
+    plotter: Callable[..., PlotResult],
+) -> None:
+    """History panels use retained iteration coordinates [0,1,3,6].
+
+    Parameters
+    ----------
+    plotter : Callable[..., PlotResult]
+        Plot function selected by pytest; it must preserve the supplied result's
+        recorded data. Cases: ``plot_results``, ``plot_point_optimization_results``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Retaining iterations one, three, and six leaves gaps in optimization time.
+    Plotting [0, 1, 2, 3] would falsely compress that work.
+
+    Regression: Prevent sparse history from using consecutive instead of recorded iterations.
+    """
     plotted = plotter(sparse_gradient_result())
     np.testing.assert_allclose(plotted.axes[0].lines[0].get_xdata(), [0, 1, 3, 6], atol=1e-12)
 
 
 def test_result_dashboard_controls_surface_constraints_layout_and_renderer() -> None:
-    """Independent surface/constraint switches and stairs rendering remain available."""
+    """Independent surface/constraint switches and stairs rendering remain available.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Independent switches select surfaces and residual contours. Projected mesh and
+    scatter coordinates must represent the analytic sum-of-squares heights,
+    regardless of artist depth ordering.
+
+    Regression: Prevent ignored dashboard controls, constraint styles, or surface geometry.
+    """
 
     result = gradient_trace_result()
     called = 0
 
-    def constraints(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def constraints(points: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Count constraint queries and return x0 - 0.25 and x1 + 0.25.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Inequality and equality columns x0 - 0.25 and x1 + 0.25, each shape (n_rows,
+            1). Their zero contours are perpendicular lines.
+
+        Notes
+        -----
+        The literal output is ``(points[:, [0]] - 0.25, points[:, [1]] + 0.25)``.
+        """
         nonlocal called
         called += 1
         return points[:, [0]] - 0.25, points[:, [1]] + 0.25
@@ -374,10 +579,28 @@ def test_result_dashboard_controls_surface_constraints_layout_and_renderer() -> 
     assert all(position.colspan.start == 0 and position.colspan.stop == 1 for position in positions)
     assert len({position.rowspan.start for position in positions}) == len(positions)
 
-    surface_samples: list[np.ndarray] = []
+    surface_samples: list[FloatArray] = []
 
-    def surface_objective(points: np.ndarray) -> np.ndarray:
-        """Retain supplied surface nodes and return their analytic heights."""
+    def surface_objective(points: FloatArray) -> FloatArray:
+        """Retain supplied surface nodes and return their analytic heights.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``np.sum(points ** 2, axis=1)``, with one output row per
+            input design.
+
+        Notes
+        -----
+        The surface height is the sum of squared coordinates. Copies of grid nodes let
+        the test compare independently projected mesh vertices.
+        """
         surface_samples.append(points.copy())
         return np.sum(points**2, axis=1)
 
@@ -429,7 +652,29 @@ def test_result_dashboard_controls_surface_constraints_layout_and_renderer() -> 
     ("keyword", "value"), [("line_type", "invalid"), ("subplot_structure", "diagonal")]
 )
 def test_result_dashboard_rejects_unknown_renderer_and_layout(keyword: str, value: str) -> None:
-    """The history renderer and the subplot layout accept only their documented values."""
+    """The history renderer and the subplot layout accept only their documented values.
+
+    Parameters
+    ----------
+    keyword : str
+        Invalid options field whose name must appear in the validation error. Cases:
+        ``'line_type'``, ``'subplot_structure'``.
+    value : str
+        Deliberately invalid control from the parameter table, rather than a
+        supported numerical input. Cases: ``'invalid'``, ``'diagonal'``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Renderer and subplot-layout strings select defined drawing behaviors. Unknown
+    strings must fail rather than silently select an unrelated display.
+
+    Regression: Prevent unknown history renderers or subplot layouts from being accepted.
+    """
     with pytest.raises(ValueError, match=keyword):
         plot_point_optimization_results(
             gradient_trace_result(), show_contour=False, show_surface=False, **{keyword: value}
@@ -437,10 +682,42 @@ def test_result_dashboard_rejects_unknown_renderer_and_layout(keyword: str, valu
 
 
 def test_default_dashboard_respects_fixed_design_coordinates() -> None:
-    """Both contour sampling and derivative arrows stay inside the model domain."""
+    """Both contour sampling and derivative arrows stay inside the model domain.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The model domain is {0} x [0, 1]. Plotting must preserve its fixed coordinate
+    during both grid sampling and derivative-arrow construction.
+
+    Regression: Prevent contour or derivative plotting from perturbing a fixed design coordinate.
+    """
 
     def objective(points: FloatArray) -> FloatArray:
-        """Reject perturbations of the fixed coordinate."""
+        """Reject perturbations of the fixed coordinate.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``points[:, 1] ** 2``, with one output row per input design.
+
+        Notes
+        -----
+        The model domain is {0} x [0, 1]. Grid and derivative sampling must respect the
+        fixed first coordinate.
+        """
         np.testing.assert_allclose(points[:, 0], 0.0, rtol=0.0, atol=1e-12)
         assert np.all((points[:, 1] >= 0.0) & (points[:, 1] <= 1.0))
         return points[:, 1] ** 2
@@ -454,12 +731,51 @@ def test_default_dashboard_respects_fixed_design_coordinates() -> None:
 
 
 def test_failed_plot_keeps_caller_figure_and_releases_its_own() -> None:
-    """A model error during contour construction cannot leak pyplot figures."""
+    """A model error during contour construction cannot leak pyplot figures.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Figure ownership is distinct from current pyplot state. An exception must close
+    figures allocated by the failed plot and preserve the caller's existing figure.
+
+    Regression: Prevent drawing failures from leaking owned figures or closing caller figures.
+    """
     existing = plt.figure()
     previous = set(plt.get_fignums())
 
-    def objective(points: FloatArray) -> FloatArray:
-        """Raise a controlled model failure after the plot allocates its figure."""
+    def objective(points: FloatArray) -> NoReturn:
+        """Raise a controlled model failure after the plot allocates its figure.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        None
+            This callback never returns.
+
+        Raises
+        ------
+        ValueError
+            Controlled model failure after figure allocation, used to check drawing
+            cleanup.
+
+        Notes
+        -----
+        The plotting routine is expected to call this model during contour construction.
+        The deliberate error checks figure cleanup after the routine allocates its own
+        figure.
+        """
         raise ValueError("controlled_model_failure")
 
     with pytest.raises(ValueError, match="controlled_model_failure"):
@@ -475,11 +791,40 @@ def test_failed_plot_keeps_caller_figure_and_releases_its_own() -> None:
 def test_contour_overlay_on_supplied_axes_keeps_the_existing_contours() -> None:
     """A second contour drawn on the first plot's axes adds its levels to that axes.
 
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
     The colorbar of the first plot is a separate axes and receives no contours.
+
+    Regression: Prevent overlays from clearing contours or drawing into colorbar axes.
     """
 
     def objective(points: FloatArray) -> FloatArray:
-        """Return a scalar quadratic for each contour point."""
+        """Return a scalar quadratic for each contour point.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``np.sum(points * points, axis=1)``, with one output row per
+            input design.
+
+        Notes
+        -----
+        The quadratic is defined on the unit square. Its unchanged contour levels
+        distinguish additive overlays from clearing caller axes.
+        """
         return np.sum(points * points, axis=1)
 
     bounds = Bounds([0.0, 0.0], [1.0, 1.0])
@@ -497,7 +842,23 @@ def test_contour_overlay_on_supplied_axes_keeps_the_existing_contours() -> None:
 
 
 def test_contour_reuses_axes_and_controls_colorbar_aspect_and_limits() -> None:
-    """Contour display policies work on a caller-owned figure."""
+    """Contour display policies work on a caller-owned figure.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A supplied axes belongs to its caller. Disabling the colorbar must leave that
+    axes as the figure's only axes, with the requested finite limits and grid
+    visibility.
+
+    Regression: Prevent ignored caller axes, display limits, or grid/colorbar controls.
+    """
 
     problem = quadratic_problem(2)
     figure = Figure()
@@ -537,7 +898,31 @@ def test_single_view_plots_draw_into_a_supplied_axes(
 ) -> None:
     """A supplied axes receives the recorded samples without a new figure.
 
-    The expected rows are (step size, objective) trials or (design, objective) evaluations.
+    Parameters
+    ----------
+    plotter : Callable[..., PlotResult]
+        Plot function selected by pytest; it must preserve the supplied result's
+        recorded data. Cases: ``plot_line_search``,
+        ``plot_point_line_search_progress``, ``plot_bayesian``.
+    result_factory : Callable[[], OptimizationResult]
+        Zero-argument fixture constructor for the recorded line-search or Bayesian
+        samples. Cases: ``gradient_trace_result``, ``bayesian_stage_result``.
+    expected : list[list[float]]
+        Expected output for the selected case, computed from the literal fixture or
+        analytic contract. Cases: ``[[0.0, 1.28], [0.5, 0.5]]``, ``[[-0.5, 0.5625],
+        [0.0, 0.0625], [0.5, 0.0625], [0.25, 0.0], [0.125, 0.015625]]``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The expected rows are (step size, objective) trials or (design, objective)
+    evaluations.
+
+    Regression: Prevent single-view plots from replacing caller artists or adding figures.
     """
     result = result_factory()
     figure, axis = plt.subplots()
@@ -571,11 +956,48 @@ def test_single_view_plots_draw_into_a_supplied_axes(
 def test_least_squares_default_dashboard_uses_finite_model_points(
     plotter: Callable[..., PlotResult],
 ) -> None:
-    """Contours, surfaces and gradient arrows can render an unbounded least-squares result."""
-    observed: list[np.ndarray] = []
+    """Contours, surfaces and gradient arrows can render an unbounded least-squares
+    result.
 
-    def residual(points: np.ndarray) -> np.ndarray:
-        """Retain model inputs to verify finite plot evaluation coordinates."""
+    Parameters
+    ----------
+    plotter : Callable[..., PlotResult]
+        Plot function selected by pytest; it must preserve the supplied result's
+        recorded data. Cases: ``plot_results``, ``plot_point_optimization_results``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Infinite optimization bounds are valid, but renderer coordinates must be finite.
+    The observed solution path supplies finite contour, surface, and arrow extents.
+
+    Regression: Prevent infinite least-squares bounds from producing nonfinite plot coordinates.
+    """
+    observed: list[FloatArray] = []
+
+    def residual(points: FloatArray) -> FloatArray:
+        """Retain model inputs to verify finite plot evaluation coordinates.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Residual matrix points - [2, -1], shape (n_rows, 2); also record a copy of
+            every queried batch.
+
+        Notes
+        -----
+        The literal output is ``points - [2.0, -1.0]``.
+        """
         observed.append(points.copy())
         return points - [2.0, -1.0]
 
@@ -597,9 +1019,21 @@ def test_least_squares_default_dashboard_uses_finite_model_points(
 
 
 def test_unbounded_normalization_uses_history_range_per_coordinate() -> None:
-    """Unbounded coordinates use observed ranges; bounded coordinates retain bound scaling.
+    """Unbounded coordinates use observed ranges; bounded coordinates retain bound
+    scaling.
 
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
     Each coordinate uses its own finite bound interval or observed range.
+
+    Regression: Prevent unbounded or fixed coordinates from producing invalid normalized histories.
     """
     result = _recorded_result(
         [[10.0, 0.0, 7.0, 5.0], [15.0, 1.0, 7.0, 5.0], [20.0, 2.0, 7.0, 5.0]],
@@ -622,7 +1056,24 @@ def test_unbounded_normalization_uses_history_range_per_coordinate() -> None:
 
 
 def test_history_only_dashboard_does_not_evaluate_unbounded_normalization() -> None:
-    """History-only panels avoid invalid arithmetic when normalization is not requested."""
+    """History-only panels avoid invalid arithmetic when normalization is not
+    requested.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    History-only panels need recorded coordinates, not normalization. Computing
+    infinity minus infinity for an unused normalization would create avoidable
+    invalid arithmetic.
+
+    Regression: Prevent disabled normalization from doing invalid arithmetic on unbounded intervals.
+    """
     result = _recorded_result([[0.0, 0.0], [2.0, -1.0]], [-np.inf, -np.inf], [np.inf, np.inf])
     with np.errstate(invalid="raise", divide="raise"):
         plotted = plot_point_optimization_results(
@@ -651,7 +1102,35 @@ def test_missing_display_bounds_use_finite_history_extent(
     upper: float,
     points: list[list[float]],
 ) -> None:
-    """The design-variable panel encloses the trajectory and keeps every finite bound face."""
+    """The design-variable panel encloses the trajectory and keeps every finite bound
+    face.
+
+    Parameters
+    ----------
+    lower : float
+        Coordinate lower bounds. Outward negative infinity denotes an absent lower
+        face. Cases: ``0.0``, ``-np.inf``.
+    upper : float
+        Coordinate upper bounds. Outward positive infinity denotes an absent upper
+        face. Cases: ``np.inf``, ``0.0``.
+    points : list[list[float]]
+        Finite recorded design rows inside the selected one-sided or unrestricted
+        interval. Cases: ``[[2.0], [3.0]]``, ``[[-3.0], [-1.0]]``, ``[[0.0]]``,
+        ``[[7.0]]``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Observed finite history supplies each missing display endpoint. Finite bound
+    faces remain exact, while a stationary history still needs nonzero visible
+    width.
+
+    Regression: Prevent missing display bounds from clipping history or collapsing axes.
+    """
     plotted = plot_point_optimization_results(
         _recorded_result(points, [lower], [upper]),
         design_variable_names=("x",),
@@ -672,12 +1151,56 @@ def test_missing_display_bounds_use_finite_history_extent(
 
 
 def _recording_result(
-    points: list[list[float]], lower: list[float], upper: list[float], evaluated: list[np.ndarray]
+    points: list[list[float]], lower: list[float], upper: list[float], evaluated: list[FloatArray]
 ) -> OptimizationResult:
-    """Return a recorded quadratic trace whose objective appends every evaluated row."""
+    """Return a recorded quadratic trace whose objective appends every evaluated row.
 
-    def objective(samples: np.ndarray) -> np.ndarray:
-        """Record the plotted samples and return their squared norms."""
+    Parameters
+    ----------
+    points : list[list[float]]
+        Nonempty finite trajectory rows of equal width; stored values are sums of
+        squared coordinates.
+    lower : list[float]
+        Coordinate lower bounds. Outward negative infinity denotes an absent lower
+        face.
+    upper : list[float]
+        Coordinate upper bounds. Outward positive infinity denotes an absent upper
+        face.
+    evaluated : list[FloatArray]
+        Mutable local list receiving copies of every plotted objective batch.
+
+    Returns
+    -------
+    OptimizationResult
+        Controlled solve result with its returned design, objective, termination
+        status, and available evidence.
+
+    Notes
+    -----
+    The retained values come from the analytic quadratic. Replacing only its
+    callback exposes grid requests while keeping the result history fixed.
+    """
+
+    def objective(samples: FloatArray) -> FloatArray:
+        """Record the plotted samples and return their squared norms.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``np.sum(samples ** 2, axis=1)``, with one output row per
+            input design.
+
+        Notes
+        -----
+        Squared norms give analytic contour heights. Recording copies avoids changes
+        caused by later reuse of a grid buffer.
+        """
         evaluated.append(samples.copy())
         return np.sum(samples**2, axis=1)
 
@@ -689,8 +1212,32 @@ def _recording_result(
 def test_contour_grid_spans_finite_bounds_or_the_recorded_history(
     use_bounds: bool, expected: list[float]
 ) -> None:
-    """Finite bounds give the contour interval [-10, 10]. The history option gives [1, 2]."""
-    evaluated: list[np.ndarray] = []
+    """Finite bounds give the contour interval [-10, 10].
+
+    Parameters
+    ----------
+    use_bounds : bool
+        True samples the finite design bounds; False uses the recorded-history
+        extent within the domain. Cases: ``True``, ``False``.
+    expected : list[float]
+        Expected output for the selected case, computed from the literal fixture or
+        analytic contract. Cases: ``[-10.0, 10.0]``, ``[1.0, 2.0]``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The history option gives [1, 2].
+
+    The controlled quadratic records every grid callback. Minima and maxima of those
+    rows distinguish the full [-10, 10] box from history extent [1, 2].
+
+    Regression: Prevent contour selection from ignoring bounds or requested history extent.
+    """
+    evaluated: list[FloatArray] = []
     result = _recording_result([[1.0, 1.0], [2.0, 2.0]], [-10.0, -10.0], [10.0, 10.0], evaluated)
     plot_point_optimization_results(
         result, show_surface=False, contour_resolution=5, contour_use_design_space_limits=use_bounds
@@ -706,9 +1253,24 @@ def test_contour_grid_spans_finite_bounds_or_the_recorded_history(
 def test_contour_grid_respects_one_sided_and_fixed_domains(use_bounds: bool) -> None:
     """Display padding never sends objective samples beyond a finite or fixed bound.
 
+    Parameters
+    ----------
+    use_bounds : bool
+        True samples the finite design bounds; False uses the recorded-history
+        extent within the domain. Cases: ``True``, ``False``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
     The first coordinate lies on [0, inf). The second coordinate is fixed at 7.
+
+    Regression: Prevent display padding from evaluating beyond a finite or fixed domain face.
     """
-    evaluated: list[np.ndarray] = []
+    evaluated: list[FloatArray] = []
     result = _recording_result([[0.0, 7.0]], [0.0, 7.0], [np.inf, 7.0], evaluated)
     plot_point_optimization_results(
         result, show_surface=False, contour_resolution=5, contour_use_design_space_limits=use_bounds
@@ -726,7 +1288,23 @@ def test_stationary_unbounded_history_has_drawable_contours(
 ) -> None:
     """A result without optimization steps still receives a nondegenerate finite view.
 
-    Constant-data padding provides nonzero display width for a history with no movement.
+    Parameters
+    ----------
+    plotter : Callable[..., PlotResult]
+        Plot function selected by pytest; it must preserve the supplied result's
+        recorded data. Cases: ``plot_results``, ``plot_point_optimization_results``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Constant-data padding provides nonzero display width for a history with no
+    movement.
+
+    Regression: Prevent stationary unbounded histories from losing valid contour geometry.
     """
     result = _recorded_result([[2.0, -1.0]], [-np.inf, -np.inf], [np.inf, np.inf])
     if plotter is plot_point_optimization_results:
@@ -774,20 +1352,92 @@ def test_stationary_unbounded_history_has_drawable_contours(
 def test_program_callback_options_reach_generic_landscape_and_rendering(
     solver: Callable[..., OptimizationResult], power: int, expected: list[list[float]]
 ) -> None:
-    """Recover a configured model, evaluate its literal grid, and render a hidden generic plot.
+    """Recover a configured model, evaluate its literal grid, and render a hidden
+    generic plot.
 
-    Callback arguments become model coefficients, so the recovered problem keeps their effects.
-    The grid rows hold y = 0, 0.5, and 1. The columns hold x = 0, 0.5, and 1.
+    Parameters
+    ----------
+    solver : Callable[..., OptimizationResult]
+        Solver selected by the parameter table; every case must satisfy the stated
+        result contract. Cases: ``optimization_linear_programming``,
+        ``optimization_quadratic_programming``.
+    power : int
+        Polynomial degree, one for the linear program or two for the quadratic
+        program. Cases: ``1``, ``2``.
+    expected : list[list[float]]
+        Expected output for the selected case, computed from the literal fixture or
+        analytic contract. Cases: ``[[0, 1.5, 3], [3, 4.5, 6], [6, 7.5, 9]]``,
+        ``[[0, 0.75, 3], [1.5, 2.25, 4.5], [6, 6.75, 9]]``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Callback arguments become model coefficients, so the recovered problem keeps
+    their effects. The grid rows hold y = 0, 0.5, and 1. The columns hold x = 0,
+    0.5, and 1.
+
+    The configured degree-one and degree-two formulas produce independent literal
+    grid values. Drawing must keep the caller's figure and respect the hidden-figure
+    option.
+
+    Regression: Prevent lost program callback options or ignored hidden-rendering controls.
     """
 
-    def objective(points: np.ndarray, *, scale: float, degree: int) -> np.ndarray:
-        """Return a scaled affine or quadratic value for each supplied design row."""
+    def objective(points: FloatArray, *, scale: float, degree: int) -> FloatArray:
+        """Return a scaled affine or quadratic value for each supplied design row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+        scale : float
+            Finite objective multiplier, three in the recovered-program grid test.
+        degree : int
+            Polynomial degree, one for affine recovery or two for quadratic recovery.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``scale * (points[:, 0] ** degree + 2 * points[:, 1] **
+            degree)``, with one output row per input design.
+
+        Notes
+        -----
+        On the unit square, degree one gives an affine objective and degree two a
+        quadratic objective. Recovery must preserve the supplied scale three.
+        """
         return scale * (points[:, 0] ** degree + 2 * points[:, 1] ** degree)
 
     def constraints(
-        points: np.ndarray, *, x_limit: float, y_target: float
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """Return configured affine inequality and equality residuals."""
+        points: FloatArray, *, x_limit: float, y_target: float
+    ) -> tuple[FloatArray, FloatArray]:
+        """Return configured affine inequality and equality residuals.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+        x_limit : float
+            First-coordinate inequality limit, 0.4 in the configured callback test.
+        y_target : float
+            Second-coordinate equality target, 0.6 in the configured callback test.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Inequality x0 - x_limit and equality x1 - y_target, each a vector of shape
+            (n_rows,).
+
+        Notes
+        -----
+        The literal output is ``(points[:, 0] - x_limit, points[:, 1] - y_target)``.
+        """
         return points[:, 0] - x_limit, points[:, 1] - y_target
 
     caller, caller_axes = plt.subplots()
@@ -822,7 +1472,19 @@ def test_program_callback_options_reach_generic_landscape_and_rendering(
 def test_omitted_gradient_evidence_is_unavailable() -> None:
     """Empty retained derivatives never plot as measured zero gradients.
 
-    A missing derivative array cannot be interpreted as a measured stationary gradient.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A missing derivative array cannot be interpreted as a measured stationary
+    gradient.
+
+    Regression: Prevent omitted derivative evidence from being plotted as measured zero gradients.
     """
     result = steepest_descent(
         OptimizationProblem.from_bounds(lambda points: points[:, 0] ** 2, [[0.0]], [-2.0], [2.0]),
@@ -833,7 +1495,22 @@ def test_omitted_gradient_evidence_is_unavailable() -> None:
 
 
 def _pareto_result() -> MultiobjectiveOptimizationResult:
-    """Provide two literal tradeoffs and a larger visible population."""
+    """Provide two literal tradeoffs and a larger visible population.
+
+    This function takes no arguments.
+
+    Returns
+    -------
+    MultiobjectiveOptimizationResult
+        Two literal tradeoffs and a separate three-member final population for
+        drawing tests.
+
+    Notes
+    -----
+    The archive contains (0.75, 0.25) and (0.25, 0.75). A distinct final population
+    detects accidental replacement of the archive when population drawing is
+    disabled.
+    """
     return MultiobjectiveOptimizationResult(
         problem=single_step_result().problem,
         pareto_designs=np.array([[0.75], [0.25]]),
@@ -850,7 +1527,23 @@ def _pareto_result() -> MultiobjectiveOptimizationResult:
 
 
 def test_hidden_pareto_population_keeps_sorted_archive_front() -> None:
-    """Without the population, the first line is the archive front sorted by objective one."""
+    """Without the population, the first line is the archive front sorted by objective
+    one.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The Pareto archive and final population are distinct retained evidence. Sorting
+    the archive by its first objective gives (0.25, 0.75) before (0.75, 0.25).
+
+    Regression: Prevent population hiding from removing or misordering the Pareto front.
+    """
     plotted = plot_point_multiobjective_optimization_results(
         _pareto_result(), show_population=False
     )

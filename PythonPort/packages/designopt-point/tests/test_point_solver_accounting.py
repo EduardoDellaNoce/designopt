@@ -27,6 +27,7 @@ import numpy as np
 import pytest
 from numpy.random import default_rng
 from numpy.testing import assert_allclose
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray
 from designopt.point import EvaluationBudgetExceededError, solve
@@ -82,8 +83,26 @@ from designopt.point.results import (
 )
 
 
-def _shifted_bowl(initial: object = np.array([[-1.5, 1.5]])) -> OptimizationProblem:
-    """Return a simple bounded two-dimensional bowl."""
+def _shifted_bowl(initial: ArrayLike = ((-1.5, 1.5),)) -> OptimizationProblem:
+    """Return a simple bounded two-dimensional bowl.
+
+    Parameters
+    ----------
+    initial : ArrayLike, optional
+        Finite initial design rows with two coordinates inside [-2, 2] per coordinate.
+        The default is [[-1.5, 1.5]].
+
+    Returns
+    -------
+    OptimizationProblem
+        Squared-distance problem on [-2, 2] in each coordinate, with the supplied
+        initial rows, minimum at (0.25, -0.5), and no nonlinear constraints.
+
+    Notes
+    -----
+    The objective is squared distance to (0.25, -0.5) on [-2, 2] in each coordinate.
+    The initial rows affect only the start, not the analytic minimizer.
+    """
 
     center = np.array([0.25, -0.5])
     return OptimizationProblem.from_bounds(
@@ -96,7 +115,21 @@ def _shifted_bowl(initial: object = np.array([[-1.5, 1.5]])) -> OptimizationProb
 
 
 def _active_boundary_problem() -> OptimizationProblem:
-    """Return a one-dimensional problem with optimum at the active boundary x=1."""
+    """Return a one-dimensional problem with optimum at the active boundary x=1.
+
+    This function takes no arguments.
+
+    Returns
+    -------
+    OptimizationProblem
+        Controlled problem with the stated objective, coordinate domain, and
+        optional constraints.
+
+    Notes
+    -----
+    The domain is [0, 3], started at 0.25, with inequality x <= 1. The unconstrained
+    minimum two projects to constrained optimum one with objective one.
+    """
 
     return OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 2.0) ** 2,
@@ -114,17 +147,72 @@ def test_counts_cover_actual_objective_and_constraint_rows(
 ) -> None:
     """Returned counts include initial, Jacobian, callback, and final checking work.
 
-    The same boundary reports the wall-clock time of the call as a finite nonnegative number.
+    Parameters
+    ----------
+    solver : Callable[..., OptimizationResult]
+        Solver selected by the parameter table; every case must satisfy the stated
+        result contract. Cases: ``scipy_minimize``,
+        ``sequential_linear_programming``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The same boundary reports the wall-clock time of the call as a finite
+    nonnegative number.
+
+    Regression: Prevent callback or derivative work from being omitted from row/batch counts.
     """
     rows = {"objective": 0, "constraints": 0}
     batches = {"objective": 0, "constraints": 0}
 
-    def objective(points: np.ndarray) -> np.ndarray:
+    def objective(points: FloatArray) -> FloatArray:
+        """Count objective rows and batches while evaluating (x - 0.7)**2.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``(points[:, 0] - 0.7) ** 2``, with one output row per input
+            design.
+
+        Notes
+        -----
+        On [0, 1], the quadratic minimum is x = 0.7. Independent row and call counters
+        include numerical probes and final checks.
+        """
         rows["objective"] += len(points)
         batches["objective"] += 1
         return (points[:, 0] - 0.7) ** 2
 
-    def inequality(points: np.ndarray) -> np.ndarray:
+    def inequality(points: FloatArray) -> FloatArray:
+        """Count inequality rows and batches while evaluating x - 0.8.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``points[:, :1] - 0.8``, with one output row per input
+            design.
+
+        Notes
+        -----
+        The inequality x <= 0.8 permits the objective minimum x = 0.7. Count each
+        requested batch independently of its row count.
+        """
         rows["constraints"] += len(points)
         batches["constraints"] += 1
         return points[:, :1] - 0.8
@@ -162,21 +250,93 @@ def test_counts_match_rows_seen_by_separate_callbacks(
     solver: Callable[..., OptimizationResult],
     controls: type[LocalOptions | PopulationOptions | SamplingOptions],
 ) -> None:
-    """Objective and independent constraint callback rows include final validation."""
+    """Objective and independent constraint callback rows include final validation.
+
+    Parameters
+    ----------
+    solver : Callable[..., OptimizationResult]
+        Solver selected by the parameter table; every case must satisfy the stated
+        result contract. Cases: ``steepest_descent``, ``conjugate_gradient``,
+        ``quasi_newton``, ``modified_newton``, ``differential_evolution``,
+        ``sampling_optimization``.
+    controls : type[LocalOptions | PopulationOptions | SamplingOptions]
+        Options constructor matched to the selected solver family. Cases:
+        ``LocalOptions``, ``DifferentialEvolutionOptions``, ``SamplingOptions``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Regression: Prevent separate constraint calls from losing their individual row counts.
+    """
     observed = {"objective": 0, "inequality": 0, "equality": 0}
 
     def objective(x: FloatArray) -> FloatArray:
-        """Count controlled objective rows."""
+        """Count controlled objective rows.
+
+        Parameters
+        ----------
+        x : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``x[:, 0] ** 2``, with one output row per input design.
+
+        Notes
+        -----
+        The domain [0, 1] contains the zero minimum at x = 0. Independent counters
+        measure only rows admitted to the user callback.
+        """
         observed["objective"] += len(x)
         return x[:, 0] ** 2
 
     def inequality(x: FloatArray) -> FloatArray:
-        """Count controlled inequality callback rows."""
+        """Count controlled inequality callback rows.
+
+        Parameters
+        ----------
+        x : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``x[:, 0] - 1.0``, with one output row per input design.
+
+        Notes
+        -----
+        The full box [0, 1] satisfies x - 1 <= 0, so this callback changes accounting
+        without obstructing the known minimum.
+        """
         observed["inequality"] += len(x)
         return x[:, 0] - 1.0
 
     def equality(x: FloatArray) -> FloatArray:
-        """Count controlled equality callback rows."""
+        """Count controlled equality callback rows.
+
+        Parameters
+        ----------
+        x : FloatArray
+            Finite real design vector, shape (1,), for the stated polynomial or residual
+            function.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``np.zeros(len(x))``, with one output row per input design.
+
+        Notes
+        -----
+        A zero equality holds for every row. Its separate callback must still contribute
+        its own work to the constraint total.
+        """
         observed["equality"] += len(x)
         return np.zeros(len(x))
 
@@ -218,7 +378,39 @@ def test_final_feasibility_uses_both_configured_channels(
     expected: bool,
     channel: str,
 ) -> None:
-    """Strict and relaxed residual tolerances determine final feasibility separately."""
+    """Strict and relaxed residual tolerances determine final feasibility separately.
+
+    Parameters
+    ----------
+    solver : Callable[..., OptimizationResult]
+        Solver selected by the parameter table; every case must satisfy the stated
+        result contract. Cases: ``steepest_descent``, ``conjugate_gradient``,
+        ``quasi_newton``, ``modified_newton``, ``differential_evolution``.
+    controls : type[LocalOptions | PopulationOptions | SamplingOptions]
+        Options constructor matched to the selected solver family. Cases:
+        ``LocalOptions``, ``DifferentialEvolutionOptions``.
+    tolerance : float
+        Positive configured residual tolerance, applied independently to the
+        selected channel. Cases: ``1e-10``, ``0.001``.
+    residual : float
+        Constant residual compared with the selected strict or relaxed tolerance.
+        Cases: ``5e-07``, ``5e-05``.
+    expected : bool
+        Expected output for the selected case, computed from the literal fixture or
+        analytic contract. Cases: ``False``, ``True``.
+    channel : str
+        Inequality or equality channel whose residual determines final feasibility.
+        Cases: ``'inequality'``, ``'equality'``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Regression: Prevent either residual channel from using a different final feasibility tolerance.
+    """
     constraints = NonlinearConstraints(
         inequality=lambda x: np.full(len(x), residual if channel == "inequality" else -1.0),
         equality=lambda x: np.full(len(x), residual if channel == "equality" else 0.0),
@@ -242,10 +434,27 @@ def test_final_feasibility_uses_both_configured_channels(
 def test_budget_stop_is_never_success(method: str) -> None:
     """A run that ends at its iteration or evaluation budget is not a success.
 
-    The problems have no constraints, so every returned design or archive is feasible.
-    ``feasible`` then marks a usable incumbent, while the MAX_* status and ``success=False``
-    state that no convergence rule held. Generated sampling processes its whole
-    ``max_evaluations`` cap, so it is an evaluation-budget stop too.
+    Parameters
+    ----------
+    method : str
+        Selected search, derivative, or optimization method from the parameter
+        table. Cases: ``'sampling'``, ``'pareto_search'``, ``'bayesian'``,
+        ``'steepest_descent'``, ``'differential_evolution'``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The problems have no constraints, so every returned design or archive is
+    feasible. ``feasible`` then marks a usable incumbent, while the MAX_* status and
+    ``success=False`` state that no convergence rule held. Generated sampling
+    processes its whole ``max_evaluations`` cap, so it is an evaluation-budget stop
+    too.
+
+    Regression: Prevent feasible work-limit incumbents from reporting successful convergence.
     """
     scalar = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 0.2) ** 2, [0.8], [0.0], [1.0]
@@ -283,12 +492,41 @@ def test_budget_stop_is_never_success(method: str) -> None:
 
 
 def test_hard_budget_reports_nonconvergence_without_exceeding_callback_rows() -> None:
-    """A rejected next batch retains a captured feasible incumbent (best candidate so far) and
-    actual work.
+    """A rejected next batch retains a captured feasible incumbent (best candidate so
+    far) and actual work.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Regression: Prevent hard-budget denial from exceeding the cap or losing the incumbent.
     """
     observed = []
 
-    def objective(points: np.ndarray) -> np.ndarray:
+    def objective(points: FloatArray) -> FloatArray:
+        """Record objective rows and return their squared first coordinates.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``points[:, 0] ** 2``, with one output row per input design.
+
+        Notes
+        -----
+        The total budget admits only the start x = 0.5, whose objective is 0.25. Later
+        denied batches must not reach this callback.
+        """
         observed.extend(points[:, 0])
         return points[:, 0] ** 2
 
@@ -307,13 +545,42 @@ def test_hard_budget_reports_nonconvergence_without_exceeding_callback_rows() ->
 def test_native_budget_includes_derivative_and_line_search_rows() -> None:
     """A Python method's numerical work shares the same actual-row cap.
 
-    Three rows pay for the initial value and the two central gradient probes. The first
-    line-search trial does not fit, so the run returns the last accepted design, the start,
-    with MAX_EVALUATIONS instead of raising.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Three rows pay for the initial value and the two central gradient probes. The
+    first line-search trial does not fit, so the run returns the last accepted
+    design, the start, with MAX_EVALUATIONS instead of raising.
+
+    Regression: Prevent derivatives or line searches from escaping the shared callback budget.
     """
     rows = []
 
-    def objective(points: np.ndarray) -> np.ndarray:
+    def objective(points: FloatArray) -> FloatArray:
+        """Record admitted objective rows while evaluating x**2.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``points[:, 0] ** 2``, with one output row per input design.
+
+        Notes
+        -----
+        The three-row cap pays for the start and two central gradient probes. Appended
+        coordinates reveal any extra line-search work.
+        """
         rows.extend(points[:, 0])
         return points[:, 0] ** 2
 
@@ -362,12 +629,35 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
 def test_zero_budget_returns_the_initial_design_without_an_objective(
     solver: Callable[..., OptimizationResult],
 ) -> None:
-    """A budget that denies the initial evaluation returns the start with a NaN objective.
+    """A budget that denies the initial evaluation returns the start with a NaN
+    objective.
 
+    Parameters
+    ----------
+    solver : Callable[..., OptimizationResult]
+        Solver selected by the parameter table; every case must satisfy the stated
+        result contract. Cases: ``steepest_descent``, ``conjugate_gradient``,
+        ``quasi_newton``, ``modified_newton``, ``limited_memory_bfgs``,
+        ``trust_region``, ``differential_evolution``, ``genetic_algorithm``,
+        ``particle_swarm``, ``partial(bayesian_optimization,
+        options=BayesianOptions(initial_evaluations=1))``,
+        ``partial(sampling_optimization, options=SamplingOptions(max_evaluations=4,
+        rng=3))``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
     No design has an accepted value, so the objective is unavailable. The status
-    MAX_EVALUATIONS states that the budget, not a convergence test, ended the run. The
-    population methods return their first planned row, which is the supplied design. No
-    evaluated design exists to qualify, so ``feasible`` is None also without constraints.
+    MAX_EVALUATIONS states that the budget, not a convergence test, ended the run.
+    The population methods return their first planned row, which is the supplied
+    design. No evaluated design exists to qualify, so ``feasible`` is None also
+    without constraints.
+
+    Regression: Prevent denied starts from inventing objective or feasibility evidence.
     """
     problem = OptimizationProblem(
         lambda points: points[:, 0] ** 2,
@@ -405,15 +695,38 @@ def test_zero_budget_returns_the_initial_design_without_an_objective(
 def test_finite_budget_qualifies_a_population_design_without_a_new_constraint_row(
     solver: Callable[..., OptimizationResult],
 ) -> None:
-    """Under a finite budget, the final check reuses the constraint rows observed with the design.
+    """Under a finite budget, the final check reuses the constraint rows observed with
+    the design.
 
-    Every objective batch also evaluates the inequality ``0.9 - x1 <= 0``, so each objective row
-    costs one constraint row. The merit ignores the constraint (penalty constant zero), so the
-    returned population design can be infeasible and can come from an earlier generation. The
-    deterministic constraint gives every observation of that design the same verdict, so the
-    final check reuses those observations (its constraint witness) and adds no constraint row,
-    and ``feasible`` agrees with the constraint at the returned design. This is the rule
-    for the population solvers.
+    Parameters
+    ----------
+    solver : Callable[..., OptimizationResult]
+        Solver selected by the parameter table; every case must satisfy the stated
+        result contract. Cases: ``partial(differential_evolution,
+        options=DifferentialEvolutionOptions(population_size=4, max_iterations=3,
+        rng=45))``, ``partial(genetic_algorithm,
+        options=GeneticAlgorithmOptions(population_size=4, max_iterations=3,
+        rng=45))``, ``partial(particle_swarm,
+        options=ParticleSwarmOptions(population_size=4, max_iterations=3,
+        rng=45))``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Every objective batch also evaluates the inequality ``0.9 - x1 <= 0``, so each
+    objective row costs one constraint row. The merit ignores the constraint
+    (penalty constant zero), so the returned population design can be infeasible and
+    can come from an earlier generation. The deterministic constraint gives every
+    observation of that design the same verdict, so the final check reuses those
+    observations (its constraint witness) and adds no constraint row, and
+    ``feasible`` agrees with the constraint at the returned design. This is the
+    rule for the population solvers.
+
+    Regression: Prevent redundant population qualification rows despite reusable observations.
     """
     problem = OptimizationProblem(
         lambda points: np.sum((points - np.array([0.2, 0.8])) ** 2, axis=1),
@@ -428,30 +741,78 @@ def test_finite_budget_qualifies_a_population_design_without_a_new_constraint_ro
 
 
 def test_conflicting_equal_population_observations_leave_feasibility_unavailable() -> None:
-    """Equal population members with conflicting verdicts do not certify the returned design.
+    """Equal population members with conflicting verdicts do not certify the returned
+    design.
 
-    Differential evolution keeps no witness of its own. Its four initial members are all
-    x = 0, and the first column of the two-column objective, [2, 0, 3, 4], makes the second
-    member the accepted best design. The constraint callback returns -1 (satisfied) for the
-    first row of a four-row batch and +1 (violated) for the other rows, so the observations of
-    x = 0 disagree. Coordinate equality cannot tell which observation the solver accepted, so
-    the boundary requests the final constraint query instead of borrowing the first verdict.
-    The initial objective and constraint batches spend the whole total budget of eight rows,
-    so the budget denies that query. The result is the budget stop: MAX_EVALUATIONS,
-    feasible=None, success=False, and
-    the nominal CONVERGED solver status.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Differential evolution keeps no witness of its own. Its four initial members are
+    all x = 0, and the first column of the two-column objective, [2, 0, 3, 4], makes
+    the second member the accepted best design. The constraint callback returns -1
+    (satisfied) for the first row of a four-row batch and +1 (violated) for the
+    other rows, so the observations of x = 0 disagree. Coordinate equality cannot
+    tell which observation the solver accepted, so the boundary requests the final
+    constraint query instead of borrowing the first verdict. The initial objective
+    and constraint batches spend the whole total budget of eight rows, so the budget
+    denies that query. The result is a budget stop: ``status`` is MAX_EVALUATIONS,
+    feasible=None, success=False, and the nominal CONVERGED solver status.
+
+    Regression: Prevent conflicting equal-coordinate observations from certifying feasibility.
     """
     objective_batches: list[FloatArray] = []
     constraint_batches: list[FloatArray] = []
 
     def objective(points: FloatArray) -> FloatArray:
-        """Record the batch and give the second of four equal designs the lowest objective."""
+        """Record the batch and give the second of four equal designs the lowest objective.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Two objective columns per row. For a four-row batch, the first column is [2,
+            0, 3, 4]; otherwise it is one. The second column is zero.
+
+        Notes
+        -----
+        The literal output is ``np.column_stack((first, np.zeros(len(points))))``.
+        """
         objective_batches.append(points.copy())
         first = np.array([2.0, 0.0, 3.0, 4.0]) if len(points) == 4 else np.ones(len(points))
         return np.column_stack((first, np.zeros(len(points))))
 
     def inequality(points: FloatArray) -> FloatArray:
-        """Record the batch, satisfy the first row of a four-row batch, and violate the rest."""
+        """Record the batch, satisfy the first row of a four-row batch, and violate the
+        rest.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Residual vector [-1, 1, 1, 1] for four rows; otherwise one per row. Equal
+            coordinates deliberately receive conflicting verdicts.
+
+        Notes
+        -----
+        The literal output is ``np.array([-1.0, 1.0, 1.0, 1.0]) if len(points) == 4 else
+        np.ones(len(points))``.
+        """
         constraint_batches.append(points.copy())
         return np.array([-1.0, 1.0, 1.0, 1.0]) if len(points) == 4 else np.ones(len(points))
 
@@ -485,25 +846,74 @@ def test_conflicting_equal_population_observations_leave_feasibility_unavailable
 
 
 def test_finite_budget_qualifies_a_constrained_result_by_its_own_record() -> None:
-    """Under a finite budget, the result's own ``final_constraints`` qualify the returned design.
+    """Under a finite budget, the result's own ``final_constraints`` qualify the
+    returned design.
 
-    The stateful constraint returns +1 (violated) at its first call and -1 afterwards. The
-    fixture solver accepts its first observation of x = 0.5 and records those residuals in
-    ``final_constraints``. It then observes the same design once more, feasibly, which also
-    makes that design the feasible incumbent of the boundary. The witness of the returned design
-    is the accepted observation, so the converged result
-    becomes infeasible although the newest observation passes, and the final check spends no
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The stateful constraint returns +1 (violated) at its first call and -1
+    afterwards. The fixture solver accepts its first observation of x = 0.5 and
+    records those residuals in ``final_constraints``. It then observes the same
+    design once more, feasibly, which also makes that design the feasible incumbent
+    of the boundary. The witness of the returned design is the accepted observation,
+    so the converged result becomes
+    infeasible although the newest observation passes, and the final check spends no
     constraint row.
+
+    Regression: Prevent later observations from replacing the accepted constraint witness.
     """
     calls = [0]
 
     def inequality(points: FloatArray) -> FloatArray:
-        """Return a violated residual at the first call and a satisfied one afterwards."""
+        """Return a violated residual at the first call and a satisfied one afterwards.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``np.full((len(points), 1), 1.0 if calls[0] == 1 else
+            -1.0)``, with one output row per input design.
+
+        Notes
+        -----
+        The state depends on call order, not coordinates. The first accepted residual
+        must remain authoritative despite a later satisfied observation.
+        """
         calls[0] += 1
         return np.full((len(points), 1), 1.0 if calls[0] == 1 else -1.0)
 
     def solver(problem: OptimizationProblem) -> ConstrainedOptimizationResult:
-        """Accept the first observation of the design, then observe the design again."""
+        """Accept the first observation of the design, then observe the design again.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Optimization problem whose callbacks, bounds, and initial design the fixture
+            uses.
+
+        Returns
+        -------
+        ConstrainedOptimizationResult
+            Controlled result retaining the accepted objective and constraint
+            observation.
+
+        Notes
+        -----
+        Both observations have identical coordinates. Only the first residual belongs to
+        the returned accepted record; the later observation must not replace it.
+        """
         point = np.array([0.5])
         rows = point.reshape(1, -1)
         value = float(np.asarray(problem.objective(rows)).reshape(-1)[0])
@@ -540,30 +950,98 @@ def test_finite_budget_qualifies_a_constrained_result_by_its_own_record() -> Non
 
 
 def test_non_finite_objective_batch_still_counts_as_feasibility_evidence() -> None:
-    """A batch with a non-finite objective value still records the constraint rows it observed.
+    """A batch with a non-finite objective value still records the constraint rows it
+    observed.
 
-    The noisy constraint returns -1 (satisfied) at its first call and +1 (violated) afterwards.
-    The fixture solver keeps no witness. It observes x = 0.5 alone, feasibly, and then in a
-    second batch with x = 0.9, whose objective value is NaN; that batch violates the constraint
-    at x = 0.5. The NaN row does not remove the second observation of x = 0.5 from the evidence,
-    so the two observations conflict and certify nothing. The final check therefore spends one
-    more constraint row, which the budget of ten rows allows, and the fresh violated query makes
-    the converged result infeasible. Without the second observation, the boundary would have
-    certified the design from the first observation alone, with three constraint rows.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The noisy constraint returns -1 (satisfied) at its first call and +1 (violated)
+    afterwards. The fixture solver keeps no witness. It observes x = 0.5 alone,
+    feasibly, and then in a second batch with x = 0.9, whose objective value is NaN;
+    that batch violates the constraint at x = 0.5. The NaN row does not remove the
+    second observation of x = 0.5 from the evidence, so the two observations
+    conflict and certify nothing. The final check therefore spends one more
+    constraint row, which the budget of ten rows allows, and the fresh violated
+    query makes the converged result infeasible. Without the second observation, the
+    boundary would have certified the design from the first observation alone, with
+    three constraint rows.
+
+    Regression: Prevent a NaN objective batch from erasing conflicting constraint observations.
     """
     calls = [0]
 
     def objective(points: FloatArray) -> FloatArray:
-        """Return x**2, with NaN at x = 0.9."""
+        """Return x**2, with NaN at x = 0.9.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``np.where(points[:, 0] == 0.9, np.nan, points[:, 0] **
+            2)``, with one output row per input design.
+
+        Notes
+        -----
+        The NaN at x = 0.9 is deliberate objective evidence. Constraint observations at
+        other rows of that batch must still remain visible.
+        """
         return np.where(points[:, 0] == 0.9, np.nan, points[:, 0] ** 2)
 
     def inequality(points: FloatArray) -> FloatArray:
-        """Return a satisfied residual at the first call and a violated one afterwards."""
+        """Return a satisfied residual at the first call and a violated one afterwards.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``np.full((len(points), 1), -1.0 if calls[0] == 1 else
+            1.0)``, with one output row per input design.
+
+        Notes
+        -----
+        Repeated coordinates deliberately receive conflicting feasibility verdicts.
+        Coordinate equality alone cannot identify an accepted observation.
+        """
         calls[0] += 1
         return np.full((len(points), 1), -1.0 if calls[0] == 1 else 1.0)
 
     def solver(problem: OptimizationProblem) -> OptimizationResult:
-        """Observe x = 0.5 alone, then with a NaN row, and return it without a witness."""
+        """Observe x = 0.5 alone, then with a NaN row, and return it without a witness.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Optimization problem whose callbacks, bounds, and initial design the fixture
+            uses.
+
+        Returns
+        -------
+        OptimizationResult
+            Controlled solve result with its returned design, objective, termination
+            status, and available evidence.
+
+        Notes
+        -----
+        The second batch combines an already observed design with a NaN row. Its
+        conflicting constraints require fresh final qualification.
+        """
         point = np.array([0.5])
         rows = point.reshape(1, -1)
         value = float(np.asarray(problem.objective(rows)).reshape(-1)[0])
@@ -601,11 +1079,24 @@ def test_non_finite_objective_batch_still_counts_as_feasibility_evidence() -> No
 
 
 def test_sampling_qualifies_its_selected_row_without_a_new_constraint_row() -> None:
-    """Sampling feasibility is the observed verdict of the selected row, with or without budget.
+    """Sampling feasibility is the observed verdict of the selected row, with or
+    without budget.
 
-    Four supplied points in batches of two cost four objective rows and four constraint rows.
-    The returned design 1.0 is one of the evaluated rows, so the final check reads that row and
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Four supplied points in batches of two cost four objective rows and four
+    constraint rows. The returned design 1.0 is one of the evaluated rows, so the
+    final check reads that row and spends no fifth constraint row. The reported
     the observed verdict of its incumbent row.
+
+    Regression: Prevent sampling qualification from reevaluating its selected observation.
     """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 1.0) ** 2,
@@ -624,12 +1115,24 @@ def test_sampling_qualifies_its_selected_row_without_a_new_constraint_row() -> N
 
 
 def test_sampling_under_a_smaller_problem_budget_returns_max_evaluations() -> None:
-    """A problem budget smaller than the planned rows stops sampling with its incumbent.
+    """A problem budget smaller than the planned rows stops sampling with its
+    incumbent.
 
-    The first batch of two points costs two objective and two constraint rows. The second
-    objective batch would exceed the total of five rows, so the run stops with MAX_EVALUATIONS
-    and the incumbent 0.5 of the completed batch, instead of raising. The message names the
-    denied callback kind.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The first batch of two points costs two objective and two constraint rows. The
+    second objective batch would exceed the total of five rows, so the run stops
+    with MAX_EVALUATIONS and the incumbent 0.5 of the completed batch, instead of
+    raising. The message names the denied callback kind.
+
+    Regression: Prevent smaller budgets from losing completed sampling incumbents in errors.
     """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 1.0) ** 2,
@@ -654,21 +1157,69 @@ def test_sampling_under_a_smaller_problem_budget_returns_max_evaluations() -> No
 
 
 def test_denied_final_feasibility_check_leaves_feasibility_unavailable() -> None:
-    """A budget that denies the final constraint check gives feasible=None and MAX_EVALUATIONS.
+    """A budget that denies the final constraint check gives feasible=None and
+    MAX_EVALUATIONS.
 
-    The fixture solver spends the only row on the objective and reports CONVERGED. The final
-    check needs one constraint row, which the total budget denies. ``solver_status`` keeps the
-    nominal CONVERGED termination of the solver.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The fixture solver spends the only row on the objective and reports CONVERGED.
+    The final check needs one constraint row, which the total budget denies.
+    ``solver_status`` keeps the nominal CONVERGED termination of the solver.
+
+    Regression: Prevent denied final qualification from claiming feasible convergence.
     """
     constraint_rows = []
 
-    def inequality(points: np.ndarray) -> np.ndarray:
-        """Record denied work if the final check ever runs."""
+    def inequality(points: FloatArray) -> FloatArray:
+        """Record denied work if the final check ever runs.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``points[:, 0] - 1.0``, with one output row per input
+            design.
+
+        Notes
+        -----
+        The one-row budget is already spent on the start objective. This callback should
+        remain uncalled, leaving feasibility unavailable.
+        """
         constraint_rows.extend(points[:, 0])
         return points[:, 0] - 1.0
 
     def solver(problem: OptimizationProblem) -> OptimizationResult:
-        """Return the start after evaluating only its objective."""
+        """Return the start after evaluating only its objective.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Optimization problem whose callbacks, bounds, and initial design the fixture
+            uses.
+
+        Returns
+        -------
+        OptimizationResult
+            Controlled solve result with its returned design, objective, termination
+            status, and available evidence.
+
+        Notes
+        -----
+        A convergence claim without observed residuals is deliberately incomplete. The
+        outer boundary must obtain constraint evidence or report a budget stop.
+        """
         point = problem.initial_design[0]
         value = float(problem.objective(point.reshape(1, -1))[0])
         return OptimizationResult(
@@ -714,17 +1265,54 @@ def test_denied_final_feasibility_check_leaves_feasibility_unavailable() -> None
 def test_zero_budget_constrained_methods_return_the_initial_design_without_values(
     solver: Callable[..., ConstrainedOptimizationResult],
 ) -> None:
-    """A budget that denies the initial evaluation returns the start without objective or residuals.
+    """A budget that denies the initial evaluation returns the start without objective
+    or residuals.
 
-    The initial evaluation of a constrained method is the objective and the constraints of the
-    start. A denial leaves no accepted design, so the method returns the start with a NaN
-    objective, ``final_constraints=None``, and MAX_EVALUATIONS instead of raising. No evaluated
-    design exists to qualify, so ``feasible`` is None.
+    Parameters
+    ----------
+    solver : Callable[..., ConstrainedOptimizationResult]
+        Solver selected by the parameter table; every case must satisfy the stated
+        result contract. Cases: ``sequential_linear_programming``,
+        ``sequential_quadratic_programming``, ``method_of_moving_asymptotes``,
+        ``penalty_barrier``, ``augmented_lagrangian``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The initial evaluation of a constrained method is the objective and the
+    constraints of the start. A denial leaves no accepted design, so the method
+    returns the start with a NaN objective, ``final_constraints=None``, and
+    MAX_EVALUATIONS instead of raising. No evaluated design exists to qualify, so
+    ``feasible`` is None.
+
+    Regression: Prevent constrained zero budgets from inventing objective or residual evidence.
     """
     rows: list[float] = []
 
     def objective(points: FloatArray) -> FloatArray:
-        """Record every objective row that the budget admits."""
+        """Record every objective row that the budget admits.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``(points[:, 0] - 1.0) ** 2``, with one output row per input
+            design.
+
+        Notes
+        -----
+        The zero total budget denies every row, including the start. Any appended row
+        would violate budget enforcement.
+        """
         rows.extend(points[:, 0])
         return (points[:, 0] - 1.0) ** 2
 
@@ -763,10 +1351,28 @@ def test_denied_initial_constraint_batch_keeps_the_observed_start_objective(
 ) -> None:
     """A budget of one row admits the start objective and denies its constraint batch.
 
-    The objective ``(x - 1)**2`` at the start ``x = 0`` is 1. That row was observed and charged
-    to the budget, so the result keeps it as ``objective_value`` and ``initial_objective_value``
-    instead of NaN. No residual was observed: ``final_constraints`` is None, the final
-    feasibility check is denied too, and ``feasible`` is None with MAX_EVALUATIONS.
+    Parameters
+    ----------
+    solver : Callable[..., ConstrainedOptimizationResult]
+        Solver selected by the parameter table; every case must satisfy the stated
+        result contract. Cases: ``sequential_linear_programming``,
+        ``sequential_quadratic_programming``, ``method_of_moving_asymptotes``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The objective ``(x - 1)**2`` at the start ``x = 0`` is 1. That row was observed
+    and charged to the budget, so the result keeps it as ``objective_value`` and
+    ``initial_objective_value`` instead of NaN. No residual was observed:
+    ``final_constraints`` is None, the final feasibility check is denied too, and
+    ``feasible`` is None with MAX_EVALUATIONS.
+    ``MaxFunctionEvaluations``).
+
+    Regression: Prevent denied constraints from discarding an already charged start objective.
     """
     problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 1.0) ** 2,
@@ -790,22 +1396,54 @@ def test_denied_initial_constraint_batch_keeps_the_observed_start_objective(
 
 
 def test_denied_stationarity_check_reports_a_budget_stop_at_the_accepted_design() -> None:
-    """A budget that denies the final stationarity check gives MAX_EVALUATIONS, not CONVERGED.
+    """A budget that denies the final stationarity check gives MAX_EVALUATIONS, not
+    CONVERGED.
 
-    SLP minimizes ``(x - 0.6)**2`` subject to ``x <= 0.5`` with an analytic gradient and a
-    numerical Jacobian. The stationarity check reuses the first-iteration gradient for its scale
-    and the known residuals at ``x = 0.5`` as the Jacobian stencil base, so it needs exactly the
-    two central probe rows of the constraint callback. The unbudgeted reference run converges at
-    ``x = 0.5``; its total also includes one fresh final feasibility row. A budget of the reference
-    total minus these three rows admits the whole solve and denies the check. The claim is then
-    not verified: the run keeps the accepted design, its objective, residuals, and history, and
-    reports MAX_EVALUATIONS in ``status`` and ``solver_status``. The final feasibility check
-    reuses the observed residuals of the
-    design, so ``feasible`` stays available.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    sequential linear programming (SLP) minimizes ``(x - 0.6)**2`` subject to ``x <=
+    0.5`` with an analytic gradient and a numerical Jacobian. The stationarity check
+    reuses the first-iteration gradient for its scale and the known residuals at ``x
+    = 0.5`` as the Jacobian stencil base, so it needs exactly the two central probe
+    rows of the constraint callback. The unbudgeted reference run converges at ``x =
+    0.5``; its total also includes one fresh final feasibility row. A budget of the
+    reference total minus these three rows admits the whole solve and denies the
+    check. The claim is then not verified: the run keeps the accepted design, its
+    objective, residuals, and history, and reports MAX_EVALUATIONS in ``status`` and
+    ``solver_status``. The final feasibility
+    check reuses the observed residuals of the design, so ``feasible`` stays
+    available.
+
+    Regression: Prevent denied stationarity checks from certifying accepted designs.
     """
 
     def problem_with(budget: EvaluationBudget | None) -> OptimizationProblem:
-        """Return the bounded one-dimensional problem with the requested budget."""
+        """Return the bounded one-dimensional problem with the requested budget.
+
+        Parameters
+        ----------
+        budget : EvaluationBudget | None
+            Optional EvaluationBudget that limits actual callback rows. None disables
+            that hard cap.
+
+        Returns
+        -------
+        OptimizationProblem
+            Controlled problem with the stated objective, coordinate domain, and
+            optional constraints.
+
+        Notes
+        -----
+        The objective and constraints are literal analytic fixtures. Creating this
+        problem does not run a solver.
+        """
         return OptimizationProblem.from_bounds(
             lambda points: (points[:, 0] - 0.6) ** 2,
             [0.0],
@@ -816,7 +1454,27 @@ def test_denied_stationarity_check_reports_a_budget_stop_at_the_accepted_design(
         )
 
     def gradient(scalar: Callable[[FloatArray], float], point: FloatArray) -> FloatArray:
-        """Return the analytic objective gradient."""
+        """Return the analytic objective gradient.
+
+        Parameters
+        ----------
+        scalar : Callable[[FloatArray], float]
+            Scalar objective callback required by the derivative or line-search
+            interface; analytic fixtures do not call it.
+        point : FloatArray
+            Finite real design vector, shape (1,), for the stated polynomial or
+            derivative callback.
+
+        Returns
+        -------
+        FloatArray
+            Exact gradient, shape (1,), given by ``2.0 * (point - 0.6)``.
+
+        Notes
+        -----
+        For (x - 0.6)**2, differentiation gives 2*(x - 0.6). An analytic provider
+        removes objective probes from the constrained stationarity check.
+        """
         return 2.0 * (point - 0.6)
 
     reference = sequential_linear_programming(problem_with(None), gradient_function=gradient)
@@ -850,18 +1508,54 @@ def test_inner_budget_stop_is_not_outer_convergence_evidence(
         ConstrainedOptimizationResult,
     ],
 ) -> None:
-    """An inner solver that catches a budget denial does not let the outer method continue.
+    """An inner solver that catches a budget denial does not let the outer method
+    continue.
 
-    The start ``x = 1`` minimizes ``(x - 1)**2`` and satisfies the inactive ``x <= 2``, so the
-    outer checks would pass at the inner design. The fixture inner solver requests a 100-row
-    batch, which the budget of 50 rows denies. It catches the denial, evaluates its start, and
-    claims CONVERGED, as a solver that catches budget denials returns an early result. The
-    subproblem objective records the denial, so the outer method stops with MAX_EVALUATIONS at
-    its last accepted design, the start, and keeps no record of the interrupted iteration.
+    Parameters
+    ----------
+    run : callable
+        Outer-method wrapper that receives the problem and an inner solver with a
+        controlled budget denial. Cases: ``lambda problem, inner:
+        augmented_lagrangian(problem, inner_optimizer=inner)``, ``lambda problem,
+        inner: penalty_barrier(problem, base_optimizer=inner)``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The start ``x = 1`` minimizes ``(x - 1)**2`` and satisfies the inactive ``x <=
+    2``, so the outer checks would pass at the inner design. The fixture inner
+    solver requests a 100-row batch, which the budget of 50 rows denies. It catches
+    the denial, evaluates its start, and claims CONVERGED, as a solver that catches
+    budget denials returns an early result. The subproblem objective records the
+    denial, so the outer method stops with MAX_EVALUATIONS at its last accepted
+    design, the start, and keeps no record of the interrupted iteration.
+
+    Regression: Prevent caught inner budget denials from becoming outer convergence evidence.
     """
 
     def inner(subproblem: OptimizationProblem) -> OptimizationResult:
-        """Catch a denied large batch and return the start as a claimed convergence."""
+        """Catch a denied large batch and return the start as a claimed convergence.
+
+        Parameters
+        ----------
+        subproblem : OptimizationProblem
+            Transformed scalar problem supplied by the outer constrained solver.
+
+        Returns
+        -------
+        OptimizationResult
+            Controlled solve result with its returned design, objective, termination
+            status, and available evidence.
+
+        Notes
+        -----
+        The denied 100-row request leaves the outer run's budget-denial signal set. A
+        later successful scalar query cannot turn that denial into convergence.
+        """
         point = subproblem.initial_design[0]
         with pytest.raises(EvaluationBudgetExceededError):
             subproblem.objective(np.tile(point, (100, 1)))
@@ -900,23 +1594,87 @@ def test_inner_budget_stop_is_not_outer_convergence_evidence(
 def test_hard_budget_reuses_captured_final_feasibility() -> None:
     """A verified final candidate does not need another constraint row at the cap.
 
-    Previously evaluated constraints can certify the captured candidate without additional model
-    work.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Previously evaluated constraints can certify the captured candidate without
+    additional model work.
+
+    Regression: Prevent redundant final constraint rows for already verified capped candidates.
     """
     rows = {"objective": 0, "constraints": 0}
 
-    def objective(points: np.ndarray) -> np.ndarray:
-        """Evaluate the quadratic objective and observe actual callback rows."""
+    def objective(points: FloatArray) -> FloatArray:
+        """Evaluate the quadratic objective and observe actual callback rows.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``points[:, 0] ** 2``, with one output row per input design.
+
+        Notes
+        -----
+        At x = 0.5, the objective is 0.25. The two-row budget allows this value and one
+        constraint observation only.
+        """
         rows["objective"] += len(points)
         return points[:, 0] ** 2
 
-    def inequality(points: np.ndarray) -> np.ndarray:
-        """Evaluate the one controlled satisfied inequality output group."""
+    def inequality(points: FloatArray) -> FloatArray:
+        """Evaluate the one controlled satisfied inequality output group.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``points[:, 0] - 1.0``, with one output row per input
+            design.
+
+        Notes
+        -----
+        The start x = 0.5 satisfies x <= 1. Its accepted residual can qualify the result
+        without another row.
+        """
         rows["constraints"] += len(points)
         return points[:, 0] - 1.0
 
     def solver(problem: OptimizationProblem) -> OptimizationResult:
-        """Return one candidate with directly evaluated objective/constraint evidence."""
+        """Return one candidate with directly evaluated objective/constraint evidence.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Optimization problem whose callbacks, bounds, and initial design the fixture
+            uses.
+
+        Returns
+        -------
+        OptimizationResult
+            Controlled solve result with its returned design, objective, termination
+            status, and available evidence.
+
+        Notes
+        -----
+        Exactly one objective and one constraint observation certify the returned start.
+        The outer final check must reuse that evidence at the cap.
+        """
         point = problem.initial_design[0]
         assert problem.constraints.evaluate(point).feasible()[0]
         value = float(problem.objective(point.reshape(1, -1))[0])
@@ -949,11 +1707,40 @@ def test_hard_budget_reuses_captured_final_feasibility() -> None:
 
 
 def test_iterative_solver_families_retain_the_callback_iteration() -> None:
-    """Local, population, constrained, sampling, and Bayesian stops share one state."""
+    """Local, population, constrained, sampling, and Bayesian stops share one state.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Regression: Prevent callback stops from returning a different design or history record.
+    """
 
     observed: list[IterationRecord] = []
 
     def stop_after_first(iteration: IterationRecord) -> bool:
+        """Record the completed iteration and request immediate termination.
+
+        Parameters
+        ----------
+        iteration : IterationRecord
+            Completed solver iteration appended to the captured observation list.
+
+        Returns
+        -------
+        bool
+            True on every call, after appending the supplied iteration record.
+
+        Notes
+        -----
+        The captured observation list is local to the test. Retention limits must not
+        hide completed iterations from this callback.
+        """
         observed.append(iteration)
         return True
 
@@ -1031,14 +1818,68 @@ def _short_step(
     direction: FloatArray,
     maximum: float,
 ) -> LineSearchResult:
-    """Accept a fixed small step, so a steepest-descent run never converges early."""
+    """Accept a fixed small step, so a steepest-descent run never converges early.
+
+    Parameters
+    ----------
+    scalar : Callable[[FloatArray], float]
+        Scalar objective callback required by the derivative or line-search
+        interface; analytic fixtures do not call it.
+    point : FloatArray
+        Finite real design vector, shape (2,), for the stated polynomial or
+        derivative callback.
+    direction : FloatArray
+        Finite line-search direction, accepted by the callback interface but unused
+        by this controlled search.
+    maximum : float
+        Nonnegative permitted step length; cap the fixture's fixed step at this
+        value.
+
+    Returns
+    -------
+    LineSearchResult
+        Controlled step length, empty trial history, and the explicitly selected
+        acceptance flag.
+
+    Notes
+    -----
+    The literal output is ``LineSearchResult(step_size=min(0.05, maximum),
+    iterations=(), converged=True)``.
+    """
     return LineSearchResult(step_size=min(0.05, maximum), iterations=(), converged=True)
 
 
 def _run_family(
     family: str, max_iterations: int, stride: int, stop: Callable[[IterationRecord], bool]
 ) -> OptimizationResult:
-    """Run one solver family with an iteration limit and no convergence stop before it."""
+    """Run one solver family with an iteration limit and no convergence stop before it.
+
+    Parameters
+    ----------
+    family : str
+        Solver branch: steepest_descent, trust_region, limited_memory_bfgs,
+        nelder_mead, covariance_matrix_adaptation, genetic_algorithm, or
+        bayesian_optimization.
+    max_iterations : int
+        Nonnegative solver iteration cap. Zero evaluates the start without taking
+        optimization steps.
+    stride : int
+        Positive interval between retained history checkpoints.
+    stop : Callable[[IterationRecord], bool]
+        Callback that observes every completed iteration and returns True to request
+        termination.
+
+    Returns
+    -------
+    OptimizationResult
+        Controlled solve result with its returned design, objective, termination
+        status, and available evidence.
+
+    Notes
+    -----
+    Each branch disables its early convergence rule or uses a short fixed step. The
+    stop callback, rather than retained-history length, decides the completed count.
+    """
     if family == "steepest_descent":
         return steepest_descent(
             _BOWL,
@@ -1134,17 +1975,62 @@ def _run_family(
 def test_retained_history_keeps_stride_checkpoints_and_the_last_iteration(
     family: str, count: int, stride: int, expected: list[int]
 ) -> None:
-    """Retention keeps the first iteration, each stride multiple, and the last iteration.
+    """Retention keeps the first iteration, each stride multiple, and the last
+    iteration.
 
-    Every solver family applies the same rule. The stop callback observes every iteration,
-    including the omitted ones, and stops the run at ``count`` before the iteration limit. The
-    retained last record is the returned design, and ``n_iterations`` counts the omitted
-    iterations too. A zero limit runs no iteration.
+    Parameters
+    ----------
+    family : str
+        Solver family name used by the controlled history-retention run. Cases:
+        ``'steepest_descent'``, ``'trust_region'``, ``'limited_memory_bfgs'``,
+        ``'nelder_mead'``, ``'covariance_matrix_adaptation'``,
+        ``'genetic_algorithm'``, ``'bayesian_optimization'``.
+    count : int
+        Requested number of completed iterations, or sampler rows remaining after
+        the supplied start. Cases: ``0``, ``1``, ``5``, ``6``, ``4``.
+    stride : int
+        Positive interval between retained history checkpoints. Cases: ``3``, ``9``.
+    expected : list[int]
+        Expected output for the selected case, computed from the literal fixture or
+        analytic contract. Cases: ``[]``, ``[1]``, ``[1, 3, 5]``, ``[1, 3, 6]``,
+        ``[1, 4]``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Every solver family applies the same rule. The stop callback observes every
+    iteration, including the omitted ones, and stops the run at ``count`` before the
+    iteration limit. The retained last record is the returned design, and
+    ``n_iterations`` counts the omitted iterations too. A zero limit runs no
+    iteration.
+
+    Regression: Prevent sparse retention from hiding completed work or the last iteration.
     """
     observed: list[int] = []
 
     def stop_at_count(record: IterationRecord) -> bool:
-        """Record every completed iteration and stop at ``count``."""
+        """Record every completed iteration and stop at ``count``.
+
+        Parameters
+        ----------
+        record : IterationRecord
+            Completed outer iteration or solver record appended to the captured
+            observation list.
+
+        Returns
+        -------
+        bool
+            True when record.iteration equals the captured requested count; append every
+            iteration number before deciding.
+
+        Notes
+        -----
+        The literal output is ``record.iteration == count``.
+        """
         observed.append(record.iteration)
         return record.iteration == count
 

@@ -30,17 +30,63 @@ from designopt.point.results import IterationRecord, LineSearchIteration, Optimi
 
 
 def _two_objectives(points: FloatArray) -> FloatArray:
-    """Return the objective columns x**2 and (x - 1)**2 for each design row."""
+    """Return the objective columns x**2 and (x - 1)**2 for each design row.
+
+    Parameters
+    ----------
+    points : FloatArray
+        Real design matrix with shape (n_samples, 1).
+
+    Returns
+    -------
+    FloatArray
+        Objective matrix with shape (n_samples, 2), containing x**2 and (x - 1)**2.
+
+    Notes
+    -----
+    For a real scalar coordinate x, the two columns are x**2 and (1 - x)**2; their minima
+    differ.
+    """
     return np.column_stack((points[:, 0] ** 2, (points[:, 0] - 1.0) ** 2))
 
 
 def _weighted_sum(values: FloatArray) -> FloatArray:
-    """Weight the first objective column ten times more than the second."""
+    """Weight the first objective column ten times more than the second.
+
+    Parameters
+    ----------
+    values : FloatArray
+        Real objective matrix with shape (n_samples, 2).
+
+    Returns
+    -------
+    FloatArray
+        Weighted objective vector with shape (n_samples,), equal to 10*f1 + f2.
+
+    Notes
+    -----
+    The two-column scalarization is 10*f1 + f2 and returns one scalar per sample row.
+    """
     return 10.0 * values[:, 0] + values[:, 1]
 
 
 def test_bounds_clip_contains_and_maximum_step() -> None:
-    """Bounds operate sample-wise and preserve fixed dimensions."""
+    """Bounds operate sample-wise and preserve fixed dimensions.
+
+    Regression: Clipping and maximum-step calculation must not violate fixed coordinates.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A fixed coordinate has equal lower and upper bounds; a zero direction there does not
+    limit feasible motion elsewhere.
+    """
 
     bounds = Bounds(lower=np.array([-1.0, 2.0]), upper=np.array([3.0, 2.0]))
     clipped = bounds.clip(np.array([[5.0, 0.0], [1.0, 2.0]]))
@@ -53,6 +99,18 @@ def test_bounds_clip_contains_and_maximum_step() -> None:
 def test_constraint_callbacks_are_normalized_sample_major() -> None:
     """Scalar and vector callbacks become explicit residual matrices.
 
+    Regression: Constraint normalization must not misalign rows or confuse maximum and total
+    violations.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     The second row has inequality excess 1 and equality magnitudes 2 and 0. Its largest
     violation is 2; its summed overall violation is 1 + 2 + 0 = 3.
     """
@@ -70,7 +128,22 @@ def test_constraint_callbacks_are_normalized_sample_major() -> None:
 
 
 def test_constraint_values_validate_shared_sample_count() -> None:
-    """Mismatched residual batches are rejected at the data boundary."""
+    """Mismatched residual batches are rejected at the data boundary.
+
+    Regression: Residual records must reject unequal sample counts between channels.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Inequality and equality rows describe the same submitted designs and therefore require
+    identical row counts.
+    """
 
     with pytest.raises(ValueError):
         ConstraintValues(np.zeros((2, 1)), np.zeros((3, 1)))
@@ -79,7 +152,20 @@ def test_constraint_values_validate_shared_sample_count() -> None:
 def test_linear_constraints_are_combined_with_nonlinear_constraints() -> None:
     """The common evaluator sees both coefficient and callback residuals.
 
+    Regression: Combining constraint sources must not drop linear rows or nonlinear equalities.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     The problem keeps each source in its own field, exactly as supplied.
+
+    The linear residual is x + y - 1; the nonlinear residual is x - y.
     """
 
     linear = LinearConstraints(
@@ -109,12 +195,48 @@ def test_linear_constraints_are_combined_with_nonlinear_constraints() -> None:
 def test_empty_constraint_shapes_cannot_remove_requested_rows(
     channel: str, shape: tuple[int, ...]
 ) -> None:
-    """Malformed empty matrices returned by the supplied function reject on either residual output
-    group.
+    """Malformed empty matrices returned by the supplied function reject on either residual
+    output group.
+
+    Regression: Malformed empty constraint arrays must not erase requested sample rows.
+
+    Parameters
+    ----------
+    channel : str
+        Constraint output channel selected by the case: inequality, equality, or combined.
+        Cases: ``'inequality'``, ``'equality'``, ``'combined'``.
+    shape : tuple[int, ...]
+        Intentionally malformed empty output shape returned for a nonempty request.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Zero columns can mean no constraints; zero or extra dimensions cannot replace a
+    requested nonempty sample axis.
     """
 
-    def callback(points: np.ndarray) -> np.ndarray:
-        """Return the malformed controlled output-group shape."""
+    def callback(points: FloatArray) -> FloatArray:
+        """Return the malformed controlled output-group shape.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Requested design matrix with shape (2, 1); its values are ignored.
+
+        Returns
+        -------
+        FloatArray
+            Numerical result ``np.empty(shape)``.
+
+        Notes
+        -----
+        The captured shape deliberately disagrees with a two-row request. Its empty size must
+        not erase the requested sample axis.
+        """
         return np.empty(shape)
 
     constraints = (
@@ -127,7 +249,23 @@ def test_empty_constraint_shapes_cannot_remove_requested_rows(
 
 
 def test_empty_constraint_batches_preserve_schema_and_absent_channels() -> None:
-    """An explicit zero-row matrix keeps width; absent output groups remain aligned."""
+    """An explicit zero-row matrix keeps width; absent output groups remain aligned.
+
+    Regression: An empty sample batch must preserve known constraint widths and absent-channel row
+    alignment.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A valid zero-row matrix still declares its column count; an absent channel has zero
+    columns.
+    """
     constraints = NonlinearConstraints(combined=lambda points: (np.empty((0, 2)), None))
     values = constraints.evaluate(np.empty((0, 1)))
     assert values.inequality.shape == (0, 2)
@@ -143,6 +281,28 @@ def test_composed_sources_keep_their_feasibility_tolerance(
 ) -> None:
     """Adding a satisfied loose source cannot relax a tighter residual source.
 
+    Regression: A loose constraint source must not relax another source's tighter feasibility
+    tolerance.
+
+    Parameters
+    ----------
+    linear_tolerance : float
+        Feasibility tolerance assigned only to the linear constraint source. Cases:
+        ``1e-08``, ``1.0``.
+    nonlinear_tolerance : float
+        Feasibility tolerance assigned only to the nonlinear constraint source. Cases:
+        ``1.0``, ``1e-08``.
+    channel : str
+        Constraint output channel selected by the case: inequality, equality, or combined.
+        Cases: ``'inequality'``, ``'equality'``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     Each source retains its own tolerance before combined feasibility is calculated.
     """
     tight_linear = linear_tolerance < nonlinear_tolerance
@@ -168,7 +328,22 @@ def test_composed_sources_keep_their_feasibility_tolerance(
 
 
 def test_integer_projection_respects_fractional_endpoints() -> None:
-    """Projection selects feasible integers while preserving real coordinates."""
+    """Projection selects feasible integers while preserving real coordinates.
+
+    Regression: Integer projection must not round outside fractional bound endpoints.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Only integers between ceil(lower) and floor(upper) are feasible; continuous coordinates
+    retain their values.
+    """
     problem = OptimizationProblem(
         lambda x: x[:, 0],
         [[0.2, -1.8, 0.5]],
@@ -183,7 +358,22 @@ def test_integer_projection_respects_fractional_endpoints() -> None:
 
 
 def test_domain_qualification_checks_integers_without_repairing_points() -> None:
-    """An in-box fractional integer coordinate is rejected without changing its value."""
+    """An in-box fractional integer coordinate is rejected without changing its value.
+
+    Regression: Domain checks must not silently repair fractional integer coordinates.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Qualification reports whether supplied points satisfy bounds and integrality, without
+    changing the points.
+    """
     problem = OptimizationProblem.from_bounds(
         lambda points: np.sum(points**2, axis=1),
         [[0.0, 0.0]],
@@ -200,8 +390,20 @@ def test_domain_qualification_checks_integers_without_repairing_points() -> None
 def test_pickled_solve_result_keeps_its_merit() -> None:
     """A result whose callbacks are module-level functions survives pickle with its merit.
 
-    The merit 10 * x**2 + (x - 1)**2 has its minimum 10/11 at x = 1/11. The result stores the
-    evaluation policy, not a local function, so the restored result rebuilds the same merit.
+    Regression: Pickle restoration must not lose the scalarized merit policy or optimum.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The merit 10 * x**2 + (x - 1)**2 has its minimum 10/11 at x = 1/11. The result stores
+    the evaluation policy, not a local function, so the restored result rebuilds the same
+    merit.
     """
     problem = OptimizationProblem(_two_objectives, [[0.8]], Bounds([-2.0], [2.0]))
     evaluation = EvaluationOptions(scalarizer=_weighted_sum)
@@ -217,13 +419,43 @@ def test_pickled_solve_result_keeps_its_merit() -> None:
 
 
 def test_array_records_have_exact_value_equality() -> None:
-    """Independent records compare array shape/content without ambiguous truth values."""
+    """Independent records compare array shape/content without ambiguous truth values.
+
+    Regression: Array-backed record equality must not raise ambiguous-array truth errors.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Record equality compares numerical shape and values rather than asking an array for one
+    truth value.
+    """
     assert Bounds([0.0, 1.0], [2.0, 3.0]) == Bounds(np.array([0.0, 1.0]), np.array([2.0, 3.0]))
     assert Bounds([0.0, 1.0], [2.0, 3.0]) != Bounds([0.0, 1.0], [2.0, 4.0])
 
 
 def test_iteration_record_copies_and_freezes_array_payloads() -> None:
-    """The record copies caller data and exposes read-only arrays."""
+    """The record copies caller data and exposes read-only arrays.
+
+    Regression: Caller writes must not alter iteration snapshots or make them writable.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Copying removes shared storage; read-only flags prevent direct writes through the stored
+    record.
+    """
 
     source = np.array([1.0, 2.0])
     record = IterationRecord(iteration=1, point=source, objective_value=3.0)
@@ -236,7 +468,21 @@ def test_iteration_record_copies_and_freezes_array_payloads() -> None:
 
 
 def test_line_search_trace_point_is_read_only() -> None:
-    """Nested line-search traces expose read-only copies of recorded points."""
+    """Nested line-search traces expose read-only copies of recorded points.
+
+    Regression: Nested line-search points must reject writes to saved evidence.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A trace point is a snapshot, so later writes must not revise the recorded search.
+    """
 
     record = LineSearchIteration(
         iteration=1,

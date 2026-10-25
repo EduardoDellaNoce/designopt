@@ -18,6 +18,7 @@ import pytest
 from numpy.testing import assert_allclose
 from numpy.typing import NDArray
 
+from designopt.core.arrays import FloatArray
 from designopt.point.evaluation import EvaluationOptions
 from designopt.point.methods.covariance_matrix_adaptation import (
     CovarianceMatrixAdaptationOptions,
@@ -37,7 +38,21 @@ from designopt.point.workflow_dispatch import solve
 
 
 def _active_boundary_problem() -> OptimizationProblem:
-    """Return a one-dimensional problem with optimum at the active boundary x=1."""
+    """Return a one-dimensional problem with optimum at the active boundary x=1.
+
+    This function takes no arguments.
+
+    Returns
+    -------
+    OptimizationProblem
+        Controlled problem with the stated objective, coordinate domain, and
+        optional constraints.
+
+    Notes
+    -----
+    The domain is [0, 3], started at 0.25, with inequality x <= 1. The unconstrained
+    minimum two projects to constrained optimum one with objective one.
+    """
 
     return OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 2.0) ** 2,
@@ -53,10 +68,47 @@ def _active_boundary_problem() -> OptimizationProblem:
 def test_nelder_mead_and_cma_reach_a_rotated_quadratic_minimum(
     method: Callable[..., OptimizationResult],
 ) -> None:
-    """Learn correlated curvature and approach a known interior minimum."""
+    """Learn correlated curvature and approach a known interior minimum.
+
+    Parameters
+    ----------
+    method : Callable[..., OptimizationResult]
+        Selected search, derivative, or optimization method from the parameter
+        table. Cases: ``nelder_mead``, ``covariance_matrix_adaptation``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The rotated sum of positive squares vanishes only at (0.2, -0.4). Both methods
+    should approach this interior optimum with nonincreasing incumbent values.
+
+    Regression: Prevent rotated curvature from defeating the known interior quadratic minimum.
+    """
 
     def objective(points: NDArray[np.float64]) -> NDArray[np.float64]:
-        """Return a rotated anisotropic quadratic with known zero minimum."""
+        """Return a rotated anisotropic quadratic with known zero minimum.
+
+        Parameters
+        ----------
+        points : NDArray[np.float64]
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        NDArray[np.float64]
+            Callback values ``(centered[:, 0] + centered[:, 1]) ** 2 + 30 * (centered[:,
+            0] - centered[:, 1]) ** 2``, with one output row per input design.
+
+        Notes
+        -----
+        The centered coordinates are measured from (0.2, -0.4). Positive squares of two
+        independent rotated directions vanish together only at that minimum.
+        """
         centered = points - [0.2, -0.4]
         return (centered[:, 0] + centered[:, 1]) ** 2 + 30 * (centered[:, 0] - centered[:, 1]) ** 2
 
@@ -82,11 +134,48 @@ def test_nelder_mead_and_cma_reach_a_rotated_quadratic_minimum(
 def test_evaluated_designs_respect_bounds_and_fixed_coordinates(
     method: Callable[..., OptimizationResult],
 ) -> None:
-    """Every evaluated design respects faces and fixed coordinates."""
+    """Every evaluated design respects faces and fixed coordinates.
+
+    Parameters
+    ----------
+    method : Callable[..., OptimizationResult]
+        Selected search, derivative, or optimization method from the parameter
+        table. Cases: ``nelder_mead``, ``covariance_matrix_adaptation``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    On [0, 1] x {7} x [-1, 1], projection of the unconstrained bowl gives (1, 7, 0).
+    Every sampled callback row must respect that same domain.
+
+    Regression: Prevent trial evaluation from leaving box faces or moving fixed coordinates.
+    """
     evaluated: list[NDArray[np.float64]] = []
 
     def objective(points: NDArray[np.float64]) -> NDArray[np.float64]:
-        """Collect actual designs and minimize at an upper face."""
+        """Collect actual designs and minimize at an upper face.
+
+        Parameters
+        ----------
+        points : NDArray[np.float64]
+            Finite real design rows, shape (n_rows, 3), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        NDArray[np.float64]
+            Callback values ``(points[:, 0] - 2) ** 2 + points[:, 2] ** 2``, with one
+            output row per input design.
+
+        Notes
+        -----
+        The domain is [0, 1] x {7} x [-1, 1]. Its constrained minimum is (1, 7, 0),
+        independent of the fixed coordinate.
+        """
         evaluated.append(points.copy())
         return (points[:, 0] - 2) ** 2 + points[:, 2] ** 2
 
@@ -114,8 +203,23 @@ def test_evaluated_designs_respect_bounds_and_fixed_coordinates(
 def test_all_fixed_box_needs_only_one_evaluation(method: Callable[..., OptimizationResult]) -> None:
     """A singleton feasible domain returns its sole design immediately.
 
-    No free coordinate exists, so the solver evaluates the sole feasible design without taking a
-    step.
+    Parameters
+    ----------
+    method : Callable[..., OptimizationResult]
+        Selected search, derivative, or optimization method from the parameter
+        table. Cases: ``nelder_mead``, ``covariance_matrix_adaptation``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    No free coordinate exists, so the solver evaluates the sole feasible design
+    without taking a step.
+
+    Regression: Prevent singleton domains from doing work beyond their sole evaluation.
     """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 2, initial_design=[2.0], lower=[2.0], upper=[2.0]
@@ -129,11 +233,49 @@ def test_all_fixed_box_needs_only_one_evaluation(method: Callable[..., Optimizat
 
 @pytest.mark.parametrize("budget", [1, 2, 4, 7, 12])
 def test_nelder_mead_evaluation_budget(budget: int) -> None:
-    """Initialization, trial choices, and partial shrinks honor row budgets."""
+    """Initialization, trial choices, and partial shrinks honor row budgets.
+
+    Parameters
+    ----------
+    budget : int
+        Nonnegative callback-row cap for the selected budget boundary, or None for
+        no cap in a fixture. Cases: ``1``, ``2``, ``4``, ``7``, ``12``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A plateau forces contractions and shrinks, including partial work near a cap.
+    Every actual objective row must be counted without exceeding the requested
+    budget.
+
+    Regression: Prevent simplex initialization or partial shrinks from exceeding row caps.
+    """
     samples: list[NDArray[np.float64]] = []
 
     def objective(points: NDArray[np.float64]) -> NDArray[np.float64]:
-        """A plateau makes repeated contraction and shrink necessary."""
+        """A plateau makes repeated contraction and shrink necessary.
+
+        Parameters
+        ----------
+        points : NDArray[np.float64]
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        NDArray[np.float64]
+            Callback values ``np.ones(points.shape[0])``, with one output row per input
+            design.
+
+        Notes
+        -----
+        A constant objective makes reflection and contraction unable to improve. The
+        method must then shrink, exposing partial-shrink budget handling.
+        """
         samples.append(points.copy())
         return np.ones(points.shape[0])
 
@@ -148,7 +290,23 @@ def test_nelder_mead_evaluation_budget(budget: int) -> None:
 
 
 def test_nelder_mead_reports_expansion_and_shrink_geometry() -> None:
-    """Useful expansion and plateau shrinking expose interpretable geometry."""
+    """Useful expansion and plateau shrinking expose interpretable geometry.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    An improving reflection may justify expansion. A constant plateau instead forces
+    geometric shrinkage; literal trial values and read-only simplex arrays preserve
+    that evidence.
+
+    Regression: Prevent expansion or shrink records from losing geometric or cost evidence.
+    """
     expansion_problem = OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 0.8) ** 2,
         initial_design=[0.1],
@@ -174,7 +332,23 @@ def test_nelder_mead_reports_expansion_and_shrink_geometry() -> None:
 
 
 def test_nelder_mead_boundary_initialization_does_not_collapse() -> None:
-    """A corner start explores both free dimensions rather than clipping them away."""
+    """A corner start explores both free dimensions rather than clipping them away.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A corner start leaves no room for an outward positive offset. Initialization
+    must create inward distinct vertices so both coordinates can reach the interior
+    minimizer (0.2, 0.7).
+
+    Regression: Prevent clipped corner initialization from collapsing free simplex directions.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: np.sum((points - [0.2, 0.7]) ** 2, axis=1),
         initial_design=[1.0, 1.0],
@@ -187,7 +361,23 @@ def test_nelder_mead_boundary_initialization_does_not_collapse() -> None:
 
 
 def test_cma_covariance_and_sampling_trace() -> None:
-    """Covariance remains positive definite while sampled points respect the box."""
+    """Covariance remains positive definite while sampled points respect the box.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A Gaussian sampling covariance must remain symmetric positive definite. Positive
+    normalized recombination weights and a positive step size define a valid next
+    sampling distribution.
+
+    Regression: Prevent invalid covariance, weights, step sizes, or sampled population values.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] + points[:, 1]) ** 2 + 20 * points[:, 1] ** 2,
         initial_design=[0.8, 0.8],
@@ -218,9 +408,19 @@ def test_cma_covariance_and_sampling_trace() -> None:
 def test_cma_complete_generation_budget_and_initial_incumbent() -> None:
     """A best initial point is retained and incomplete generations are not sampled.
 
-    Admit generation work as a complete batch. Keep the incumbent (best candidate so far)
-    independently of newly sampled
-    candidates.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Admit generation work as a complete batch. Keep the incumbent (best candidate so
+    far) independently of newly sampled candidates.
+
+    Regression: Prevent incomplete generations or lost superior initial incumbents.
     """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: np.sum(points**2, axis=1),
@@ -243,7 +443,27 @@ def test_cma_complete_generation_budget_and_initial_incumbent() -> None:
 
 @pytest.mark.parametrize("generations", [0, 3])
 def test_cma_result_populations_describe_evaluated_designs(generations: int) -> None:
-    """Generic population plots receive initial and final evaluated batches."""
+    """Generic population plots receive initial and final evaluated batches.
+
+    Parameters
+    ----------
+    generations : int
+        Number of requested complete covariance-adaptation generations: zero or
+        three. Cases: ``0``, ``3``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Generic population rendering uses evaluated initial and final rows. A zero-
+    generation result keeps the evaluated start, while a positive run ends with its
+    last evaluated population.
+
+    Regression: Prevent retained populations from describing unevaluated or mismatched rows.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: np.sum((points - 0.2) ** 2, axis=1),
         initial_design=[0.0, 0.0],
@@ -273,15 +493,53 @@ def test_cma_result_populations_describe_evaluated_designs(generations: int) -> 
 def test_denied_problem_budget_returns_a_max_evaluations_result(
     method: Callable[..., OptimizationResult], budget: int
 ) -> None:
-    """A denied problem budget batch ends the run with a result instead of an exception.
+    """A denied problem budget batch ends the run with a result instead of an
+    exception.
 
-    A zero budget denies the initial batch, so the initial design returns with a NaN objective.
-    A budget of five rows admits the initial evaluation and denies a later batch, so the result
-    keeps the best evaluated design and its objective value.
+    Parameters
+    ----------
+    method : Callable[..., OptimizationResult]
+        Selected search, derivative, or optimization method from the parameter
+        table. Cases: ``nelder_mead``, ``covariance_matrix_adaptation``.
+    budget : int
+        Nonnegative callback-row cap for the selected budget boundary, or None for
+        no cap in a fixture. Cases: ``0``, ``5``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A zero budget denies the initial batch, so the initial design returns with a NaN
+    objective. A budget of five rows admits the initial evaluation and denies a
+    later batch, so the result keeps the best evaluated design and its objective
+    value.
+
+    Regression: Prevent denied batches from raising or discarding accepted values.
     """
 
     def objective(points: NDArray[np.float64]) -> NDArray[np.float64]:
-        """Return the squared distance from [0.3, 0.3]."""
+        """Return the squared distance from [0.3, 0.3].
+
+        Parameters
+        ----------
+        points : NDArray[np.float64]
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        NDArray[np.float64]
+            Callback values ``np.sum((points - 0.3) ** 2, axis=1)``, with one output row
+            per input design.
+
+        Notes
+        -----
+        The nonnegative squared distance vanishes at (0.3, 0.3). This formula
+        independently checks accepted values when a later batch is denied.
+        """
         return np.sum((points - 0.3) ** 2, axis=1)
 
     problem = OptimizationProblem.from_bounds(
@@ -308,11 +566,24 @@ def test_denied_problem_budget_returns_a_max_evaluations_result(
 
 
 def test_nelder_mead_denied_expansion_keeps_the_better_reflection() -> None:
-    """A problem budget that denies the expansion still returns the evaluated reflection.
+    """A problem budget that denies the expansion still returns the evaluated
+    reflection.
 
-    The initial vertices x=0.1 and x=0.15 and the reflection x=0.2 use the three budget rows.
-    The reflection value 0.36 beats the best vertex value 0.4225, so the solver requests an
-    expansion, and the budget denies it. The result is the reflection, not the old best vertex.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The initial vertices x=0.1 and x=0.15 and the reflection x=0.2 use the three
+    budget rows. The reflection value 0.36 beats the best vertex value 0.4225, so
+    the solver requests an expansion, and the budget denies it. The result is the
+    reflection, not the old best vertex.
+
+    Regression: Prevent a denied expansion from discarding a better reflection already evaluated.
     """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 0.8) ** 2,
@@ -330,7 +601,26 @@ def test_nelder_mead_denied_expansion_keeps_the_better_reflection() -> None:
 
 @pytest.mark.parametrize("method", [nelder_mead, covariance_matrix_adaptation])
 def test_scalarization_and_zero_iteration_result(method: Callable[..., OptimizationResult]) -> None:
-    """Scalarized vector objectives and zero-step requests preserve accounting."""
+    """Scalarized vector objectives and zero-step requests preserve accounting.
+
+    Parameters
+    ----------
+    method : Callable[..., OptimizationResult]
+        Selected search, derivative, or optimization method from the parameter
+        table. Cases: ``nelder_mead``, ``covariance_matrix_adaptation``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    At x = 0.5, x**2 + 2*(x - 1)**2 is 0.75. A zero iteration request may initialize
+    evaluations but must not report completed optimization iterations.
+
+    Regression: Prevent zero iterations from losing scalarization or inventing completed work.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: np.column_stack((points[:, 0] ** 2, (points[:, 0] - 1) ** 2)),
         initial_design=[0.5],
@@ -354,12 +644,28 @@ def test_scalarization_and_zero_iteration_result(method: Callable[..., Optimizat
 def test_penalty_merit_reaches_the_constrained_minimum_with_one_constraint_row_per_design(
     method: Callable[..., OptimizationResult],
 ) -> None:
-    """Minimize x**2 subject to 0.5 - x <= 0 with the exact penalty 10 * max(0.5 - x, 0).
+    """Minimize x**2 subject to 0.5 - x <= 0 with the exact penalty 10 * max(0.5 - x,
+    0).
 
-    The constrained minimizer is x = 0.5 with multiplier 2 * 0.5 = 1. A merit weight above the
-    multiplier makes x = 0.5 the exact minimizer of the merit. Each design sends one objective
-    row and one constraint row, and the final check reuses the observed constraint row, so the
-    constraint rows equal the objective rows.
+    Parameters
+    ----------
+    method : Callable[..., OptimizationResult]
+        Selected search, derivative, or optimization method from the parameter
+        table. Cases: ``nelder_mead``, ``covariance_matrix_adaptation``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The constrained minimizer is x = 0.5 with multiplier 2 * 0.5 = 1. A merit weight
+    above the multiplier makes x = 0.5 the exact minimizer of the merit. Each design
+    sends one objective row and one constraint row, and the final check reuses the
+    observed constraint row, so the constraint rows equal the objective rows.
+
+    Regression: Prevent lost exact-penalty minima or duplicated constraint evaluation rows.
     """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 2,
@@ -385,23 +691,77 @@ def test_penalty_merit_reaches_the_constrained_minimum_with_one_constraint_row_p
 def test_fixed_design_qualifies_within_a_two_row_cap(
     method: Callable[..., OptimizationResult], columns: int
 ) -> None:
-    """A fixed design costs one objective row and one constraint row, the whole cap of two.
+    """A fixed design costs one objective row and one constraint row, the whole cap of
+    two.
 
-    The final feasibility check reuses the constraint row observed with the objective, so it
-    needs no third row and the run converges at its only design. A two-column objective, which
-    the default linear scalarization sums, keeps the same witness: the witness does not depend
-    on the number of objective columns.
+    Parameters
+    ----------
+    method : Callable[..., OptimizationResult]
+        Selected search, derivative, or optimization method from the parameter
+        table. Cases: ``nelder_mead``, ``covariance_matrix_adaptation``.
+    columns : int
+        Number of objective columns, one or two; default scalarization sums the
+        retained columns. Cases: ``1``, ``2``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The final feasibility check reuses the constraint row observed with the
+    objective, so it needs no third row and the run converges at its only design. A
+    two-column objective, which the default linear scalarization sums, keeps the
+    same witness: the witness does not depend on the number of objective columns.
+
+    Regression: Prevent fixed-design qualification from requesting a redundant third row.
     """
     traffic = {"objective": 0, "constraints": 0}
 
     def objective(points: NDArray[np.float64]) -> NDArray[np.float64]:
-        """Count objective rows and return x**2, or the columns x**2 and x."""
+        """Count objective rows and return x**2, or the columns x**2 and x.
+
+        Parameters
+        ----------
+        points : NDArray[np.float64]
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        NDArray[np.float64]
+            Objective matrix of shape (n_rows, columns): x**2 alone, or x**2 followed by
+            x.
+
+        Notes
+        -----
+        The literal output is ``values[:, :columns]``.
+        """
         traffic["objective"] += points.shape[0]
         values = np.column_stack((points[:, 0] ** 2, points[:, 0]))
         return values[:, :columns]
 
     def inequality(points: NDArray[np.float64]) -> NDArray[np.float64]:
-        """Count constraint rows and return 0.5 - x."""
+        """Count constraint rows and return 0.5 - x.
+
+        Parameters
+        ----------
+        points : NDArray[np.float64]
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        NDArray[np.float64]
+            Callback values ``0.5 - points[:, 0]``, with one output row per input
+            design.
+
+        Notes
+        -----
+        The inequality requires x >= 0.5. At the fixed design x = 0.7, the residual is
+        -0.2 and needs no repeated qualification row.
+        """
         traffic["constraints"] += points.shape[0]
         return 0.5 - points[:, 0]
 
@@ -429,26 +789,75 @@ def test_fixed_design_qualifies_within_a_two_row_cap(
 def test_nelder_mead_qualifies_a_repeated_vertex_by_its_accepted_observation() -> None:
     """A repeated design keeps the constraint witness of its accepted observation.
 
-    The one-dimensional simplex starts at x = 0 and x = 0.25. The reflection of 0.25 through
-    the centroid 0 mirrors back to 0.25, so the same coordinates are observed twice. The
-    stateful callbacks first return the objective values (1, 2) with the residuals (1, -1), and
-    then the objective 0 with the residual 1 for the repeated design. The reflection improves
-    the merit, so its observation replaces the vertex and is the accepted observation of the
-    returned design. That observation violates the constraint. The earlier feasible
-    observation at the same coordinates must not qualify it. The cap of six rows admits the two
-    batches and no final query.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The one-dimensional simplex starts at x = 0 and x = 0.25. The reflection of 0.25
+    through the centroid 0 mirrors back to 0.25, so the same coordinates are
+    observed twice. The stateful callbacks first return the objective values (1, 2)
+    with the residuals (1, -1), and then the objective 0 with the residual 1 for the
+    repeated design. The reflection improves the merit, so its observation replaces
+    the vertex and is the accepted observation of the returned design. That
+    observation violates the constraint. The earlier feasible observation at the
+    same coordinates must not qualify it. The cap of six rows admits the two batches
+    cap of six rows admits the two batches and no final query.
+
+    Regression: Prevent old feasible observations from qualifying accepted infeasible vertices.
     """
     observations: list[tuple[str, list[float], list[float]]] = []
 
     def objective(points: NDArray[np.float64]) -> NDArray[np.float64]:
-        """Return (1, 2) at the first call and 0 afterwards, and record each output."""
+        """Return (1, 2) at the first call and 0 afterwards, and record each output.
+
+        Parameters
+        ----------
+        points : NDArray[np.float64]
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        NDArray[np.float64]
+            Objective vector [1, 2] on the first two-row call, then zero for each later
+            row. Append each observed design/value pair locally.
+
+        Notes
+        -----
+        Repeated coordinates have deliberately different objective observations. The
+        accepted lower-cost reflection must carry its own constraint observation.
+        """
         first = not any(kind == "objective" for kind, _, _ in observations)
         values = np.array([1.0, 2.0]) if first else np.zeros(len(points))
         observations.append(("objective", points[:, 0].tolist(), values.tolist()))
         return values
 
     def inequality(points: NDArray[np.float64]) -> NDArray[np.float64]:
-        """Return (1, -1) at the first call and 1 afterwards, and record each output."""
+        """Return (1, -1) at the first call and 1 afterwards, and record each output.
+
+        Parameters
+        ----------
+        points : NDArray[np.float64]
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        NDArray[np.float64]
+            Residual vector [1, -1] on the first two-row call, then one per later row.
+            Append each observed design/residual pair locally.
+
+        Notes
+        -----
+        The repeated reflected vertex receives a violated residual despite an earlier
+        feasible residual at the same coordinate. Coordinate equality does not identify
+        the accepted observation.
+        """
         first = not any(kind == "constraint" for kind, _, _ in observations)
         values = np.array([1.0, -1.0]) if first else np.ones(len(points))
         observations.append(("constraint", points[:, 0].tolist(), values.tolist()))
@@ -499,15 +908,65 @@ def test_nelder_mead_qualifies_a_repeated_vertex_by_its_accepted_observation() -
     ],
 )
 def test_nelder_mead_and_cma_options_reject_invalid_controls(
-    factory: Callable[..., object], keywords: dict[str, object], error: type[Exception]
+    factory: type[NelderMeadOptions] | type[CovarianceMatrixAdaptationOptions],
+    keywords: dict[str, bool | int | float],
+    error: type[Exception],
 ) -> None:
-    """Reject controls that would make sampling, geometry, or stopping invalid."""
+    """Reject controls that would make sampling, geometry, or stopping invalid.
+
+    Parameters
+    ----------
+    factory : type[NelderMeadOptions] | type[CovarianceMatrixAdaptationOptions]
+        Options constructor selected by pytest to validate the accompanying invalid
+        control. Cases: ``NelderMeadOptions``,
+        ``CovarianceMatrixAdaptationOptions``.
+    keywords : dict[str, bool | int | float]
+        Deliberately invalid keyword values. The test checks the named field and
+        documented exception family. Cases: ``{'max_iterations': True}``,
+        ``{'initial_step': 0.0}``, ``{'expansion': 1.0}``, ``{'reflection':
+        np.inf}``, ``{'contraction': 1.0}``, ``{'shrink': np.nan}``,
+        ``{'history_stride': 0}``, ``{'population_size': 3}``, ``{'population_size':
+        4.5}``, ``{'rng': 1.5}``, ``{'initial_step_size': np.nan}``,
+        ``{'objective_tolerance': -1.0}``, ``{'stop_callback': False}``.
+    error : type[Exception]
+        Expected exception class or message fragment for the selected invalid-domain
+        case. Cases: ``TypeError``, ``ValueError``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Reflection/expansion/contraction controls define simplex geometry. Population
+    size, random-generator type, tolerance, and stop-callback controls must
+    separately satisfy their documented domains.
+
+    Regression: Prevent invalid geometry, sampling, or stopping controls from being accepted.
+    """
     with pytest.raises(error, match=next(iter(keywords))):
         factory(**keywords)
 
 
 def test_pattern_search_converges_and_retains_complete_poll_traces() -> None:
-    """Mesh contraction reaches a bounded scalar optimum with inspectable polls."""
+    """Mesh contraction reaches a bounded scalar optimum with inspectable polls.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Complete polls evaluate admissible mesh directions before accepting the best.
+    Each retained poll coordinate must have its own analytic squared-objective
+    value.
+
+    Regression: Prevent mesh searches from losing complete poll coordinates or costs.
+    """
 
     problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 0.3) ** 2,
@@ -537,7 +996,19 @@ def test_pattern_search_converges_and_retains_complete_poll_traces() -> None:
 def test_pattern_search_uses_feasibility_first_ordering() -> None:
     """An infeasible objective minimizer yields to a feasible bounded point.
 
-    Feasible candidates outrank infeasible candidates before objective values are compared.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Feasible candidates outrank infeasible candidates before objective values are
+    compared.
+
+    Regression: Prevent a lower infeasible objective from outranking a feasible poll candidate.
     """
 
     problem = OptimizationProblem.from_bounds(
@@ -566,7 +1037,22 @@ def test_complete_poll_ranks_qualified_objectives_without_repeating_threshold(
 ) -> None:
     """The values 8 and 7.5 both improve 10 by more than one; select 7.5.
 
+    Parameters
+    ----------
+    infeasible : bool
+        True adds equal positive violations so objective ranking is tested among
+        infeasible candidates. Cases: ``False``, ``True``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
     Equal infeasible residuals preserve the same objective tie-break rule.
+
+    Regression: Prevent repeated improvement thresholds when ranking already qualified polls.
     """
     constraints = (
         NonlinearConstraints(inequality=lambda points: np.ones((points.shape[0], 1)))
@@ -591,7 +1077,23 @@ def test_complete_poll_ranks_qualified_objectives_without_repeating_threshold(
 
 
 def test_complete_poll_keeps_feasibility_and_violation_priority() -> None:
-    """Lower residual violation outranks a lower objective for infeasible candidates."""
+    """Lower residual violation outranks a lower objective for infeasible candidates.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Both poll candidates remain infeasible. The negative direction has smaller
+    residual 1.7, so it wins despite cost eight being worse than the other
+    candidate's 7.5.
+
+    Regression: Prevent better costs from outranking lower violation in infeasible polls.
+    """
     problem = OptimizationProblem.from_bounds(
         lambda points: 10.0 - 1.25 * points[:, 0] - 56.25 * points[:, 0] ** 2,
         [0.0],
@@ -615,7 +1117,27 @@ def test_complete_poll_keeps_feasibility_and_violation_priority() -> None:
 def test_budget_truncated_unsuccessful_poll_cannot_claim_mesh_convergence(
     complete_poll: bool,
 ) -> None:
-    """An unexamined improving direction prevents convergence evidence at the row cap."""
+    """An unexamined improving direction prevents convergence evidence at the row cap.
+
+    Parameters
+    ----------
+    complete_poll : bool
+        Whether pattern search requests all poll directions instead of stopping
+        after improvement. Cases: ``False``, ``True``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The cap admits the start and only one poll row. An unexamined improving
+    direction remains, so an unsuccessful partial poll supplies no mesh-convergence
+    certificate.
+
+    Regression: Prevent incomplete unsuccessful polls from claiming mesh convergence at a row cap.
+    """
     problem = OptimizationProblem.from_bounds(lambda points: -points[:, 0], [0.0], [-1.0], [1.0])
     result = pattern_search(
         problem,
@@ -630,7 +1152,24 @@ def test_budget_truncated_unsuccessful_poll_cannot_claim_mesh_convergence(
 
 
 def test_complete_unsuccessful_poll_can_converge_at_the_exact_row_cap() -> None:
-    """A complete unsuccessful poll supplies mesh evidence even when it exhausts the budget."""
+    """A complete unsuccessful poll supplies mesh evidence even when it exhausts the
+    budget.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The quadratic is already minimal at zero. Evaluating both directions completes
+    an unsuccessful poll, so a small enough mesh certifies convergence exactly at
+    the third row.
+
+    Regression: Prevent exact cap hits from hiding convergence evidence from complete polls.
+    """
     problem = OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2, [0.0], [-1.0], [1.0]
     )
@@ -644,7 +1183,22 @@ def test_complete_unsuccessful_poll_can_converge_at_the_exact_row_cap() -> None:
 
 
 def test_callback_stop_precedes_truncated_poll_budget_status() -> None:
-    """A callback can explicitly stop after an incomplete unsuccessful poll."""
+    """A callback can explicitly stop after an incomplete unsuccessful poll.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The callback observes the completed partial poll and explicitly requests
+    termination. That user stop has priority over the competing row-budget status.
+
+    Regression: Prevent a truncated-poll budget status from overriding an explicit stop callback.
+    """
     problem = OptimizationProblem.from_bounds(lambda points: -points[:, 0], [0.0], [-1.0], [1.0])
     result = pattern_search(
         problem,
@@ -657,7 +1211,23 @@ def test_callback_stop_precedes_truncated_poll_budget_status() -> None:
 
 
 def test_pattern_and_sampling_history_caps_preserve_completed_iterations() -> None:
-    """A one-record trace retains the endpoint without changing completed work."""
+    """A one-record trace retains the endpoint without changing completed work.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A history limit affects storage only. Four completed iterations remain four, and
+    sampling's full evaluated-row table remains available beside a one-record
+    history.
+
+    Regression: Prevent history caps from losing completed work or evaluated sampling rows.
+    """
     problem = OptimizationProblem(lambda x: (x[:, 0] - 0.4) ** 2, [[0.8]], Bounds([0.0], [1.0]))
     pattern = pattern_search(
         problem, options=PatternSearchOptions(max_iterations=4, history_limit=1)
@@ -678,7 +1248,23 @@ def test_pattern_and_sampling_history_caps_preserve_completed_iterations() -> No
 
 
 def test_sampling_threshold_stops_on_feasible_point() -> None:
-    """Batched sampling only applies the threshold to feasible samples."""
+    """Batched sampling only applies the threshold to feasible samples.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The first two-row batch contains an infeasible lower cost and a feasible
+    threshold candidate. Only the feasible candidate can trigger the objective
+    threshold.
+
+    Regression: Prevent an infeasible threshold hit from terminating a sampling batch.
+    """
 
     points = np.array([[1.5], [0.75], [0.25], [1.0]])
     problem = _active_boundary_problem()
@@ -697,7 +1283,22 @@ def test_sampling_threshold_stops_on_feasible_point() -> None:
 
 
 def test_sampling_prefers_feasibility_and_stops_at_threshold() -> None:
-    """A feasible threshold candidate stops evaluation after the configured batch."""
+    """A feasible threshold candidate stops evaluation after the configured batch.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The lower-cost row zero violates x >= 1. Feasible row one reaches the threshold
+    and stops after the first configured two-row batch.
+
+    Regression: Prevent a better infeasible sample from replacing the feasible threshold candidate.
+    """
 
     feasible_problem = OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2,
@@ -720,9 +1321,26 @@ def test_sampling_prefers_feasibility_and_stops_at_threshold() -> None:
 
 
 def test_sampling_reports_infeasible_fallback_minimum() -> None:
-    """An infeasible sample set returns its known raw minimum with its completion status.
+    """An infeasible sample set returns its known raw minimum with its completion
+    status.
 
-    The three supplied points are fewer than ``max_evaluations``, so the sweep completes.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The three supplied points are fewer than ``max_evaluations``, so the sweep
+    completes.
+
+    All residuals equal one, so none is feasible. The fallback still minimizes the
+    raw square over supplied rows and reports completion of their shorter explicit
+    sweep.
+
+    Regression: Prevent infeasible sweeps from losing raw minima or completion status.
     """
 
     impossible = OptimizationProblem.from_bounds(
@@ -741,10 +1359,23 @@ def test_sampling_reports_infeasible_fallback_minimum() -> None:
 
 
 def test_explicit_sweep_rows_outside_the_bounds_are_diagnostics_not_candidates() -> None:
-    """Sweep mode evaluates outside points without projection, but they stay infeasible.
+    """Sweep mode evaluates outside points without projection, but they stay
+    infeasible.
 
-    The outside point 2.0 has the lower objective, yet the feasible inside point 0.0 is the
-    incumbent. The outside point also reaches the threshold 0 without stopping the sweep.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The outside point 2.0 has the lower objective, yet the feasible inside point 0.0
+    is the incumbent. The outside point also reaches the threshold 0 without
+    stopping the sweep.
+
+    Regression: Prevent outside sweep rows from becoming feasible or meeting stop thresholds.
     """
 
     problem = OptimizationProblem.from_bounds(
@@ -770,11 +1401,23 @@ def test_explicit_sweep_rows_outside_the_bounds_are_diagnostics_not_candidates()
 
 
 def test_sampling_caps_supplied_points_and_names_the_completed_sweep() -> None:
-    """``max_evaluations`` caps supplied points; a shorter sweep reports EVALUATIONS_COMPLETED.
+    """``max_evaluations`` caps supplied points; a shorter sweep reports
+    EVALUATIONS_COMPLETED.
 
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
     The solver validates every supplied point first, then processes the first
-    ``max_evaluations`` rows. A positive-infinity threshold accepts the first batch that
-    contains a feasible design.
+    ``max_evaluations`` rows. A positive-infinity threshold accepts the first batch
+    that contains a feasible design.
+
+    Regression: Prevent ignored sweep caps, full-point validation, or completion statuses.
     """
     problem = OptimizationProblem(lambda x: x[:, 0], [[0.5]], Bounds([0.0], [1.0]))
     points = np.array([[0.8], [0.5], [0.1]])
@@ -801,7 +1444,23 @@ def test_sampling_caps_supplied_points_and_names_the_completed_sweep() -> None:
 
 
 def test_sampling_outside_points_require_explicit_sweep_and_batch_size_is_effective() -> None:
-    """Default containment rejects outside queries and sweep batches control actual work."""
+    """Default containment rejects outside queries and sweep batches control actual
+    work.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Outside-point evaluation requires explicit sweep mode. A requested batch size
+    two must group four supplied diagnostic rows into exactly two callback calls.
+
+    Regression: Prevent outside samples from bypassing sweep consent or batch-size controls.
+    """
     batches = []
     problem = OptimizationProblem(
         lambda x: batches.append(len(x)) or x[:, 0] ** 2, [[0.0]], Bounds([0.0], [1.0])
@@ -820,7 +1479,22 @@ def test_sampling_outside_points_require_explicit_sweep_and_batch_size_is_effect
 
 
 def test_sampling_initial_record_belongs_to_the_first_evaluated_row() -> None:
-    """An explicit sampling sweep pairs its initial point with that row's value."""
+    """An explicit sampling sweep pairs its initial point with that row's value.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The sweep begins at its first supplied row zero, not the problem's original
+    start 0.5. Its initial objective must therefore be zero for -x.
+
+    Regression: Prevent the initial sampling record from pairing a design with another cost.
+    """
     from designopt.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
 
     problem = OptimizationProblem(lambda points: -points[:, 0], [[0.5]], Bounds([0.0], [1.0]))
@@ -832,25 +1506,86 @@ def test_sampling_initial_record_belongs_to_the_first_evaluated_row() -> None:
 
 
 def test_sampling_injection_receives_remaining_count_and_uses_square_root_batches() -> None:
-    """Custom sampling options are forwarded, and the default batch has ceil(sqrt(n)) rows.
+    """Custom sampling options are forwarded, and the default batch has ceil(sqrt(n))
+    rows.
 
-    The default batch size does not depend on the threshold, so four planned rows give two
-    callback batches of two rows each.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The default batch size does not depend on the threshold, so four planned rows
+    give two callback batches of two rows each.
+
+    Regression: Prevent ignored sampler payloads, remaining counts, or square-root batches.
     """
 
     objective_batches = []
     sampling_requests = []
 
-    def objective(points: np.ndarray) -> np.ndarray:
+    def objective(points: FloatArray) -> FloatArray:
+        """Record each objective batch and return x**2 per row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``points[:, 0] ** 2``, with one output row per input design.
+
+        Notes
+        -----
+        The planned rows include zero, whose squared objective is the analytic minimum.
+        Batch copies reveal the default square-root grouping.
+        """
         objective_batches.append(points.copy())
         return points[:, 0] ** 2
 
     def sampler(
         _problem: OptimizationProblem,
         count: int,
-        _generator: object,
-        options: object,
-    ) -> np.ndarray:
+        _generator: np.random.Generator,
+        options: dict[str, int],
+    ) -> FloatArray:
+        """Record the requested row count and options, then return three fixed sampling
+        rows.
+
+        Parameters
+        ----------
+        _problem : OptimizationProblem
+            Bounded one-variable problem passed to the sampler; this literal sampler
+            does not inspect it.
+        count : int
+            Requested number of generated rows after the supplied start; this fixture
+            records and expects three.
+        _generator : np.random.Generator
+            Local NumPy Generator passed by the sampling interface; this deterministic
+            sampler does not draw from it.
+        options : dict[str, int]
+            Captured sampler payload, {'offset': 2}; the sampler records it without
+            changing its literal rows.
+
+        Returns
+        -------
+        FloatArray
+            Fixed design rows [[-1], [0], [1]], shape (3, 1), independent of the random
+            generator.
+
+        Notes
+        -----
+        The supplied start 0.5 plus these three rows form four planned samples. The
+        default ceil(sqrt(4)) batch size gives two batches of two.
+
+        The literal output is ``np.array([[-1.0], [0.0], [1.0]])``.
+        """
         sampling_requests.append((count, options))
         return np.array([[-1.0], [0.0], [1.0]])
 
@@ -876,7 +1611,22 @@ def test_sampling_injection_receives_remaining_count_and_uses_square_root_batche
 
 
 def test_sampling_budget_options_reject_invalid_domains() -> None:
-    """Reject nonpositive and fractional sampling budgets before optimization."""
+    """Reject nonpositive and fractional sampling budgets before optimization.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Row and batch counts represent discrete positive work. Zero and fractional
+    counts cannot define a valid sampling plan.
+
+    Regression: Prevent nonpositive or fractional sampling row/batch budgets.
+    """
 
     for invalid in (
         lambda: SamplingOptions(max_evaluations=0),

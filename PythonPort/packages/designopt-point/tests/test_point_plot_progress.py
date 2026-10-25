@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import NoReturn
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -27,6 +28,7 @@ from matplotlib.quiver import Quiver
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.random import default_rng
 from numpy.testing import assert_allclose
+from numpy.typing import NDArray
 from point_plot_assertions import assert_projected_vector, assert_xy_data, contour_vertices
 from point_plot_fixtures import (
     constrained_trace_result,
@@ -89,7 +91,27 @@ def _bounded_problem(
     objective: Callable[[FloatArray], FloatArray] | None = None,
     constraints: NonlinearConstraints | None = None,
 ) -> OptimizationProblem:
-    """Create a controlled one-dimensional local or population problem."""
+    """Create a controlled one-dimensional local or population problem.
+
+    Parameters
+    ----------
+    objective : Callable[[FloatArray], FloatArray] | None, optional
+        Vectorized objective accepting shape (n_samples, 1) and returning one value per
+        row. None selects x**2. The factory stores this callback without evaluating it.
+    constraints : NonlinearConstraints | None, optional
+        Optional nonlinear constraint provider; None adds no nonlinear constraints.
+
+    Returns
+    -------
+    OptimizationProblem
+        Scalar problem starting at zero in [-2, 2], with the selected objective and
+        optional nonlinear constraints.
+
+    Notes
+    -----
+    The scalar fixture uses [-2, 2] and start zero. Its default objective x**2 minimizes at
+    zero.
+    """
     return OptimizationProblem.from_bounds(
         objective or (lambda points: points[:, 0] ** 2),
         [[0.0]],
@@ -100,7 +122,24 @@ def _bounded_problem(
 
 
 def _mixed_constraint_result(dimension: int) -> OptimizationResult:
-    """Mix an ordinary record with constrained records at sparse iteration identifiers."""
+    """Mix an ordinary record with constrained records at sparse iteration identifiers.
+
+    Parameters
+    ----------
+    dimension : int
+        Positive design width selected by the test or controlled result fixture.
+
+    Returns
+    -------
+    OptimizationResult
+        Controlled result with an ordinary record at iteration one and constraint
+        records at iterations five and nine; the completed iteration count is nine.
+
+    Notes
+    -----
+    Records at iterations five and nine own constraint evidence; the ordinary record at
+    iteration one owns none.
+    """
     result = single_step_result(dimension)
     return replace(
         result,
@@ -128,8 +167,25 @@ def _line_trace_result(
 ) -> OptimizationResult:
     """Attach a controlled line trace to one recorded descent transition.
 
-    The scalar objective is x² + y². The search starts at [1, 0] along [-1, 0].
-    Literal trace coordinates describe the displayed evidence without running a solver.
+    Parameters
+    ----------
+    search : LineSearchResult
+        Recorded line-search result attached to the controlled gradient transition.
+    point : list[float]
+        Finite length-two endpoint stored in both the result and its gradient record.
+    value : float
+        Objective value stored at the supplied endpoint.
+
+    Returns
+    -------
+    OptimizationResult
+        Sparse gradient result with one transition at iteration six, from (1, 0) along
+        (-1, 0), carrying the supplied endpoint, value, and line-search trace.
+
+    Notes
+    -----
+    The scalar objective is x² + y². The search starts at [1, 0] along [-1, 0]. Literal
+    trace coordinates describe the displayed evidence without running a solver.
     """
     base = sparse_gradient_result()
     record = GradientIteration(
@@ -146,7 +202,23 @@ def _line_trace_result(
 
 
 def test_scalar_contour_progress_gradient_and_line_search_surfaces() -> None:
-    """Scalar plotters retain trajectory, objective, contour and trial associations."""
+    """Scalar plotters retain trajectory, objective, contour and trial associations.
+
+    Regression: Scalar plotters must not detach trajectories, contours, or trial curves from their
+    recorded coordinates.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Contour vertices satisfy the known shifted-square level within grid interpolation error;
+    line curves evaluate the recorded search ray.
+    """
     problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 0.25) ** 2 + (points[:, 1] + 0.1) ** 2,
         [0.8, 0.8],
@@ -210,7 +282,22 @@ def test_scalar_contour_progress_gradient_and_line_search_surfaces() -> None:
 
 
 def test_constrained_population_and_multiobjective_surfaces() -> None:
-    """Constraint, population, and Pareto views consume their typed histories."""
+    """Constraint, population, and Pareto views consume their typed histories.
+
+    Regression: Constraint, population, and Pareto views must not mix their typed history channels.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Constraint records supply violations, population records supply members, and Pareto rows
+    pair objective and design evidence.
+    """
 
     constrained_problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 0.8) ** 2,
@@ -290,7 +377,23 @@ def test_constrained_population_and_multiobjective_surfaces() -> None:
 
 
 def test_objective_progress_builds_pairwise_axes_without_contours() -> None:
-    """Three-variable results show each coordinate pair beside the objective history."""
+    """Three-variable results show each coordinate pair beside the objective history.
+
+    Regression: Pairwise objective progress must not omit coordinate pairs or misalign objective
+    history.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Three coordinates have three unordered pairs; the objective trace includes the initial
+    value at iteration zero.
+    """
 
     problem = OptimizationProblem.from_bounds(
         lambda points: np.sum(points**2, axis=1),
@@ -353,6 +456,25 @@ def test_objective_progress_builds_pairwise_axes_without_contours() -> None:
 
 
 def test_objective_progress_accepts_11_variables() -> None:
+    """Create an objective-progress figure for an eleven-variable trace.
+
+    Regression: Objective progress must accept more than ten design variables.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    This smoke check covers dimensional support; separate coordinate assertions protect the
+    plotted numerical series.
+
+    Pairwise projections can display an eleven-variable trace without a fixed small
+    dimension limit.
+    """
     plotted = plot_objective_value_progress_nd(gradient_trace_result(11), contour_resolution=5)
     assert not isinstance(plotted, AnimationController)
     assert isinstance(plotted.figure, Figure)
@@ -360,7 +482,23 @@ def test_objective_progress_accepts_11_variables() -> None:
 
 
 def test_objective_progress_exposes_axis_arrow_renderer_and_animation_policies() -> None:
-    """Pairwise progress accepts Python behavior and algorithm style controls."""
+    """Pairwise progress accepts Python behavior and algorithm style controls.
+
+    Regression: Progress styling and animation policies must not change trajectory data or expose
+    disabled arrows.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Arrow width scales with its requested factor; frame zero contains only the initial trace
+    prefix.
+    """
 
     result = gradient_trace_result()
     plotted = plot_objective_value_progress_nd(
@@ -432,7 +570,21 @@ def test_objective_progress_exposes_axis_arrow_renderer_and_animation_policies()
 
 
 def test_stem_history_hides_future_segments() -> None:
-    """Every rendered stem reveals only data available at the selected frame."""
+    """Every rendered stem reveals only data available at the selected frame.
+
+    Regression: Stem animation must not display future iteration segments.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A frame shows only history whose iteration position has already been reached.
+    """
     result = two_step_result(
         OptimizationProblem(
             lambda x: np.sum(x * x, axis=1), [[0.0, 0.0]], Bounds([0.0, 0.0], [1.0, 1.0])
@@ -458,7 +610,20 @@ def test_stem_history_hides_future_segments() -> None:
 def test_sparse_objective_animation_reveals_recorded_iteration_prefixes() -> None:
     """Animation frame positions reveal stored iteration coordinates, including retention gaps.
 
-    Frames select retained records. Their iteration identifiers still describe completed work.
+    Regression: Sparse objective animation must not replace stored iteration numbers with frame
+    indices.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Frames select retained records. Their iteration identifiers still describe completed
+    work.
     """
     plotted = plot_objective_value_progress_nd(
         sparse_gradient_result(),
@@ -478,7 +643,21 @@ def test_sparse_objective_animation_reveals_recorded_iteration_prefixes() -> Non
 
 
 def test_unbounded_progress_arrows_have_finite_vertices() -> None:
-    """Static and animated arrows use finite display spans."""
+    """Static and animated arrows use finite display spans.
+
+    Regression: Infinite bounds must not generate nonfinite arrow vertices.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Observed finite points determine a finite display span when design bounds do not.
+    """
     result = sparse_gradient_result()
     unbounded = OptimizationProblem.from_bounds(
         result.problem.objective, [2.0, 1.0], [-np.inf, -np.inf], [np.inf, np.inf]
@@ -507,13 +686,43 @@ def test_unbounded_progress_arrows_have_finite_vertices() -> None:
 
 
 def test_selected_pairs_and_panel_budget_bound_objective_work() -> None:
-    """A selected contour incurs only its requested grid of model evaluations."""
+    """A selected contour incurs only its requested grid of model evaluations.
+
+    Regression: Panel budgets must prevent objective work for omitted contour projections.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    One selected contour with resolution four evaluates exactly 4**2 design rows.
+    """
     from designopt.point.plotting import plot_objective_value_progress_nd
 
     rows = 0
 
     def objective(points: FloatArray) -> FloatArray:
-        """Count evaluated rows rather than implementation callback sequence."""
+        """Count evaluated rows rather than implementation callback sequence.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        FloatArray
+            Numerical result ``np.sum(points ** 2, axis=1)``.
+
+        Notes
+        -----
+        The finite sample rows have three coordinates. The captured counter exposes the exact
+        requested grid work independently of callback batching.
+        """
         nonlocal rows
         rows += points.shape[0]
         return np.sum(points**2, axis=1)
@@ -528,7 +737,22 @@ def test_selected_pairs_and_panel_budget_bound_objective_work() -> None:
 
 
 def test_panel_budget_selects_one_projection_for_high_dimensional_progress() -> None:
-    """A two-panel budget keeps the objective history of a 34-variable result."""
+    """A two-panel budget keeps the objective history of a 34-variable result.
+
+    Regression: High-dimensional panel limits must retain the objective history.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A budget of two allows one projection plus the recorded objective panel, with true
+    iterations zero and five.
+    """
     plotted = plot_objective_value_progress_nd(
         single_step_result(34), show_contour=False, panel_budget=2
     )
@@ -538,10 +762,40 @@ def test_panel_budget_selects_one_projection_for_high_dimensional_progress() -> 
 
 
 def test_history_only_panel_budget_performs_no_objective_queries() -> None:
-    """Keep recorded objective history available when every projection is omitted."""
+    """Keep recorded objective history available when every projection is omitted.
 
-    def forbidden(points: np.ndarray) -> np.ndarray:
-        """Reject unintended scientific work for omitted backgrounds."""
+    Regression: History-only displays must not query the objective for omitted backgrounds.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Recorded objective values already provide the complete panel data.
+    """
+
+    def forbidden(points: FloatArray) -> NoReturn:
+        """Reject unintended scientific work for omitted backgrounds.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        NoReturn
+            Does not return. Raises AssertionError if this forbidden callback is invoked.
+
+        Notes
+        -----
+        The retained result already supplies every displayed scalar value; an objective call
+        would add unnecessary scientific work.
+        """
         raise AssertionError("history-only display must not query the objective")
 
     result = single_step_result(34)
@@ -555,9 +809,30 @@ def test_history_only_panel_budget_performs_no_objective_queries() -> None:
 
 @pytest.mark.parametrize("resolution,error", [(True, TypeError), (2.5, TypeError), (1, ValueError)])
 def test_contour_background_rejects_invalid_resolution(
-    resolution: object, error: type[Exception]
+    resolution: bool | float, error: type[Exception]
 ) -> None:
-    """Invalid square-grid sizes fail before the objective background is evaluated."""
+    """Invalid square-grid sizes fail before the objective background is evaluated.
+
+    Regression: Noninteger or undersized contour resolution must fail before background work.
+
+    Parameters
+    ----------
+    resolution : bool | float
+        Intentionally invalid grid size: a boolean, fractional value, or integer below two.
+        Cases: ``True``, ``2.5``, ``1``.
+    error : type[Exception]
+        Expected exception class for the invalid contour resolution.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A square interpolation grid requires an integer resolution of at least two; booleans are
+    not grid sizes.
+    """
     with pytest.raises(error, match="contour_resolution"):
         plot_objective_value_progress_nd(single_step_result(2), contour_resolution=resolution)
 
@@ -568,10 +843,51 @@ def test_contour_background_rejects_invalid_resolution(
 def test_contour_boundaries_reject_original_complex_values(
     object_array: bool, imaginary: float, direct: bool
 ) -> None:
-    """Complex representations cannot silently define a different real diagnostic function."""
+    """Complex representations cannot silently define a different real diagnostic function.
 
-    def objective(points: np.ndarray) -> np.ndarray:
-        """Return a quadratic with the requested complex representation."""
+    Regression: Complex callback representations must not be silently cast into real contour values.
+
+    Parameters
+    ----------
+    object_array : bool
+        Wrap complex outputs in an object-dtype array when true. Cases: ``False``, ``True``.
+    imaginary : float
+        Imaginary component, zero or one, retained in the complex objective representation.
+        Cases: ``0.0``, ``1.0``.
+    direct : bool
+        Call the contour renderer directly when true; otherwise use objective progress.
+        Cases: ``False``, ``True``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Complex-typed outputs remain invalid even when their imaginary component is zero or
+    their container has object dtype.
+    """
+
+    def objective(points: FloatArray) -> NDArray[np.complex128] | NDArray[np.object_]:
+        """Return a quadratic with the requested complex representation.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        NDArray[np.complex128] | NDArray[np.object_]
+            Numerical result ``np.asarray(np.sum(points ** 2, axis=1) + imaginary * 1j,
+            dtype=object if object_array else complex)``.
+
+        Notes
+        -----
+        The callback preserves complex representation even when its imaginary value is zero;
+        object dtype must not conceal that representation.
+        """
         return np.asarray(
             np.sum(points**2, axis=1) + imaginary * 1j, dtype=object if object_array else complex
         )
@@ -590,7 +906,21 @@ def test_contour_boundaries_reject_original_complex_values(
 
 
 def test_high_level_plot_options_style_save_and_close_locally() -> None:
-    """Reusable plot options route styling and automatic figure export."""
+    """Reusable plot options route styling and automatic figure export.
+
+    Regression: High-level plot options must apply styles and close the exported figure.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The save policy writes the rendered figure and then closes that figure locally.
+    """
 
     problem = OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2,
@@ -616,7 +946,22 @@ def test_high_level_plot_options_style_save_and_close_locally() -> None:
 
 
 def test_gradient_arrows_start_at_actual_sparse_step_origin() -> None:
-    """The sixth step starts at [.5,.25], independently of retained step three."""
+    """The sixth step starts at [.5,.25], independently of retained step three.
+
+    Regression: Sparse gradient arrows must start at their recorded transition origin.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A retained step carries its own start point because its predecessor can be absent from
+    sparse history.
+    """
     plotted = plot_point_gradient_progress(sparse_gradient_result(), show_contour=False)
     arrows = [artist for artist in plotted.axes[0].collections if isinstance(artist, Quiver)]
     assert arrows
@@ -625,7 +970,23 @@ def test_gradient_arrows_start_at_actual_sparse_step_origin() -> None:
 
 
 def test_gradient_progress_supports_spatial_vectors_and_slider_updates() -> None:
-    """Three-dimensional arrows and path lines retain their third coordinate."""
+    """Three-dimensional arrows and path lines retain their third coordinate.
+
+    Regression: Spatial gradient plotting must preserve the third coordinate and frame-specific
+    vectors.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Projection maps known three-dimensional arrow endpoints into display coordinates without
+    dropping spatial components.
+    """
 
     template = gradient_trace_result(3)
     initial = np.array([0.8, 0.6, -0.4])
@@ -700,11 +1061,23 @@ def test_gradient_progress_supports_spatial_vectors_and_slider_updates() -> None
 
 
 def test_line_curve_uses_saved_merit_at_actual_sparse_origin() -> None:
-    """Alpha zero evaluates the recorded start under the retained objective and constraint-penalty
-    settings.
+    """Alpha zero evaluates the recorded start under the retained objective and constraint-
+    penalty settings.
 
-    Step size zero must evaluate the retained merit at the actual starting point (0.5, 0.25).
-    The saved scalarizer 3 * (x**2 + y**2) gives 0.9375 there, not the recorded sum 0.3125.
+    Regression: Line curves must evaluate the retained merit at the actual sparse-step origin.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Step size zero must evaluate the retained merit at the actual starting point (0.5,
+    0.25). The saved scalarizer 3 * (x**2 + y**2) gives 0.9375 there, not the recorded sum
+    0.3125.
     """
     base = sparse_gradient_result()
     result = replace(
@@ -729,8 +1102,29 @@ def test_line_trials_keep_backtracking_and_sectioning_geometry(
 ) -> None:
     """The saved search phase selects distinct styles without changing trial coordinates.
 
-    Backtracking tests sufficient decrease. Sectioning refines a bounded interval.
-    Their plotted categories must remain distinct even when both retain scalar trials.
+    Regression: Line-search categories and returned endpoints must remain separately visible.
+
+    Parameters
+    ----------
+    search_type : str
+        Saved sufficient-decrease phase label, backtracking or Armijo, that selects the
+        trial artist category. Cases: ``'backtracking'``, ``'Armijo'``.
+    animate : bool
+        Exercise the animated renderer when true; otherwise inspect the static renderer.
+        Cases: ``False``, ``True``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Backtracking tests sufficient decrease. Sectioning refines a bounded interval. Their
+    plotted categories must remain distinct even when both retain scalar trials.
+
+    Category artists use recorded trial multipliers and values; the returned step can differ
+    from every stored trial.
     """
     search = LineSearchResult(
         step_size=0.125,
@@ -786,9 +1180,25 @@ def test_line_trials_keep_backtracking_and_sectioning_geometry(
 def test_failed_line_search_keeps_zero_return_and_rejected_trial(animate: bool) -> None:
     """A failed search returns no motion while its rejected trial remains visible.
 
-    The returned multiplier remains zero when the search criterion is not satisfied.
-    The trial merit 0.75 exceeds the Armijo bound 1 - 0.3*0.5*2 = 0.7.
-    Plotting must keep that selected endpoint separate from the recorded nonzero trial.
+    Regression: Failed line searches must display zero fallback separately from the rejected
+    positive trial.
+
+    Parameters
+    ----------
+    animate : bool
+        Exercise the animated renderer when true; otherwise inspect the static renderer.
+        Cases: ``False``, ``True``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The returned multiplier remains zero when the search criterion is not satisfied. The
+    trial merit 0.75 exceeds the Armijo bound 1 - 0.3*0.5*2 = 0.7. Plotting must keep that
+    selected endpoint separate from the recorded nonzero trial.
     """
     search = LineSearchResult(
         step_size=0.0,
@@ -844,9 +1254,24 @@ def test_failed_line_search_keeps_zero_return_and_rejected_trial(animate: bool) 
 def test_failed_search_keeps_a_tiny_rejected_trial_separate_from_zero(animate: bool) -> None:
     """A tiny rejected multiplier remains a trial rather than replacing zero fallback evidence.
 
-    The supplied trace has distinct initial and rejected scalar values.
-    Numerical closeness of multipliers cannot turn a failed trial into the selected no-motion point.
-    Plotting consumes these saved values without rerunning the search.
+    Regression: Tiny rejected multipliers must not merge into the selected zero-step marker.
+
+    Parameters
+    ----------
+    animate : bool
+        Exercise the animated renderer when true; otherwise inspect the static renderer.
+        Cases: ``False``, ``True``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The supplied trace has distinct initial and rejected scalar values. Numerical closeness
+    of multipliers cannot turn a failed trial into the selected no-motion point. Plotting
+    consumes these saved values without rerunning the search.
     """
     search = LineSearchResult(
         step_size=0.0,
@@ -903,7 +1328,22 @@ def test_failed_search_keeps_a_tiny_rejected_trial_separate_from_zero(animate: b
 
 
 def test_rejected_line_trial_remains_distinct_from_accepted_incumbent() -> None:
-    """A failed search renders its rejected trial separately from the zero step."""
+    """A failed search renders its rejected trial separately from the zero step.
+
+    Regression: A rejected line trial must not replace the accepted incumbent marker.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The incumbent uses multiplier zero and its saved value; the rejected trial keeps its own
+    multiplier and value.
+    """
     problem = _bounded_problem()
     search = LineSearchResult(
         step_size=0.0,
@@ -957,7 +1397,22 @@ def test_rejected_line_trial_remains_distinct_from_accepted_incumbent() -> None:
 
 
 def test_animated_line_search_reveals_populated_markers() -> None:
-    """Selected category points are visible when their frame is displayed."""
+    """Selected category points are visible when their frame is displayed.
+
+    Regression: Animated line-search markers must become visible when populated.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The selected last frame exposes the recorded accepted endpoint and every nonempty
+    category artist.
+    """
     from designopt.point.methods.steepest_descent import steepest_descent
     from designopt.point.options import LocalOptions
     from designopt.point.plotting import plot_point_line_search_progress
@@ -995,6 +1450,18 @@ def test_animated_line_search_reveals_populated_markers() -> None:
 def test_line_search_converts_unavailable_objectives_and_exposes_trace_options() -> None:
     """Unavailable objective samples become NaN instead of object-typed plot data.
 
+    Regression: Missing objective samples must become numeric NaN without corrupting the sampled
+    line curve.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     Numeric ``NaN`` preserves the missing-value signal in Matplotlib input arrays.
     """
 
@@ -1028,7 +1495,21 @@ def test_line_search_converts_unavailable_objectives_and_exposes_trace_options()
 
 
 def test_line_search_progress_rejects_a_single_point_discretization() -> None:
-    """A curve along the search line needs at least two samples."""
+    """A curve along the search line needs at least two samples.
+
+    Regression: A one-point line curve discretization must fail validation.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A curve interval needs at least two sample positions.
+    """
     with pytest.raises(ValueError, match="objective_value_along_line_discretization"):
         plot_point_line_search_progress(
             gradient_trace_result(), objective_value_along_line_discretization=1
@@ -1036,7 +1517,22 @@ def test_line_search_progress_rejects_a_single_point_discretization() -> None:
 
 
 def test_constraint_progress_plots_boundaries_path_and_animation_state() -> None:
-    """Constraint boundaries and method titles update with the selected frame."""
+    """Constraint boundaries, path prefixes, and history channels use the requested styles.
+
+    Regression: Constraint animation must retain boundary geometry, history channels, and requested
+    styles.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The inequality boundary is x + y = 0.75; the equality boundary is x - y = 0.
+    """
 
     result = constrained_trace_result()
     styles = ProgressStyleOptions(
@@ -1098,10 +1594,40 @@ def test_constraint_progress_plots_boundaries_path_and_animation_state() -> None
 
 
 def test_disabled_constraint_backgrounds_do_not_evaluate_the_objective() -> None:
-    """Recorded constraint progress and contour styles work without model work."""
+    """Recorded constraint progress and contour styles work without model work.
 
-    def objective(points: FloatArray) -> FloatArray:
-        """Fail if plotting unexpectedly requests objective evaluations."""
+    Regression: Disabled constraint backgrounds must not trigger objective evaluations.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Saved trajectory and residual evidence suffice when all model backgrounds are disabled.
+    """
+
+    def objective(points: FloatArray) -> NoReturn:
+        """Fail if plotting unexpectedly requests objective evaluations.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        NoReturn
+            Does not return. Raises AssertionError if this forbidden callback is invoked.
+
+        Notes
+        -----
+        Saved objective and constraint records provide this history-only view. Every model
+        invocation is an error in this fixture.
+        """
         raise AssertionError("unexpected objective evaluation")
 
     problem = OptimizationProblem(
@@ -1136,8 +1662,20 @@ def test_disabled_constraint_backgrounds_do_not_evaluate_the_objective() -> None
 def test_sparse_constraint_animation_aligns_mixed_record_channels() -> None:
     """Constraint evidence appears only after its matching sparse record is reached.
 
-    A history can contain records without constraint evidence.
-    Frame position controls visibility; stored iteration identifiers preserve channel chronology.
+    Regression: Sparse mixed histories must not reveal constraint evidence before its record's
+    frame.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A history can contain records without constraint evidence. Frame position controls
+    visibility; stored iteration identifiers preserve channel chronology.
     """
     base = sparse_gradient_result()
     history = (
@@ -1188,7 +1726,27 @@ def test_sparse_constraint_animation_aligns_mixed_record_channels() -> None:
 
 @pytest.mark.parametrize("dimension", [1, 3])
 def test_constraint_fallback_pairs_both_channels_with_sparse_records(dimension: int) -> None:
-    """Filtering whole records keeps each objective and violation on its own iteration."""
+    """Filtering whole records keeps each objective and violation on its own iteration.
+
+    Regression: Constraint fallback panels must pair each filtered objective and violation with the
+    same iteration.
+
+    Parameters
+    ----------
+    dimension : int
+        Positive design width selected by the test or controlled result fixture. Cases:
+        ``1``, ``3``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Filtering complete constrained records preserves iteration identifiers five and nine for
+    both channels.
+    """
     plotted = plot_constraint_optimization_progress(_mixed_constraint_result(dimension))
     assert isinstance(plotted, PlotResult)
     objective = plotted.axes[0].lines[0]
@@ -1200,7 +1758,23 @@ def test_constraint_fallback_pairs_both_channels_with_sparse_records(dimension: 
 
 
 def test_animated_constraint_history_keeps_mixed_record_alignment() -> None:
-    """An ordinary frame has no violation; later constrained frames retain their stored IDs."""
+    """An ordinary frame has no violation; later constrained frames retain their stored IDs.
+
+    Regression: Mixed-record constraint animation must not invent violation evidence for ordinary
+    records.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Only constrained records own residual evidence, while all retained records still occupy
+    animation frames.
+    """
     controller = plot_constraint_optimization_progress(
         _mixed_constraint_result(2),
         show_contour=False,
