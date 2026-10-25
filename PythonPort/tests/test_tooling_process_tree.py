@@ -21,7 +21,23 @@ BLOCK = "import threading; threading.Event().wait()"
 
 
 def _alive(process_id: int) -> bool:
-    """Return whether the operating system reports the process as running."""
+    """Return whether the operating system reports the process as running.
+
+    Parameters
+    ----------
+    process_id : int
+        Positive identifier of a process started by this test.
+
+    Returns
+    -------
+    bool
+        True for a process not yet signaled as terminated; false when the process is absent.
+
+    Notes
+    -----
+    Windows uses a nonblocking process-handle wait. Other platforms use a zero-signal
+    existence probe.
+    """
     if sys.platform == "win32":
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.OpenProcess.restype = ctypes.c_void_p
@@ -40,7 +56,23 @@ def _alive(process_id: int) -> bool:
 
 
 def _kill(process_id: int) -> None:
-    """Remove a process that a failed check left running."""
+    """Remove a process that a failed check left running.
+
+    Parameters
+    ----------
+    process_id : int
+        Positive identifier of a process started by this test.
+
+    Returns
+    -------
+    None
+        No value is returned. An already absent process needs no action.
+
+    Notes
+    -----
+    The caller passes only a process identifier allocated by this test; unrelated processes
+    must not be targeted.
+    """
     if _alive(process_id):
         if sys.platform == "win32":
             subprocess.run(["taskkill", "/PID", str(process_id), "/F"], check=False, timeout=10)
@@ -50,12 +82,33 @@ def _kill(process_id: int) -> None:
 
 @pytest.mark.parametrize("exit_path", ["exit", "timeout", "cancellation"])
 def test_owned_tree_is_killed_on_every_exit_path(tmp_path: Path, exit_path: str) -> None:
+    """Remove owned descendants after exit, timeout, or cancellation.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+    exit_path : str
+        Controlled exit mode: normal exit, timeout, or keyboard cancellation.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The child starts a blocked grandchild; every exit path must release that owned process
+    tree.
+
+    Regression: owned grandchildren surviving the process context.
+    """
     child = (
         "import subprocess,sys; "
         f"p=subprocess.Popen([sys.executable,'-c',{BLOCK!r}]); print(p.pid,flush=True)"
         + ("" if exit_path == "exit" else f"; {BLOCK}")
     )
-    expected: AbstractContextManager[object] = {
+    expected: AbstractContextManager[pytest.ExceptionInfo[BaseException] | None] = {
         "exit": nullcontext(),
         "timeout": pytest.raises(subprocess.TimeoutExpired),
         "cancellation": pytest.raises(KeyboardInterrupt),
@@ -91,6 +144,24 @@ def test_owned_tree_is_killed_on_every_exit_path(tmp_path: Path, exit_path: str)
 
 
 def test_owned_tree_cleanup_spares_unowned_processes(tmp_path: Path) -> None:
+    """Keep an independent process alive during owned-tree cleanup.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A separately created process has no ownership relation to the managed command.
+
+    Regression: process cleanup terminating unrelated processes.
+    """
     independent = subprocess.Popen((sys.executable, "-c", BLOCK))
     try:
         with owned_process(

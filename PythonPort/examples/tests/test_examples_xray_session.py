@@ -24,8 +24,19 @@ import examples.application_examples.xray_session as example
 def test_headless_run_parses_workbook_and_evaluates_all_projections() -> None:
     """The default call needs no display and evaluates every desired pair.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
     The deficits are kinetic energy minus absorbed work, the excess of the peak acceleration
     max(F1, F2) / m over 320 divided by 320, and the force order F1 - F2.
+
+    Regression: the workbook example losing projection pairs or crash-limit conversion.
     """
     result = example.run(rng=np.random.default_rng(1))
     assert result.saved_directory is None
@@ -72,12 +83,49 @@ def test_export_run_raises_the_model_error_instead_of_returning(
 ) -> None:
     """A failing model stops an export run with its own error and writes no export folder.
 
-    The application controller keeps a model error for its window. The script raises it, so a
-    failed request never returns as a result.
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+    monkeypatch : pytest.MonkeyPatch
+        Pytest patch fixture that restores each changed attribute or environment variable
+        after the test.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The application controller keeps a model error for its window. The script raises it, so
+    a failed request never returns as a result.
+
+    Regression: failed example exports returning a result or creating an output folder.
     """
 
     def failing_model(samples: np.ndarray, parameters: np.ndarray) -> np.ndarray:
-        """Raise the controlled model failure for every design batch."""
+        """Raise the controlled model failure for every design batch.
+
+        Parameters
+        ----------
+        samples : np.ndarray
+            Finite real design matrix with one sample per row and the enclosing controlled
+            domain's coordinate width.
+        parameters : np.ndarray
+            Shared nonempty real parameter vector; the first entry supplies the controlled
+            raw response.
+
+        Returns
+        -------
+        np.ndarray
+            No response is returned; RuntimeError always interrupts evaluation.
+
+        Notes
+        -----
+        The callback accepts the example's five-variable samples and parameter vector
+        without evaluating physics.
+        """
         raise RuntimeError("controlled car-crash failure")
 
     monkeypatch.setattr(example, "_car_crash_5d_evaluator", failing_model)
@@ -90,8 +138,19 @@ def test_export_run_raises_the_model_error_instead_of_returning(
 def test_optimize_updates_the_retained_solution_box() -> None:
     """Requesting optimization retains a box Solution Space Optimization (SSO) trace.
 
-    The returned nondegenerate region must contain a useful feasible design at its center and
-    accept more independent validation designs than the initial box.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The returned nondegenerate region must contain a useful feasible design at its center
+    and accept more independent validation designs than the initial box.
+
+    Regression: the optimization example retaining its initial box or stale projection geometry.
     """
     initial_domain, _ = example.parse_xray_workbook(example.WORKBOOK)
     initial_box = initial_domain.solution_box.as_array()
@@ -109,7 +168,25 @@ def test_optimize_updates_the_retained_solution_box() -> None:
     unit_samples = np.random.default_rng(19).uniform(size=(512, 5))
 
     def acceptable_fraction(bounds: np.ndarray) -> float:
-        """Measure crash feasibility on the same independent validation designs."""
+        """Measure crash feasibility on the same independent validation designs.
+
+        Parameters
+        ----------
+        bounds : np.ndarray
+            Finite ordered box bounds with shape (2,5), in force, force, mass, stroke,
+            stroke order.
+
+        Returns
+        -------
+        float
+            The fraction in [0,1] satisfying energy, acceleration, and force-order
+            requirements.
+
+        Notes
+        -----
+        The captured 512 uniform unit rows are mapped affinely into each box, giving a
+        paired validation comparison.
+        """
         samples = bounds[0] + unit_samples * (bounds[1] - bounds[0])
         force_1, force_2, mass, stroke_1, stroke_2 = samples.T
         accepted = (

@@ -38,8 +38,22 @@ PNG_SIGNATURE = b"\x89PNG"
 def test_mapping_lesson_returns_analytic_distances() -> None:
     """Verify hand-computed distances from the mapping lesson's teaching fixtures.
 
-    These fixtures are controlled designs with known expected distances.
-    The result retains one response column.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    These fixtures are controlled designs with known expected distances. The result retains
+    one response column.
+
+    Distances from [1,1,1] are sqrt(3) for the origin, zero at the target, and one for
+    [2,1,1].
+
+    Regression: the mapping tutorial changing its analytic distances or response-column shape.
     """
     assert_allclose(mapping_lesson(), [[np.sqrt(3.0)], [0.0], [1.0]], atol=1e-12)
 
@@ -47,8 +61,22 @@ def test_mapping_lesson_returns_analytic_distances() -> None:
 def test_box_lesson_returns_a_mostly_feasible_box_and_saves_its_figure(tmp_path: Path) -> None:
     """The box stays in its domain, has positive width, and is mostly inside the circle.
 
-    Independent uniform samples in the box estimate its purity. The search aims at boxes whose
-    sampled designs are acceptable, so a purity below 0.9 would mean a wrong box.
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Independent uniform samples in the box estimate its purity. The search aims at boxes
+    whose sampled designs are acceptable, so a purity below 0.9 would mean a wrong box.
+
+    Regression: the box tutorial returning a degenerate, out-of-domain, or low-purity region.
     """
     figure_path = tmp_path / "box.png"
     box = box_lesson(figure_path=figure_path).candidate_box
@@ -61,8 +89,25 @@ def test_box_lesson_returns_a_mostly_feasible_box_and_saves_its_figure(tmp_path:
 def test_surrogate_lesson_gaussian_process_follows_the_oscillation(tmp_path: Path) -> None:
     """Both validation errors are finite, and the Gaussian process beats a constant prediction.
 
-    Predicting the training mean everywhere gives a validation RMSE of about 0.31. The fitted
-    Gaussian process must do much better than that collapse.
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Predicting the training mean everywhere gives a validation RMSE of about 0.31. The
+    fitted Gaussian process must do much better than that collapse.
+
+    Root mean square error (RMSE) compares predictions with independent validation
+    observations.
+
+    Regression: the surrogate tutorial collapsing its oscillatory fit to a near-constant prediction.
     """
     figure_path = tmp_path / "surrogate.png"
     errors = surrogate_lesson(figure_path=figure_path)
@@ -72,14 +117,43 @@ def test_surrogate_lesson_gaussian_process_follows_the_oscillation(tmp_path: Pat
 
 
 def test_multi_fidelity_corrects_the_boundary_classification() -> None:
-    """Radius 1.02 is falsely feasible at low fidelity and corrected to infeasible."""
+    """Radius 1.02 is falsely feasible at low fidelity and corrected to infeasible.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The squared-radius deficit at radius 1.02 is 1.02**2-1=0.0404. The origin gives -1. The
+    far radius-two point retains 0.9*4-1=2.6 because it is unambiguously infeasible.
+
+    Regression: low-fidelity boundary mistakes surviving the tutorial's high-fidelity correction.
+    """
     result = multi_fidelity()
     np.testing.assert_allclose(result.performance_deficit[:, 0], [-1.0, 0.0404, 2.6], atol=1e-10)
     assert result.metadata is not None
 
 
 def test_compensation_lesson_retains_feasible_compensating_designs() -> None:
-    """Returned optimized B designs satisfy their bounds and physical requirements."""
+    """Returned optimized B designs satisfy their bounds and physical requirements.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Nonpositive deficits identify satisfied requirements; 1e-6 allows solver tolerance.
+
+    Regression: the compensation tutorial returning violating or out-of-bounds compensating designs.
+    """
     compensation = compensation_lesson()
     assert np.all(compensation.performance_deficit <= 1e-6)
     assert compensation.metadata is not None
@@ -89,7 +163,24 @@ def test_compensation_lesson_retains_feasible_compensating_designs() -> None:
 
 
 def test_point_lesson_reaches_the_analytic_optimum_and_saves_two_views(tmp_path: Path) -> None:
-    """Steepest descent reaches [1, -2], and its two views are saved and closed."""
+    """Steepest descent reaches [1, -2], and its two views are saved and closed.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The quadratic minimum is [1,-2]; a 1e-5 tolerance allows iterative termination error.
+
+    Regression: the point tutorial losing its analytic optimum, saved views, or figure cleanup.
+    """
     open_figures = plt.get_fignums()
     result = point_lesson(figure_folder=tmp_path)
     assert result.success
@@ -102,7 +193,18 @@ def test_point_lesson_reaches_the_analytic_optimum_and_saves_two_views(tmp_path:
 def test_batch_lesson_returns_finite_evidence_for_different_sample_budgets() -> None:
     """The study outcomes expose each requested variant's workload and estimate.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
     The study starts from a fixed seed, so its outcomes repeat exactly.
+
+    Regression: the batch tutorial dropping requested workloads or returning nonfinite estimates.
     """
     study = batch_lesson()
     runs = {run.case.id: run for run in study.runs}
@@ -114,7 +216,23 @@ def test_batch_lesson_returns_finite_evidence_for_different_sample_budgets() -> 
 
 
 def test_requirement_lesson_returns_inclusive_omega_labels() -> None:
-    """The four controlled designs distinguish each requirement-space convention."""
+    """The four controlled designs distinguish each requirement-space convention.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Each controlled design separates performance acceptance from physical feasibility. In
+    row order, good=[true,true,false,false] and feasible=[true,false,true,false]. Omega0
+    accepts good; Omega1 accepts good and feasible. Omega3 accepts good or not feasible.
+
+    Regression: requirement-space conventions changing the tutorial's inclusive classification.
+    """
     labels = requirement_lesson()
     assert_array_equal(labels["Omega0"][0], [True, True, False, False])
     assert_array_equal(labels["Omega1"][0], [True, False, False, False])
@@ -124,10 +242,25 @@ def test_requirement_lesson_returns_inclusive_omega_labels() -> None:
 def test_component_lesson_returns_mostly_feasible_regions_and_saves_its_figure(
     tmp_path: Path,
 ) -> None:
-    """Regions stay in their domains with positive measures; combined designs are mostly feasible.
+    """Regions stay in their domains with positive measures; combined designs are mostly
+    feasible.
 
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
     Independent uniform samples from the two regions estimate the purity of their Cartesian
     product. A purity below 0.9 would mean wrong regions.
+
+    Regression: the component tutorial returning invalid regions or a low-purity Cartesian product.
     """
     figure_path = tmp_path / "components.png"
     result = component_lesson(figure_path=figure_path)
@@ -142,7 +275,24 @@ def test_component_lesson_returns_mostly_feasible_regions_and_saves_its_figure(
 
 
 def test_starting_recipes_bound_work_and_export_owned_headless_figure(tmp_path: Path) -> None:
-    """The constrained answer is formula-based and the separate region check stays in its box."""
+    """The constrained answer is formula-based and the separate region check stays in its box.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The constrained quadratic minimizes at [0.5,0.5] with objective 0.5.
+
+    Regression: recipes losing the constrained optimum or sampling outside their box.
+    """
     point = run_point()
     assert_allclose(point.point, [0.5, 0.5], atol=1e-5)
     assert_allclose(point.objective_value, 0.5, atol=1e-5)
@@ -157,7 +307,21 @@ def test_starting_recipes_bound_work_and_export_owned_headless_figure(tmp_path: 
 
 
 def test_budget_limited_recipe_retains_feasible_incumbent_without_convergence() -> None:
-    """One objective row preserves a checked design while exposing budget termination."""
+    """One objective row preserves a checked design while exposing budget termination.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The retained point [0.25,0.25] has objective 1.125 and satisfies the sum constraint.
+
+    Regression: budget exits claiming convergence or losing the feasible incumbent.
+    """
     result = run_budget_limited_point()
     assert result.budget_exhausted and not result.converged and not result.success
     assert result.counts.objective <= 1

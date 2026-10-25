@@ -21,7 +21,18 @@ from examples.simple_examples.data_to_model_to_solution_space import noise_free_
 def test_complete_seeded_workflow_returns_a_validated_box() -> None:
     """The affine noise-free system and small training noise yield a high-purity region.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
     The purity threshold 0.9 allows sampling and model error.
+
+    Regression: the noisy-data workflow returning an unvalidated or low-purity solution box.
     """
     result = run(rng=4, sso_iterations=4, sso_samples=80, validation_samples=500)
     assert len(result.cross_validation.folds) == 5
@@ -37,7 +48,26 @@ def test_complete_seeded_workflow_returns_a_validated_box() -> None:
 
 
 @pytest.mark.parametrize("count", [0, -1, True, 1.5, np.nan])
-def test_independent_validation_requires_positive_integer_count(count: object) -> None:
-    """Invalid validation requests fail at the workflow boundary."""
+def test_independent_validation_requires_positive_integer_count(count: int | float) -> None:
+    """Invalid validation requests fail at the workflow boundary.
+
+    Parameters
+    ----------
+    count : int | float
+        Invalid independent-validation sample count: zero, negative, Boolean, fractional, or
+        NaN.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Zero, negative, Boolean, fractional, and nonfinite counts cannot specify independent
+    draws.
+
+    Regression: invalid validation counts reaching the expensive model-to-region workflow.
+    """
     with pytest.raises((TypeError, ValueError), match="validation_samples"):
         run(validation_samples=count)  # type: ignore[arg-type]

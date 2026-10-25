@@ -30,7 +30,23 @@ from examples.simple_examples.visualize_benchmark_functions import (
 
 
 def _assert_booth_surface(figure: Figure) -> None:
-    """Locate the actual surface through projected formula-based corner heights."""
+    """Locate the actual surface through projected formula-based corner heights.
+
+    Parameters
+    ----------
+    figure : Figure
+        Caller-owned headless figure containing the plotted numeric geometry to inspect.
+
+    Returns
+    -------
+    None
+        No value is returned; missing nonzero corner geometry fails an assertion.
+
+    Notes
+    -----
+    The four literal heights are projected with the public axes transform and compared
+    within 1e-10.
+    """
     FigureCanvasAgg(figure).draw()
     axes = next(axis for axis in figure.axes if axis.name == "3d")
     surfaces = [artist for artist in axes.collections if artist.get_array() is not None]
@@ -58,21 +74,26 @@ def _projection_points_by_class(
 ) -> dict[bool, list[np.ndarray]]:
     """Return plotted points grouped by their source-data requirement class.
 
-    Match coordinates to source rows within numerical tolerance.
-    Require each nonempty collection to contain one class.
-    Drawing order and palette are unrestricted.
-
     Parameters
     ----------
     statistics : BenchmarkStatistics
-        Source designs and their accepted or rejected labels. Designs must be distinct.
+        Retained benchmark samples, values, and acceptance labels; source coordinates must
+        be distinct.
     figure : Figure
-        Projection figure whose public collection offsets contain displayed designs.
+        Caller-owned headless figure containing the plotted numeric geometry to inspect.
 
     Returns
     -------
     dict[bool, list[ndarray]]
         Displayed coordinates grouped by accepted (True) or rejected (False) source labels.
+
+    Notes
+    -----
+    Match coordinates to source rows within numerical tolerance. Require each nonempty
+    collection to contain one class. Drawing order and palette are unrestricted.
+
+    Coordinate matching uses 1e-12 tolerances; distinct source designs make each match
+    unique.
     """
     displayed: dict[bool, list[np.ndarray]] = {True: [], False: []}
     for axes in figure.axes:
@@ -97,7 +118,22 @@ def _projection_points_by_class(
 
 
 def test_1d_benchmark_uses_a_structured_linspace_grid() -> None:
-    """The Forrester grid spans [0, 1] uniformly and retains formula-based responses."""
+    """The Forrester grid spans [0, 1] uniformly and retains formula-based responses.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Twenty-five inclusive levels give spacing 1/24. The Forrester response is
+    (6*x-2)**2*sin(12*x-4).
+
+    Regression: one-dimensional grids losing endpoints or response-row alignment.
+    """
     result = compute_benchmark_statistics("ForresterEtAl2008", n_samples_1d=25)
     assert result.design_samples.shape == (25, 1)
     assert result.output_values.shape == (25, 1)
@@ -111,7 +147,21 @@ def test_1d_benchmark_uses_a_structured_linspace_grid() -> None:
 
 
 def test_gramacy_lee_grid_includes_its_finite_zero_endpoint() -> None:
-    """The structured grid evaluates the stored named list's zero lower bound."""
+    """The structured grid evaluates the stored named list's zero lower bound.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The removable singularity has limit 5*pi+1 at zero.
+
+    Regression: the Gramacy-Lee zero endpoint becoming missing or nonfinite.
+    """
     result = compute_benchmark_statistics("GramacyLee2012", n_samples_1d=25)
     assert result.design_samples[0, 0] == pytest.approx(0.0, abs=1e-12)
     assert result.output_values[0, 0] == pytest.approx(5 * np.pi + 1)
@@ -119,7 +169,22 @@ def test_gramacy_lee_grid_includes_its_finite_zero_endpoint() -> None:
 
 
 def test_2d_benchmark_uses_a_structured_grid_of_the_requested_resolution() -> None:
-    """A three-level Cartesian Booth grid associates each point with its literal value."""
+    """A three-level Cartesian Booth grid associates each point with its literal value.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The Booth objective is (x+2*y-7)**2+(2*x+y-5)**2. Three levels in each coordinate give
+    nine combinations.
+
+    Regression: Cartesian grids dropping combinations or misaligning response rows.
+    """
     result = compute_benchmark_statistics("Booth", n_levels_2d=3)
     rows = np.column_stack((result.design_samples, result.output_values))
     np.testing.assert_allclose(
@@ -142,7 +207,18 @@ def test_2d_benchmark_uses_a_structured_grid_of_the_requested_resolution() -> No
 def test_higher_dimensional_benchmark_uses_bounded_varied_random_samples() -> None:
     """Random draws stay inside the [-5, 5] box, vary in every coordinate, and keep row pairs.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
     Each retained output row must equal the registered function at its retained design row.
+
+    Regression: random samples leaving bounds, collapsing, or mispairing responses.
     """
     result = compute_benchmark_statistics(
         "Ackley-10-RegularLimits", n_samples_high_d=64, rng=np.random.default_rng(3)
@@ -157,7 +233,22 @@ def test_higher_dimensional_benchmark_uses_bounded_varied_random_samples() -> No
 
 
 def test_four_corner_booth_statistics_have_analytic_values() -> None:
-    """The four corner objectives are 2594, 314, 234 and 1154."""
+    """The four corner objectives are 2594, 314, 234 and 1154.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Their mean is 1074, median 734, minimum 234, and maximum 2594. The Booth objective is
+    (x+2*y-7)**2+(2*x+y-5)**2 on the four combinations of -10 and 10.
+
+    Regression: benchmark summary reductions disagreeing with the four analytic corner values.
+    """
     result = compute_benchmark_statistics("Booth", n_levels_2d=2)
     (stats,) = result.per_output
     assert result.percentage_good == pytest.approx(0.0, abs=1e-10)
@@ -168,13 +259,43 @@ def test_four_corner_booth_statistics_have_analytic_values() -> None:
 
 
 def test_statistics_table_returns_one_result_per_requested_benchmark() -> None:
+    """Return ordered statistics for every requested benchmark.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Printing is observational; the returned records retain the requested benchmark
+    identities.
+
+    Regression: statistics tables dropping or reordering requested result records.
+    """
     results = print_benchmark_statistics_table(("Booth", "Branin"))
     assert all(isinstance(result, BenchmarkStatistics) for result in results)
     assert [result.benchmark_key for result in results] == ["Booth", "Branin"]
 
 
 def test_default_booth_grid_recovers_manual_coupled_minimum() -> None:
-    """The default grid includes [110/99,290/99], with residuals -3/99 and 15/99."""
+    """The default grid includes [110/99,290/99], with residuals -3/99 and 15/99.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The two residual squares sum to ((-3)**2+15**2)/99**2=234/9801.
+
+    Regression: the default Booth grid missing its best coupled grid point.
+    """
     result = compute_benchmark_statistics("Booth")
     assert result.per_output[0].minimum == pytest.approx(234 / 9801, abs=1e-10)
     np.testing.assert_allclose(np.min(result.design_samples, axis=0), [-10, -10], atol=1e-12)
@@ -184,7 +305,18 @@ def test_default_booth_grid_recovers_manual_coupled_minimum() -> None:
 def test_one_level_grid_uses_the_midpoint_and_has_no_surface() -> None:
     """One Booth level is the midpoint (0, 0) with value 74; a surface needs two levels.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
     Statistics of another benchmark are rejected by the dispatcher.
+
+    Regression: one-level grids losing midpoint or surface and identity validation.
     """
     statistics = compute_benchmark_statistics("Booth", n_levels_2d=1)
     np.testing.assert_allclose(statistics.design_samples, [[0.0, 0.0]], atol=1e-12)
@@ -196,6 +328,21 @@ def test_one_level_grid_uses_the_midpoint_and_has_no_surface() -> None:
 
 
 def test_benchmark_statistics_are_equal_after_pickle_and_read_only() -> None:
+    """Keep benchmark statistics equal after serialization and protect their arrays.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Read-only arrays prevent later edits from changing the statistical evidence.
+
+    Regression: serialization changing statistics or exposing writable retained designs.
+    """
     statistics = compute_benchmark_statistics("Booth", n_levels_2d=3)
     assert pickle.loads(pickle.dumps(statistics)) == statistics
     with pytest.raises(ValueError):
@@ -203,6 +350,24 @@ def test_benchmark_statistics_are_equal_after_pickle_and_read_only() -> None:
 
 
 def test_1d_plot_draws_the_sampled_curve(request: pytest.FixtureRequest) -> None:
+    """Plot the retained one-dimensional response values.
+
+    Parameters
+    ----------
+    request : pytest.FixtureRequest
+        Pytest request fixture used to register cleanup for figures allocated by this test.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The public line data must match the source output column.
+
+    Regression: curve plots drawing values that differ from retained statistics.
+    """
     statistics = compute_benchmark_statistics("ForresterEtAl2008", n_samples_1d=20)
     figure = plot_benchmark_1d(statistics)
     request.addfinalizer(figure.clear)
@@ -212,7 +377,25 @@ def test_1d_plot_draws_the_sampled_curve(request: pytest.FixtureRequest) -> None
 
 
 def test_2d_surface_preserves_analytic_corner_heights(request: pytest.FixtureRequest) -> None:
-    """Independent nonzero corner heights survive in the public drawn surface paths."""
+    """Independent nonzero corner heights survive in the public drawn surface paths.
+
+    Parameters
+    ----------
+    request : pytest.FixtureRequest
+        Pytest request fixture used to register cleanup for figures allocated by this test.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Booth values at the four corners are 2594, 234, 314, and 1154. Public projected paths
+    retain those heights.
+
+    Regression: surface rendering losing the independent Booth corner heights.
+    """
     statistics = compute_benchmark_statistics("Booth", n_levels_2d=2)
     figure = plot_benchmark_2d_surface(statistics)
     request.addfinalizer(figure.clear)
@@ -221,7 +404,25 @@ def test_2d_surface_preserves_analytic_corner_heights(request: pytest.FixtureReq
 
 
 def test_2d_projection_figure_partitions_every_sample(request: pytest.FixtureRequest) -> None:
-    """Every source design appears once in its class, independent of palette and grouping."""
+    """Every source design appears once in its class, independent of palette and grouping.
+
+    Parameters
+    ----------
+    request : pytest.FixtureRequest
+        Pytest request fixture used to register cleanup for figures allocated by this test.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Every plotted point must match one retained design. Accepted and rejected source labels
+    form disjoint classes.
+
+    Regression: projection rendering omitting, duplicating, or misclassifying source designs.
+    """
     statistics = compute_benchmark_statistics("Booth", n_levels_2d=10)
     figure = plot_benchmark_2d_projection(statistics, max_points=1000)
     request.addfinalizer(figure.clear)
@@ -237,7 +438,25 @@ def test_2d_projection_figure_partitions_every_sample(request: pytest.FixtureReq
 
 
 def test_projection_subsamples_when_above_the_point_limit(request: pytest.FixtureRequest) -> None:
-    """The requested cap contains unique source designs with their correct classes."""
+    """The requested cap contains unique source designs with their correct classes.
+
+    Parameters
+    ----------
+    request : pytest.FixtureRequest
+        Pytest request fixture used to register cleanup for figures allocated by this test.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The 400-row source grid exceeds the cap of fifty. Sampling without replacement gives
+    fifty distinct correctly classified rows.
+
+    Regression: projection caps returning duplicate designs or an incorrect point count.
+    """
     statistics = compute_benchmark_statistics("Booth", n_levels_2d=20)
     figure = plot_benchmark_2d_projection(statistics, max_points=50, rng=np.random.default_rng(3))
     request.addfinalizer(figure.clear)
@@ -252,7 +471,25 @@ def test_projection_subsamples_when_above_the_point_limit(request: pytest.Fixtur
 def test_dispatch_renders_curve_surface_and_projection_content(
     request: pytest.FixtureRequest,
 ) -> None:
-    """Dispatch exposes the requested curve, surface and classified source designs."""
+    """Dispatch exposes the requested curve, surface and classified source designs.
+
+    Parameters
+    ----------
+    request : pytest.FixtureRequest
+        Pytest request fixture used to register cleanup for figures allocated by this test.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The dispatcher must preserve the Forrester formula values and all four analytic Booth
+    corners in their supported views.
+
+    Regression: plot dispatch producing missing or numerically incorrect content.
+    """
     one = compute_benchmark_statistics("ForresterEtAl2008", n_samples_1d=3)
     curves = plot_benchmark("ForresterEtAl2008", statistics=one)
     for figure in curves:
@@ -287,6 +524,22 @@ def test_dispatch_renders_curve_surface_and_projection_content(
 
 
 def test_dispatch_returns_no_figure_for_higher_dimensional_benchmarks() -> None:
+    """Return no plot for benchmarks with more than two variables.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The dispatcher supports only one-variable curves and two-variable surfaces and
+    projections.
+
+    Regression: high-dimensional benchmarks receiving misleading low-dimensional plots.
+    """
     assert plot_benchmark("Ackley-10-RegularLimits", rng=np.random.default_rng(1)) == ()
 
 
@@ -294,10 +547,28 @@ def test_dispatch_returns_no_figure_for_higher_dimensional_benchmarks() -> None:
 def test_concrete_plot_helpers_preserve_supplied_figure_and_caller_content(
     plot_kind: str, request: pytest.FixtureRequest
 ) -> None:
-    """Draw each plot in a caller-owned headless figure while retaining existing numeric content.
+    """Draw each plot in a caller-owned headless figure while retaining existing numeric
+    content.
 
-    Public accessors check figure ownership, the caller's original line, and analytic plot data.
-    Cleanup clears only the figure allocated by this test, including after an assertion failure.
+    Parameters
+    ----------
+    plot_kind : str
+        Concrete plot helper selected by parameterization: curve, surface, or projection.
+    request : pytest.FixtureRequest
+        Pytest request fixture used to register cleanup for figures allocated by this test.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Public accessors check figure ownership, the caller's original line, and analytic plot
+    data. Cleanup clears only the figure allocated by this test, including after an
+    assertion failure.
+
+    Regression: plot helpers replacing caller figures or erasing their existing numeric content.
     """
     figure = Figure(figsize=(6.5, 5.5))
     FigureCanvasAgg(figure)

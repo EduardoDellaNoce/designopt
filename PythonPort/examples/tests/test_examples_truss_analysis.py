@@ -21,12 +21,25 @@ from examples.application_examples.truss_analysis import (
 
 
 def test_three_bar_truss_stresses_match_hand_statics() -> None:
-    """The bars carry 33.33 MPa tension (bottom) and 60.09 MPa compression (inclined).
+    """Check three-bar stresses and member forces against joint equilibrium.
 
-    Each support carries half of the 10 kN load. Each inclined bar, of length
-    L = sqrt(0.5**2 + 0.75**2) m, carries that half vertically, so its force is
-    -10 kN * L / (2 * 0.75 m). The bottom bar balances the horizontal part at the roller:
-    10 kN * 0.5 m / (2 * 0.75 m). Every bar area is 1e-4 m².
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The bars carry 33.33 MPa tension (bottom) and 60.09 MPa compression (inclined).
+
+    Each support carries half of the 10 kN load. Each inclined bar, of length L =
+    sqrt(0.5**2 + 0.75**2) m, carries that half vertically, so its force is -10 kN * L / (2
+    * 0.75 m). The bottom bar balances the horizontal part at the roller: 10 kN * 0.5 m / (2
+    * 0.75 m). Every bar area is 1e-4 m².
+
+    Regression: the truss example changing force signs or disagreeing with joint equilibrium.
     """
     inclined = -10_000.0 * np.hypot(0.5, 0.75) / 1.5
     bottom = 10_000.0 * 0.5 / 1.5
@@ -36,7 +49,21 @@ def test_three_bar_truss_stresses_match_hand_statics() -> None:
 
 
 def test_bounded_radius_wall_fraction_lesson_produces_evaluable_tubes() -> None:
-    """The prescribed sampling domain returns finite channels and satisfied tube deficits."""
+    """The prescribed sampling domain returns finite channels and satisfied tube deficits.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Positive radii and bounded wall fractions produce strictly satisfied geometry deficits.
+
+    Regression: the tube lesson sampling invalid geometry or losing named stress evidence.
+    """
     result = run_tube_designs(number_samples=3)
     assert np.isfinite(result.performance).all()
     assert np.all(result.physical_feasibility < 0.0)

@@ -38,17 +38,22 @@ EXAMPLE_SCRIPTS = sorted(
 def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
     """Run ``path`` in a separate process with a non-interactive plotting implementation.
 
-    A process that this program starts is a subprocess.
-
     Parameters
     ----------
     path : Path
-        Script to execute exactly as documented (``python <path>``).
+        Existing discovered Python script to run directly with the current interpreter.
 
     Returns
     -------
     subprocess.CompletedProcess[str]
         Completed process with captured standard output and standard error for failure reporting.
+
+    Notes
+    -----
+    A process that this program starts is a subprocess.
+
+    The child uses the current interpreter and Agg backend; its temporary working directory
+    is removed on every exit.
     """
 
     env = dict(os.environ)
@@ -65,7 +70,23 @@ def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
 
 
 def _assert_runs_cleanly(script: Path) -> None:
-    """Report captured standard output and standard error when ``script`` exits nonzero."""
+    """Report captured standard output and standard error when ``script`` exits nonzero.
+
+    Parameters
+    ----------
+    script : Path
+        Discovered standalone script path supplied by pytest parameterization.
+
+    Returns
+    -------
+    None
+        No value is returned; a nonzero exit status raises an assertion with captured stdout
+        and stderr.
+
+    Notes
+    -----
+    Executing the main block checks behavior that import-based tests do not exercise.
+    """
 
     result = _run_script(script)
     assert result.returncode == 0, (
@@ -75,16 +96,52 @@ def _assert_runs_cleanly(script: Path) -> None:
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("script", TUTORIAL_SCRIPTS, ids=lambda path: path.stem)
+@pytest.mark.parametrize("script", TUTORIAL_SCRIPTS, ids=[path.stem for path in TUTORIAL_SCRIPTS])
 def test_tutorial_runs_cleanly(script: Path) -> None:
-    """Each tutorial lesson and the starting recipes complete without error when run directly."""
+    """Each tutorial lesson and the starting recipes complete without error when run directly.
+
+    Parameters
+    ----------
+    script : Path
+        Discovered standalone script path supplied by pytest parameterization.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Each discovered lesson runs in an unrelated temporary working directory with the
+    noninteractive Agg backend.
+
+    Regression: tutorial main blocks failing when launched as standalone scripts.
+    """
 
     _assert_runs_cleanly(script)
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("script", EXAMPLE_SCRIPTS, ids=lambda path: path.stem)
+@pytest.mark.parametrize("script", EXAMPLE_SCRIPTS, ids=[path.stem for path in EXAMPLE_SCRIPTS])
 def test_example_script_runs_cleanly(script: Path) -> None:
-    """Each runnable example completes from an unrelated working directory."""
+    """Each runnable example completes from an unrelated working directory.
+
+    Parameters
+    ----------
+    script : Path
+        Discovered standalone script path supplied by pytest parameterization.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Each discovered application or simple example runs directly with captured subprocess
+    diagnostics.
+
+    Regression: example main blocks depending on the repository working directory.
+    """
 
     _assert_runs_cleanly(script)

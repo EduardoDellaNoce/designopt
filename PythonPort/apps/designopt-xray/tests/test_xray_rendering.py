@@ -24,7 +24,22 @@ from designopt.xray.gui import wrap_text_to_limit
 
 
 def test_wrap_text_to_limit_preserves_word_boundaries() -> None:
-    """Text wraps at spaces, preserves long words, and validates the width."""
+    """Text wraps at spaces, preserves long words, and validates the width.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Width must be a positive finite integer; words remain intact even when wider than the
+    limit.
+
+    Regression: status wrapping splitting long words or accepting invalid line widths.
+    """
 
     assert wrap_text_to_limit("alpha beta gamma", 10) == "alpha beta\ngamma"
     assert wrap_text_to_limit("short text", 20) == "short text"
@@ -36,7 +51,21 @@ def test_wrap_text_to_limit_preserves_word_boundaries() -> None:
 
 
 def test_color_and_label_options_reach_rendered_artists() -> None:
-    """Color aliases and label formatting are applied through the public factory."""
+    """Color aliases and label formatting are applied through the public factory.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Artist accessors expose the applied red color and 28-point labels.
+
+    Regression: public plotting options failing to reach colors or axis labels.
+    """
     domain = zero_measure_domain()
     domain.configure(plot_options_good={"Color": "red"}, axis_labels_options={"FontSize": 28})
     controller = create_xray_gui(domain, show=False)
@@ -56,8 +85,19 @@ def test_color_and_label_options_reach_rendered_artists() -> None:
 def test_marker_size_keys_reach_the_bound_lines_and_sample_markers() -> None:
     """MarkerSize 4 is a marker diameter in points.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
     The bound lines keep the diameter 4. The sample scatter markers get the area 4**2 = 16,
     because a scatter marker size is an area. The controller builds with both options.
+
+    Regression: A marker diameter being passed as scatter area without squaring.
     """
     domain = zero_measure_domain()
     domain.configure(plot_options_box={"MarkerSize": 4}, plot_options_good={"MarkerSize": 4})
@@ -76,13 +116,45 @@ def test_marker_size_keys_reach_the_bound_lines_and_sample_markers() -> None:
 
 
 def test_default_violation_color_uses_worst_configured_requirement() -> None:
-    """The larger normalized violation identifies its declared quantity color."""
+    """The larger normalized violation identifies its declared quantity color.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Deficits two and four make the second, blue requirement strictly worst for every sample.
+
+    Regression: violation coloring using an earlier requirement instead of the largest deficit.
+    """
 
     class Evaluator:
         """Return literal unequal violations for every design."""
 
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Expose two deficits with the second strictly worse."""
+            """Expose two deficits with the second strictly worse.
+
+            Parameters
+            ----------
+            samples : np.ndarray
+                Finite real design matrix with one sample per row and the enclosing
+                controlled domain's coordinate width.
+
+            Returns
+            -------
+            DesignEvaluation
+                A DesignEvaluation with performance columns two and four and no physical
+                constraints.
+
+            Notes
+            -----
+            The second deficit is strictly largest and must identify the second
+            requirement's blue color.
+            """
             return DesignEvaluation(
                 np.tile([2.0, 4.0], (len(samples), 1)), np.empty((len(samples), 0))
             )
@@ -111,7 +183,21 @@ def test_default_violation_color_uses_worst_configured_requirement() -> None:
 
 
 def test_render_plan_counts_the_red_green_blue_alpha_canvas_buffer() -> None:
-    """The plan of the window canvas covers its red, green, blue, and alpha (RGBA) pixels."""
+    """The plan of the window canvas covers its red, green, blue, and alpha (RGBA) pixels.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Each red, green, blue, and alpha channel contributes to the measured raster bytes.
+
+    Regression: render planning underestimating the canvas pixel-buffer memory.
+    """
     policy = XRayRenderPolicy(render_dpi=40)
     controller = create_xray_gui(constant_measure_domain(), show=False, render_policy=policy)
     try:

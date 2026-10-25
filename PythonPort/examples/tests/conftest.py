@@ -18,6 +18,8 @@ import pytest
 def close_figures_created_by_the_test() -> Iterator[None]:
     """Close the Matplotlib figures that the current test opened, after success or failure.
 
+    No inputs.
+
     Yields
     ------
     None
@@ -32,6 +34,9 @@ def close_figures_created_by_the_test() -> Iterator[None]:
     Figures made directly with ``matplotlib.figure.Figure`` are not registered with pyplot;
     the test that makes one releases it. An autouse fixture applies to every test without
     being named in the test signature.
+
+    Direct Figure instances have no pyplot registry entry and remain the creating test's
+    cleanup responsibility.
     """
     pyplot = sys.modules.get("matplotlib.pyplot")
     existing = set(pyplot.get_fignums()) if pyplot is not None else set()
