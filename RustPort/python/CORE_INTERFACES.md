@@ -209,6 +209,9 @@ Irrelevant statistical options are ignored without array conversion or validatio
 ## Measure policies and finite solver data
 
 ```python
+def box_volumes(lower: ArrayLike, upper: ArrayLike, factors: float | ArrayLike=1.0) -> FloatArray:
+    ...
+
 def box_measure_volume(bounds: DesignBox, useful_fraction: float=1.0, *, weights: ArrayLike | None=None) -> float:
     ...
 
@@ -219,7 +222,17 @@ def finite_solver_residuals(deficits: ArrayLike, weights: ArrayLike | None=None)
     ...
 ```
 
-Volume uses `useful_fraction * product(length_i ** weight_i)`.
+`box_volumes` returns a float64 vector with one scaled volume per bounds row.
+Bounds have equal `(box_count, dimension)` shapes, finite ordered values, and positive dimension.
+Zero rows are valid. Factors are finite nonnegative scalars, one-entry vectors, or one value per row.
+Every supplied factor is validated, including scalar factors for an empty batch.
+The binding copies strided real arrays. Complex, object, string, and Boolean scalar inputs fail.
+Boolean arrays follow the native numeric-array policy.
+Each result uses native scalar volume arithmetic with unit coordinate weights and no reference widths.
+Fixed sides and zero factors give positive zero. Final overflow gives positive infinity.
+Final underflow rounds to a subnormal value or zero. This API makes no measured speedup claim.
+
+`box_measure_volume` uses `useful_fraction * product(length_i ** weight_i)`.
 The fraction is finite and lies in `[0,1]`. Weights are finite and positive.
 One weight broadcasts. Otherwise, weights align with box coordinates.
 Minimum length uses `min(length_i / weight_i)` and intentionally ignores the fraction.

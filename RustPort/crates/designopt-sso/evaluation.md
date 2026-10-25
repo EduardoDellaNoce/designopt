@@ -21,6 +21,11 @@ The model implements `BottomUpMapping`, or is a matching mutable closure.
 It returns separate performance and physical response measures.
 The shared `DeficitConversionPolicy` converts these measures into signed deficits.
 The solution space optimization (SSO) adapters do not implement another conversion algorithm.
+Mapped evaluators and `PredictionGroup` prepare immutable owned conversion settings at construction.
+Invalid settings fail before model work. Repeated batches reuse limit-based factors and effective side weights.
+A shared weight overridden on both sides cannot impose an unrelated response width.
+Observed batch-dependent normalization remains unsupported by these evaluators.
+Trusted-row screening, skipped positive-infinity deficits, and independent response groups retain their behavior.
 
 Wrap an ordinary evaluator in `LeafEvaluator` when using composite work accounting.
 A leaf is an actual model evaluation, rather than an adapter that calls other evaluators.

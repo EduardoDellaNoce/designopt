@@ -11,6 +11,7 @@ use crate::components::{
     ComponentCutRanking, ComponentCutRecord, ComponentLayout, ComponentTrimResult,
     ComponentTrimStatus, ComponentTrimmingOptions,
 };
+use crate::models::TrimmingTimings;
 use crate::{BoxOrdering, TrimmingPasses, trimming_order_with};
 use designopt_core::{DesignOptError, Result};
 use designopt_regions::{
@@ -20,6 +21,7 @@ use designopt_regions::{
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use rand::RngCore;
 use serde::Serialize;
+use std::time::Instant;
 
 /// A callback failure or an explicitly unavailable geometric observation.
 #[derive(Debug, Clone)]
@@ -62,7 +64,7 @@ impl From<RegionError> for ComponentStrategyError {
 pub struct ComponentStrategyLimits {
     /// Cap explicit native region operations, including mandatory output validation.
     pub maximum_geometry_queries: Option<usize>,
-    /// Cap classified sample rows and reported measure rows across components and trials.
+    /// Cap membership-tested sample rows and reported measure rows across components and trials.
     pub maximum_membership_evaluations: Option<usize>,
 }
 
@@ -86,6 +88,8 @@ pub enum ComponentMembershipOperation {
     Classification,
     /// Native proposal-mask classification, admitted before direction masks are evaluated.
     ProposalMasks,
+    /// Exact concrete-box trial membership, without constructing evidence or scored classification.
+    TrialMembership,
     /// Evidence attachment, including hull vertices.
     EvidenceAttachment,
     /// Native cut application, including stored-definition refreshes.
@@ -104,7 +108,7 @@ pub struct ComponentMembershipAdmission {
     pub rows_admitted: usize,
     /// Maximum known internal classification calls admitted with those rows.
     pub classification_calls_admitted: usize,
-    /// Successfully returned classification rows, or unknown internal completion after failure.
+    /// Successfully returned membership rows, or unknown internal completion after failure.
     pub completed_rows: Option<usize>,
     /// Successfully returned classification calls, or unknown internal completion after failure.
     pub completed_classification_calls: Option<usize>,
@@ -127,7 +131,7 @@ pub struct ComponentStrategyWork {
     pub geometry_queries: usize,
     /// Direct classification calls entered, plus internal calls confirmed by a successful wrapper.
     pub classification_calls: usize,
-    /// Successfully returned classification rows plus reported measure rows.
+    /// Successfully returned membership rows plus reported measure rows.
     pub membership_evaluations: usize,
     /// Admitted rows whose internal completion is unknown. They still consume the row budget.
     pub membership_rows_reserved: usize,
@@ -488,6 +492,7 @@ pub fn trim_components_with_strategies(
     ordering: Option<&mut dyn BoxOrdering>,
     strategies: &mut ComponentTrimmingStrategies<'_>,
 ) -> Result<ComponentStrategyOutcome> {
+    let native_timings_available = strategies.trimmer.is_none();
     validate_input(input, options)?;
     let exclude = input.acceptable.mapv(|value| !value);
     let orders = trimming_order_with(exclude.view(), input.scores, options.order, rng, ordering)?;
@@ -609,6 +614,12 @@ pub fn trim_components_with_strategies(
         .iter()
         .enumerate()
         .map(|(component, region)| {
+            if matches!(region, Region::BoundingBox(_))
+                && selected.cuts.iter().any(|cut| cut.component == component)
+            {
+                // The selected full box update already merged every supplied row with prior evidence.
+                return Ok(region.clone());
+            }
             let local = input
                 .samples
                 .select(Axis(1), &input.layout.indices()[component]);
@@ -662,7 +673,17 @@ pub fn trim_components_with_strategies(
             selected.inside[row] && input.acceptable[row] && input.useful[row]
         }),
     )?;
+    let mut applied_box_components = Vec::new();
+    for cut in &selected.cuts {
+        if matches!(selected.regions[cut.component], Region::BoundingBox(_))
+            && !applied_box_components.contains(&cut.component)
+        {
+            applied_box_components.push(cut.component);
+        }
+    }
     let result = ComponentTrimResult {
+        applied_box_components,
+        timings: native_timings_available.then(|| tracker.timings.clone()),
         candidate_regions: selected.regions,
         is_inside: selected.inside,
         measure,
@@ -688,6 +709,7 @@ struct Tracker {
     options: ComponentTrimmingOptions,
     limits: ComponentStrategyLimits,
     work: ComponentStrategyWork,
+    timings: TrimmingTimings,
 }
 
 impl Tracker {
@@ -697,6 +719,7 @@ impl Tracker {
             options: options.clone(),
             limits: limits.clone(),
             work: ComponentStrategyWork::default(),
+            timings: TrimmingTimings::default(),
         }
     }
     /// Retain a distinct unavailable reason in encounter order.
@@ -785,6 +808,28 @@ impl Tracker {
         self.complete_membership(admission, samples.nrows(), 1);
         Ok(result.is_inside)
     }
+    /// Return optional exact box trial labels after admitting their physical membership rows.
+    /// Finite local samples and aligned retained labels follow the region helper's fallback contract.
+    /// Pure preparation and fallback perform no membership work. Other regions never invoke providers here.
+    fn trial_membership(
+        &mut self,
+        source: &Region,
+        samples: ArrayView2<'_, f64>,
+        retained: ArrayView1<'_, bool>,
+    ) -> ComponentStrategyResult<Option<Array1<bool>>> {
+        let Some(rows) = source.trimming_trial_membership_rows(samples, retained)? else {
+            return Ok(None);
+        };
+        let admission = self.admit_membership(
+            source,
+            ComponentMembershipOperation::TrialMembership,
+            rows,
+            0,
+        )?;
+        let labels = source.trimming_trial_membership(samples, retained)?;
+        self.complete_membership(admission, if labels.is_some() { rows } else { 0 }, 0);
+        Ok(labels)
+    }
     /// Attach final evidence under the same caps. A hull also classifies its appended boundary vertices.
     fn attach_evidence(
         &mut self,
@@ -796,15 +841,16 @@ impl Tracker {
         } else {
             region.evidence_classification_rows(samples)?
         };
+        let calls = usize::from(!matches!(region, Region::BoundingBox(_)));
         let admission = self.admit_membership(
             region,
             ComponentMembershipOperation::EvidenceAttachment,
             attachment_rows,
-            1,
+            calls,
         )?;
         let result = region.with_evidence(samples)?;
-        self.complete_membership(admission, attachment_rows, 1);
-        self.work.classification_calls += 1;
+        self.complete_membership(admission, attachment_rows, calls);
+        self.work.classification_calls += calls;
         Ok(result)
     }
     /// Admit one actual trial or final construction under the shared candidate cap.
@@ -834,7 +880,7 @@ impl Tracker {
                 &self.options.geometry_work,
             )?
         };
-        let calls = usize::from(rows > 0);
+        let calls = usize::from(rows > 0 && !matches!(source, Region::BoundingBox(_)));
         let admission = if source.as_dynamic().is_some() {
             // Opaque application has no known coordinator classification. Its private work stays optional.
             self.query(source)?;
@@ -874,47 +920,52 @@ impl Tracker {
         target: usize,
         keep: ArrayView1<'_, bool>,
     ) -> ComponentStrategyResult<Vec<designopt_regions::TrimmingProposal>> {
-        let rows = if region.as_dynamic().is_some() {
-            0
-        } else {
-            region.proposal_classification_rows(
+        let propose_start = Instant::now();
+        let result = (|| {
+            let rows = if region.as_dynamic().is_some() {
+                0
+            } else {
+                region.proposal_classification_rows(
+                    samples,
+                    target,
+                    keep,
+                    &self.options.planar,
+                    &self.options.corner,
+                    &self.options.geometry_work,
+                )?
+            };
+            let calls = if samples.nrows() == 0 {
+                0
+            } else {
+                rows / samples.nrows()
+            };
+            let admission = if region.as_dynamic().is_some() {
+                self.query(region)?;
+                None
+            } else {
+                Some(self.admit_membership(
+                    region,
+                    ComponentMembershipOperation::ProposalMasks,
+                    rows,
+                    calls,
+                )?)
+            };
+            let result = region.propose_trimming(
                 samples,
                 target,
                 keep,
                 &self.options.planar,
                 &self.options.corner,
                 &self.options.geometry_work,
-            )?
-        };
-        let calls = if samples.nrows() == 0 {
-            0
-        } else {
-            rows / samples.nrows()
-        };
-        let admission = if region.as_dynamic().is_some() {
-            self.query(region)?;
-            None
-        } else {
-            Some(self.admit_membership(
-                region,
-                ComponentMembershipOperation::ProposalMasks,
-                rows,
-                calls,
-            )?)
-        };
-        let result = region.propose_trimming(
-            samples,
-            target,
-            keep,
-            &self.options.planar,
-            &self.options.corner,
-            &self.options.geometry_work,
-        )?;
-        if let Some(index) = admission {
-            self.complete_membership(index, rows, calls);
-            self.work.classification_calls += calls;
-        }
-        Ok(result)
+            )?;
+            if let Some(index) = admission {
+                self.complete_membership(index, rows, calls);
+                self.work.classification_calls += calls;
+            }
+            Ok(result)
+        })();
+        self.timings.propose += propose_start.elapsed().as_secs_f64();
+        result
     }
     /// Request one finite measure with a remaining-row cap. Exact measures still work with zero row budget.
     fn measure(
@@ -1208,6 +1259,9 @@ fn native_trim_with_initial(
                 if !state.inside[target] {
                     continue;
                 }
+                let rank_start = Instant::now();
+                let previous_propose = tracker.timings.propose;
+                let previous_apply = tracker.timings.apply;
                 let mut choices: Vec<(Vec<f64>, Candidate)> = Vec::new();
                 for (component, component_members) in local_inside.iter().enumerate() {
                     let local = input
@@ -1266,8 +1320,16 @@ fn native_trim_with_initial(
                         };
                         if !exact_masks(&candidate.source) {
                             match (|| {
-                                let trial = candidate.trial(tracker)?;
-                                let labels = tracker.classify(&trial, local.view())?;
+                                let labels = if let Some(labels) = tracker.trial_membership(
+                                    &candidate.source,
+                                    candidate.local.view(),
+                                    candidate.retained.view(),
+                                )? {
+                                    labels
+                                } else {
+                                    let trial = candidate.trial(tracker)?;
+                                    tracker.classify(&trial, local.view())?
+                                };
                                 candidate.component_inside = Array1::from_shape_fn(rows, |i| {
                                     component_members[i] && labels[i]
                                 });
@@ -1341,6 +1403,7 @@ fn native_trim_with_initial(
                     }
                     let (_, candidate) = choices.remove(index);
                     let component = candidate.component;
+                    let apply_start = Instant::now();
                     let accepted = (|| {
                         let region = tracker.apply(
                             &candidate.source,
@@ -1364,6 +1427,7 @@ fn native_trim_with_initial(
                         }
                         Ok::<_, ComponentStrategyError>(Some((region, local, product)))
                     })();
+                    tracker.timings.apply += apply_start.elapsed().as_secs_f64();
                     match accepted {
                         Ok(Some((region, local, product))) => {
                             state.regions[component] = region;
@@ -1418,6 +1482,10 @@ fn native_trim_with_initial(
                         Err(error) => unavailable_or_error(error, tracker)?,
                     }
                 }
+                tracker.timings.rank += (rank_start.elapsed().as_secs_f64()
+                    - (tracker.timings.propose - previous_propose)
+                    - (tracker.timings.apply - previous_apply))
+                    .max(0.0);
             }
             tracker.work.passes_completed += 1;
             let counts = Counts::new(input, &state.inside, &state.inside);

@@ -17,9 +17,9 @@ use std::{cell::RefCell, cmp::Ordering, time::Instant};
 use crate::LabelScorers;
 use designopt_core::{
     DeficitConversionPolicy, DeficitScore, DeficitScoringPolicy, DesignBox, DesignEvaluation,
-    DesignEvaluator, DesignOptError, DistanceMetric, PreparedDistanceMetric, Result,
-    StatisticalDistance, measure_to_deficit, score_deficits_with_callbacks,
-    score_deficits_with_policy,
+    DesignEvaluator, DesignOptError, DistanceMetric, PreparedDeficitConversion,
+    PreparedDistanceMetric, Result, StatisticalDistance, measure_to_deficit,
+    score_deficits_with_callbacks, score_deficits_with_policy,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice};
 use serde::{Deserialize, Serialize};
@@ -624,16 +624,17 @@ enum PredictionSource<'a> {
 /// Aligned deficits, predicted measures, and an optional trusted-row mask for one response group.
 type PredictionGroupEvidence = (Array2<f64>, Array2<f64>, Option<Array1<bool>>);
 
-/// One predicted response group, its shared core conversion, and explicit prediction-domain trust.
+/// One predicted response group, its prepared core conversion, and explicit prediction-domain trust.
 pub struct PredictionGroup<'a> {
     source: PredictionSource<'a>,
-    conversion: DeficitConversionPolicy,
+    conversion: PreparedDeficitConversion,
     range: PredictionRange,
 }
 
 impl<'a> PredictionGroup<'a> {
     /// Own a mutable measure predictor with explicit conversion and design-domain trust.
     /// Batch-dependent normalization is rejected because stochastic batches must not redefine requirement scales.
+    /// Check and own effective conversion settings before prediction. Return an input error for invalid settings.
     pub fn new(
         predictor: impl for<'s> FnMut(ArrayView2<'s, f64>) -> Result<Array2<f64>> + 'a,
         conversion: DeficitConversionPolicy,
@@ -644,7 +645,7 @@ impl<'a> PredictionGroup<'a> {
                 "prediction evaluators require batch-independent normalization".into(),
             ));
         }
-        validate_prediction_conversion(&conversion)?;
+        let conversion = PreparedDeficitConversion::new(&conversion)?;
         if let PredictionRange::TrustedBox { lower, upper } = &range {
             PredictionRange::from_bounds(lower.clone(), upper.clone())?;
         }
@@ -665,7 +666,7 @@ impl<'a> PredictionGroup<'a> {
         }
         Ok(Self {
             source: PredictionSource::Deficit(deficit),
-            conversion: DeficitConversionPolicy::default(),
+            conversion: PreparedDeficitConversion::new(&DeficitConversionPolicy::default())?,
             range: PredictionRange::Unrestricted,
         })
     }
@@ -714,7 +715,7 @@ impl<'a> PredictionGroup<'a> {
                         "predicted response width differs from training evidence".into(),
                     ));
                 }
-                let converted = measure_to_deficit(predicted.view(), &self.conversion)?.0;
+                let converted = self.conversion.convert(predicted.view())?.0;
                 if !checked {
                     return Ok((converted, predicted, None));
                 }
@@ -729,27 +730,6 @@ impl<'a> PredictionGroup<'a> {
             }
         }
     }
-}
-
-/// Validate prediction conversion settings without invoking a model.
-/// Infer a provisional width from vectors, then let shared conversion validate an empty batch.
-fn validate_prediction_conversion(policy: &DeficitConversionPolicy) -> Result<()> {
-    let width = [
-        &policy.lower_limit,
-        &policy.upper_limit,
-        &policy.normalization_factor,
-        &policy.weight,
-        &policy.weight_lower_limit,
-        &policy.weight_upper_limit,
-    ]
-    .into_iter()
-    .flatten()
-    .map(|values| values.len())
-    .filter(|width| *width != 1)
-    .max()
-    .unwrap_or(1);
-    measure_to_deficit(Array2::zeros((0, width)).view(), policy)?;
-    Ok(())
 }
 
 /// Optional measured predictions and independent trusted-range masks.

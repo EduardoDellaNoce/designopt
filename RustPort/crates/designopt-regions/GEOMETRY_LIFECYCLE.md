@@ -3,6 +3,8 @@
 This guide describes the native geometry changes aligned with Python revision
 `fe61e1b8669cb93d2516c9e2b9a7859c1d39e2c2`.
 Source alignment does not establish executed parity or performance qualification.
+The box evidence and trial sections additionally align with Python revision
+`354f2fc21b2d093a1790a32f3141256271b7e51c`.
 
 ## Evidence and envelopes
 
@@ -21,6 +23,43 @@ An old anchor survives only when it remains a cut anchor or a required coordinat
 Planar proposals tighten the envelope through bounded coordinate linear programs.
 Failed tightening retains the envelope. A small outward rounding guard protects proposal limits.
 `plot_envelope` supplies the plotting extent. It does not change the membership certificate.
+
+## Box trials and labeled evidence
+
+`BoundingBoxRegion::fit` creates a new fit from supplied finite rows and aligned labels.
+It preserves the supplied evidence, including duplicate rows. At least one label must be inside.
+`with_evidence` instead replaces evidence with geometric labels while preserving the current box.
+Neither replacement merges older rows. Box face supports use other-coordinate projection and first distance ties.
+
+Box `apply_trimming_trial` and `apply_trimmings_trial` merge labels before fitting the result.
+Plane descriptions do not define the box. Empty cut lists still apply the labeled update.
+A mixed update first fits its new inside rows, then intersects old inside labels with that fresh box.
+All-inside and outside-only updates skip this old-label restriction.
+Both forms append new rows and let the last label at each coordinate win.
+Numeric row equality includes both signs of zero. The last row supplies the retained coordinate bits.
+The unique rows sort in numeric lexicographic order before fitting.
+An update without remaining inside evidence returns unavailable `Degenerate` geometry.
+Invalid inputs still return `InvalidInput`.
+
+An evidence-free fitted trial supplies its two box corners when a later full update needs seed evidence.
+A newly constructed domain without fitted evidence contributes no prior rows.
+Explicit `from_box` seeds already retain their two corners.
+These states preserve native domain membership while distinguishing a new fit from an existing fitted box.
+
+`trial_membership(samples, retained)` proves the mixed-update box from the new rows alone.
+The proof relies on old retained inside rows lying inside that fresh box.
+New inside rows attain its faces unless an outside duplicate removes a face support.
+Any conflicting duplicate face row triggers fallback, even when its ordering would leave that support inside.
+That conservative choice changes cost only.
+Nonmixed labels also return `None`. The caller must then build the ordinary trial.
+Other region variants return `None` immediately, without input validation or provider queries.
+
+An available membership shortcut performs one `DesignBox::contains` pass over the supplied rows.
+It computes no scores. Its bounds preparation and duplicate proof perform no membership pass.
+An evidence-free trial object uses the same shortcut when no bound is zero.
+For zero bounds, the trial object runs the full merge and fit to preserve the full result's bound bits.
+Its `definition()` remains `None`. A selected full apply always retains complete merged evidence.
+The shortcut changes neither the default search policy nor the represented geometry.
 
 ## Cut growth and redundancy
 
@@ -107,15 +146,24 @@ The optimized corner face-merging algorithm and planar classification loop remai
 
 ## Admission before classification
 
-All three native accessors perform pure preparation. They invoke no provider callbacks.
+The following native accessors perform pure preparation. They invoke no provider callbacks or membership passes.
 
 | Accessor | Membership rows charged by the later operation |
 | --- | --- |
-| `evidence_classification_rows(samples)` | Supplied rows; fitted hulls also append their stored vertices. |
-| `trimming_classification_rows(samples, retained, cuts, trial, policy)` | Exact prepared update rows; mixed hull refits charge prior rows against the fresh hull. |
+| `evidence_classification_rows(samples)` | Supplied rows; fitted hulls also append their stored vertices. Boxes use membership-only `contains`. |
+| `trimming_classification_rows(samples, retained, cuts, trial, policy)` | Exact prepared update rows. Mixed box or hull refits charge prior rows against the fresh fit. Cheap box trials charge zero. |
+| `trimming_trial_membership_rows(samples, retained)` | `Some(samples.nrows())` for a proved box shortcut; `None` for fallback or other variants. |
 | `proposal_classification_rows(samples, target, keep, planar, corner, policy)` | Original row count times actual distinct nonzero proposal directions. |
 
 Cut application uses the same final-evidence preparation as its accessor.
 Proposal masks classify the original rows once per actual direction.
 An empty keep set returns no proposals and charges zero rows.
 Dynamic geometry retains its provider-specific admission path.
+
+Box membership shortcuts and mixed-evidence restrictions call `contains`, without scored `classify` calls.
+Admit their actual rows once. Do not add a provider query or an extra classification to measure that cost.
+For box updates, the prior row count comes from retained evidence.
+An evidence-free fitted trial uses two seed corners; a new domain without fitted evidence uses zero.
+A mixed full apply tests those prior rows once. A nonmixed apply tests none.
+Signed-zero and duplicate-conflict trial fallbacks use the same prior-row cost as their full merge.
+The explicit trial-membership pass has a separate admission from any later trial construction or full apply.

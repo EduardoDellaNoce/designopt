@@ -82,13 +82,34 @@ class TrimResult(TypedDict):
     residual_exclusions: int
 
 class IterationTimings(TypedDict):
-    """Measure the defining box algorithm stages in elapsed seconds."""
+    """Describe nonoverlapping box stages in elapsed seconds; skipped stages stay zero.
+
+    Order generation excludes the leanness order. Leanness includes its own order.
+    Measurement includes lean-box membership and the retained useful fraction.
+    Measurements inside the trimmer remain in trim. Total excludes progress callbacks.
+    """
     generate: float
+    adapt_growth: float
     evaluate: float
     label: float
+    trimming_order: float
     trim: float
+    leanness: float
+    measure: float
     total: float
-    adapt_growth: float
+
+class TrimmingTimings(TypedDict):
+    """Describe native component cut-search stages in nonnegative elapsed seconds.
+
+    Propose prepares and requests cuts. Rank checks trial membership and compares cuts.
+    Rank includes requested trial construction, trial measures, and selected-cut diagnostics.
+    Apply completes selected updates and checks their actual membership.
+    Stages exclude ordering, initial preparation, pass comparison, final measures, and leanness.
+    An absent summary means unavailable timing. A zero duration remains a measured value.
+    """
+    propose: float
+    rank: float
+    apply: float
 
 class BoxIteration(TypedDict):
     """Describe one sampled step. Unrequested diagnostic arrays remain None."""
@@ -2379,7 +2400,14 @@ class ComponentCutRecord(TypedDict):
     viable_volume: float | None
 
 class ComponentTrimResult(TypedDict):
-    """Describe checked native fields for ComponentTrimResult."""
+    """Describe selected component geometry, completion evidence, and optional native timings.
+
+    Native timings remain available without diagnostics. Opaque trimmer timings remain None.
+    Applied box indices identify completed full evidence updates in the winning pass.
+    These zero-based indices remain available without cut diagnostics.
+    """
+    timings: TrimmingTimings | None
+    applied_box_components: list[int]
     candidate_regions: list[CandidateRegion]
     is_inside: BooleanArray
     measure: float | None
@@ -2445,7 +2473,12 @@ class ComponentIterationTimings(TypedDict):
     total: float
 
 class ComponentIterationRecord(TypedDict):
-    """Describe checked native fields for ComponentIterationRecord."""
+    """Describe one completed component iteration and independently optional evidence.
+
+    Trimming timings remain available to progress when iteration and trimming history are disabled.
+    They remain None when trimming did not run or an opaque trimmer supplied no internal timings.
+    """
+    trimming_timings: TrimmingTimings | None
     trimming_strategy_work: ComponentStrategyWork | None
     phase_converged: bool
     geometry_evidence: list[ComponentGeometryEvidence]
@@ -3300,7 +3333,7 @@ class ComponentExternalWork(TypedDict, total=False):
 
 class ComponentMembershipAdmission(TypedDict):
     """Describe checked native fields for ComponentMembershipAdmission."""
-    operation: Literal['classification', 'evidence_attachment', 'cut_application', 'proposal_masks', 'measure']
+    operation: Literal['classification', 'evidence_attachment', 'cut_application', 'proposal_masks', 'trial_membership', 'measure']
     rows_admitted: int
     classification_calls_admitted: int
     completed_rows: int | None

@@ -15,6 +15,14 @@ Add `--release` for an optimized wheel.
 The extension requires PyO3 0.30 and rust-numpy 0.30.
 The guides describe current source interfaces. Changed source remains under coordinated qualification.
 The numerical crates remain independent of Python.
+`box_volumes(lower, upper, factors=1.0)` measures one finite ordered box per row.
+Bounds have equal `(box_count, dimension)` shapes with positive dimension; zero rows are valid.
+Factors are a finite nonnegative scalar, one-entry vector, or one value per row.
+Supplied factors receive validation even for empty batches.
+Strided inputs use the checked real-array extractor. Complex, object, string, and Boolean scalar inputs fail.
+Boolean arrays retain the existing numeric-array policy.
+The low-level result can be positive infinity after final overflow, or subnormal/zero after underflow.
+Each row uses the native scalar volume kernel and its coordinate multiplication order.
 The `designopt-python` crate enables bindings only with its `python` feature.
 
 ## Interface guides

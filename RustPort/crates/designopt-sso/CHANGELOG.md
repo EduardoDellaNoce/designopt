@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Resume anchored box passes at their first divergence from the unanchored search.
+  Retain full search, first-tie order, logical pass caps, completeness, and residual evidence.
+  Deterministic custom measures receive an ordered subsequence of previous calls.
+- Rank concrete box proposals with exact membership and build full selected updates with merged evidence.
+  Retain applied-component metadata independently of cut history. Count actual constructions and membership work.
+  A fixed construction cap can admit more search after this change.
+- Add independent component propose/rank/apply timing summaries and separate box order/trim/leanness/measure stages.
+  Preserve unavailable custom timing as `None` and provide native summaries with detailed history disabled.
+- Reuse checked deficit-conversion settings in prediction groups without weakening native arithmetic checks.
+
 ### Final family result decisions
 
 - Support default box-only family cost solves with genuinely empty nonlinear channels.

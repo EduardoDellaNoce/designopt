@@ -463,7 +463,9 @@ where
             let purity = acceptable_count as f64 / requested as f64;
             let useful_fraction = useful_count as f64 / requested as f64;
             timings.label = stage.elapsed().as_secs_f64();
+            let stage = Instant::now();
             let measure_before = checked_measure(measure(&before, useful_fraction)?)?;
+            timings.measure = stage.elapsed().as_secs_f64();
             let rollback = acceptable_count == 0
                 || useful_count == 0
                 || joint_count == 0
@@ -498,7 +500,6 @@ where
                 }
                 timings.adapt_growth = stage.elapsed().as_secs_f64();
             }
-            let stage = Instant::now();
             let mut trimming = None;
             let mut after = current.clone();
             let mut measure_after = current_measure;
@@ -506,6 +507,7 @@ where
                 if purity_satisfied {
                     measure_after = measure_before;
                     if options.apply_leanness == LeannessPolicy::Always {
+                        let stage = Instant::now();
                         let excluded = labels.is_useful.mapv(|value| !value);
                         let order = leanness_order(
                             excluded.view(),
@@ -523,6 +525,8 @@ where
                             &after,
                             options.trimming.slack,
                         )?;
+                        timings.leanness = stage.elapsed().as_secs_f64();
+                        let stage = Instant::now();
                         let inside = after.contains(samples.view())?;
                         let count = inside.iter().filter(|inside| **inside).count();
                         let useful = inside
@@ -538,8 +542,10 @@ where
                                 useful as f64 / count as f64
                             },
                         )?)?;
+                        timings.measure += stage.elapsed().as_secs_f64();
                     }
                 } else {
+                    let stage = Instant::now();
                     let excluded = labels.is_acceptable.mapv(|v| !v);
                     let orders = trimming_order_with(
                         excluded.view(),
@@ -551,6 +557,8 @@ where
                             .as_mut()
                             .map(|callback| &mut **callback as &mut dyn BoxOrdering),
                     )?;
+                    timings.trimming_order = stage.elapsed().as_secs_f64();
+                    let stage = Instant::now();
                     let mut raw = if let Some(trimmer) = callbacks.trimmer.as_mut() {
                         trimmer.trim(
                             samples.view(),
@@ -606,7 +614,9 @@ where
                     measure_after = raw.measure;
                     incomplete_trim |= !raw.search_complete;
                     trimming = Some(raw);
+                    timings.trim = stage.elapsed().as_secs_f64();
                     if options.apply_leanness == LeannessPolicy::Always {
+                        let stage = Instant::now();
                         let lean_exclude = labels.is_useful.mapv(|v| !v);
                         let order = leanness_order(
                             lean_exclude.view(),
@@ -624,6 +634,8 @@ where
                             &after,
                             options.trimming.slack,
                         )?;
+                        timings.leanness = stage.elapsed().as_secs_f64();
+                        let stage = Instant::now();
                         let inside = after.contains(samples.view())?;
                         let n_inside = inside.iter().filter(|v| **v).count();
                         let n_useful = inside
@@ -637,6 +649,7 @@ where
                             n_useful as f64 / n_inside as f64
                         };
                         measure_after = checked_measure(measure(&after, fraction)?)?;
+                        timings.measure += stage.elapsed().as_secs_f64();
                         if let Some(trimming) = &mut trimming {
                             trimming.candidate_box = after.clone();
                             trimming.measure = measure_after;
@@ -650,7 +663,6 @@ where
                 }
                 last_valid = Some((samples.clone(), labels.clone()));
             }
-            timings.trim = stage.elapsed().as_secs_f64();
             let geometry_change = if phase == OptimizationPhase::Exploration
                 && !rollback
                 && (!options.fixed_exploration_iterations || options.save_geometry_change)

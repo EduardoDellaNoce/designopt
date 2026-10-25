@@ -11,6 +11,11 @@
 
 ## Unreleased
 
+- Expose row-wise `box_volumes` with checked real arrays and native scalar-kernel rounding.
+  Validate factors before empty-batch broadcasting. Keep the native positive-dimension requirement.
+- Expose box order/leanness/measure clocks, optional component trimming times, and applied box-component metadata.
+  Preserve missing timing as `None` instead of fabricating zero work.
+
 - Keep X-Ray evaluator and factory metadata parameters usable in evaluated runtime annotations.
   Expose concrete numerical defaults through native Ackley, Branin, and candidate-slice signatures.
 

@@ -30,7 +30,8 @@ Disjoint membership boxes prove that region intersections are empty.
 Overlapping membership boxes do not prove a nonempty region intersection.
 
 `RegionDefinition` stores finite rows, geometric or supplied fit labels, and shape evidence.
-Hull shape evidence marks every hull vertex. Other default shape masks mark coordinate extrema.
+Hull shape evidence marks every hull vertex. Box shape evidence marks nearest projected face supports.
+Other default shape masks mark coordinate extrema.
 Planar and corner evidence uses the region's actual membership rule.
 Model satisfaction and geometric membership remain separate concepts.
 `Region::with_evidence` attaches geometrically classified rows without refitting the region.
@@ -100,6 +101,41 @@ See [GEOMETRY_LIFECYCLE.md](GEOMETRY_LIFECYCLE.md) for complete options, admissi
 The fitted box includes every selected row and can include rejected rows between those extrema.
 Membership includes every face. Its ambient measure is the product of side lengths.
 Growth moves each face by `rate * domain_width` and clips it to the outer domain.
+
+Box operations distinguish replacement from labeled updates:
+
+- `fit(bounds, samples, inside)` creates a new fit. It retains supplied rows and labels without deduplication.
+- `with_evidence(samples)` replaces the evidence with geometric labels. It preserves the current box and does not refit.
+- Box `apply_trimming` and `apply_trimmings` merge labeled evidence, even when the cut list is empty.
+
+A mixed update has both inside and outside labels. Its fresh inside box restricts prior inside labels.
+An all-inside or outside-only update keeps prior labels except at repeated coordinates.
+New labels override old labels. The last supplied label wins at each coordinate.
+Coordinate equality treats `-0.0` and `+0.0` as the same point.
+The merge retains the last row's coordinate bits and sorts the unique rows numerically.
+The resulting inside extrema define the updated box. Missing inside evidence returns unavailable `Degenerate` geometry.
+These geometric labels do not certify model feasibility between evidence rows.
+
+For example, start with inside evidence `0, 0.5, 1` in the unit interval.
+Update with `0.2` inside, `0.8` inside, then `0.8` outside.
+The fresh interval restricts the old inside evidence to `0.5`.
+The last label removes `0.8` from the inside evidence. The final interval is `[0.2, 0.5]`.
+An outside-only update at `1` instead preserves `0` and `0.5`, giving `[0, 0.5]`.
+
+Box shape rows support individual faces. A row qualifies only when its other coordinates project inside the box.
+Each face keeps the nearest row on either side. The first row wins an exact distance tie.
+Far unrelated corners therefore cannot replace a projected face support.
+Fit and evidence refresh use inclusive comparisons without unused violation scores.
+Explicit `classify` still reports unrepresentable scores as unavailable arithmetic.
+
+`BoundingBoxRegion::trial_membership(samples, retained)` returns exact mixed-update membership when proved, otherwise `None`.
+`Region::trimming_trial_membership` dispatches that shortcut only for native boxes.
+Every other region returns `Ok(None)` without provider queries or input validation.
+Nonmixed labels and duplicate face conflicts require the ordinary full trial path.
+A trial object has the full update's box and measure, but `definition()` returns `None`.
+Zero-bound trial objects use the full merge to preserve signed-zero bound bits.
+Apply the selected cut with `trial=false` before retaining complete evidence.
+See [GEOMETRY_LIFECYCLE.md](GEOMETRY_LIFECYCLE.md#box-trials-and-labeled-evidence) for exact admission costs.
 
 ### Convex hull
 

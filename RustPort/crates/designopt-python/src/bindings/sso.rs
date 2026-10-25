@@ -490,9 +490,13 @@ fn iteration_to_python<'py>(
     item.set_item("measure_after", record.measure_after)?;
     let timings = PyDict::new(py);
     timings.set_item("generate", record.timings.generate)?;
+    timings.set_item("adapt_growth", record.timings.adapt_growth)?;
     timings.set_item("evaluate", record.timings.evaluate)?;
     timings.set_item("label", record.timings.label)?;
+    timings.set_item("trimming_order", record.timings.trimming_order)?;
     timings.set_item("trim", record.timings.trim)?;
+    timings.set_item("leanness", record.timings.leanness)?;
+    timings.set_item("measure", record.timings.measure)?;
     timings.set_item("total", record.timings.total)?;
     item.set_item("timings", timings)?;
     item.set_item(

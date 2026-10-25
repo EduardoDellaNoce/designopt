@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Box evidence updates and exact trials
+
+- Align box labeled trimming updates with Python revision `354f2fc21b2d093a1790a32f3141256271b7e51c`.
+  Mixed updates restrict prior inside labels through the fresh inside box before merging evidence.
+  Other updates preserve prior labels except where a new coordinate label overrides them.
+  The last duplicate label wins, including equality between negative and positive zero.
+  An empty box cut list now performs the labeled update rather than an evidence replacement.
+  A merge without inside evidence reports unavailable `Degenerate` geometry.
+- Keep `fit` as a new fit and `with_evidence` as an evidence replacement without a geometry refit.
+  Specialize box shape evidence to nearest projected face supports, preserving first exact distance ties.
+  Box fits, refreshes, and evidence restrictions avoid unused violation scores. Explicit scored classification keeps its errors.
+- Add inherent `BoundingBoxRegion::trial_membership`, native-box-only `Region::trimming_trial_membership`,
+  and pure `Region::trimming_trial_membership_rows` admission.
+  Nonmixed labels and conflicting duplicate face labels return `None` for the ordinary trial fallback.
+  Box trial objects omit evidence while preserving the full box and measure.
+  Zero-bound trial objects run the full merge to preserve bound bits.
+  Selected cuts require a full apply to retain merged evidence.
+- Include actual prior-row `contains` work in box `trimming_classification_rows`.
+  Preparation performs no membership pass. These box membership passes perform zero scored classification calls.
+  Keep other native geometry and provider dispatch unchanged.
+
 ### Geometry lifecycle and comparison resolution
 
 - Add evidence-defined envelopes, pending hull boxes, adjusted local supporting planes, and explicit/inferred tolerance controls.

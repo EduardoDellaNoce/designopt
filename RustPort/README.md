@@ -5,9 +5,11 @@ Native numerical crates run without a Python runtime.
 Optional Python bindings expose selected Rust workflows to Python users.
 
 The port is under active development. Feature parity is not yet established.
-The current alignment uses Python commit `fe61e1b8669cb93d2516c9e2b9a7859c1d39e2c2`.
+The baseline alignment uses Python commit `fe61e1b8669cb93d2516c9e2b9a7859c1d39e2c2`.
 Its split reference is `6ff130540d7e6ae49444d41c0bc13cf409e350ca`.
-The live `../PythonPort` tree remains separate from these pinned reference snapshots.
+The latest applicable source delta uses `dev-del` commit `354f2fc21b2d093a1790a32f3141256271b7e51c`.
+It adds prepared conversion settings, row-wise box volumes, cheaper exact box trials, and separate trimming clocks.
+The live `../PythonPort` tree remains separate from the pinned reference snapshots.
 Each implemented method documents its algorithm, numerical domain, and result signals.
 The applicable source changes are integrated and locally qualified with native and fresh-wheel behavior checks.
 Performance comparisons distinguish unchanged work from changed algorithms and unavailable comparisons.

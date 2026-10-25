@@ -8,8 +8,8 @@
 
 use crate::base::{check_work, unavailable, validate_points};
 use crate::{
-    BoundingBoxRegion, CandidateRegion, CornerCut, GeometryStatus, GeometryWorkPolicy, PlanarCut,
-    Region, RegionError, RegionResult,
+    CandidateRegion, CornerCut, GeometryStatus, GeometryWorkPolicy, PlanarCut, Region, RegionError,
+    RegionResult,
 };
 use ndarray::{Array1, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
@@ -462,8 +462,42 @@ fn prepare_corner_cuts(
 }
 
 impl Region {
+    /// Return exact native box trial membership, or `None` when the shortcut is unavailable.
+    ///
+    /// For bounding boxes, finite local `samples` and aligned `retained` labels follow
+    /// `BoundingBoxRegion::trial_membership`. A returned vector includes one Boolean per supplied row.
+    /// Other variants return `Ok(None)` without validation, scored classification, or provider queries.
+    /// A missing shortcut requires the ordinary full trial path; it does not mean empty geometry.
+    /// Admit `trimming_trial_membership_rows` before calling an available shortcut.
+    pub fn trimming_trial_membership(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        retained: ArrayView1<'_, bool>,
+    ) -> RegionResult<Option<Array1<bool>>> {
+        match self {
+            Self::BoundingBox(region) => region.trial_membership(samples, retained),
+            _ => Ok(None),
+        }
+    }
+
+    /// Return the optional exact row cost of `trimming_trial_membership`, without testing membership.
+    /// Bounding-box preparation checks finite rows, aligned labels, the fresh fit, and duplicate face conflicts.
+    /// `Some(n)` admits exactly one membership-only pass over `n` supplied rows. Its scored-classification cost is zero.
+    /// `None` means fallback. Every other variant returns `Ok(None)` without provider queries or input validation.
+    pub fn trimming_trial_membership_rows(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        retained: ArrayView1<'_, bool>,
+    ) -> RegionResult<Option<usize>> {
+        match self {
+            Self::BoundingBox(region) => region.trial_membership_rows(samples, retained),
+            _ => Ok(None),
+        }
+    }
+
     /// Return exact native evidence-classification rows before admission. This method never calls a provider.
-    /// A fitted hull appends its vertices; pending hull and other native variants classify only the supplied rows.
+    /// A fitted hull appends its vertices. Bounding boxes test supplied rows with `contains`, without scores.
+    /// Other native variants classify only the supplied rows.
     pub fn evidence_classification_rows(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -484,7 +518,9 @@ impl Region {
             .ok_or_else(|| RegionError::InvalidInput("evidence row count overflowed".into()))
     }
     /// Return exact native cut-refresh classification rows from the same pure preparation as application.
-    /// Pruning and detachment use stored geometry only. No region or provider classification runs here.
+    /// Pruning and detachment use stored geometry only. No membership pass or provider classification runs here.
+    /// Box counts include prior rows restricted by a fresh mixed fit. Those passes use `contains`, not scored `classify`.
+    /// Cheap evidence-free box trials cost zero rows. Explicit trial membership has its separate row accessor.
     pub fn trimming_classification_rows(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -500,6 +536,17 @@ impl Region {
             ));
         }
         match self {
+            Self::BoundingBox(region) => {
+                if cuts.iter().any(|cut| match cut {
+                    RegionCut::Planar(value) => value.anchor().len() != self.bounds().dimension(),
+                    _ => true,
+                }) {
+                    return Err(RegionError::InvalidInput(
+                        "box trimming requires dimension-matching planar cuts".into(),
+                    ));
+                }
+                region.trimming_classification_rows(samples, retained, trial)
+            }
             Self::Planar(region) => {
                 let cuts = cuts
                     .iter()
@@ -535,7 +582,6 @@ impl Region {
             }
             _ if cuts.is_empty() => self.evidence_classification_rows(samples),
             Self::ConvexHull(hull) => hull.refit_classification_rows(retained, policy),
-            _ => Ok(0),
         }
     }
     /// Return original sample rows times actual proposal directions, before any mask classification.
@@ -566,7 +612,8 @@ impl Region {
         })
     }
     /// Attach finite geometry-labeled evidence without changing the concrete candidate set.
-    /// Hulls append their boundary vertices. Other variants retain the supplied coordinate extrema as shape evidence.
+    /// Hulls append their boundary vertices. Boxes retain nearest projected face supports.
+    /// This refresh replaces box evidence without merging labels or refitting geometry.
     pub fn with_evidence(&self, samples: ArrayView2<'_, f64>) -> RegionResult<Self> {
         Ok(match self {
             Self::BoundingBox(region) => Self::BoundingBox(region.clone().with_evidence(samples)?),
@@ -594,6 +641,8 @@ impl Region {
 
     /// Apply all selected descriptions on detached geometry, with explicit trial-ranking mode.
     /// A dynamic result must certify containment in its source geometry. Sample agreement is insufficient.
+    /// Box labels merge with prior evidence, also for an empty cut list. Plane descriptions do not define the box.
+    /// A box trial omits evidence; a full selected apply retains the complete merged evidence.
     pub fn apply_trimmings_trial(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -631,7 +680,12 @@ impl Region {
         {
             return Ok(Self::ConvexHull(hull.refit(samples, retained, policy)?));
         }
-        if cuts.is_empty() && !matches!(self, Self::Planar(_) | Self::CornerRemoval(_)) {
+        if cuts.is_empty()
+            && !matches!(
+                self,
+                Self::BoundingBox(_) | Self::Planar(_) | Self::CornerRemoval(_)
+            )
+        {
             return self.with_evidence(samples);
         }
         if cuts.iter().any(|cut| match cut {
@@ -644,7 +698,15 @@ impl Region {
             ));
         }
         match self {
-            Self::BoundingBox(_) | Self::ConvexHull(_) => {
+            Self::BoundingBox(region) => {
+                if cuts.iter().any(|cut| !matches!(cut, RegionCut::Planar(_))) {
+                    return Err(RegionError::InvalidInput(
+                        "box trimming requires planar cuts".into(),
+                    ));
+                }
+                Ok(Self::BoundingBox(region.trimmed(samples, retained, trial)?))
+            }
+            Self::ConvexHull(_) => {
                 if cuts.iter().any(|cut| !matches!(cut, RegionCut::Planar(_))) {
                     return Err(RegionError::InvalidInput(
                         "box/hull trimming requires planar cuts".into(),
@@ -731,6 +793,8 @@ impl Region {
     }
 
     /// Apply one provider or native cut with explicit trial mode. Validate actual retained geometry after application.
+    /// Boxes merge labeled evidence. Their trials keep the exact fitted box without its evidence record.
+    /// Apply the selected box cut again with `trial=false` before retaining its full diagnostic evidence.
     pub fn apply_trimming_trial(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -768,9 +832,9 @@ impl Region {
             ));
         }
         match (self, cut) {
-            (Self::BoundingBox(region), RegionCut::Planar(_)) => Ok(Self::BoundingBox(
-                BoundingBoxRegion::fit(region.bounds().clone(), samples, retained)?,
-            )),
+            (Self::BoundingBox(region), RegionCut::Planar(_)) => {
+                Ok(Self::BoundingBox(region.trimmed(samples, retained, trial)?))
+            }
             (Self::ConvexHull(region), RegionCut::Planar(_)) => {
                 Ok(Self::ConvexHull(region.refit(samples, retained, policy)?))
             }

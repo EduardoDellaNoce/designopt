@@ -265,6 +265,8 @@ class ComponentCutRecord(TypedDict):
     measure_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"] | None
 
 class ComponentTrimResult(TypedDict):
+    timings: TrimmingTimings | None
+    applied_box_components: list[int]
     candidate_regions: list[CandidateRegion]
     is_inside: BooleanArray
     measure: float | None
@@ -313,6 +315,22 @@ class ComponentGeometryEvidence(TypedDict):
     provider_metric: str | None
     provider_work: DynamicWorkEvidence | None
 
+class IterationTimings(TypedDict):
+    generate: float
+    adapt_growth: float
+    evaluate: float
+    label: float
+    trimming_order: float
+    trim: float
+    leanness: float
+    measure: float
+    total: float
+
+class TrimmingTimings(TypedDict):
+    propose: float
+    rank: float
+    apply: float
+
 class ComponentIterationTimings(TypedDict):
     adapt_growth: float
     convergence: float
@@ -326,6 +344,7 @@ class ComponentIterationTimings(TypedDict):
     total: float
 
 class ComponentIterationRecord(TypedDict):
+    trimming_timings: TrimmingTimings | None
     trimming_strategy_work: ComponentStrategyWork | None
     phase_converged: bool
     geometry_evidence: list[ComponentGeometryEvidence]
@@ -1652,7 +1671,7 @@ class ComponentExternalWork(TypedDict, total=False):
     provider_work: DynamicWorkEvidence | None
 
 class ComponentMembershipAdmission(TypedDict):
-    operation: Literal["classification", "evidence_attachment", "cut_application", "measure"]
+    operation: Literal["classification", "evidence_attachment", "cut_application", "proposal_masks", "trial_membership", "measure"]
     rows_admitted: int
     classification_calls_admitted: int
     completed_rows: int | None
@@ -1818,7 +1837,8 @@ membership_admissions records each admitted known native row and classification-
 Native ProposalMasks retain selected proposal evidence and determine exact classification admission costs.
 The native trimming cost uses samples, retained labels, cuts, trial mode, and geometry policy.
 The binding adds no membership or provider query to discover that cost.
-Its operation is classification, evidence_attachment, cut_application, or measure.
+Its operation is classification, evidence_attachment, cut_application, proposal_masks, trial_membership, or measure.
+Exact native box trial membership consumes admitted rows without constructing trial geometry or computing classification scores.
 Successful wrappers report completed_rows and completed_classification_calls, including actual zeros.
 A failed wrapper may conceal internal completion. Both completion fields then remain None.
 The admitted unresolved rows remain in membership_rows_reserved and still consume the native row budget.
@@ -1839,6 +1859,30 @@ These fields do not describe an empty or verified result.
 ComponentIterationRecord.trimming_strategy_work retains the current invocation or None for ordinary dispatch.
 ComponentOptimizationResult.trimming_strategy_work retains every strategy invocation, even when iteration history is disabled.
 CompletionUnavailable remains completion_unavailable in every component trimming status field.
+
+Native component trimming exposes propose, rank, and apply seconds through ComponentTrimResult.timings.
+ComponentIterationRecord.trimming_timings retains the summary when detailed trimming history is disabled.
+Progress receives the summary even when iteration history is also disabled.
+None means trimming did not run or a whole-trimmer callback supplied no internal timings.
+Zero remains a measured stage value. Iteration leanness has its own clock.
+Propose prepares and requests cuts. Rank checks trial membership and compares proposals.
+Requested trial construction, trial measures, and selected-cut diagnostics belong to rank.
+Apply completes selected updates and checks their actual membership.
+Ordering, initial preparation, complete-pass comparisons, and final summary measures remain outside these stages.
+
+ComponentTrimResult.applied_box_components lists completed full native box updates in the winning pass.
+These zero-based indices remain available without diagnostics. Bounds alone do not establish update completion.
+Selected box updates preserve merged prior evidence. Opaque whole-trimmer output retains mandatory evidence attachment.
+Concrete boxes can rank exact trial membership without constructing trial regions.
+The construction cap counts actual trial and selected full constructions.
+Avoiding trial construction can admit more search under that cap and change the selected result.
+Dynamic providers retain their authoritative trial, final, membership, containment, and measure callbacks.
+
+Box IterationTimings includes trimming_order, leanness, and measure alongside every existing stage.
+The stages do not overlap. Trimming order excludes the separate leanness order.
+Leanness includes its own order. Measure includes lean-box membership and the retained useful fraction.
+Measurements inside the trimmer remain in trim. Total excludes the progress callback.
+Skipped stages stay zero. Progress receives box timings when retain_history is False.
 
 optimize_components accepts the same whole trimmer and independent rankers.
 Its strategy_limits keyword selects additional native query and membership caps.

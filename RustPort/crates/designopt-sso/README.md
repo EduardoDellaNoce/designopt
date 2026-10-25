@@ -110,7 +110,45 @@ Custom geometry-change callbacks receive prior and current geometry and must ret
 History keeps scalar metrics by default. Flags select copied samples, evaluation data, labels, and box snapshots.
 Disabling history preserves counts, stopping behavior, geometry, and live progress.
 `elapsed_seconds` and per-iteration timings use seconds.
+Box timing stages do not overlap. `trimming_order` measures ordinary removal-order generation.
+`trim` measures the trimmer, its input/order checks, and its result checks.
+`leanness` measures iteration leanness, including its own removal order.
+`measure` combines pre-trim measurement and lean-box measurement, including its membership calculation.
+Measurements inside the trimmer remain in `trim`. Skipped stages remain zero.
+Stage sums can be less than `total` because other iteration work is not timed separately.
+Progress receives the summary even with history disabled. `total` still stops before progress and history retention.
 The result records the final candidate, effective options, termination, evaluated rows, batches, and optional history.
+
+### Exact trimming reuse and internal timing
+
+Box trimming reuses each unanchored prefix until its selected cut first removes the viable anchor.
+The anchored pass resumes from the box before that removal.
+First-exit positions reconstruct membership without storing a mask at every order position.
+An anchor retained to the end still reuses the whole unanchored pass.
+Every resumed or skipped pass counts toward pass limits and completion diagnostics.
+Full remains the default search policy. First ties, reduced coverage, and residual counts keep their meanings.
+A custom measure must return the same result for the same box and viable fraction.
+Reuse gives it an ordered subsequence of its previous calls.
+Its outputs and errors must not depend on call count. Errors from invoked calls still propagate.
+Replay storage is allocated only when anchored passes can run under the configured cap.
+
+`ComponentTrimResult.timings` retains `TrimmingTimings` with `propose`, `rank`, and `apply` seconds.
+`ComponentIterationRecord.trimming_timings` retains this summary independently of detailed trimming history.
+Progress receives it even when iteration history is also disabled.
+`None` means no trimming or unavailable internal timing from a whole-trimmer callback.
+Zero is a measured stage value. Ordering, initial refresh, complete-pass comparisons, final measurement,
+and iteration leanness stay outside these three internal stages.
+
+Concrete boxes can rank exact refitted membership without constructing a complete trial region.
+Their planar proposal masks remain inexact. Actual box membership determines ranking.
+Every selected box cut receives a complete update with merged prior evidence before publication.
+`applied_box_components` records these completed native updates for the winning pass, even without diagnostics.
+Postselection refresh preserves that evidence. Custom whole-trimmer outputs keep mandatory evidence attachment.
+The construction cap counts actual trial and selected full-region attempts.
+Avoiding a trial construction can admit more search under the same cap and change the selected result.
+Configured directions, order modes, anchors, and ranking policies remain unchanged.
+Dynamic providers retain authoritative callbacks. Geometry is never inferred from a provider's envelope.
+Membership-only comparisons consume membership rows, without fabricated scored-classification calls.
 
 The native [component workflow](COMPONENTS.md), [family search](family.md),
 [batch studies](batch.md), and [composite evaluators](evaluation.md) extend this workflow.

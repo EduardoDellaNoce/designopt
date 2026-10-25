@@ -496,7 +496,26 @@ impl BoxSsoOptions {
     }
 }
 
-/// Measured seconds for the defining stages of one iteration.
+/// Nonnegative elapsed seconds for the three stages of a component trimming search.
+///
+/// Each field sums its stage across all passes. Their sum is at most the containing
+/// iteration's `trim` time. It excludes initial evidence refresh and complete-pass comparison.
+/// Iteration leanness is separate. An absent optional summary means unavailable timing;
+/// a zero field means the measured stage performed no work.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct TrimmingTimings {
+    /// Seconds spent proposing cuts.
+    pub propose: f64,
+    /// Seconds spent finding trial membership and ranking proposals, including trial copies and diagnostics.
+    pub rank: f64,
+    /// Seconds spent applying selected cuts in full and finding their membership.
+    pub apply: f64,
+}
+
+/// Nonnegative elapsed seconds for the defining stages of one box iteration.
+///
+/// Stages do not overlap. Their sum can be less than `total` because other iteration work is not timed separately.
+/// Skipped stages remain zero. `total` excludes the progress callback.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct IterationTimings {
     /// Sampling elapsed seconds.
@@ -507,9 +526,17 @@ pub struct IterationTimings {
     pub evaluate: f64,
     /// Label construction elapsed seconds.
     pub label: f64,
-    /// Trimming and optional leanness elapsed seconds.
+    /// Removal-order generation elapsed seconds, excluding the leanness order.
+    pub trimming_order: f64,
+    /// Trimmer elapsed seconds, including its input/order checks and the result checks.
+    /// Order generation and iteration leanness are separate stages.
     pub trim: f64,
-    /// Full iteration elapsed seconds.
+    /// Iteration leanness elapsed seconds, including its own order but excluding lean-box measurement.
+    pub leanness: f64,
+    /// Candidate measurement elapsed seconds, including lean-box membership and useful-fraction calculation.
+    /// Measures evaluated inside the trimmer remain part of `trim`.
+    pub measure: f64,
+    /// Full iteration elapsed seconds before the progress callback and history retention.
     pub total: f64,
 }
 

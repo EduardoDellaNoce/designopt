@@ -237,6 +237,15 @@ fn better(candidate: (f64, usize, usize), current: (f64, usize, usize)) -> bool 
             && (candidate.2 < current.2 || (candidate.2 == current.2 && candidate.1 > current.1)))
 }
 
+/// Retain one unanchored result and the geometry needed to resume an anchored pass.
+struct UnanchoredPass {
+    inside: Vec<bool>,
+    statistics: (f64, usize, usize),
+    boxes_before: Vec<DesignBox>,
+    // The order length means that the sample never left. Initially outside rows stay outside.
+    first_exit: Vec<usize>,
+}
+
 /// Validate finite aligned samples, viable labels, box dimensions, and in-range exclusion indices.
 fn validate_inputs(
     samples: ArrayView2<'_, f64>,
@@ -279,8 +288,19 @@ pub fn trim_box(
 }
 
 /// Apply greedy trimming with a custom finite nonnegative measure of box and viable fraction.
-/// The measure is called for every considered cut. Its numerical failures propagate to the caller.
+/// Supply finite samples, aligned viable flags, exclusion orders, a matching box, and trim options.
+/// Return the selected box, measure, logical pass count, search completeness, and residual exclusion count.
 /// Equal measures prefer fewer requested rows inside, then more viable rows, then the first found geometry.
+///
+/// The measure must return the same value for the same box and viable fraction in `[0, 1]`.
+/// Reuse makes its calls a subsequence of those from passes restarted at the input box.
+/// Errors from calls that execute propagate unchanged. Call-count-dependent outputs or errors are unsupported.
+///
+/// An anchored pass starts where its unanchored pass first removes the anchor.
+/// Earlier selected cuts retain the anchor. Removing disallowed alternatives cannot change these first-best cuts.
+/// Reconstruct the starting membership from initial membership and each sample's first exit position.
+/// An anchor retained to the end reuses the whole pass. Both reuse paths count as completed logical passes.
+/// Replay storage is kept only when an anchor can run after the unanchored orders under the pass cap.
 pub fn trim_box_with_measure(
     samples: ArrayView2<'_, f64>,
     viable: ArrayView1<'_, bool>,
@@ -312,7 +332,10 @@ pub fn trim_box_with_measure(
     if options.passes != TrimmingPasses::Single {
         anchors.extend(anchor_candidates.iter().copied().map(Some));
     }
-    let mut unanchored: Vec<(Vec<bool>, (f64, usize, usize))> = vec![];
+    let keep_replay = options.passes != TrimmingPasses::Single
+        && !anchor_candidates.is_empty()
+        && options.maximum_passes.is_none_or(|cap| cap > orders.len());
+    let mut unanchored: Vec<UnanchoredPass> = vec![];
     let mut covered = vec![false; samples.nrows()];
     let mut best_box = candidate.clone();
     let mut best_stats = (f64::NEG_INFINITY, 0, usize::MAX);
@@ -333,19 +356,44 @@ pub fn trim_box_with_measure(
             }
             passes_completed += 1;
             // An unanchored pass that retained this anchor makes the anchored pass identical.
-            if anchor.is_some_and(|i| unanchored[column].0[i]) {
+            if anchor.is_some_and(|i| unanchored[column].inside[i]) {
                 let cached = &unanchored[column];
                 if group_best
                     .as_ref()
-                    .is_none_or(|(_, old)| better(cached.1, *old))
+                    .is_none_or(|(_, old)| better(cached.statistics, *old))
                 {
-                    group_best = Some(cached.clone());
+                    group_best = Some((cached.inside.clone(), cached.statistics));
                 }
                 continue;
             }
-            let mut current = candidate.clone();
-            let mut inside = initial_inside.clone();
-            for remove_index in order {
+            let (start, mut current, mut inside) = if let Some(index) = anchor {
+                let replay = &unanchored[column];
+                let start = replay.first_exit[index];
+                // Resume before the exit cut. Rows that leave at this position are still inside.
+                let inside = initial_inside
+                    .iter()
+                    .zip(&replay.first_exit)
+                    .map(|(initial, exit)| *initial && *exit >= start)
+                    .collect();
+                (start, replay.boxes_before[start].clone(), inside)
+            } else {
+                (0, candidate.clone(), initial_inside.clone())
+            };
+            let record = anchor.is_none() && keep_replay;
+            let mut boxes_before = if record {
+                Vec::with_capacity(order.len())
+            } else {
+                Vec::new()
+            };
+            let mut first_exit = if record {
+                vec![order.len(); samples.nrows()]
+            } else {
+                Vec::new()
+            };
+            for (position, remove_index) in order.iter().enumerate().skip(start) {
+                if record {
+                    boxes_before.push(current.clone());
+                }
                 if !inside[*remove_index] {
                     continue;
                 }
@@ -410,13 +458,25 @@ pub fn trim_box_with_measure(
                     }
                 }
                 if let Some((bounds, mask)) = chosen {
+                    if record {
+                        for (index, was_inside) in inside.iter().enumerate() {
+                            if *was_inside && !mask[index] {
+                                first_exit[index] = position;
+                            }
+                        }
+                    }
                     current = bounds;
                     inside = mask;
                 }
             }
             let current_stats = statistics(&current, &inside, viable, &requested, measure)?;
-            if anchor.is_none() {
-                unanchored.push((inside.clone(), current_stats));
+            if record {
+                unanchored.push(UnanchoredPass {
+                    inside: inside.clone(),
+                    statistics: current_stats,
+                    boxes_before,
+                    first_exit,
+                });
             }
             if group_best
                 .as_ref()

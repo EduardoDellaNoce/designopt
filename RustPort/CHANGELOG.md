@@ -11,6 +11,14 @@
 
 ## Unreleased
 
+### Follow the updated dev-del numerical workflows
+
+- Align box updates with retained-evidence merging and last-label precedence.
+  Keep complete selected evidence while ranking proved box trials without full temporary construction.
+- Reuse exact anchored box prefixes. Preserve search breadth and the allocation-free compensated measure kernel.
+- Add row-wise box volumes, prepared immutable evaluator conversions, and granular trimming timing summaries.
+  Report actual membership/construction work and unavailable timing explicitly.
+
 ### Final geometry and family integration
 
 - Add evidence-defined envelopes, pending hull lifecycle, local facet tolerance/scoring, cadence-controlled pruning,
