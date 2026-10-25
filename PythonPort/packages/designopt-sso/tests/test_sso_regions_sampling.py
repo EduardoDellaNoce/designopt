@@ -15,11 +15,12 @@ from collections.abc import Callable, Mapping
 import numpy as np
 import pytest
 
-from designopt.core.arrays import FloatArray
+from designopt.core.arrays import FloatArray, IntArray
 from designopt.core.geometry import Box
 from designopt.sso import (
     AnalyticalRegion,
     BoundingBoxRegion,
+    CandidateRegion,
     ComponentLayout,
     RegionDefinition,
     SamplingControls,
@@ -32,6 +33,21 @@ from designopt.sso.regions import SamplingLimitError
 
 
 def test_component_sampling() -> None:
+    """Return the requested feasible row counts from all three component sampler families.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Joint rejection, individual assembly, and chord walks must all retain feasible sample rows.
+
+    Regression: Feasible sampler families returning wrong-width or outside-region designs.
+    """
     regions = (
         BoundingBoxRegion(
             Box(np.zeros(2), np.ones(2)), Box(np.array([0.0, 0.0]), np.array([0.5, 1.0]))
@@ -52,8 +68,19 @@ def test_component_sampling() -> None:
 def test_all_and_individual_sampler_options_are_forwarded() -> None:
     """Forward one read-only-style option mapping at every sampling call.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     Both samplers count one proposal per component-region membership test. Three complete
     designs of two components therefore cost six units in either sampler.
+
+    Regression: Preserve scoped base-sampler options and component-membership proposal counts.
     """
 
     calls: list[tuple[int, int, float]] = []
@@ -62,8 +89,34 @@ def test_all_and_individual_sampler_options_are_forwarded() -> None:
         box: Box,
         number_samples: int,
         rng: np.random.Generator,
-        **options: object,
-    ) -> np.ndarray:
+        **options: float,
+    ) -> FloatArray:
+        """Repeat the configured coordinate value and record sampler options and request
+        dimensions.
+
+        Parameters
+        ----------
+        box : Box
+            Box that defines the coordinate bounds of the requested samples.
+        number_samples : int
+            Requested sample count, a nonnegative integer.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+        **options : float
+            Scoped keyword options forwarded by the calling workflow.
+
+        Returns
+        -------
+        ndarray of float
+            Matrix of shape (number_samples, box.dimension) filled with the configured value
+            option.
+
+        Notes
+        -----
+        Three complete two-component designs cost six membership tests in either rejection
+        sampler.
+        """
         del rng
         value = float(options["value"])
         calls.append((box.dimension, number_samples, value))
@@ -101,7 +154,18 @@ def test_all_and_individual_sampler_options_are_forwarded() -> None:
 def test_feasible_sampler_families_use_the_supplied_base_sampler() -> None:
     """Both feasible sampler families retain the controlled three-quarter point.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     Repeated interior points make sampler forwarding visible without random-draw assumptions.
+
+    Regression: Prevent feasible samplers from bypassing a configured base sampler.
     """
     region = BoundingBoxRegion(Box(np.zeros(1), np.ones(1)))
     layout = ComponentLayout((np.array([0]),), 1)
@@ -111,8 +175,29 @@ def test_feasible_sampler_families_use_the_supplied_base_sampler() -> None:
         box: Box,
         count: int,
         rng: np.random.Generator,
-    ) -> np.ndarray:
-        """Repeat the three-quarter point so the forwarded sampler is observable."""
+    ) -> FloatArray:
+        """Repeat the three-quarter point so the forwarded sampler is observable.
+
+        Parameters
+        ----------
+        box : Box
+            Box that defines the coordinate bounds of the requested samples.
+        count : int
+            Requested sample count, a nonnegative integer.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+
+        Returns
+        -------
+        ndarray of float
+            Matrix of shape (count, box.dimension) repeating box.lower + 0.75 * box.lengths.
+
+        Notes
+        -----
+        Repeated three-quarter points make forwarding observable without assumptions about
+        random draws.
+        """
 
         base_calls.append(count)
         del rng
@@ -147,7 +232,24 @@ def test_feasible_sampler_families_use_the_supplied_base_sampler() -> None:
 def test_sampler_rejects_outside_proposals_for_uninitialized_regions(
     sample: Callable[..., SamplingResult],
 ) -> None:
-    """Initialization semantics cannot bypass the declared proposal box."""
+    """Initialization semantics cannot bypass the declared proposal box.
+
+    Parameters
+    ----------
+    sample : callable
+        Feasible sampler selected by the parameterized case.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A proposal must satisfy its sampling bounds before region membership can accept it.
+
+    Regression: Uninitialized-region semantics admitting proposals outside the declared box.
+    """
     bounds = Box([0.0, 0.0], [1.0, 1.0])
     with pytest.raises(ValueError, match="proposal box"):
         sample(
@@ -163,12 +265,53 @@ def test_sampler_rejects_outside_proposals_for_uninitialized_regions(
 def test_refill_uses_only_needed_rows_within_remaining_allowance(
     sampler_function: Callable[..., SamplingResult],
 ) -> None:
-    """Three then one feasible points fill four rows using only five proposals."""
+    """Three then one feasible points fill four rows using only five proposals.
+
+    Parameters
+    ----------
+    sampler_function : callable
+        Joint or individual rejection sampler selected for the controlled refill case.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Three accepted initial rows need one additional proposal to reach four rows within a
+    five-proposal cap.
+
+    Regression: Refills requesting excess rows or exceeding the remaining proposal allowance.
+    """
     region = AnalyticalRegion(Box([0], [1]), score_function=lambda x: 0.1 - x[:, 0])
     layout = ComponentLayout((np.array([0]),), 1)
 
     def sampler(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
-        """Put one rejected point in the initial four-point proposal."""
+        """Put one rejected point in the initial four-point proposal.
+
+        Parameters
+        ----------
+        box : Box
+            Box that defines the coordinate bounds of the requested samples. Ignored by this
+            controlled callback.
+        count : int
+            Requested sample count, a nonnegative integer.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+
+        Returns
+        -------
+        ndarray of float
+            For count four, column [0, 0.5, 0.5, 0.5]; otherwise a (count, 1) column filled with
+            0.5.
+
+        Notes
+        -----
+        Three accepted initial rows need one additional proposal to reach four rows within a
+        five-proposal cap.
+        """
         return np.array([[0], [0.5], [0.5], [0.5]]) if count == 4 else np.full((count, 1), 0.5)
 
     result = sampler_function(
@@ -186,8 +329,19 @@ def test_refill_uses_only_needed_rows_within_remaining_allowance(
 def test_individual_sampler_obeys_global_total_and_optional_component_caps() -> None:
     """Two independent components cannot double a four-proposal operation cap.
 
-    The first component uses all four proposals, so the second component stops with no rows.
-    The typed error keeps that completed work.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The first component uses all four proposals, so the second component stops with no rows. The
+    typed error keeps that completed work.
+
+    Regression: Prevent individual components from each reusing the full operation proposal budget.
     """
     regions = [BoundingBoxRegion(Box([0], [1])) for _ in range(2)]
     layout = ComponentLayout((np.array([0]), np.array([1])), 2)
@@ -218,8 +372,19 @@ def test_individual_sampler_obeys_global_total_and_optional_component_caps() -> 
 def test_sampling_proposal_budget_and_cancellation_stop_sampling() -> None:
     """Five membership tests cannot supply three designs of two components.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     Each complete design costs two tests, so the cap admits two designs (four tests). The typed
     error reports that work. Cancellation stops before any proposal with a plain RuntimeError.
+
+    Regression: Stop at proposal limits and distinguish exhaustion from cancellation.
     """
     regions = [BoundingBoxRegion(Box([0], [1])), BoundingBoxRegion(Box([0], [1]))]
     layout = ComponentLayout((np.array([0]), np.array([1])), 2)
@@ -241,8 +406,27 @@ def test_sampling_proposal_budget_and_cancellation_stop_sampling() -> None:
 
 
 @pytest.mark.parametrize("sample", [sample_individual_feasible, sample_set_hit_and_run])
-def test_empty_sampling_validates_component_width_and_options(sample: object) -> None:
-    """Zero requested rows retain their column layout and validation without invoking a sampler."""
+def test_empty_sampling_validates_component_width_and_options(
+    sample: Callable[..., SamplingResult],
+) -> None:
+    """Zero requested rows retain their column layout and validation without invoking a sampler.
+
+    Parameters
+    ----------
+    sample : callable
+        Feasible sampler selected by the parameterized case.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    An empty sample still has a defined layout width and consumes no membership tests.
+
+    Regression: Prevent zero-row requests from bypassing dimension or option validation.
+    """
     layout = ComponentLayout((np.array([0, 1]),), 2)
     with pytest.raises(ValueError, match="dimension"):
         sample([BoundingBoxRegion(Box([0], [1]))], layout, 0, np.random.default_rng(1))
@@ -260,7 +444,21 @@ def test_empty_sampling_validates_component_width_and_options(sample: object) ->
 
 
 def test_individual_sampler_returns_finite_padding_in_layout_order() -> None:
-    """Assemble full padding designs for noncontiguous component indices."""
+    """Assemble full padding designs for noncontiguous component indices.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Full padding rows assemble local proposals in the declared global coordinate layout.
+
+    Regression: Keep finite full-design padding aligned with noncontiguous component indices.
+    """
 
     layout = ComponentLayout((np.array([2, 0]), np.array([1])), 3)
     regions = (
@@ -290,7 +488,21 @@ def test_individual_sampler_returns_finite_padding_in_layout_order() -> None:
 
 
 def test_individual_sampler_can_preserve_an_explicit_partial_partition() -> None:
-    """The opt-out retains unassigned columns as unavailable not-a-number (NaN) values."""
+    """The opt-out retains unassigned columns as unavailable not-a-number (NaN) values.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The explicit opt-out preserves unassigned coordinates as NaN rather than inventing values.
+
+    Regression: Partial layouts being accepted implicitly or losing unavailable-column markers.
+    """
 
     layout = ComponentLayout((np.array([0]),), 2, require_complete=False)
     region = BoundingBoxRegion(Box(np.zeros(1), np.ones(1)))
@@ -313,7 +525,21 @@ def test_individual_sampler_can_preserve_an_explicit_partial_partition() -> None
 
 
 def test_hit_and_run_direction_options_are_forwarded_and_reproducible() -> None:
-    """Pass scoped options to the direction sampler; a repeated seed repeats the walk."""
+    """Pass scoped options to the direction sampler; a repeated seed repeats the walk.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A fixed direction callback and identical generator states must produce the same walk.
+
+    Regression: Preserve scoped direction options and seeded hit-and-run reproducibility.
+    """
 
     option_values: list[float] = []
 
@@ -321,8 +547,33 @@ def test_hit_and_run_direction_options_are_forwarded_and_reproducible() -> None:
         box: Box,
         number_samples: int,
         rng: np.random.Generator,
-        **options: object,
-    ) -> np.ndarray:
+        **options: float,
+    ) -> FloatArray:
+        """Repeat the configured direction value and record the forwarded direction option.
+
+        Parameters
+        ----------
+        box : Box
+            Box that defines the coordinate bounds of the requested samples. Ignored by this
+            controlled callback.
+        number_samples : int
+            Requested sample count, a nonnegative integer.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+        **options : float
+            Scoped keyword options forwarded by the calling workflow.
+
+        Returns
+        -------
+        ndarray of float
+            Direction matrix of shape (number_samples, 1) filled with the configured direction
+            option.
+
+        Notes
+        -----
+        A fixed direction callback and identical generator states must produce the same walk.
+        """
         del box, rng
         value = float(options["direction"])
         option_values.append(value)
@@ -354,7 +605,21 @@ def test_hit_and_run_direction_options_are_forwarded_and_reproducible() -> None:
 
 
 def test_hit_and_run_honors_padding_caps_and_rejects_a_proposal_cap() -> None:
-    """Hit-and-run returns no padding, and its walk budgets replace a proposal cap."""
+    """Hit-and-run returns no padding, and its walk budgets replace a proposal cap.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Chord walks have separate work controls and do not generate rejected-proposal padding.
+
+    Regression: Hit-and-run fabricating padding or accepting an unsupported rejection-proposal cap.
+    """
 
     region = BoundingBoxRegion(Box(np.zeros(1), np.ones(1))).generated([[0.2], [0.8]])
     layout = ComponentLayout((np.array([0]),), 1)
@@ -379,7 +644,21 @@ def test_hit_and_run_honors_padding_caps_and_rejects_a_proposal_cap() -> None:
 
 
 def test_hit_and_run_accepts_coordinate_directions() -> None:
-    """A zero direction component leaves that coordinate unchanged."""
+    """A zero direction component leaves that coordinate unchanged.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A zero component contributes no coordinate displacement along the sampled line.
+
+    Regression: Zero direction coordinates moving or invalidating an otherwise valid chord.
+    """
     bounds = Box([0.0, 0.0], [1.0, 1.0])
     region = BoundingBoxRegion(
         bounds,
@@ -403,13 +682,50 @@ def test_hit_and_run_accepts_coordinate_directions() -> None:
 def test_set_walk_moves_only_in_free_coordinates(magnitude: float) -> None:
     """Move inside a horizontal interval for ordinary and tiny directions.
 
-    Both supplied direction coordinates are nonzero. The fixed coordinate
-    must be masked before normalization and bounded chord construction.
+    Parameters
+    ----------
+    magnitude : float
+        Direction magnitude: one or the subnormal value 1e-310.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Both supplied direction coordinates are nonzero. The fixed coordinate must be masked before
+    normalization and bounded chord construction.
+
+    Regression: Fixed coordinates or tiny direction magnitudes disabling valid set-walk motion.
     """
     region = BoundingBoxRegion(Box([0, 0], [1, 1])).generated([[0.2, 0.4], [0.8, 0.4]])
 
-    def directions(box: Box, number_samples: int, rng: np.random.Generator) -> np.ndarray:
-        """Return controlled equal direction components for each requested row."""
+    def directions(box: Box, number_samples: int, rng: np.random.Generator) -> FloatArray:
+        """Return controlled equal direction components for each requested row.
+
+        Parameters
+        ----------
+        box : Box
+            Box that defines the coordinate bounds of the requested samples. Ignored by this
+            controlled callback.
+        number_samples : int
+            Requested sample count, a nonnegative integer.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+
+        Returns
+        -------
+        ndarray of float
+            Direction matrix of shape (number_samples, 2) with both components equal to the
+            captured magnitude.
+
+        Notes
+        -----
+        Mask fixed coordinates before normalizing direction and intersecting the chord with the
+        proposal box.
+        """
         del box, rng
         return np.full((number_samples, 2), magnitude)
 
@@ -431,8 +747,19 @@ def test_set_walk_moves_only_in_free_coordinates(magnitude: float) -> None:
 def test_set_walk_preserves_a_single_point_candidate() -> None:
     """Return a fixed candidate point when its proposal box has no free coordinate.
 
-    A zero-dimensional proposal box has no chord direction. Its retained seed
-    remains the only valid chain state.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A zero-dimensional proposal box has no chord direction. Its retained seed remains the only
+    valid chain state.
+
+    Regression: A zero-dimensional candidate failing or moving away from its only point.
     """
     region = BoundingBoxRegion(Box([0, 0], [1, 1])).generated([[0.3, 0.4]])
     result = sample_set_hit_and_run(
@@ -448,8 +775,19 @@ def test_set_walk_preserves_a_single_point_candidate() -> None:
 def test_hit_and_run_uses_supplied_direction_boundary_and_selection() -> None:
     """Selected hit-and-run points remain feasible under the supplied chord and selection rules.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     The containing interval gives an analytic chord. Callback observations identify the supplied
     refinement depth and candidate pool size without requiring internal invocation counts.
+
+    Regression: Use configured direction, boundary-refinement, and selection callbacks.
     """
     region = BoundingBoxRegion(Box(np.zeros(1), np.ones(1)))
     layout = ComponentLayout((np.array([0]),), 1)
@@ -459,8 +797,29 @@ def test_hit_and_run_uses_supplied_direction_boundary_and_selection() -> None:
         box: Box,
         count: int,
         rng: np.random.Generator,
-    ) -> np.ndarray:
-        """Repeat the three-quarter point so the forwarded sampler is observable."""
+    ) -> FloatArray:
+        """Repeat the three-quarter point so the forwarded sampler is observable.
+
+        Parameters
+        ----------
+        box : Box
+            Box that defines the coordinate bounds of the requested samples.
+        count : int
+            Requested sample count, a nonnegative integer.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+
+        Returns
+        -------
+        ndarray of float
+            Matrix of shape (count, box.dimension) repeating box.lower + 0.75 * box.lengths.
+
+        Notes
+        -----
+        The one-dimensional containing interval gives an analytic chord and selected rows must
+        remain feasible.
+        """
 
         base_calls.append(count)
         del rng
@@ -470,13 +829,39 @@ def test_hit_and_run_uses_supplied_direction_boundary_and_selection() -> None:
     boundary_calls: list[int] = []
 
     def boundary(
-        candidate: object,
-        current: np.ndarray,
-        direction: np.ndarray,
+        candidate: CandidateRegion,
+        current: FloatArray,
+        direction: FloatArray,
         box: Box,
         steps: int,
     ) -> tuple[float, float]:
-        """Return the containing box chord and record refinement options."""
+        """Return the containing box chord and record refinement options.
+
+        Parameters
+        ----------
+        candidate : CandidateRegion
+            Candidate region whose membership the containing-box chord approximates. Ignored by
+            this controlled callback.
+        current : ndarray of float
+            Finite current design vector through which the sampled line passes.
+        direction : ndarray of float
+            Direction vector used to parameterize a line through the current design.
+        box : Box
+            Box that defines the coordinate bounds of the requested samples.
+        steps : int
+            Configured boundary-refinement depth, recorded for forwarding checks.
+
+        Returns
+        -------
+        tuple[float, float]
+            Lower and upper line parameters of the containing-box chord through current in
+            direction.
+
+        Notes
+        -----
+        The one-dimensional containing interval gives an analytic chord and selected rows must
+        remain feasible.
+        """
 
         del candidate
         boundary_calls.append(steps)
@@ -494,12 +879,37 @@ def test_hit_and_run_uses_supplied_direction_boundary_and_selection() -> None:
         return float(np.max(first)), float(np.min(second))
 
     def selection(
-        reference: np.ndarray,
-        candidates: np.ndarray,
+        reference: FloatArray,
+        candidates: FloatArray,
         count: int,
         rng: np.random.Generator,
-    ) -> np.ndarray:
-        """Select the leading candidate rows and record their pool size."""
+    ) -> IntArray:
+        """Select the leading candidate rows and record their pool size.
+
+        Parameters
+        ----------
+        reference : ndarray of float
+            Reference sample rows supplied to the candidate-selection callback. Ignored by this
+            controlled callback.
+        candidates : ndarray of float
+            Candidate sample matrix from which the callback selects rows.
+        count : int
+            Requested sample count, a nonnegative integer.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+
+        Returns
+        -------
+        ndarray of int
+            Zero-based integer indices from zero through count - 1; these identify candidate
+            rows rather than containing sample coordinates.
+
+        Notes
+        -----
+        The one-dimensional containing interval gives an analytic chord and selected rows must
+        remain feasible.
+        """
 
         del reference, rng
         selection_calls.append(candidates.shape[0])
@@ -527,7 +937,21 @@ def test_hit_and_run_uses_supplied_direction_boundary_and_selection() -> None:
 
 
 def test_hit_and_run_rejects_fractional_selection_indices() -> None:
-    """Indices [0.9, 1.9] raise; an integer cast would truncate them to the rows [0, 1]."""
+    """Indices [0.9, 1.9] raise; an integer cast would truncate them to the rows [0, 1].
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A valid selection names exact candidate rows; 0.9 and 1.9 do not identify rows.
+
+    Regression: Fractional selection results being silently truncated to integer row indices.
+    """
     with pytest.raises(ValueError, match="selection_strategy"):
         sample_set_hit_and_run(
             (BoundingBoxRegion(Box([0], [1])),),
@@ -540,7 +964,22 @@ def test_hit_and_run_rejects_fractional_selection_indices() -> None:
 
 
 def test_hit_and_run_accepts_scoped_line_search_and_distance_options() -> None:
-    """Scoped refinement and distance choices return the requested feasible sample rows."""
+    """Scoped refinement and distance choices return the requested feasible sample rows.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The configured refinement and city-block distance must remain compatible with the supplied
+    base sampler.
+
+    Regression: Preserve feasible sampling with scoped boundary and distance options.
+    """
     region = BoundingBoxRegion(Box(np.zeros(1), np.ones(1)))
     layout = ComponentLayout((np.array([0]),), 1)
     base_calls: list[int] = []
@@ -549,8 +988,29 @@ def test_hit_and_run_accepts_scoped_line_search_and_distance_options() -> None:
         box: Box,
         count: int,
         rng: np.random.Generator,
-    ) -> np.ndarray:
-        """Repeat the three-quarter point so the forwarded sampler is observable."""
+    ) -> FloatArray:
+        """Repeat the three-quarter point so the forwarded sampler is observable.
+
+        Parameters
+        ----------
+        box : Box
+            Box that defines the coordinate bounds of the requested samples.
+        count : int
+            Requested sample count, a nonnegative integer.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+
+        Returns
+        -------
+        ndarray of float
+            Matrix of shape (count, box.dimension) repeating box.lower + 0.75 * box.lengths.
+
+        Notes
+        -----
+        The configured refinement and city-block distance must remain compatible with the
+        supplied base sampler.
+        """
 
         base_calls.append(count)
         del rng
@@ -575,7 +1035,21 @@ def test_hit_and_run_accepts_scoped_line_search_and_distance_options() -> None:
 
 
 def test_hit_and_run_rejects_a_box_side_length_outside_the_float_range() -> None:
-    """The side length 1e308 - (-1e308) = 2e308 exceeds the float64 maximum of 1.8e308."""
+    """The side length 1e308 - (-1e308) = 2e308 exceeds the float64 maximum of 1.8e308.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Subtracting -1e308 from 1e308 exceeds float64 range despite finite endpoints.
+
+    Regression: Reject finite box endpoints whose difference exceeds float64 range.
+    """
     domain = Box([-1e308], [1e308])
     region = BoundingBoxRegion(domain, domain, RegionDefinition([[0.0]], [True], [True]))
     with pytest.raises(ValueError, match="side length"):
@@ -583,7 +1057,22 @@ def test_hit_and_run_rejects_a_box_side_length_outside_the_float_range() -> None
 
 
 def test_hit_and_run_cancellation_stops_sampling() -> None:
-    """Seeded chains respect the cooperative stop."""
+    """Seeded chains respect the cooperative stop.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Cancellation interrupts owned walk work through RuntimeError rather than a sampling-limit
+    result.
+
+    Regression: Prevent a seeded hit-and-run chain from continuing after cooperative cancellation.
+    """
     region = BoundingBoxRegion.fit(Box([0], [1]), [[0.5]], [1])
     layout = ComponentLayout((np.array([0]),), 1)
     with pytest.raises(RuntimeError, match="cancelled"):

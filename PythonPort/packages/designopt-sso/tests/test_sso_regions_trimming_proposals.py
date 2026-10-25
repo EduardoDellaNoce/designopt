@@ -16,12 +16,15 @@ from dataclasses import FrozenInstanceError, replace
 import numpy as np
 import pytest
 
+from designopt.core.arrays import BoolArray
 from designopt.core.geometry import Box
 from designopt.sso import (
     BoundingBoxRegion,
     ConvexHullRegion,
+    CornerCut,
     CornerRemovalRegion,
     CornerTrimmingOptions,
+    PlanarCut,
     PlanarRegion,
     PlanarTrimmingOptions,
     corner_removal_candidates,
@@ -42,9 +45,26 @@ from designopt.sso.regions.planar import planar_cut_candidates
     ],
 )
 def test_planar_settings_reject_invalid_proposal_values(
-    settings: dict[str, object], parameter: str
+    settings: dict[str, str | float | int], parameter: str
 ) -> None:
-    """Invalid fractions, tolerances, and reference selectors fail before use."""
+    """Invalid fractions, tolerances, and reference selectors fail before use.
+
+    Parameters
+    ----------
+    settings : dict
+        Option mapping supplied to the constructor or selected controlled workflow.
+    parameter : str
+        Option name that the validation error must identify.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents invalid planar proposal options from surviving construction.
+    """
     with pytest.raises(ValueError, match=parameter):
         PlanarTrimmingOptions(**settings)
 
@@ -58,9 +78,26 @@ def test_planar_settings_reject_invalid_proposal_values(
     ],
 )
 def test_corner_settings_reject_invalid_proposal_values(
-    settings: dict[str, object], parameter: str
+    settings: dict[str, str | float | int], parameter: str
 ) -> None:
-    """Invalid corner selectors and explicit enumeration budgets fail early."""
+    """Invalid corner selectors and explicit enumeration budgets fail early.
+
+    Parameters
+    ----------
+    settings : dict
+        Option mapping supplied to the constructor or selected controlled workflow.
+    parameter : str
+        Option name that the validation error must identify.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents invalid corner modes and candidate budgets from reaching enumeration.
+    """
     with pytest.raises(ValueError, match=parameter):
         CornerTrimmingOptions(**settings)
 
@@ -74,15 +111,45 @@ def test_corner_settings_reject_invalid_proposal_values(
     ],
 )
 def test_proposal_functions_name_a_switch_that_is_not_boolean(
-    propose: Callable[..., object], switch: str
+    propose: Callable[..., tuple[BoolArray, tuple[PlanarCut, ...] | tuple[CornerCut, ...]]],
+    switch: str,
 ) -> None:
-    """A numeric switch fails with the name of that switch."""
+    """A numeric switch fails with the name of that switch.
+
+    Parameters
+    ----------
+    propose : callable
+        Planar or corner proposal generator selected by pytest.
+    switch : str
+        Boolean proposal keyword supplied with the invalid numeric value one.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents numeric truthiness from silently enabling proposal switches.
+    """
     with pytest.raises(TypeError, match=switch):
         propose([[0.1, 0.1], [0.9, 0.9]], 0, [False, True], **{switch: 1})
 
 
 def test_settings_are_immutable_and_independent_between_regions() -> None:
-    """Two planar objects position their planes using their own slack values."""
+    """Two planar objects position their planes using their own slack values.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents mutation or cross-region sharing from changing configured slack.
+    """
     bounds = Box(np.array([0.0]), np.array([1.0]))
     first = PlanarRegion(bounds, trimming_options=PlanarTrimmingOptions(trimming_slack=0.25))
     second = PlanarRegion(bounds, trimming_options=PlanarTrimmingOptions(trimming_slack=0.75))
@@ -99,7 +166,22 @@ def test_settings_are_immutable_and_independent_between_regions() -> None:
 def test_planar_settings_survive_initialization_generation_update_and_growth(
     region_type: type[PlanarRegion] | type[BoundingBoxRegion] | type[ConvexHullRegion],
 ) -> None:
-    """Construction, update, and growth preserve each region's proposal settings."""
+    """Construction, update, and growth preserve each region's proposal settings.
+
+    Parameters
+    ----------
+    region_type : type
+        Candidate-region class selected by pytest for the same public behavior.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents region lifecycle operations from losing planar proposal options.
+    """
     bounds = Box(np.zeros(2), np.ones(2))
     options = PlanarTrimmingOptions(reference_designs="center", trimming_slack=0.25)
     region = region_type(bounds, trimming_options=options)
@@ -126,7 +208,19 @@ def test_planar_settings_survive_initialization_generation_update_and_growth(
 
 
 def test_corner_settings_survive_lifecycle_and_control_enumeration() -> None:
-    """Corner growth and updates retain away-only proposals and their slack."""
+    """Corner growth and updates retain away-only proposals and their slack.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents corner lifecycle operations from losing away-only mode and slack.
+    """
     bounds = Box(np.zeros(2), np.ones(2))
     options = CornerTrimmingOptions(corners_to_test="away", trimming_slack=0.25)
     region = CornerRemovalRegion(bounds, trimming_options=options)
@@ -144,7 +238,19 @@ def test_corner_settings_survive_lifecycle_and_control_enumeration() -> None:
 
 
 def test_corner_candidate_budget_applies_before_geometry_enumeration() -> None:
-    """Region settings limit corner-direction combinations before geometry construction."""
+    """Region settings limit corner-direction combinations before geometry construction.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents corner enumeration from exceeding its configured candidate budget.
+    """
     bounds = Box(np.zeros(3), np.ones(3))
     region = CornerRemovalRegion(
         bounds,
@@ -160,7 +266,19 @@ def test_corner_candidate_budget_applies_before_geometry_enumeration() -> None:
 
 
 def test_all_references_can_define_a_plane_toward_nonkept_evidence() -> None:
-    """All-reference proposals include useful geometry absent from kept rows."""
+    """All-reference proposals include useful geometry absent from kept rows.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents all-reference proposals from dropping useful nonkept reference geometry.
+    """
     points = np.array([[0.0, 0.0], [-0.8, -0.2], [0.0, -0.8]])
     region = PlanarRegion(
         Box([-1.0, -1.0], [1.0, 1.0]),
@@ -179,6 +297,17 @@ def test_all_references_can_define_a_plane_toward_nonkept_evidence() -> None:
 
 def test_corner_normalization_uses_nonkept_sample_spans() -> None:
     """Additional nonkept span evidence changes the retained corner boundary.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents normalization from ignoring span evidence in nonkept samples.
 
     The region starts as its whole domain, so the envelope is the domain and an update keeps
     it (candidate-regions:CR03). Membership then differs only by the cut.
@@ -213,7 +342,24 @@ def test_corner_normalization_uses_nonkept_sample_spans() -> None:
 def test_tiny_nonzero_evidence_can_separate_a_rejected_row(
     points: np.ndarray, normalize_variables: bool
 ) -> None:
-    """Finite nonzero spans and reference vectors remain valid separating evidence."""
+    """Finite nonzero spans and reference vectors remain valid separating evidence.
+
+    Parameters
+    ----------
+    points : numpy.ndarray
+        Finite one- or two-variable evidence with a nonzero span as small as 1e-200.
+    normalize_variables : bool
+        Whether to compute the controlled geometry in normalized coordinates.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents absolute cutoffs from discarding tiny but nonzero separating evidence.
+    """
     dimension = points.shape[1]
     region = PlanarRegion(
         Box(np.full(dimension, -1.0), np.ones(dimension)),
@@ -227,6 +373,17 @@ def test_tiny_nonzero_evidence_can_separate_a_rejected_row(
 
 def test_tiny_nonzero_span_preserves_the_normalized_plane_geometry() -> None:
     """The center plane uses the finite x span instead of replacing it by one.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents replacing tiny finite spans with unit scales in normalized planes.
 
     The region starts as its whole domain, so the envelope is the domain and an update keeps
     it (candidate-regions:CR03). Membership then differs only by the cut.
@@ -247,7 +404,19 @@ def test_tiny_nonzero_span_preserves_the_normalized_plane_geometry() -> None:
 
 
 def test_simple_trimming_helpers_place_separators_at_the_analytic_midpoint() -> None:
-    """A kept negative endpoint and rejected positive endpoint have midpoint zero."""
+    """A kept negative endpoint and rejected positive endpoint have midpoint zero.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents simple cut helpers from placing separators away from the midpoint.
+    """
     domain = Box([-1.0], [1.0])
     plane_cuts = planar_cut_candidates([1.0], [[-1.0]])
     corner_cuts = corner_cut_candidates([1.0], [[-1.0]])
@@ -268,6 +437,17 @@ def test_simple_trimming_helpers_place_separators_at_the_analytic_midpoint() -> 
 def test_trimming_span_outside_the_float_range_reports_unavailable_geometry() -> None:
     """The span 1e308 - (-1e308) = 2e308 exceeds the float64 maximum of 1.8e308.
 
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents overflowed spans from masquerading as valid zero-removal proposals.
+
     An unavailable proposal cannot appear as an ordinary proposal that removes no rows.
     """
     points = [[-1e308, 1e-308], [1e308, -1e-308]]
@@ -279,7 +459,22 @@ def test_trimming_span_outside_the_float_range_reports_unavailable_geometry() ->
 
 @pytest.mark.parametrize("vectorized", [False, True])
 def test_away_corner_proposal_removes_only_the_target(vectorized: bool) -> None:
-    """The away corner from the kept centroid removes the target and keeps both kept rows."""
+    """The away corner from the kept centroid removes the target and keeps both kept rows.
+
+    Parameters
+    ----------
+    vectorized : bool
+        Whether to use vectorized corner calculations instead of scalar calculations.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents away-corner proposals from removing protected rows or missing the target.
+    """
     samples = np.array([[0, 0], [1, 1], [0.75, 0.75]])
     masks, cuts = corner_removal_candidates(
         samples,
@@ -293,7 +488,19 @@ def test_away_corner_proposal_removes_only_the_target(vectorized: bool) -> None:
 
 
 def test_planar_proposals_expose_a_preflight_candidate_budget() -> None:
-    """A caller can bound proposal column work without replacing the generator."""
+    """A caller can bound proposal column work without replacing the generator.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents planar proposal enumeration from ignoring a caller's candidate cap.
+    """
     with pytest.raises(ValueError, match="maximum_candidates"):
         planar_trimming_candidates([[0], [0.5], [1]], 0, [0, 1, 1], maximum_candidates=1)
     masks, _ = planar_trimming_candidates([[0], [0.5], [1]], 0, [0, 1, 1])
@@ -303,8 +510,19 @@ def test_planar_proposals_expose_a_preflight_candidate_budget() -> None:
 def test_planar_reference_choices_apply_keep_only_slack() -> None:
     """Each reference policy changes target removal when slack uses only retained rows.
 
-    All-row evidence limits the boundary displacement. With zero tolerance, it can retain the
-    rejected boundary row; keep-only evidence permits a cut that removes that row.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents reference policies from ignoring the keep-only slack setting.
+
+    All-row evidence limits the boundary displacement. With zero tolerance, it can retain
+    the rejected boundary row; keep-only evidence permits a cut that removes that row.
     """
     points = np.array([[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [0.0, 1.0], [1.0, 0.0]])
     keep = np.array([False, False, True, True, True])
@@ -339,8 +557,19 @@ def test_planar_reference_choices_apply_keep_only_slack() -> None:
 def test_corner_modes_and_keep_only_slack_control_target_removal() -> None:
     """All orthants and the away-only choice expose their different removal geometry.
 
-    A two-dimensional box has four orthant directions. Restricting slack evidence to kept rows
-    lets the away-only proposal remove the controlled rejected point.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents corner mode and slack settings from losing their removal behavior.
+
+    A two-dimensional box has four orthant directions. Restricting slack evidence to kept
+    rows lets the away-only proposal remove the controlled rejected point.
     """
     points = np.array([[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [0.0, 1.0], [1.0, 0.0]])
     keep = np.array([False, False, True, True, True])
@@ -373,7 +602,19 @@ def test_corner_modes_and_keep_only_slack_control_target_removal() -> None:
 
 
 def test_vectorized_corner_masks_match_scalar_membership() -> None:
-    """Vectorized and scalar corner calculations describe the same removed row sets."""
+    """Vectorized and scalar corner calculations describe the same removed row sets.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents vectorization from changing the set of corner removal masks.
+    """
     points = np.array([[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [0.0, 1.0], [1.0, 0.0]])
     keep = np.array([False, False, True, True, True])
     all_removal, _ = corner_removal_candidates(
@@ -391,6 +632,17 @@ def test_vectorized_corner_masks_match_scalar_membership() -> None:
 
 def test_one_dimensional_planar_slack_changes_the_retained_interval() -> None:
     """Zero slack retains only the kept endpoint.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents planar slack from leaving the retained interval unchanged.
 
     Half slack also retains the three-quarter probe.
 
@@ -413,8 +665,25 @@ def test_one_dimensional_planar_slack_changes_the_retained_interval() -> None:
 
 
 @pytest.mark.parametrize("propose", [planar_trimming_candidates, corner_removal_candidates])
-def test_empty_keep_set_returns_zero_proposals(propose: Callable[..., object]) -> None:
-    """Without a keep reference no cut exists, which zero proposals state without an error."""
+def test_empty_keep_set_returns_zero_proposals(
+    propose: Callable[..., tuple[BoolArray, tuple[PlanarCut, ...] | tuple[CornerCut, ...]]],
+) -> None:
+    """Without a keep reference no cut exists, which zero proposals state without an error.
+
+    Parameters
+    ----------
+    propose : callable
+        Planar or corner proposal generator selected by pytest.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents empty keep sets from producing cuts without reference evidence.
+    """
     removal, cuts = propose([[0.1, 0.1], [0.9, 0.9]], 0, [False, False])  # type: ignore[misc]
     assert removal.shape == (2, 0)
     assert cuts == ()
@@ -424,11 +693,27 @@ def test_empty_keep_set_returns_zero_proposals(propose: Callable[..., object]) -
 def test_proposal_tolerance_and_stored_tolerance_keep_masks_equal_to_applied_membership(
     stored_tolerance: float | None,
 ) -> None:
-    """Rows 0, 0.55, and 1 with target 0 and keep row 1: the anchor lies at the raw midpoint 0.5.
+    """Rows 0, 0.55, and 1 with target 0 and keep row 1: the anchor lies at the raw midpoint
+    0.5.
+
+    Parameters
+    ----------
+    stored_tolerance : float | None
+        Stored membership tolerance: None for local roundoff or 0.8 for the relaxed case.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents proposal masks from disagreeing with applied membership tolerances.
 
     The proposal tolerance 0.2 only makes rows eligible as references; it does not move the
-    anchor to 0.6. The mask replays the region's membership tolerance. With tolerance 0.8 the
-    cut x >= 0.5 accepts the target, so the mask removes no row, as the applied cut does.
+    anchor to 0.6. The mask replays the region's membership tolerance. With tolerance 0.8
+    the cut x >= 0.5 accepts the target, so the mask removes no row, as the applied cut
+    does.
     """
     samples = np.array([[0.0], [0.55], [1.0]])
     region = PlanarRegion(

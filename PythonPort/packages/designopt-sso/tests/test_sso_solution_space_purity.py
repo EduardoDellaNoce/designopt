@@ -10,6 +10,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from typing import Never
+
 import numpy as np
 import pytest
 
@@ -26,12 +28,40 @@ _Z = 1.959963984540054
 
 
 def _all_accepted(samples: FloatArray) -> DesignEvaluation:
-    """Accept every design through a satisfied performance requirement."""
+    """Accept every design through a satisfied performance requirement.
+
+    Parameters
+    ----------
+    samples : numpy.ndarray
+        Finite real design matrix with one design per row.
+
+    Returns
+    -------
+    DesignEvaluation
+        One performance column equal to -1 and an empty physical matrix, with one row per
+        design.
+
+    Notes
+    -----
+    Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
+    physical matrix means no physical requirements. Positive infinity marks model rejection.
+    """
     return DesignEvaluation(-np.ones((len(samples), 1)), np.empty((len(samples), 0)))
 
 
 def test_box_estimate_keeps_in_region_draws_and_reports_the_wilson_interval() -> None:
     """Every in-region draw passes, so the interval is [n / (n + z**2), 1].
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents counting outside draws or reporting certainty from finitely many passes.
 
     The Wilson lower bound at purity one is n / (n + z**2), which stays below one for a
     finite number n of draws, unlike the normal approximation.
@@ -52,12 +82,40 @@ def test_box_estimate_keeps_in_region_draws_and_reports_the_wilson_interval() ->
 def test_unavailable_deficits_reject_and_inactive_limits_accept() -> None:
     """A deficit of positive infinity rejects its design; negative infinity accepts it.
 
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents treating unavailable responses as accepted or inactive limits as rejected.
+
     Positive infinity is the Python signal of an unavailable response, because the
     ``DesignEvaluation`` contract rejects NaN deficits.
     """
 
     def half_unavailable(samples: FloatArray) -> DesignEvaluation:
-        """Return negative infinity below 0.5 and positive infinity above it."""
+        """Return negative infinity below 0.5 and positive infinity above it.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite real design matrix with one design per row.
+
+        Returns
+        -------
+        DesignEvaluation
+            One performance column: -inf for the first coordinate below 0.5, +inf otherwise. The
+            physical matrix has zero columns.
+
+        Notes
+        -----
+        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
+        physical matrix means no physical requirements. Positive infinity marks model rejection.
+        """
         performance = np.where(samples[:, :1] < 0.5, -np.inf, np.inf)
         return DesignEvaluation(performance, np.empty((len(samples), 0)))
 
@@ -71,7 +129,19 @@ def test_unavailable_deficits_reject_and_inactive_limits_accept() -> None:
 
 
 def test_component_estimate_keeps_draws_inside_every_component_region() -> None:
-    """A draw counts only when every component region contains its coordinates."""
+    """A draw counts only when every component region contains its coordinates.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents accepting draws outside any component or guessing their coordinate layout.
+    """
     unit = Box([0.0], [1.0])
     regions = (
         BoundingBoxRegion(unit, Box([0.0], [0.5])),
@@ -90,10 +160,33 @@ def test_component_estimate_keeps_draws_inside_every_component_region() -> None:
 
 
 def test_no_draw_and_no_in_region_draw_report_unavailable_purity() -> None:
-    """Zero draws return None; draws outside the region leave the purity unavailable."""
+    """Zero draws return None; draws outside the region leave the purity unavailable.
 
-    def forbidden(samples: FloatArray) -> DesignEvaluation:
-        """Fail if the estimator evaluates a design outside the region."""
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents fabricating purity or model work when no in-region draw exists.
+    """
+
+    def forbidden(samples: FloatArray) -> Never:
+        """Fail if the estimator evaluates a design outside the region.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite real design matrix with one design per row. Unused by this callback.
+
+        Returns
+        -------
+        Never
+            No return value. This controlled callback always raises the stated exception.
+        """
         raise AssertionError("no draw lies inside the region")
 
     sampling_box = Box([0.0], [1.0])

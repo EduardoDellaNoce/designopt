@@ -12,18 +12,22 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Never
 
 import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from designopt.core.arrays import FloatArray
+from designopt.core.arrays import BoolArray, FloatArray
 from designopt.core.geometry import Box
 from designopt.sso import AnalyticalRegion, RegionDefinition
 from designopt.sso.family import (
     AssignmentScheme,
+    BoxCommonality,
+    CliqueGroupingResult,
     CliqueSearchOptions,
     CliqueSelectionMethod,
+    CommonalityValidationResult,
     CommonDesignOptions,
     CommonDesignResult,
     RandomGroupingOptions,
@@ -59,16 +63,57 @@ class BoxRegion:
 
     @property
     def bounds(self) -> Box:
-        """Return the box as the declared domain."""
+        """Return the box as the declared domain.
+
+        No explicit arguments.
+
+        Returns
+        -------
+        Box
+            The box as the declared domain.
+
+        Notes
+        -----
+        The returned exact box uses the stored lower and upper vectors without extending either
+        endpoint.
+        """
         return Box(self.lower_bounds, self.upper_bounds)
 
     @property
     def membership_box(self) -> Box:
-        """Return the box; classify accepts no design outside it."""
+        """Return the box; classify accepts no design outside it.
+
+        No explicit arguments.
+
+        Returns
+        -------
+        Box
+            The box; classify accepts no design outside it.
+
+        Notes
+        -----
+        Exact box geometry guarantees that no accepted point lies outside this enclosure.
+        """
         return self.bounds
 
     def classify(self, designs: NDArray[np.float64]) -> RegionClassification:
-        """Classify designs against the box, inclusively."""
+        """Classify designs against the box, inclusively.
+
+        Parameters
+        ----------
+        designs : ndarray
+            Finite real design matrix with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        RegionClassification
+            One Boolean membership label and one signed guidance score per input row.
+
+        Notes
+        -----
+        Closed box bounds include boundary points. Signed box scores and Boolean membership
+        describe the same exact geometry.
+        """
         return RegionClassification(*self.bounds.classify(designs))
 
 
@@ -77,7 +122,26 @@ def interval_score(
     feasible_lower: float,
     feasible_upper: float,
 ) -> NDArray[np.float64]:
-    """Return exact continuous interval membership scores."""
+    """Return exact continuous interval membership scores.
+
+    Parameters
+    ----------
+    designs : ndarray
+        Finite real design matrix with one row per sample and one column per coordinate.
+    feasible_lower : float
+        Finite lower endpoint of the accepted one-dimensional interval.
+    feasible_upper : float
+        Finite upper endpoint of the accepted one-dimensional interval.
+
+    Returns
+    -------
+    ndarray
+        Exact continuous interval membership scores.
+
+    Notes
+    -----
+    The maximum of lower - x and x - upper is nonpositive exactly within the closed interval.
+    """
 
     return np.maximum(feasible_lower - designs[:, 0], designs[:, 0] - feasible_upper)
 
@@ -89,7 +153,31 @@ def analytical_interval_region(
     feasible_upper: float,
     definition_samples: NDArray[np.float64],
 ) -> AnalyticalRegion:
-    """Build one analytical interval with optional retained inside evidence."""
+    """Build one analytical interval with optional retained inside evidence.
+
+    Parameters
+    ----------
+    lower_bounds : ndarray
+        Lower coordinate bounds in component order.
+    upper_bounds : ndarray
+        Upper coordinate bounds in component order.
+    feasible_lower : float
+        Finite lower endpoint of the accepted one-dimensional interval.
+    feasible_upper : float
+        Finite upper endpoint of the accepted one-dimensional interval.
+    definition_samples : ndarray
+        Retained inside sample matrix of width one; zero rows means no retained evidence.
+
+    Returns
+    -------
+    AnalyticalRegion
+        One analytical interval with optional retained inside evidence.
+
+    Notes
+    -----
+    The score defines closed interval membership. Nonempty definition_samples are declared
+    inside; an empty matrix attaches no evidence.
+    """
 
     definition = (
         None
@@ -111,13 +199,40 @@ class ThresholdRegion:
     """Accept x through .5 within unit bounds and retain a small engineering score."""
 
     def __init__(self, scale: float) -> None:
-        """Set the score scale independently of the physical membership boundary."""
+        """Set the score scale independently of the physical membership boundary.
+
+        Parameters
+        ----------
+        scale : float
+            Positive multiplier for the membership guidance score.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         self.bounds = Box([0.0], [1.0])
         self.membership_box = self.bounds
         self.scale = scale
 
-    def classify(self, samples: np.ndarray) -> RegionClassification:
-        """Return physical membership and the signed distance times its scale."""
+    def classify(self, samples: FloatArray) -> RegionClassification:
+        """Return physical membership and the signed distance times its scale.
+
+        Parameters
+        ----------
+        samples : ndarray of float
+            Finite real design matrix with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        RegionClassification
+            One Boolean membership label and one signed guidance score per input row.
+
+        Notes
+        -----
+        Membership accepts x in [0, 0.5] regardless of score scale, so small guidance scores
+        cannot override physical labels.
+        """
         inside = (samples[:, 0] >= 0.0) & (samples[:, 0] <= 0.5)
         return RegionClassification(inside, (samples[:, 0] - 0.5) * self.scale)
 
@@ -128,16 +243,57 @@ class PhysicalInterval:
 
     @property
     def bounds(self) -> Box:
-        """Return the one-dimensional design domain."""
+        """Return the one-dimensional design domain.
+
+        No explicit arguments.
+
+        Returns
+        -------
+        Box
+            The one-dimensional design domain.
+
+        Notes
+        -----
+        The declared domain is [0, 1]; authoritative physical membership narrows it further.
+        """
         return Box([0.0], [1.0])
 
     @property
     def membership_box(self) -> Box:
-        """Return the domain, which contains the accepted interval [0, 0.8]."""
+        """Return the domain, which contains the accepted interval [0, 0.8].
+
+        No explicit arguments.
+
+        Returns
+        -------
+        Box
+            The domain, which contains the accepted interval [0, 0.8].
+
+        Notes
+        -----
+        The domain encloses all accepted points but does not itself establish physical
+        feasibility.
+        """
         return self.bounds
 
     def classify(self, designs: FloatArray) -> RegionClassification:
-        """Return authoritative physical membership and a satisfying performance score."""
+        """Return authoritative physical membership and a satisfying performance score.
+
+        Parameters
+        ----------
+        designs : ndarray of float
+            Finite real design matrix with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        RegionClassification
+            One Boolean membership label and one signed guidance score per input row.
+
+        Notes
+        -----
+        Physical membership rejects x above 0.8 even though every returned ranking score equals
+        -1.
+        """
         return RegionClassification(designs[:, 0] <= 0.8, np.full(len(designs), -1.0))
 
 
@@ -152,8 +308,40 @@ def _propose_invalid(
 ) -> SubproblemResult:
     """Return x=.9 after checking that the score search receives finite values.
 
+    Parameters
+    ----------
+    objective : callable
+        Scalar score function of a finite design-coordinate vector.
+    initial : ndarray of float
+        Finite initial design vector inside the supplied bounds.
+    lower : ndarray of float
+        Lower endpoints of the current sampling or optimization box. Ignored by this controlled
+        callback.
+    upper : ndarray of float
+        Upper endpoints of the current sampling or optimization box. Ignored by this controlled
+        callback.
+    constraint : callable or None
+        Inequality callback of one design vector; nonpositive values satisfy its constraints, or
+        None if absent.
+    equality_constraint : callable or None
+        Equality callback of one design vector; zero values satisfy its constraints, or None if
+        absent. Ignored by this controlled callback.
+    **options : object
+        Scoped keyword options forwarded by the calling workflow. Ignored by this controlled
+        callback.
+
+    Returns
+    -------
+    SubproblemResult
+        X=.9 after checking that the score search receives finite values.
+
+    Notes
+    -----
     The deliberately fabricated solver cost cannot qualify the proposal. The family workflow
     must check the raw score, requirements, and region membership independently.
+
+    The deliberately false solver cost cannot certify feasibility. The enclosing workflow must
+    independently check raw engineering evidence.
     """
     proposal = np.full_like(initial, 0.9)
     assert np.isfinite(objective(proposal))
@@ -163,9 +351,19 @@ def _propose_invalid(
 
 
 def _margin_regions() -> list[AnalyticalRegion]:
-    """Return two unit-interval regions with region scores [-0.2, -0.2] at 0.2 and [-0.1, -0.9]
-    at 0.8.
+    """Return two unit-interval regions with region scores [-0.2, -0.2] at 0.2 and [-0.1, -0.9] at
+    0.8.
 
+    No inputs.
+
+    Returns
+    -------
+    list[AnalyticalRegion]
+        Two unit-interval regions with region scores [-0.2, -0.2] at 0.2 and [-0.1, -0.9] at
+        0.8.
+
+    Notes
+    -----
     Worst-case ranking prefers 0.2, whose tightest margin 0.2 is the larger one. Cumulative
     ranking prefers 0.8, whose geometric-mean margin ``sqrt(0.1 * 0.9) = 0.3`` exceeds 0.2.
     Without the box test, the score functions alone decide membership.
@@ -181,7 +379,19 @@ def _margin_regions() -> list[AnalyticalRegion]:
 
 
 def _family_fixture() -> list[BoundingBoxRegion]:
-    """Return one low interval and two overlapping high intervals in variant order."""
+    """Return one low interval and two overlapping high intervals in variant order.
+
+    No inputs.
+
+    Returns
+    -------
+    list[BoundingBoxRegion]
+        One low interval and two overlapping high intervals in variant order.
+
+    Notes
+    -----
+    The low interval [0, 0.2] is disjoint from [0.6, 1] and [0.7, 1], which share [0.7, 1].
+    """
     domain = Box([0], [1])
     return [
         BoundingBoxRegion(domain, Box([0], [0.2])),
@@ -190,8 +400,25 @@ def _family_fixture() -> list[BoundingBoxRegion]:
     ]
 
 
-def _intersection_finder(regions: Sequence[RegionQuery]) -> CommonDesignResult:
-    """Certify interval witnesses using their literal effective box intersection."""
+def _intersection_finder(regions: Sequence[CandidateRegion]) -> CommonDesignResult:
+    """Certify interval witnesses using their literal effective box intersection.
+
+    Parameters
+    ----------
+    regions : Sequence[CandidateRegion]
+        Candidate component regions in layout order.
+
+    Returns
+    -------
+    CommonDesignResult
+        A feasible midpoint witness when the exact intervals intersect; otherwise an unresolved
+        result with no design and score positive infinity.
+
+    Notes
+    -----
+    For exact one-dimensional box regions, max(lower) <= min(upper) is necessary and sufficient
+    for a shared witness.
+    """
     lower = max(region.sampling_box.lower[0] for region in regions)
     upper = min(region.sampling_box.upper[0] for region in regions)
     if lower > upper:
@@ -200,16 +427,39 @@ def _intersection_finder(regions: Sequence[RegionQuery]) -> CommonDesignResult:
 
 
 @pytest.fixture
-def singleton_witness_problem() -> tuple[tuple[BoundingBoxRegion, ...], Callable]:
+def singleton_witness_problem() -> tuple[
+    tuple[BoundingBoxRegion, ...], Callable[[Sequence[CandidateRegion]], CommonDesignResult]
+]:
     """Supply feasible singleton witnesses while leaving every joint search unresolved.
 
-    All domains contain one half. The controlled finder deliberately misses larger groups,
-    which forces clique selection to use its singleton fallback rather than certify infeasibility.
+    No inputs.
+
+    Returns
+    -------
+    tuple
+        Three unit-interval regions and a finder that supplies a midpoint witness only for
+        singleton queries.
+
+    Notes
+    -----
+    All domains contain one half. The controlled finder deliberately misses larger groups, which
+    forces clique selection to use its singleton fallback rather than certify infeasibility.
     """
     regions = tuple(BoundingBoxRegion(Box([0.0], [1.0])) for _ in range(3))
 
     def finder(selected: Sequence[CandidateRegion]) -> CommonDesignResult:
-        """Return one half for a singleton and an unresolved search miss for larger groups."""
+        """Return one half for a singleton and an unresolved search miss for larger groups.
+
+        Parameters
+        ----------
+        selected : Sequence[CandidateRegion]
+            Variant regions included in this common-design query.
+
+        Returns
+        -------
+        CommonDesignResult
+            One half for a singleton and an unresolved search miss for larger groups.
+        """
         if len(selected) == 1:
             return CommonDesignResult(True, np.array([0.5]), -1.0, 1)
         return CommonDesignResult(False, None, np.inf, 1)
@@ -220,8 +470,19 @@ def singleton_witness_problem() -> tuple[tuple[BoundingBoxRegion, ...], Callable
 def test_common_design() -> None:
     """Find a design in the shared interval [0.5, 1.0].
 
-    Both region memberships hold only between the largest lower and smallest upper bounds.
-    The search may return any point in that interval.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Both region memberships hold only between the largest lower and smallest upper bounds. The
+    search may return any point in that interval.
+
+    Regression: Common-design search returning an unverified point outside the shared interval.
     """
 
     regions = [
@@ -235,7 +496,21 @@ def test_common_design() -> None:
 
 
 def test_empty_and_disjoint_regions_have_no_common_design() -> None:
-    """No witness is fabricated for empty or disjoint region inputs."""
+    """No witness is fabricated for empty or disjoint region inputs.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Disjoint domains cannot contain a common point; empty input supplies no witness to return.
+
+    Regression: Prevent empty or disjoint inputs from receiving fabricated common witnesses.
+    """
 
     empty = find_common_design(())
     assert not empty.feasible
@@ -251,7 +526,21 @@ def test_empty_and_disjoint_regions_have_no_common_design() -> None:
 
 
 def test_component_bounds_and_common_design_edge_contracts() -> None:
-    """Intersection, enclosure, empty, disjoint, and shared cases are explicit."""
+    """Intersection, enclosure, empty, disjoint, and shared cases are explicit.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Intersection takes coordinate maxima/minima; enclosure uses the opposite endpoint choices.
+
+    Regression: Keep intersection/enclosure bounds and identify disjoint intersections.
+    """
 
     regions = (
         BoxRegion(np.array([0.5, 0.25]), np.array([2.5, 3.5])),
@@ -277,12 +566,23 @@ def test_component_bounds_and_common_design_edge_contracts() -> None:
 def test_declared_domains_bound_the_search_of_regions_without_membership_boxes() -> None:
     """Declared bounds are a family requirement, also for regions without a membership box.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     Both analytical regions accept every design, also outside their declared bounds [0, 1], so
-    neither has a membership box. Their disjoint proposal boxes prove nothing, but their declared
-    domains bound the search box to [0, 1]. With the box region [2, 3] in the domain [0, 3], the
-    declared domain [0, 1] of the analytical region and the membership box [2, 3] are disjoint.
-    The design 2.5, which the analytical region accepts, lies outside its product's design space,
-    so the group is certified infeasible.
+    neither has a membership box. Their disjoint proposal boxes prove nothing, but their
+    declared domains bound the search box to [0, 1]. With the box region [2, 3] in the domain
+    [0, 3], the declared domain [0, 1] of the analytical region and the membership box [2, 3]
+    are disjoint. The design 2.5, which the analytical region accepts, lies outside its
+    product's design space, so the group is certified infeasible.
+
+    Regression: Reject shared designs outside a variant's declared domain.
     """
     unbounded = [
         AnalyticalRegion(
@@ -314,7 +614,21 @@ def test_declared_domains_bound_the_search_of_regions_without_membership_boxes()
 
 
 def test_disjoint_fitted_boxes_in_one_domain_are_certified_infeasible() -> None:
-    """Fitted boxes [0, 0.2]^3 and [0.6, 1]^3 share the domain [0, 1]^3 but no design."""
+    """Fitted boxes [0, 0.2]^3 and [0.6, 1]^3 share the domain [0, 1]^3 but no design.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Disjoint exact membership boxes prove no witness exists without model evaluations.
+
+    Regression: Prevent shared outer domains from hiding disjoint exact fitted-box geometry.
+    """
     domain = Box(np.zeros(3), np.ones(3))
     regions = [
         BoundingBoxRegion(domain, Box(np.zeros(3), np.full(3, 0.2))),
@@ -328,9 +642,20 @@ def test_disjoint_fitted_boxes_in_one_domain_are_certified_infeasible() -> None:
 def test_hull_facet_tolerance_keeps_a_wedge_tip_box_uncertified() -> None:
     """The hull accepts (-0.05, 0), 50 times its 1e-3 facet tolerance outside its vertex box.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     The thin wedge (0, 0), (1, 0.01), (1, -0.01) has facets through its tip with slope 0.01. A
     point 0.05 before the tip violates them by only 0.0005. The small box around (-0.05, 0) lies
     outside the vertex box, but the two regions share that point, so no certificate is allowed.
+
+    Regression: Vertex bounding boxes falsely proving tolerant hull intersections empty.
     """
     domain = Box([-1.0, -1.0], [2.0, 2.0])
     wedge = np.array([[0.0, 0.0], [1.0, 0.01], [1.0, -0.01]])
@@ -347,7 +672,22 @@ def test_hull_facet_tolerance_keeps_a_wedge_tip_box_uncertified() -> None:
 
 
 def test_family_and_region_query_protocols_accept_concrete_boxes() -> None:
-    """Built-in regions and a small adapter satisfy the shared membership query members."""
+    """Built-in regions and a small adapter satisfy the shared membership query members.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The shared query protocol needs declared bounds and membership classification rather than a
+    separate family wrapper.
+
+    Regression: Preserve direct family-search support for built-in regions and small box adapters.
+    """
     region = _family_fixture()[0]
     assert isinstance(region, RegionQuery)
     assert isinstance(BoxRegion(np.array([0.0]), np.array([1.0])), RegionQuery)
@@ -360,14 +700,57 @@ def test_family_and_region_query_protocols_accept_concrete_boxes() -> None:
 
 
 def test_common_design_uses_active_samples_and_can_stop_before_optimization() -> None:
-    """The pooled minimax search stops at the configured termination threshold."""
+    """The pooled minimax search stops at the configured termination threshold.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The pooled row 0.75 belongs to both analytical intervals and satisfies the early-stop
+    policy.
+
+    Regression: Needless optimizer work after retained evidence supplies an accepted witness.
+    """
 
     regions = (
         analytical_interval_region(np.array([0.0]), np.array([2.0]), 0.0, 1.0, np.array([[0.75]])),
         analytical_interval_region(np.array([0.0]), np.array([2.0]), 0.5, 1.5, np.empty((0, 1))),
     )
 
-    def unexpected_optimizer(*args: object, **kwargs: object) -> SubproblemResult:
+    def unexpected_optimizer(*args: object, **kwargs: object) -> Never:
+        """Fail if score optimization runs after a retained feasible witness permits early
+        stopping.
+
+        Parameters
+        ----------
+        *args : object
+            Remaining positional arguments of the wrapped callback interface. Ignored by this
+            controlled callback.
+        **kwargs : object
+            Additional keyword options forwarded by the workflow. Ignored by this controlled
+            callback.
+
+        Returns
+        -------
+        Never
+            No normal return; this controlled failure always raises the exception described
+            below.
+
+        Raises
+        ------
+        AssertionError
+            Always raised when this deliberately failing callback is invoked.
+
+        Notes
+        -----
+        The pooled row 0.75 belongs to both analytical intervals and satisfies the early-stop
+        policy.
+        """
         raise AssertionError("score optimization should have been skipped")
 
     result = find_common_design(
@@ -380,7 +763,22 @@ def test_common_design_uses_active_samples_and_can_stop_before_optimization() ->
 
 
 def test_common_design_binds_optimizer_score_and_constraint_options() -> None:
-    """Supplied functions receive keyword options and start from the best sample."""
+    """Supplied functions receive keyword options and start from the best sample.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The best retained witness seeds score search while nonlinear options bind the requested
+    constraint.
+
+    Regression: Forward solver options, use the retained start, and bind scoped constraints.
+    """
 
     regions = (
         analytical_interval_region(np.array([0.0]), np.array([2.0]), 0.0, 1.0, np.array([[0.75]])),
@@ -398,6 +796,39 @@ def test_common_design_binds_optimizer_score_and_constraint_options() -> None:
         *,
         marker: int,
     ) -> SubproblemResult:
+        """Record the marker, validate the retained start and constraints, and return the start
+        unchanged.
+
+        Parameters
+        ----------
+        objective : callable
+            Scalar score function of a finite design-coordinate vector.
+        initial_design : ndarray
+            Finite initial design vector inside the supplied bounds.
+        lower_bounds : ndarray
+            Lower coordinate bounds in component order.
+        upper_bounds : ndarray
+            Upper coordinate bounds in component order.
+        constraint : callable or None
+            Inequality callback of one design vector; nonpositive values satisfy its
+            constraints, or None if absent.
+        equality_constraint : callable or None
+            Equality callback of one design vector; zero values satisfy its constraints, or None
+            if absent.
+        marker : int
+            Literal integer marker used to observe scoped option forwarding.
+
+        Returns
+        -------
+        SubproblemResult
+            Record the marker, validate the retained start and constraints, and return the start
+            unchanged.
+
+        Notes
+        -----
+        The best retained witness seeds score search while nonlinear options bind the requested
+        constraint.
+        """
         observed_markers.add(marker)
         np.testing.assert_allclose(initial_design, [0.75])
         np.testing.assert_allclose([lower_bounds, upper_bounds], [[0.0], [2.0]])
@@ -422,7 +853,21 @@ def test_common_design_binds_optimizer_score_and_constraint_options() -> None:
 
 
 def test_common_design_retains_existing_samples_when_score_optimization_is_disabled() -> None:
-    """Disabling score search retains the best infeasible existing sample."""
+    """Disabling score search retains the best infeasible existing sample.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    An infeasible retained design can explain a search miss without certifying a common witness.
+
+    Regression: Prevent disabled score search from discarding the best diagnostic existing row.
+    """
 
     regions = (
         analytical_interval_region(np.array([0.0]), np.array([3.0]), 0.0, 0.5, np.array([[0.25]])),
@@ -434,7 +879,22 @@ def test_common_design_retains_existing_samples_when_score_optimization_is_disab
 
 
 def test_existing_designs_obey_score_and_constraints_without_optimization() -> None:
-    """An invalid best result so far cannot hide a satisfying known design."""
+    """An invalid best result so far cannot hide a satisfying known design.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Region membership, custom score, and nonlinear constraints must all pass before accepting an
+    existing design.
+
+    Regression: Prevent an invalid lower-score row from hiding a later valid known witness.
+    """
     region = AnalyticalRegion(Box([0.0], [1.0]))
     result = find_common_design(
         [region],
@@ -463,8 +923,24 @@ def test_existing_designs_obey_score_and_constraints_without_optimization() -> N
 def test_retained_rows_are_ranked_by_the_selected_rule(ranking: str, expected: float) -> None:
     """Worst-case ranking keeps the deepest tightest margin; cumulative ranking the best mean.
 
+    Parameters
+    ----------
+    ranking : str
+        Witness-ranking rule: worst-case margin or cumulative margin.
+    expected : float
+        Independently specified result for the selected case.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     The region scores are [-0.2, -0.2] at 0.2 and [-0.1, -0.9] at 0.8. Worst-case ranking
     rows: worst-case ranking selects 0.2 and cumulative ranking selects 0.8.
+
+    Regression: Retained-witness selection ignoring worst-case versus cumulative ranking.
     """
     result = find_common_design(
         _margin_regions(),
@@ -479,7 +955,22 @@ def test_retained_rows_are_ranked_by_the_selected_rule(ranking: str, expected: f
 
 
 def test_score_search_starts_at_a_validated_initial_design() -> None:
-    """A supplied start replaces the retained row and the midpoint; a start outside raises."""
+    """A supplied start replaces the retained row and the midpoint; a start outside raises.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A caller-supplied start takes precedence over retained samples and the midpoint after domain
+    validation.
+
+    Regression: Preserve an explicit valid optimizer start and reject an out-of-domain start.
+    """
     starts: list[FloatArray] = []
 
     def recorder(
@@ -490,7 +981,37 @@ def test_score_search_starts_at_a_validated_initial_design() -> None:
         constraint: Callable[[FloatArray], FloatArray] | None,
         equality_constraint: Callable[[FloatArray], FloatArray] | None,
     ) -> SubproblemResult:
-        """Record the start and propose it unchanged."""
+        """Record the start and propose it unchanged.
+
+        Parameters
+        ----------
+        objective : callable
+            Scalar score function of a finite design-coordinate vector.
+        initial : ndarray of float
+            Finite initial design vector inside the supplied bounds.
+        lower : ndarray of float
+            Lower endpoints of the current sampling or optimization box. Ignored by this
+            controlled callback.
+        upper : ndarray of float
+            Upper endpoints of the current sampling or optimization box. Ignored by this
+            controlled callback.
+        constraint : callable or None
+            Inequality callback of one design vector; nonpositive values satisfy its
+            constraints, or None if absent. Ignored by this controlled callback.
+        equality_constraint : callable or None
+            Equality callback of one design vector; zero values satisfy its constraints, or None
+            if absent. Ignored by this controlled callback.
+
+        Returns
+        -------
+        SubproblemResult
+            Record the start and propose it unchanged.
+
+        Notes
+        -----
+        A caller-supplied start takes precedence over retained samples and the midpoint after
+        domain validation.
+        """
         starts.append(initial.copy())
         return SubproblemResult(initial, objective(initial))
 
@@ -506,18 +1027,69 @@ def test_score_search_starts_at_a_validated_initial_design() -> None:
 
 @pytest.mark.parametrize("proposal", [[2.0], [0.9]])
 def test_failed_refinement_preserves_feasible_incumbent(proposal: list[float]) -> None:
-    """An outside or constraint-violating refinement preserves .5."""
+    """An outside or constraint-violating refinement preserves .5.
+
+    Parameters
+    ----------
+    proposal : list[float]
+        Controlled unsuccessful solver design, either outside bounds or violating the supplied
+        constraint.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The returned solver cost cannot override independent bounds, membership, and constraint
+    checks.
+
+    Regression: An outside or constraint-violating solver proposal replacing a known witness.
+    """
     region = AnalyticalRegion(Box([0], [1]))
 
     def optimizer(
-        objective: Callable,
+        objective: Callable[[FloatArray], float],
         initial: FloatArray,
         lower: FloatArray,
         upper: FloatArray,
-        constraint: Callable | None,
-        equality_constraint: Callable | None,
+        constraint: Callable[[FloatArray], FloatArray] | None,
+        equality_constraint: Callable[[FloatArray], FloatArray] | None,
     ) -> SubproblemResult:
-        """Return the controlled unsuccessful refinement."""
+        """Return the controlled unsuccessful refinement.
+
+        Parameters
+        ----------
+        objective : callable
+            Scalar score function of a finite design-coordinate vector. Ignored by this
+            controlled callback.
+        initial : ndarray of float
+            Finite initial design vector inside the supplied bounds. Ignored by this controlled
+            callback.
+        lower : ndarray of float
+            Lower endpoints of the current sampling or optimization box. Ignored by this
+            controlled callback.
+        upper : ndarray of float
+            Upper endpoints of the current sampling or optimization box. Ignored by this
+            controlled callback.
+        constraint : callable or None
+            Inequality callback of one design vector; nonpositive values satisfy its
+            constraints, or None if absent. Ignored by this controlled callback.
+        equality_constraint : callable or None
+            Equality callback of one design vector; zero values satisfy its constraints, or None
+            if absent. Ignored by this controlled callback.
+
+        Returns
+        -------
+        SubproblemResult
+            The controlled unsuccessful refinement.
+
+        Notes
+        -----
+        The returned solver cost cannot override independent bounds, membership, and constraint
+        checks.
+        """
         return SubproblemResult(np.array(proposal), -100)
 
     result = find_common_design(
@@ -533,7 +1105,22 @@ def test_failed_refinement_preserves_feasible_incumbent(proposal: list[float]) -
 
 
 def test_common_design_rejects_infinite_score_and_retains_known_witness() -> None:
-    """A finite solver placeholder cannot replace the valid x=.5 witness with rejected x=.9."""
+    """A finite solver placeholder cannot replace the valid x=.5 witness with rejected x=.9.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The workflow recomputes raw engineering evidence before comparing a proposed design with its
+    incumbent.
+
+    Regression: Prevent a finite solver placeholder from accepting a raw positive-infinity score.
+    """
     result = find_common_design(
         [AnalyticalRegion(Box([0], [1]))],
         CommonDesignOptions(
@@ -548,7 +1135,22 @@ def test_common_design_rejects_infinite_score_and_retains_known_witness() -> Non
 
 
 def test_common_design_preserves_inactive_and_rejected_constraint_signals() -> None:
-    """An inactive requirement stays satisfied while a positive-infinity requirement rejects .9."""
+    """An inactive requirement stays satisfied while a positive-infinity requirement rejects .9.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Negative infinity disables a constraint; positive infinity rejects the proposal regardless
+    of solver placeholders.
+
+    Regression: Keep inactive and rejected physical signals distinct during solver adaptation.
+    """
     result = find_common_design(
         [AnalyticalRegion(Box([0], [1]))],
         CommonDesignOptions(
@@ -563,7 +1165,21 @@ def test_common_design_preserves_inactive_and_rejected_constraint_signals() -> N
 
 
 def test_custom_common_score_cannot_hide_physical_membership_rejection() -> None:
-    """A custom negative score cannot certify x=.9 outside the physically valid interval."""
+    """A custom negative score cannot certify x=.9 outside the physically valid interval.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Authoritative region membership remains a separate acceptance condition from score ranking.
+
+    Regression: Prevent a favorable custom score from certifying a physically outside design.
+    """
     result = find_common_design(
         [PhysicalInterval()],
         CommonDesignOptions(
@@ -580,7 +1196,25 @@ def test_custom_common_score_cannot_hide_physical_membership_rejection() -> None
 def test_common_design_without_valid_witness_reports_rejected_score(
     default_optimizer: bool,
 ) -> None:
-    """An all-rejected score batch remains an unresolved search miss with raw infinite evidence."""
+    """An all-rejected score batch remains an unresolved search miss with raw infinite evidence.
+
+    Parameters
+    ----------
+    default_optimizer : bool
+        Whether to use the built-in solver instead of the injected proposal callback.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Positive infinity remains raw rejected evidence; unsuccessful local search proves no global
+    impossibility.
+
+    Regression: All-rejected model responses appearing feasible or certified infeasible.
+    """
     settings = (
         CommonDesignOptions(score_function=lambda x: np.full(len(x), np.inf))
         if default_optimizer
@@ -596,7 +1230,25 @@ def test_common_design_without_valid_witness_reports_rejected_score(
 
 @pytest.mark.parametrize("channel", ["score", "constraint"])
 def test_common_design_nan_remains_a_callback_error(channel: str) -> None:
-    """NaN is diagnostic and never becomes an inactive or rejected engineering placeholder."""
+    """NaN is diagnostic and never becomes an inactive or rejected engineering placeholder.
+
+    Parameters
+    ----------
+    channel : str
+        Requirement channel selected by the case: performance, physical, score, or constraint.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    NaN indicates invalid callback output, unlike intentional signed-infinity requirement
+    signals.
+
+    Regression: Prevent NaN callbacks from becoming inactive or rejected engineering signals.
+    """
     options = (
         {"score_function": lambda x: np.full(len(x), np.nan)}
         if channel == "score"
@@ -612,9 +1264,20 @@ def test_common_design_nan_remains_a_callback_error(channel: str) -> None:
 def test_score_optimizer_receives_physical_signed_score_and_guidance_columns() -> None:
     """Every score optimizer receives one inequality layout with finite placeholders.
 
-    The raw physical channels are inactive, rejected, and satisfied: the solver sees -1, +1,
-    and -3. The membership-signed score 0.25 follows them, and the membership guidance column -2
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The raw physical channels are inactive, rejected, and satisfied: the solver sees -1, +1, and
+    -3. The membership-signed score 0.25 follows them, and the membership guidance column -2
     comes last. The score search passes no equality constraint.
+
+    Regression: Preserve finite solver placeholders and inequality-channel order.
     """
     received: dict[str, object] = {}
 
@@ -627,7 +1290,40 @@ def test_score_optimizer_receives_physical_signed_score_and_guidance_columns() -
         equality_constraint: Callable[[FloatArray], FloatArray] | None,
         **options: object,
     ) -> SubproblemResult:
-        """Record the solver-facing objective and constraint values at the midpoint."""
+        """Record the solver-facing objective and constraint values at the midpoint.
+
+        Parameters
+        ----------
+        objective : callable
+            Scalar score function of a finite design-coordinate vector.
+        initial : ndarray of float
+            Finite initial design vector inside the supplied bounds.
+        lower : ndarray of float
+            Lower endpoints of the current sampling or optimization box. Ignored by this
+            controlled callback.
+        upper : ndarray of float
+            Upper endpoints of the current sampling or optimization box. Ignored by this
+            controlled callback.
+        constraint : callable or None
+            Inequality callback of one design vector; nonpositive values satisfy its
+            constraints, or None if absent.
+        equality_constraint : callable or None
+            Equality callback of one design vector; zero values satisfy its constraints, or None
+            if absent.
+        **options : object
+            Scoped keyword options forwarded by the calling workflow. Ignored by this controlled
+            callback.
+
+        Returns
+        -------
+        SubproblemResult
+            Record the solver-facing objective and constraint values at the midpoint.
+
+        Notes
+        -----
+        Solver adaptation changes numerical representations while the workflow retains raw
+        channels for verification.
+        """
         assert constraint is not None
         received["constraint"] = constraint(np.array([0.5]))
         received["objective"] = objective(np.array([0.5]))
@@ -651,9 +1347,20 @@ def test_score_optimizer_receives_physical_signed_score_and_guidance_columns() -
 def test_feasible_intermediate_solver_evaluation_is_not_returned() -> None:
     """Only the start and the proposal are verified; an evaluated feasible point stays unused.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     The constraint accepts x <= 0.3, so the midpoint start 0.5 and the proposal 0.9 fail. The
-    solver evaluates the feasible 0.25 during its run, but it proposes 0.9, so the search reports
-    a search miss with the unverified proposal for diagnosis.
+    solver evaluates the feasible 0.25 during its run, but it proposes 0.9, so the search
+    reports a search miss with the unverified proposal for diagnosis.
+
+    Regression: Incidental objective evaluations becoming unverified accepted witnesses.
     """
 
     def wandering(
@@ -664,7 +1371,38 @@ def test_feasible_intermediate_solver_evaluation_is_not_returned() -> None:
         constraint: Callable[[FloatArray], FloatArray] | None,
         equality_constraint: Callable[[FloatArray], FloatArray] | None,
     ) -> SubproblemResult:
-        """Evaluate a feasible point, then propose an infeasible one."""
+        """Evaluate a feasible point, then propose an infeasible one.
+
+        Parameters
+        ----------
+        objective : callable
+            Scalar score function of a finite design-coordinate vector.
+        initial : ndarray of float
+            Finite initial design vector inside the supplied bounds. Ignored by this controlled
+            callback.
+        lower : ndarray of float
+            Lower endpoints of the current sampling or optimization box. Ignored by this
+            controlled callback.
+        upper : ndarray of float
+            Upper endpoints of the current sampling or optimization box. Ignored by this
+            controlled callback.
+        constraint : callable or None
+            Inequality callback of one design vector; nonpositive values satisfy its
+            constraints, or None if absent. Ignored by this controlled callback.
+        equality_constraint : callable or None
+            Equality callback of one design vector; zero values satisfy its constraints, or None
+            if absent. Ignored by this controlled callback.
+
+        Returns
+        -------
+        SubproblemResult
+            Evaluate a feasible point, then propose an infeasible one.
+
+        Notes
+        -----
+        Only admitted start and final proposal evidence qualify; an internal solver query does
+        not submit a candidate.
+        """
         objective(np.array([0.25]))
         return SubproblemResult(np.array([0.9]), -1.0)
 
@@ -684,7 +1422,21 @@ def test_feasible_intermediate_solver_evaluation_is_not_returned() -> None:
 
 
 def test_common_design_cancellation_stops_before_scoring_known_rows() -> None:
-    """Cancellation returns an unresolved result even when known rows are supplied."""
+    """Cancellation returns an unresolved result even when known rows are supplied.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Cancellation before admission leaves an unresolved result with zero evaluations.
+
+    Regression: Cancelled common-design search scoring known rows or inventing a witness.
+    """
     result = find_common_design(
         [BoundingBoxRegion(Box([0], [1]))],
         CommonDesignOptions(
@@ -699,14 +1451,47 @@ def test_common_design_cancellation_stops_before_scoring_known_rows() -> None:
 
 
 def test_common_design_search_takes_only_an_options_record() -> None:
-    """A mapping is not a search configuration."""
+    """A mapping is not a search configuration.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Search configuration must use CommonDesignOptions so validation occurs before search.
+
+    Regression: Reject mappings that bypass the typed common-design options contract.
+    """
     with pytest.raises(TypeError, match="options"):
         find_common_design(_family_fixture(), {"known_designs": [[0.1]]})  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("workflow", [clique_compatible_groups, validate_component_commonality])
-def test_grouping_common_design_accepts_only_options_or_a_finder(workflow: Callable) -> None:
-    """A value that is neither options nor a finder function is rejected before any search."""
+def test_grouping_common_design_accepts_only_options_or_a_finder(
+    workflow: Callable[..., CliqueGroupingResult | CommonalityValidationResult],
+) -> None:
+    """A value that is neither options nor a finder function is rejected before any search.
+
+    Parameters
+    ----------
+    workflow : callable
+        Grouping or commonality-validation function whose extension input is checked.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Grouping accepts either validated options or a callable witness finder.
+
+    Regression: Reject invalid common-design extension values before grouping work starts.
+    """
     with pytest.raises(TypeError, match="common_design"):
         workflow(_family_fixture(), common_design=3)
 
@@ -714,8 +1499,19 @@ def test_grouping_common_design_accepts_only_options_or_a_finder(workflow: Calla
 def test_interval_commonality_and_grouping() -> None:
     """Share the first two intervals and assign the third interval its own group.
 
-    Their common interval is [0.5, 1.0], from the largest lower and smallest upper bounds.
-    The third interval [2.0, 3.0] is disjoint, so at least two groups are necessary.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Their common interval is [0.5, 1.0], from the largest lower and smallest upper bounds. The
+    third interval [2.0, 3.0] is disjoint, so at least two groups are necessary.
+
+    Regression: Intersect shared intervals and separate disjoint variants.
     """
 
     intervals = np.array([[0.0, 0.5, 2.0], [1.0, 1.5, 3.0]])
@@ -730,7 +1526,21 @@ def test_interval_commonality_and_grouping() -> None:
 
 
 def test_interval_group_bounds_remain_with_their_variants() -> None:
-    """Every assigned common interval restricts its original interval."""
+    """Every assigned common interval restricts its original interval.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A group's common bounds must be contained in every original interval assigned to it.
+
+    Regression: Prevent canonical group labels from pairing variants with another group's interval.
+    """
     intervals = np.array([[0.0, 2.0], [1.0, 3.0]])
     grouped = group_intervals(intervals)
     assert len(grouped.assignment.groups) == 2
@@ -742,7 +1552,21 @@ def test_interval_group_bounds_remain_with_their_variants() -> None:
 
 
 def test_interval_grouping_handles_closed_and_degenerate_intervals() -> None:
-    """Closed endpoints can share, including a singleton degenerate interval."""
+    """Closed endpoints can share, including a singleton degenerate interval.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Closed bounds include their endpoints, so touching intervals can share a point design.
+
+    Regression: Prevent shared endpoints or zero-width intervals from being treated as disjoint.
+    """
 
     closed = group_intervals(np.array([[0.0, 1.0], [1.0, 2.0]]))
     assert closed.assignment.groups == (0, 0)
@@ -755,8 +1579,19 @@ def test_interval_grouping_handles_closed_and_degenerate_intervals() -> None:
 def test_box_commonality_uses_every_component_dimension() -> None:
     """Reject sharing when one coordinate has disjoint intervals.
 
-    The first coordinate intersects at [0.5, 1.0], but the second has [0, 1] and [2, 3].
-    A common multidimensional design must satisfy every coordinate simultaneously.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The first coordinate intersects at [0.5, 1.0], but the second has [0, 1] and [2, 3]. A
+    common multidimensional design must satisfy every coordinate simultaneously.
+
+    Regression: Overlap in one coordinate certifying a disjoint multidimensional component.
     """
 
     boxes = np.array(
@@ -770,7 +1605,21 @@ def test_box_commonality_uses_every_component_dimension() -> None:
 
 
 def test_multidimensional_box_grouping_exposes_shared_bounds() -> None:
-    """The box heuristic handles component dimensions together."""
+    """The box heuristic handles component dimensions together.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The first two boxes overlap in both coordinates; the third needs its own group.
+
+    Regression: Preserve shared multidimensional bounds and the variant-to-group assignment.
+    """
 
     boxes = np.array(
         [
@@ -787,8 +1636,19 @@ def test_multidimensional_box_grouping_exposes_shared_bounds() -> None:
 def test_box_grouping_reports_the_exact_intersection_of_kept_boxes() -> None:
     """A later coordinate drops box B, so B no longer sets the group's lower bound.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     With A = [0, 3] x [2, 3], B = [2, 3] x [0, 1], and C = A, the first coordinate chooses the
     endpoint 2 from B, and the second keeps only A and C. Their intersection is [0, 3] x [2, 3].
+
+    Regression: Prevent removed variants from continuing to constrain a group's intersection bounds.
     """
     # Each box is (lower vector, upper vector); the stack has shape (2, n_dimensions, n_variants).
     a_box, b_box = ([0.0, 2.0], [3.0, 3.0]), ([2.0, 0.0], [3.0, 1.0])
@@ -800,7 +1660,22 @@ def test_box_grouping_reports_the_exact_intersection_of_kept_boxes() -> None:
 
 
 def test_box_commonality_and_grouping_match_each_component_independently() -> None:
-    """Independent interval intersections determine each component's shared bounds."""
+    """Independent interval intersections determine each component's shared bounds.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Each component intersects only its own coordinate intervals and retains its own pattern
+    membership.
+
+    Regression: Component groups or commonality bounds leaking across independent coordinate blocks.
+    """
 
     boxes = np.array(
         [
@@ -830,8 +1705,28 @@ def test_box_commonality_and_grouping_match_each_component_independently() -> No
 
 
 @pytest.mark.parametrize("entry", [interval_commonality, box_commonality])
-def test_box_patterns_reject_complex_and_nonbinary_values(entry: object) -> None:
-    """Both interval and multidimensional commonality validate raw binary patterns."""
+def test_box_patterns_reject_complex_and_nonbinary_values(
+    entry: Callable[..., tuple[BoolArray, FloatArray] | tuple[BoxCommonality, ...]],
+) -> None:
+    """Both interval and multidimensional commonality validate raw binary patterns.
+
+    Parameters
+    ----------
+    entry : callable
+        Interval or multidimensional box commonality function selected for pattern validation.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Patterns are Boolean membership indicators, so numeric 2, NaN, and complex entries are
+    invalid.
+
+    Regression: Reject complex and nonbinary commonality patterns in both entry points.
+    """
     boxes = np.array([[0, 0], [1, 1]])
     if entry is box_commonality:
         boxes = boxes[:, None, :]
@@ -843,9 +1738,20 @@ def test_box_patterns_reject_complex_and_nonbinary_values(entry: object) -> None
 def test_commonality_validation_reports_unresolved_patterns_and_a_budget_stop() -> None:
     """Without known designs, retained samples, or score search, every check is unresolved.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     Two overlapping intervals give three explicit checks: both singletons and the pair. None is
     witnessed or certified, so all three masks are unresolved and still grow. A budget of two
     checks stops before the pair and names it as the next pattern.
+
+    Regression: Search misses being labeled infeasible or budget stops from being labeled complete.
     """
     regions = (
         BoxRegion(np.array([0.0]), np.array([1.0])),
@@ -868,8 +1774,19 @@ def test_commonality_validation_reports_unresolved_patterns_and_a_budget_stop() 
 def test_disjoint_regions_validate_without_a_pattern_preflight() -> None:
     """Seventeen pairwise disjoint intervals need 17 singleton and 136 pair checks.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     The former preflight rejected the ``2**17 - 1`` possible patterns before any search. Every
     pair is certified infeasible, so pruning skips every larger pattern.
+
+    Regression: Prevent an exponential pattern-count preflight from rejecting a small pruned search.
     """
     regions = tuple(
         BoxRegion(np.array([2.0 * index]), np.array([2.0 * index + 1.0])) for index in range(17)
@@ -884,7 +1801,21 @@ def test_disjoint_regions_validate_without_a_pattern_preflight() -> None:
 
 
 def test_product_family_accepts_native_solution_space_regions() -> None:
-    """No adapter is needed between solution space and product-family regions."""
+    """No adapter is needed between solution space and product-family regions.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Each returned pattern must carry a design accepted by every selected region.
+
+    Regression: Preserve direct native-region scoring and verified commonality witnesses.
+    """
 
     regions = (
         BoundingBoxRegion(
@@ -910,7 +1841,22 @@ def test_product_family_accepts_native_solution_space_regions() -> None:
 
 
 def test_commonality_validation_prunes_failed_supersets_exactly() -> None:
-    """Level-wise validation preserves valid and minimal failed patterns."""
+    """Level-wise validation preserves valid and minimal failed patterns.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Certified failed subsets invalidate supersets; witnessed patterns retain their own designs
+    and common bounds.
+
+    Regression: Commonality pruning dropping valid patterns or duplicating minimal failures.
+    """
 
     regions = (
         BoxRegion(np.array([0.0]), np.array([1.0])),
@@ -951,11 +1897,40 @@ def test_commonality_validation_prunes_failed_supersets_exactly() -> None:
 
 
 def test_unknown_singletons_do_not_prune_feasible_common_pairs() -> None:
-    """Search misses are retryable uncertainty rather than subset proofs."""
+    """Search misses are retryable uncertainty rather than subset proofs.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A search miss is uncertainty rather than an infeasibility proof.
+
+    Regression: Prevent unresolved singleton searches from pruning a later feasible pair.
+    """
     region = AnalyticalRegion(Box([0.0], [1.0]))
 
     def finder(regions: Sequence[CandidateRegion]) -> CommonDesignResult:
-        """Return a feasible pair while leaving singleton search unresolved."""
+        """Return a feasible pair while leaving singleton search unresolved.
+
+        Parameters
+        ----------
+        regions : Sequence[CandidateRegion]
+            Candidate component regions in layout order.
+
+        Returns
+        -------
+        CommonDesignResult
+            A feasible pair while leaving singleton search unresolved.
+
+        Notes
+        -----
+        A search miss is uncertainty rather than an infeasibility proof.
+        """
         return CommonDesignResult(
             len(regions) > 1, np.array([0.5]) if len(regions) > 1 else None, 0, 0
         )
@@ -967,14 +1942,41 @@ def test_unknown_singletons_do_not_prune_feasible_common_pairs() -> None:
 def test_search_miss_is_searched_again_within_one_call() -> None:
     """A miss is not stored: the clique stage queries the missed pair again and finds a witness.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     The pair stage of the compatibility graph misses. Repeat search then queries the same pair
     as its largest subset; the second search succeeds, so both variants share one group.
+
+    Regression: Prevent a cached pair miss from blocking a later successful clique search.
     """
     regions = [AnalyticalRegion(Box([0], [1])) for _ in range(2)]
     pair_searches = 0
 
     def finder(selected: Sequence[CandidateRegion]) -> CommonDesignResult:
-        """Witness singletons; miss the first pair search and witness the second."""
+        """Witness singletons; miss the first pair search and witness the second.
+
+        Parameters
+        ----------
+        selected : Sequence[CandidateRegion]
+            Variant regions included in this common-design query.
+
+        Returns
+        -------
+        CommonDesignResult
+            Witness singletons; miss the first pair search and witness the second.
+
+        Notes
+        -----
+        Unresolved searches remain retryable; only verified witnesses or certificates support
+        persistent conclusions.
+        """
         nonlocal pair_searches
         if len(selected) == 1:
             return CommonDesignResult(True, np.array([0.5]), -1.0, 1)
@@ -992,11 +1994,40 @@ def test_search_miss_is_searched_again_within_one_call() -> None:
 
 
 def test_repeated_grouping_calls_search_independently() -> None:
-    """Nothing is reused across calls: a second call repeats every common-design search."""
+    """Nothing is reused across calls: a second call repeats every common-design search.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Search evidence and counters belong to one invocation rather than global state.
+
+    Regression: One grouping call's cached search state suppressing later independent work.
+    """
     calls: list[int] = []
 
     def finder(selected: Sequence[RegionQuery]) -> CommonDesignResult:
-        """Record every actual search while supplying literal interval witnesses."""
+        """Record every actual search while supplying literal interval witnesses.
+
+        Parameters
+        ----------
+        selected : Sequence[RegionQuery]
+            Variant regions included in this common-design query.
+
+        Returns
+        -------
+        CommonDesignResult
+            Record every actual search while supplying literal interval witnesses.
+
+        Notes
+        -----
+        Search evidence and counters belong to one invocation rather than global state.
+        """
         calls.append(len(selected))
         return _intersection_finder(selected)
 
@@ -1010,7 +2041,21 @@ def test_repeated_grouping_calls_search_independently() -> None:
 
 
 def test_commonality_accepts_raw_inactive_scores_for_valid_membership() -> None:
-    """A verified witness with an inactive score remains usable in commonality qualification."""
+    """A verified witness with an inactive score remains usable in commonality qualification.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    An inactive score is satisfied evidence when authoritative membership accepts the design.
+
+    Regression: Negative-infinity inactive scores rejecting a physically verified witness.
+    """
     result = validate_component_commonality(
         [AnalyticalRegion(Box([0], [1]))],
         common_design=CommonDesignOptions(
@@ -1024,7 +2069,22 @@ def test_commonality_accepts_raw_inactive_scores_for_valid_membership() -> None:
 
 
 def test_clique_and_random_heuristics_return_feasible_covers() -> None:
-    """Clique and random grouping return feasible covers of the variants."""
+    """Clique and random grouping return feasible covers of the variants.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Every variant must accept its assigned group's witness; completed counters are immutable
+    snapshots.
+
+    Regression: Return verified grouping witnesses and immutable completed diagnostics.
+    """
 
     regions = (
         BoxRegion(np.array([0.0]), np.array([1.0])),
@@ -1059,7 +2119,21 @@ def test_clique_and_random_heuristics_return_feasible_covers() -> None:
 
 
 def test_empty_regions_do_not_receive_fabricated_feasible_covers() -> None:
-    """A failed search in an empty analytical region reports unresolved input."""
+    """A failed search in an empty analytical region reports unresolved input.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A cover requires a verified witness for every variant, including singleton groups.
+
+    Regression: Prevent an unresolved singleton from receiving a fabricated feasible group.
+    """
     region = AnalyticalRegion(Box([0.0], [1.0]), lambda x: np.ones(len(x)))
     with pytest.raises(ValueError, match="common_design"):
         clique_compatible_groups(
@@ -1069,8 +2143,28 @@ def test_empty_regions_do_not_receive_fabricated_feasible_covers() -> None:
 
 
 @pytest.mark.parametrize("group", [clique_compatible_groups, random_compatible_groups])
-def test_canonical_group_labels_keep_witnesses_with_their_variants(group: object) -> None:
-    """Group discovery order may differ from variant-first canonical label order."""
+def test_canonical_group_labels_keep_witnesses_with_their_variants(
+    group: Callable[..., CliqueGroupingResult],
+) -> None:
+    """Group discovery order may differ from variant-first canonical label order.
+
+    Parameters
+    ----------
+    group : callable
+        Clique or random grouping function selected for canonical witness association checks.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Group discovery order can differ from first-variant label order, so associated payloads must
+    move together.
+
+    Regression: Canonical relabeling separating group witnesses or bounds from their variants.
+    """
     regions = _family_fixture()
     if group is random_compatible_groups:
         # Fixed fractions of the envelope: rows 0.1, 0.8, and 0.85 in the first envelope [0, 1].
@@ -1090,7 +2184,21 @@ def test_canonical_group_labels_keep_witnesses_with_their_variants(group: object
 
 
 def test_clique_option_thresholds_are_validated() -> None:
-    """Automatic method thresholds cannot be reversed."""
+    """Automatic method thresholds cannot be reversed.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The repeat-search range must end before the depth-level range ends.
+
+    Regression: Reject reversed automatic clique-method thresholds.
+    """
 
     with pytest.raises(ValueError, match="threshold"):
         CliqueSearchOptions(
@@ -1102,8 +2210,19 @@ def test_clique_option_thresholds_are_validated() -> None:
 def test_clique_auto_thresholds_select_three_method_ranges() -> None:
     """Two thresholds divide variant counts into three automatic method ranges.
 
-    Counts up to two use repeat search; three or four use depth-level search.
-    Larger counts use pure backtracking.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Counts up to two use repeat search; three or four use depth-level search. Larger counts use
+    pure backtracking.
+
+    Regression: Preserve the three automatic method ranges at their threshold boundaries.
     """
 
     options = CliqueSearchOptions(
@@ -1115,7 +2234,22 @@ def test_clique_auto_thresholds_select_three_method_ranges() -> None:
 
 
 def test_clique_auto_selection_is_exercised_for_every_method() -> None:
-    """Automatic thresholds drive the actual clique algorithm, not just resolution."""
+    """Automatic thresholds drive the actual clique algorithm, not just resolution.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Actual grouping diagnostics must identify the selected algorithm while every witness remains
+    feasible.
+
+    Regression: Prevent clique execution from ignoring the automatically resolved method.
+    """
 
     regions = tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(3))
     for repeat, depth, expected in (
@@ -1138,7 +2272,22 @@ def test_clique_auto_selection_is_exercised_for_every_method() -> None:
 
 
 def test_clique_accepts_complete_common_design_options() -> None:
-    """Clique searches route the same common-design configuration as score search."""
+    """Clique searches route the same common-design configuration as score search.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The supplied known witness 0.5 satisfies both intervals and avoids unrequested sample
+    search.
+
+    Regression: Preserve forwarding of complete common-design options through clique search.
+    """
 
     regions = (
         BoxRegion(np.array([0.0]), np.array([1.0])),
@@ -1157,13 +2306,45 @@ def test_clique_accepts_complete_common_design_options() -> None:
 
 
 def test_unresolved_singletons_raise_for_each_clique_method() -> None:
-    """Every explicit method rejects a failed singleton witness search."""
+    """Every explicit method rejects a failed singleton witness search.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    All cover methods require a verified singleton witness before assigning a remaining variant.
+
+    Regression: Prevent any explicit clique method from fabricating an unwitnessed singleton cover.
+    """
 
     region = BoxRegion(np.array([2.0]), np.array([3.0]))
 
     def infeasible_finder(
         selected: tuple[BoxRegion, ...],
     ) -> CommonDesignResult:
+        """Return an unresolved singleton search miss without a witness.
+
+        Parameters
+        ----------
+        selected : tuple[BoxRegion, ...]
+            Variant regions included in this common-design query. Ignored by this controlled
+            callback.
+
+        Returns
+        -------
+        CommonDesignResult
+            An unresolved singleton search miss without a witness.
+
+        Notes
+        -----
+        All cover methods require a verified singleton witness before assigning a remaining
+        variant.
+        """
         del selected
         return CommonDesignResult(False, None, np.inf, 1)
 
@@ -1183,13 +2364,41 @@ def test_unresolved_singletons_raise_for_each_clique_method() -> None:
 def test_clique_search_falls_back_after_unresolved_triple_search() -> None:
     """Use two groups when the supplied finder misses the overlapping triple.
 
-    All three intervals share [0, 1], so geometry does not prove the triple infeasible.
-    The injected finder deliberately returns an unresolved search miss for that triple.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    All three intervals share [0, 1], so geometry does not prove the triple infeasible. The
+    injected finder deliberately returns an unresolved search miss for that triple.
+
+    Regression: Preserve a feasible smaller-group fallback after a finder misses the full triple.
     """
 
     regions = tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(3))
 
     def finder(selected: Sequence[BoxRegion]) -> CommonDesignResult:
+        """Return an unresolved miss for triples and a midpoint witness for smaller groups.
+
+        Parameters
+        ----------
+        selected : Sequence[BoxRegion]
+            Variant regions included in this common-design query.
+
+        Returns
+        -------
+        CommonDesignResult
+            An unresolved miss for triples and a midpoint witness for smaller groups.
+
+        Notes
+        -----
+        An unresolved triple is not an infeasibility certificate, but verified pairs and
+        singletons can still form a cover.
+        """
         if len(selected) == 3:
             return CommonDesignResult(False, None, np.inf, 1)
         return CommonDesignResult(
@@ -1211,10 +2420,24 @@ def test_clique_search_falls_back_after_unresolved_triple_search() -> None:
 def test_witnessed_pairs_guide_a_two_group_cover(method: str) -> None:
     """Four literal sites admit a two-group cover despite unresolved pair searches.
 
-    Bit i in each mask admits site i. Site zero covers variants 0, 2, 4, and 5;
-    site two covers variants 0, 1, and 3. These two witnesses cover all six variants.
-    Variant 4 admits only site zero, while variant 3 admits sites two and three.
-    They cannot share one witness, so two groups are necessary.
+    Parameters
+    ----------
+    method : str
+        Explicit clique-selection method spelling supplied by the case.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Bit i in each mask admits site i. Site zero covers variants 0, 2, 4, and 5; site two covers
+    variants 0, 1, and 3. These two witnesses cover all six variants. Variant 4 admits only site
+    zero, while variant 3 admits sites two and three. They cannot share one witness, so two
+    groups are necessary.
+
+    Regression: Prevent unresolved pair searches from hiding a verified two-group site cover.
     """
     sites = np.array([0.125, 0.375, 0.625, 0.875])
     regions = []
@@ -1246,10 +2469,21 @@ def test_witnessed_pairs_guide_a_two_group_cover(method: str) -> None:
 def test_repeat_search_finds_the_two_group_cover_of_the_site_case() -> None:
     """Five products with retained sites {0,1,2,3}, {0,4}, {1,4}, {2,4}, and {3} need two groups.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     A product accepts a design within 1e-8 of one of its sites; every declared box is [0, 4].
     Repeat search uses no seed. It tests the largest subsets first and accepts products 1, 2,
     and 3, which share site 4; products 0 and 4 then share site 3. Pure backtracking keeps the
     best-connected seed 0, commits {0, 1}, and needs three groups on this case.
+
+    Regression: Repeat search inheriting a fixed-seed choice that needs an unnecessary third group.
     """
     regions = []
     for sites in ([0.0, 1.0, 2.0, 3.0], [0.0, 4.0], [1.0, 4.0], [2.0, 4.0], [3.0]):
@@ -1278,12 +2512,41 @@ def test_repeat_search_finds_the_two_group_cover_of_the_site_case() -> None:
 def test_unresolved_pairs_remain_eligible_for_a_joint_witness(method: str) -> None:
     """A pair search miss cannot exclude a verified three-product common design.
 
+    Parameters
+    ----------
+    method : str
+        Explicit clique-selection method spelling supplied by the case.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     The complete cover reports ``stop_reason="completed"``.
+
+    Regression: Prevent pair search misses from excluding a verified joint three-variant group.
     """
     regions = [AnalyticalRegion(Box([0], [1])) for _ in range(3)]
 
     def finder(selected: Sequence[CandidateRegion]) -> CommonDesignResult:
-        """Miss pair searches and verify the literal midpoint for other group sizes."""
+        """Miss pair searches and verify the literal midpoint for other group sizes.
+
+        Parameters
+        ----------
+        selected : Sequence[CandidateRegion]
+            Variant regions included in this common-design query.
+
+        Returns
+        -------
+        CommonDesignResult
+            Miss pair searches and verify the literal midpoint for other group sizes.
+
+        Notes
+        -----
+        Uncertainty cannot prune a larger set that has its own common witness.
+        """
         if len(selected) == 2:
             return CommonDesignResult(False, None, np.inf, 0)
         return find_common_design(
@@ -1305,11 +2568,34 @@ def test_clique_fallback_counts_completed_singleton_passes(
     method: str,
     number_variants: int,
     expected_fallbacks: int,
-    singleton_witness_problem: tuple[tuple[BoundingBoxRegion, ...], Callable],
+    singleton_witness_problem: tuple[
+        tuple[BoundingBoxRegion, ...], Callable[[Sequence[CandidateRegion]], CommonDesignResult]
+    ],
 ) -> None:
     """Three unresolved variants require two fallback passes; a lone variant requires none.
 
+    Parameters
+    ----------
+    method : str
+        Explicit clique-selection method spelling supplied by the case.
+    number_variants : int
+        Number of singleton-witness regions to include: one or three.
+    expected_fallbacks : int
+        Expected completed singleton fallback passes: zero or two.
+    singleton_witness_problem : tuple
+        Pytest fixture containing three unit-interval regions and a finder that witnesses
+        singletons only.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     Each pass counts once after completing a singleton query while several variants remain.
+
+    Regression: Singleton fallback counters counting a lone final variant or incomplete passes.
     """
     available, finder = singleton_witness_problem
     regions = available[:number_variants]
@@ -1332,11 +2618,27 @@ def test_clique_interrupted_at_singleton_admission_does_not_count_fallback(
 ) -> None:
     """A completed pair proof followed by denied singleton admission produces no fallback count.
 
-    The two admitted intervals [0.2, 0.3] and [0.7, 0.8] are disjoint inside a shared proposal box.
-    Their joint search supplies a manual infeasibility certificate. A one-search budget or
+    Parameters
+    ----------
+    stop : str
+        Admission stop mechanism: evaluation budget or cooperative cancellation.
+    reason : str
+        Expected operation stop reason in the selected case.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The two admitted intervals [0.2, 0.3] and [0.7, 0.8] are disjoint inside a shared proposal
+    box. Their joint search supplies a manual infeasibility certificate. A one-search budget or
     cancellation then stops the first singleton query. A stop before the singleton query cannot
     count either. The result names the stop: ``"evaluation-budget"`` for the budget and
     ``"cancelled"`` for the cancellation predicate.
+
+    Regression: Prevent denied singleton admission from incrementing completed fallback diagnostics.
     """
     sites = np.array([[0.25], [0.75]])
     regions = tuple(
@@ -1349,7 +2651,23 @@ def test_clique_interrupted_at_singleton_admission_does_not_count_fallback(
     joint_completed = False
 
     def finder(selected: Sequence[CandidateRegion]) -> CommonDesignResult:
-        """Certify disjoint intervals; a singleton uses its admitted literal site."""
+        """Certify disjoint intervals; a singleton uses its admitted literal site.
+
+        Parameters
+        ----------
+        selected : Sequence[CandidateRegion]
+            Variant regions included in this common-design query.
+
+        Returns
+        -------
+        CommonDesignResult
+            Certify disjoint intervals; a singleton uses its admitted literal site.
+
+        Notes
+        -----
+        A completed pair proof does not imply that the subsequent singleton fallback performed
+        work.
+        """
         nonlocal joint_completed
         if len(selected) > 1:
             joint_completed = True
@@ -1379,11 +2697,40 @@ def test_clique_interrupted_at_singleton_admission_does_not_count_fallback(
 
 
 def test_clique_evaluation_budget_caps_actual_finder_work_and_reports_unresolved_variants() -> None:
-    """A partial cover never fabricates witnesses for work that was not performed."""
+    """A partial cover never fabricates witnesses for work that was not performed.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Unsearched variants remain unresolved when the shared operation budget is exhausted.
+
+    Regression: Prevent finder budget overruns and fabricated witnesses in partial covers.
+    """
     observed: list[int] = []
 
     def finder(regions: Sequence[RegionQuery]) -> CommonDesignResult:
-        """Record actual configured function searches while supplying valid interval evidence."""
+        """Record actual configured function searches while supplying valid interval evidence.
+
+        Parameters
+        ----------
+        regions : Sequence[RegionQuery]
+            Candidate component regions in layout order.
+
+        Returns
+        -------
+        CommonDesignResult
+            Record actual configured function searches while supplying valid interval evidence.
+
+        Notes
+        -----
+        Unsearched variants remain unresolved when the shared operation budget is exhausted.
+        """
         observed.append(len(regions))
         return _intersection_finder(regions)
 
@@ -1399,7 +2746,21 @@ def test_clique_evaluation_budget_caps_actual_finder_work_and_reports_unresolved
 
 
 def test_clique_cancellation_returns_a_truthful_empty_cover() -> None:
-    """Cancellation before any search leaves all supplied variants unresolved."""
+    """Cancellation before any search leaves all supplied variants unresolved.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    With no admitted search, every supplied variant remains unresolved.
+
+    Regression: Prevent cancellation before search from reporting a completed or fabricated cover.
+    """
     result = clique_compatible_groups(
         _family_fixture(), options=CliqueSearchOptions(cancellation=lambda: True)
     )
@@ -1409,7 +2770,21 @@ def test_clique_cancellation_returns_a_truthful_empty_cover() -> None:
 
 
 def test_random_grouping_empty_input_returns_no_groups_or_designs() -> None:
-    """An empty variant set yields an empty assignment and no group designs."""
+    """An empty variant set yields an empty assignment and no group designs.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Zero variants require an empty assignment and no shared designs.
+
+    Regression: Prevent empty random-grouping input from creating a group or witness.
+    """
 
     empty = random_compatible_groups(())
     assert empty.assignment.groups == ()
@@ -1419,9 +2794,20 @@ def test_random_grouping_empty_input_returns_no_groups_or_designs() -> None:
 def test_random_grouping_samples_small_boxes_in_a_large_domain() -> None:
     """Boxes [0.4, 0.5]^5 and [0.45, 0.55]^5 in the domain [0, 1]^5 form one group.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     Samples from the proposal envelope [0.4, 0.55]^5 hit the shared box [0.45, 0.5]^5 with
     probability (1/3)^5, about 41 of the 10,000 default samples. The domain itself would give
     probability 0.05^5, about 3e-7 per sample.
+
+    Regression: Random grouping sampling the entire domain when a tighter proposal envelope exists.
     """
     domain = Box(np.zeros(5), np.ones(5))
     regions = [
@@ -1437,7 +2823,22 @@ def test_random_grouping_samples_small_boxes_in_a_large_domain() -> None:
 
 
 def test_random_grouping_forwards_sampler_options() -> None:
-    """Custom samplers receive their configured positional options."""
+    """Custom samplers receive their configured positional options.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A repeated midpoint lies in both identical intervals and makes the supplied marker
+    observable.
+
+    Regression: Preserve scoped custom-sampler keyword forwarding and its midpoint witness.
+    """
 
     regions = (
         BoxRegion(np.array([0.0]), np.array([1.0])),
@@ -1453,6 +2854,32 @@ def test_random_grouping_forwards_sampler_options() -> None:
         *,
         marker: int,
     ) -> NDArray[np.float64]:
+        """Record the supplied marker and repeat the midpoint of the current sampling envelope.
+
+        Parameters
+        ----------
+        lower : ndarray
+            Lower endpoints of the current sampling or optimization box.
+        upper : ndarray
+            Upper endpoints of the current sampling or optimization box.
+        number_samples : int
+            Requested sample count, a nonnegative integer.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+        marker : int
+            Literal integer marker used to observe scoped option forwarding.
+
+        Returns
+        -------
+        ndarray
+            Record the supplied marker and repeat the midpoint of the current sampling envelope.
+
+        Notes
+        -----
+        A repeated midpoint lies in both identical intervals and makes the supplied marker
+        observable.
+        """
         del rng
         markers.append(marker)
         return np.repeat(((lower + upper) / 2.0)[None, :], number_samples, axis=0)
@@ -1470,7 +2897,22 @@ def test_random_grouping_forwards_sampler_options() -> None:
 
 
 def test_random_grouping_resolves_frequency_and_score_ties() -> None:
-    """Controlled equally frequent patterns use scores to select feasible groups."""
+    """Controlled equally frequent patterns use scores to select feasible groups.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Coverage frequency ranks patterns first; membership scores distinguish their observed
+    witnesses.
+
+    Regression: Preserve score-based witness selection among equally frequent coverage patterns.
+    """
 
     regions = (
         BoxRegion(np.array([0.0]), np.array([2.0])),
@@ -1484,6 +2926,30 @@ def test_random_grouping_resolves_frequency_and_score_ties() -> None:
         number_samples: int,
         rng: np.random.Generator,
     ) -> NDArray[np.float64]:
+        """Return four fixed envelope fractions to create equally frequent coverage patterns.
+
+        Parameters
+        ----------
+        lower : ndarray
+            Lower endpoints of the current sampling or optimization box.
+        upper : ndarray
+            Upper endpoints of the current sampling or optimization box.
+        number_samples : int
+            Requested sample count, a nonnegative integer.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+
+        Returns
+        -------
+        ndarray
+            Four fixed envelope fractions to create equally frequent coverage patterns.
+
+        Notes
+        -----
+        Coverage frequency ranks patterns first; membership scores distinguish their observed
+        witnesses.
+        """
         del rng
         assert number_samples == 4
         fractions = np.array([0.125, 0.25, 0.75, 0.875])[:, None]
@@ -1501,7 +2967,25 @@ def test_random_grouping_resolves_frequency_and_score_ties() -> None:
 
 @pytest.mark.parametrize("frequent_first", [False, True])
 def test_random_pattern_ties_use_frequency_before_best_worst_score(frequent_first: bool) -> None:
-    """Equal pattern frequency selects the better -0.5 score; larger frequency keeps priority."""
+    """Equal pattern frequency selects the better -0.5 score; larger frequency keeps priority.
+
+    Parameters
+    ----------
+    frequent_first : bool
+        Whether the first coverage pattern has greater frequency rather than an exact frequency
+        tie.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Frequency has priority; equal frequencies then choose the deeper worst-case margin.
+
+    Regression: Prevent better scores from overriding higher pattern frequency.
+    """
     regions = [
         AnalyticalRegion(
             Box([0.0], [1.0]), lambda samples: np.maximum(-samples[:, 0], samples[:, 0] - 1)
@@ -1513,9 +2997,32 @@ def test_random_pattern_ties_use_frequency_before_best_worst_score(frequent_firs
     count = 3 if frequent_first else 2
 
     def sampler(
-        lower: np.ndarray, upper: np.ndarray, count: int, rng: np.random.Generator
-    ) -> np.ndarray:
-        """Provide asymmetric observed scores, then the remaining interval's midpoint."""
+        lower: FloatArray, upper: FloatArray, count: int, rng: np.random.Generator
+    ) -> FloatArray:
+        """Provide asymmetric observed scores, then the remaining interval's midpoint.
+
+        Parameters
+        ----------
+        lower : ndarray of float
+            Lower endpoints of the current sampling or optimization box.
+        upper : ndarray of float
+            Upper endpoints of the current sampling or optimization box.
+        count : int
+            Requested sample count, a nonnegative integer.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+
+        Returns
+        -------
+        ndarray of float
+            At envelope [0, 3], rows [0.9, 0.8, 2.5] when frequent_first is true and [0.9, 2.5]
+            otherwise; later envelopes repeat their midpoint.
+
+        Notes
+        -----
+        Frequency has priority; equal frequencies then choose the deeper worst-case margin.
+        """
         if np.allclose(lower, [0.0], atol=1e-12) and np.allclose(upper, [3.0], atol=1e-12):
             return np.array([[0.9], [0.8], [2.5]]) if frequent_first else np.array([[0.9], [2.5]])
         return np.tile((lower + upper) / 2, (count, 1))
@@ -1532,7 +3039,22 @@ def test_random_pattern_ties_use_frequency_before_best_worst_score(frequent_firs
 
 
 def test_random_grouping_stops_at_configured_retry_budget() -> None:
-    """Unavailable witnesses exhaust the explicitly configured sampling budget."""
+    """Unavailable witnesses exhaust the explicitly configured sampling budget.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Repeated outside proposals supply no witness, so the operation must fail after two permitted
+    attempts.
+
+    Regression: Prevent unsuccessful random grouping from exceeding its configured retry count.
+    """
 
     retry_calls = 0
 
@@ -1542,6 +3064,32 @@ def test_random_grouping_stops_at_configured_retry_budget() -> None:
         number_samples: int,
         rng: np.random.Generator,
     ) -> NDArray[np.float64]:
+        """Count a sampling attempt and return zero rows outside the accepted middle interval.
+
+        Parameters
+        ----------
+        lower : ndarray
+            Lower endpoints of the current sampling or optimization box. Ignored by this
+            controlled callback.
+        upper : ndarray
+            Upper endpoints of the current sampling or optimization box. Ignored by this
+            controlled callback.
+        number_samples : int
+            Requested sample count, a nonnegative integer.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+
+        Returns
+        -------
+        ndarray
+            Count a sampling attempt and return zero rows outside the accepted middle interval.
+
+        Notes
+        -----
+        Repeated outside proposals supply no witness, so the operation must fail after two
+        permitted attempts.
+        """
         nonlocal retry_calls
         del lower, upper, rng
         retry_calls += 1
@@ -1570,10 +3118,21 @@ def test_random_grouping_stops_at_configured_retry_budget() -> None:
 def test_random_grouping_rejects_physically_infeasible_samples_before_coverage() -> None:
     """A rejected sample loses every membership, so it cannot form the most-covering group.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     Samples 0.2 and 0.8 of the envelope [0, 1] cover [0, 1] and [0.5, 1]. Without constraints,
     0.8 covers both variants. The constraint rejects designs within 0.05 of 0.8, so 0.2 covers
     the first variant alone. The second pass samples 0.6 and 0.9 in [0.5, 1]; their box scores
     tie, so the first row, 0.6, is the witness.
+
+    Regression: Prevent physically rejected designs from winning a coverage comparison.
     """
     regions = (
         BoxRegion(np.array([0.0]), np.array([1.0])),
@@ -1586,7 +3145,29 @@ def test_random_grouping_rejects_physically_infeasible_samples_before_coverage()
         number_samples: int,
         rng: np.random.Generator,
     ) -> NDArray[np.float64]:
-        """Return fixed fractions 0.2 and 0.8 of the sampling envelope."""
+        """Return fixed fractions 0.2 and 0.8 of the sampling envelope.
+
+        Parameters
+        ----------
+        lower : ndarray
+            Lower endpoints of the current sampling or optimization box.
+        upper : ndarray
+            Upper endpoints of the current sampling or optimization box.
+        number_samples : int
+            Requested sample count, a nonnegative integer. Ignored by this controlled callback.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+
+        Returns
+        -------
+        ndarray
+            Fixed fractions 0.2 and 0.8 of the sampling envelope.
+
+        Notes
+        -----
+        Constraint rejection removes every membership before ranking the most-covering pattern.
+        """
         return lower + np.array([[0.2], [0.8]]) * (upper - lower)
 
     settings = RandomGroupingOptions(number_samples=2, maximum_sampling_attempts=1)
@@ -1608,8 +3189,24 @@ def test_random_grouping_ranks_the_witness_by_the_selected_rule(
 ) -> None:
     """Both samples cover both regions; the ranking rule selects the witness.
 
+    Parameters
+    ----------
+    ranking : str
+        Witness-ranking rule: worst-case margin or cumulative margin.
+    expected : float
+        Independently specified result for the selected case.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     The region scores are [-0.2, -0.2] at 0.2 and [-0.1, -0.9] at 0.8: worst-case ranking
     selects 0.2 and cumulative ranking selects 0.8.
+
+    Regression: Prevent random grouping from ignoring the requested witness ranking policy.
     """
     result = random_compatible_groups(
         _margin_regions(),
@@ -1623,13 +3220,50 @@ def test_random_grouping_ranks_the_witness_by_the_selected_rule(
 
 @pytest.mark.parametrize("batch_kind", ["numeric", "object", "list"])
 def test_oversized_sampler_is_rejected_before_region_classification(batch_kind: str) -> None:
-    """Reject oversized batches before library conversion or region classification."""
+    """Reject oversized batches before library conversion or region classification.
+
+    Parameters
+    ----------
+    batch_kind : str
+        Oversized raw sampler representation: numeric array, object array, or nested list.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Raw batch shape is checked before conversion because even conversion can execute caller
+    code.
+
+    Regression: Oversized sampler batches reaching numeric conversion or region callbacks.
+    """
 
     class UnconvertedValue:
         """Fail if invalid batch objects reach library-owned numeric conversion."""
 
-        def __float__(self) -> float:
-            """An oversized batch must be rejected before numeric conversion."""
+        def __float__(self) -> Never:
+            """An oversized batch must be rejected before numeric conversion.
+
+            No explicit arguments.
+
+            Returns
+            -------
+            Never
+                No normal return; this controlled failure always raises the exception described
+                below.
+
+            Raises
+            ------
+            pytest.fail.Exception
+                Always raised when this deliberately failing callback is invoked.
+
+            Notes
+            -----
+            Raw batch shape is checked before conversion because even conversion can execute
+            caller code.
+            """
             pytest.fail("oversized sampler reached numeric conversion")
 
     batch = (
@@ -1643,8 +3277,31 @@ def test_oversized_sampler_is_rejected_before_region_classification(batch_kind: 
     class UnqueriedRegion(ThresholdRegion):
         """Fail if oversized rows cross the sampler validation boundary."""
 
-        def classify(self, samples: np.ndarray) -> RegionClassification:
-            """An invalid sampler batch must not reach native region classification."""
+        def classify(self, samples: FloatArray) -> Never:
+            """An invalid sampler batch must not reach native region classification.
+
+            Parameters
+            ----------
+            samples : ndarray of float
+                Finite real design matrix with one row per sample and one column per coordinate.
+                Ignored by this controlled callback.
+
+            Returns
+            -------
+            Never
+                No normal return; this controlled failure always raises the exception described
+                below.
+
+            Raises
+            ------
+            pytest.fail.Exception
+                Always raised when this deliberately failing callback is invoked.
+
+            Notes
+            -----
+            Raw batch shape is checked before conversion because even conversion can execute
+            caller code.
+            """
             pytest.fail("oversized sampler reached region classification")
 
     with pytest.raises(ValueError, match="number_samples"):

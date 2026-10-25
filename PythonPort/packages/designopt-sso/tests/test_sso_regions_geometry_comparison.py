@@ -39,7 +39,20 @@ from designopt.sso.regions.geometry import (
 
 
 def _defined(box: Box, cuts: tuple[PlanarCut, ...] = ()) -> PlanarRegion:
-    """Construct full proposal bounds with controlled definition evidence."""
+    """Construct full proposal bounds with controlled definition evidence.
+
+    Parameters
+    ----------
+    box : Box
+        Finite box defining the coordinate bounds of the controlled geometry.
+    cuts : tuple, optional, default=()
+        Tuple of planar half-space cuts; the default empty tuple leaves the box uncut.
+
+    Returns
+    -------
+    PlanarRegion
+        Planar region with the stated box, cuts, and definition evidence.
+    """
     return PlanarRegion(
         box,
         cuts=cuts,
@@ -61,14 +74,42 @@ def _defined(box: Box, cuts: tuple[PlanarCut, ...] = ()) -> PlanarRegion:
         ("precision_digits", True),
     ],
 )
-def test_geometry_policy_rejects_invalid_work_limits(name: str, value: object) -> None:
-    """Work limits are positive non-Boolean integers; the error names the parameter."""
+def test_geometry_policy_rejects_invalid_work_limits(name: str, value: int | bool) -> None:
+    """Work limits are positive non-Boolean integers; the error names the parameter.
+
+    Parameters
+    ----------
+    name : str
+        Geometry-policy field whose invalid value must be named by the validation error.
+    value : int | bool
+        Invalid integer or Boolean work limit or precision setting supplied by pytest.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents invalid work limits and precision settings from entering proofs.
+    """
     with pytest.raises(ValueError, match=name):
         GeometryWorkPolicy(**{name: value})
 
 
 def test_box_geometry_change_uses_the_comparison_precision() -> None:
     """A face move of 1e-13 of the domain width rounds to zero at the default twelve digits.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents box comparisons from ignoring the selected rounding precision.
 
     Fifteen digits resolve it, as for convex vertices and corner faces.
     """
@@ -81,7 +122,19 @@ def test_box_geometry_change_uses_the_comparison_precision() -> None:
 
 
 def test_geometry_change_detects_equal_volume_movement_and_cut_change() -> None:
-    """Set-change checks see translations and moving cuts with unchanged bounds."""
+    """Set-change checks see translations and moving cuts with unchanged bounds.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents volume equality from concealing translated sets or changed cuts.
+    """
     domain = Box([0, 0], [1, 1])
     first = BoundingBoxRegion(domain, Box([0.1, 0.1], [0.3, 0.3]))
     second = BoundingBoxRegion(domain, Box([0.2, 0.1], [0.4, 0.3]))
@@ -92,7 +145,19 @@ def test_geometry_change_detects_equal_volume_movement_and_cut_change() -> None:
 
 
 def test_box_geometry_change_uses_region_bounds_instead_of_relaxed_proposals() -> None:
-    """A slack proposal envelope cannot conceal changed accepted box geometry."""
+    """A slack proposal envelope cannot conceal changed accepted box geometry.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents relaxed proposal envelopes from concealing changed box membership.
+    """
     first = BoundingBoxRegion.fit(
         Box([0], [1]),
         [[0.2], [0.4], [0.6], [0.8]],
@@ -104,7 +169,19 @@ def test_box_geometry_change_uses_region_bounds_instead_of_relaxed_proposals() -
 
 
 def test_component_exploration_convergence_is_origin_independent() -> None:
-    """Equivalent local bound movement has the same convergence ratio after translation."""
+    """Equivalent local bound movement has the same convergence ratio after translation.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents large coordinate offsets from changing normalized convergence evidence.
+    """
 
     prior = Box(np.array([0.0, 0.0]), np.array([8.0, 16.0]))
     current = Box(np.array([1.0, 2.0]), np.array([7.0, 14.0]))
@@ -124,7 +201,19 @@ def test_component_exploration_convergence_is_origin_independent() -> None:
 
 
 def test_geometry_change_ignores_redundant_descriptions() -> None:
-    """Equivalent cut sets have zero change."""
+    """Equivalent cut sets have zero change.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents redundant half-spaces from appearing as geometric movement.
+    """
     domain = Box([0, 0], [1, 1])
     cut = PlanarCut([0.2, 0], [1, 0], [1, 1])
     first = PlanarRegion(domain).generated([[0, 0], [1, 1]], [cut])
@@ -133,7 +222,19 @@ def test_geometry_change_ignores_redundant_descriptions() -> None:
 
 
 def test_geometry_change_ignores_reordered_redundant_cuts() -> None:
-    """Equivalent clipped half-spaces have zero change in a tiny domain."""
+    """Equivalent clipped half-spaces have zero change in a tiny domain.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents cut order and duplicates from changing tiny-domain comparisons.
+    """
     box = Box([0, 0], [1e-9, 1e-9])
     active = PlanarCut([5e-10, 0], [1, 0], [1e-9, 1e-9])
     redundant = PlanarCut([-1e-9, -1e-9], [1, 1], [1e-9, 1e-9])
@@ -146,8 +247,19 @@ def test_geometry_change_ignores_reordered_redundant_cuts() -> None:
 def test_undefined_hull_geometry_uses_its_explicit_seed_envelope() -> None:
     """A pending hull and a bounded-box seed represent the same set, the seed box.
 
-    A pending planar region is the same box. Box regions compare and prove containment by their
-    endpoints, so a one-cell work cap completes.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents pending hulls from losing their explicit seed-box geometry.
+
+    A pending planar region is the same box. Box regions compare and prove containment by
+    their endpoints, so a one-cell work cap completes.
     """
     domain, seed = Box([0, 0], [1, 1]), Box([0.2, 0.3], [0.4, 0.6])
     hull, bounded = ConvexHullRegion(domain, sampling_bounds=seed), BoundingBoxRegion(domain, seed)
@@ -159,7 +271,19 @@ def test_undefined_hull_geometry_uses_its_explicit_seed_envelope() -> None:
 
 
 def test_corner_change_ignores_redundant_grid_partition() -> None:
-    """Dominated corner cuts do not change the exposed region boundary."""
+    """Dominated corner cuts do not change the exposed region boundary.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents dominated corner cuts from producing false boundary changes.
+    """
     domain = Box([0, 0], [1, 1])
     first = CornerRemovalRegion(domain).generated(
         [[0, 0], [1, 1]], [CornerCut([0.4, 0.4], np.array([True, True]))]
@@ -175,7 +299,19 @@ def test_corner_change_ignores_redundant_grid_partition() -> None:
 
 
 def test_corner_change_ignores_redundant_partition_in_three_dimensions() -> None:
-    """A dominated cut refines the face partition, but the merged faces are unchanged."""
+    """A dominated cut refines the face partition, but the merged faces are unchanged.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents redundant three-dimensional partitions from changing canonical faces.
+    """
     domain = Box(np.zeros(3), np.full(3, 2.0))
     corner = CornerCut([1.0, 1.0, 1.0], np.array([True, True, True]))
     dominated = CornerCut([1.5, 1.5, 1.5], np.array([True, True, True]))
@@ -187,9 +323,20 @@ def test_corner_change_ignores_redundant_partition_in_three_dimensions() -> None
 def test_corner_faces_merge_along_the_in_plane_coordinates_in_order() -> None:
     """The L-shaped top face of [0, 2]^3 without x > 1, y > 1, z > 0 has two canonical rows.
 
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents face merging order from changing the canonical boundary representation.
+
     The merge joins the first in-plane coordinate, x, before y. The top face z = 2 therefore
-    gives x in [0, 1] with y in [0, 0.5], and x in [0, 0.5] with y in [0.5, 1], in normalized
-    coordinates.
+    gives x in [0, 1] with y in [0, 0.5], and x in [0, 0.5] with y in [0.5, 1], in
+    normalized coordinates.
     """
     domain = Box(np.zeros(3), np.full(3, 2.0))
     region = (
@@ -203,7 +350,19 @@ def test_corner_faces_merge_along_the_in_plane_coordinates_in_order() -> None:
 
 
 def test_empty_corner_geometry_has_zero_change() -> None:
-    """An empty region can participate in a geometry comparison."""
+    """An empty region can participate in a geometry comparison.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents equivalent empty corner regions from reporting geometric change.
+    """
     empty = CornerRemovalRegion(
         Box([0, 0], [1, 1]), cuts=(CornerCut([-1, -1], np.array([True, True])),)
     )
@@ -214,7 +373,19 @@ def test_empty_corner_geometry_has_zero_change() -> None:
 
 
 def test_corner_geometry_distinguishes_boundary_sets_from_empty_sets() -> None:
-    """Canonical comparisons account for geometry without occupied cell interiors."""
+    """Canonical comparisons account for geometry without occupied cell interiors.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents singleton boundary sets from being mistaken for empty sets.
+    """
     bounds = Box([0], [1])
     point = CornerRemovalRegion(bounds, (CornerCut([0.5], [False]), CornerCut([0.5], [True])))
     empty = CornerRemovalRegion(bounds, (CornerCut([0.6], [False]), CornerCut([0.4], [True])))
@@ -223,7 +394,19 @@ def test_corner_geometry_distinguishes_boundary_sets_from_empty_sets() -> None:
 
 
 def test_empty_convex_subset_differs_from_symmetric_empty_change() -> None:
-    """Empty sets are contained in matching domains, but differ from a nonempty set."""
+    """Empty sets are contained in matching domains, but differ from a nonempty set.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents empty-set containment from being confused with symmetric change.
+    """
     domain = Box([0.0], [1.0])
     empty = PlanarRegion(domain).generated(
         domain.as_array(), (PlanarCut([2.0], [1.0], [1.0]),), envelope=domain
@@ -238,7 +421,19 @@ def test_empty_convex_subset_differs_from_symmetric_empty_change() -> None:
 
 
 def test_geometry_subset_guard_checks_convex_and_corner_sets() -> None:
-    """The containment helper distinguishes literal inner/outer sets and corner cuts."""
+    """The containment helper distinguishes literal inner/outer sets and corner cuts.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents reversed containment results for nested boxes and corner regions.
+    """
     domain = Box([0, 0], [1, 1])
     whole = BoundingBoxRegion(domain)
     inner = BoundingBoxRegion(domain, Box([0.2, 0.2], [0.8, 0.8]))
@@ -252,7 +447,22 @@ def test_geometry_subset_guard_checks_convex_and_corner_sets() -> None:
 
 @pytest.mark.parametrize("kind", ["hull", "planar"])
 def test_configured_membership_tolerance_cannot_certify_nominal_geometry(kind: str) -> None:
-    """Explicit positive tolerance returns unavailable proof while membership remains usable."""
+    """Explicit positive tolerance returns unavailable proof while membership remains usable.
+
+    Parameters
+    ----------
+    kind : str
+        Workflow or geometry kind selected by pytest.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents nominal geometry proofs from certifying tolerance-relaxed membership.
+    """
     if kind == "hull":
         domain = Box([0.0], [1.0])
         strict = ConvexHullRegion.fit(
@@ -281,7 +491,19 @@ def test_configured_membership_tolerance_cannot_certify_nominal_geometry(kind: s
 
 
 def test_geometry_work_cap_preflights_boundary_construction() -> None:
-    """A small explicit limit rejects a corner grid before construction."""
+    """A small explicit limit rejects a corner grid before construction.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents corner boundary construction from exceeding its cell budget.
+    """
     domain = Box([0, 0], [1, 1])
     region = CornerRemovalRegion(domain, cuts=(CornerCut([0.5, 0.5], [True, True]),))
     with pytest.raises(ValueError, match="maximum_cells"):
@@ -290,6 +512,17 @@ def test_geometry_work_cap_preflights_boundary_construction() -> None:
 
 def test_shared_geometry_policy_controls_distance_and_containment() -> None:
     """Every built-in comparison uses the caller's scoped proof capacity.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents distance and containment proofs from ignoring their scoped work policy.
 
     The containment proof compares an equal copy, because the same object needs no proof.
     """
@@ -308,7 +541,20 @@ def test_shared_geometry_policy_controls_distance_and_containment() -> None:
 
 
 def test_fitted_hull_comparison_enforces_optional_solve_limit() -> None:
-    """An explicit solve limit returns unavailable evidence without substituting a cheaper proof."""
+    """An explicit solve limit returns unavailable evidence without substituting a cheaper
+    proof.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents incomplete hull proofs from claiming a completed comparison.
+    """
     domain = Box([0.0], [1.0])
     inner = ConvexHullRegion.fit(domain, [[0.4], [0.6]], [True, True])
     outer = ConvexHullRegion.fit(domain, [[0.3], [0.7]], [True, True])
@@ -330,10 +576,21 @@ def test_fitted_hull_comparison_enforces_optional_solve_limit() -> None:
 def test_qhull_failure_on_flat_hull_vertices_reports_unavailable_arithmetic() -> None:
     """The sliver triangle passes the NumPy rank check, but Qhull rejects it.
 
-    The apex lies 2e-15 above the diagonal from (0, 0) to (1, 1). The smallest singular value
-    of the centered vertices is about three times the NumPy rank tolerance. Qhull's roundoff
-    estimate is larger, so it reports a flat initial simplex. The edge equations and the area
-    ``delta / 2`` follow from the three vertices.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents Qhull arithmetic failure from appearing as unchanged geometry.
+
+    The apex lies 2e-15 above the diagonal from (0, 0) to (1, 1). The smallest singular
+    value of the centered vertices is about three times the NumPy rank tolerance. Qhull's
+    roundoff estimate is larger, so it reports a flat initial simplex. The edge equations
+    and the area ``delta / 2`` follow from the three vertices.
     """
     delta = 2e-15
     region = ConvexHullRegion(
@@ -353,7 +610,19 @@ def test_qhull_failure_on_flat_hull_vertices_reports_unavailable_arithmetic() ->
 
 
 def test_custom_geometry_capability_receives_the_effective_override() -> None:
-    """Typed custom proofs honor a direct cap override through the shared policy."""
+    """Typed custom proofs honor a direct cap override through the shared policy.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents custom geometry proofs from ignoring direct work-cap overrides.
+    """
 
     class Geometry:
         """Minimal custom bounded-comparison controlled test example with a three-cell proof."""
@@ -361,17 +630,58 @@ def test_custom_geometry_capability_receives_the_effective_override() -> None:
         bounds = Box([0], [1])
 
         def _prove(self, policy: GeometryWorkPolicy) -> None:
-            """Complete the three-cell proof only if it fits the scoped cap."""
+            """Complete the three-cell proof only if it fits the scoped cap.
+
+            Parameters
+            ----------
+            policy : GeometryWorkPolicy
+                Scoped geometry work limits and comparison precision for the controlled proof.
+
+            Returns
+            -------
+            None
+                No return value.
+            """
             if policy.maximum_cells < 3:
                 raise ValueError("maximum_cells")
 
-        def geometry_change(self, other: object, *, policy: GeometryWorkPolicy) -> float:
-            """Use the bounded proof to establish unchanged geometry."""
+        def geometry_change(self, other: Geometry, *, policy: GeometryWorkPolicy) -> float:
+            """Use the bounded proof to establish unchanged geometry.
+
+            Parameters
+            ----------
+            other : Geometry
+                Other instance of the same controlled geometry used for comparison. Unused by this
+                callback.
+            policy : GeometryWorkPolicy
+                Scoped geometry work limits and comparison precision for the controlled proof.
+
+            Returns
+            -------
+            float
+                Zero change after the controlled three-cell proof fits the supplied policy;
+                otherwise the helper raises.
+            """
             self._prove(policy)
             return 0.0
 
-        def is_geometry_subset_of(self, other: object, *, policy: GeometryWorkPolicy) -> bool:
-            """Use the bounded proof to establish containment."""
+        def is_geometry_subset_of(self, other: Geometry, *, policy: GeometryWorkPolicy) -> bool:
+            """Use the bounded proof to establish containment.
+
+            Parameters
+            ----------
+            other : Geometry
+                Other instance of the same controlled geometry used for comparison. Unused by this
+                callback.
+            policy : GeometryWorkPolicy
+                Scoped geometry work limits and comparison precision for the controlled proof.
+
+            Returns
+            -------
+            bool
+                True after the controlled three-cell containment proof fits its policy; otherwise
+                the helper raises.
+            """
             self._prove(policy)
             return True
 

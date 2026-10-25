@@ -11,7 +11,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import pickle
-from collections.abc import Callable
 from dataclasses import replace
 
 import numpy as np
@@ -38,9 +37,27 @@ from designopt.sso.regions.geometry import (
     "region_type", [BoundingBoxRegion, PlanarRegion, CornerRemovalRegion, ConvexHullRegion]
 )
 def test_ungenerated_regions_enforce_outer_bounds_and_unavailable_measure(
-    region_type: type,
+    region_type: type[BoundingBoxRegion]
+    | type[ConvexHullRegion]
+    | type[PlanarRegion]
+    | type[CornerRemovalRegion],
 ) -> None:
-    """An ungenerated region keeps outer-domain membership and reports no measure."""
+    """An ungenerated region keeps outer-domain membership and reports no measure.
+
+    Parameters
+    ----------
+    region_type : type
+        Candidate-region class selected by pytest for the same public behavior.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents ungenerated regions from escaping bounds or claiming a known measure.
+    """
     region = region_type(Box(np.zeros(2), np.ones(2)))
     classification = region.classify(np.array([[-1.0, -1.0], [0.5, 0.5], [2.0, 2.0]]))
     np.testing.assert_array_equal(classification.is_inside, [False, True, False])
@@ -53,8 +70,28 @@ def test_ungenerated_regions_enforce_outer_bounds_and_unavailable_measure(
 @pytest.mark.parametrize(
     "region_type", [BoundingBoxRegion, ConvexHullRegion, PlanarRegion, CornerRemovalRegion]
 )
-def test_candidate_bounds_require_positive_width(region_type: type) -> None:
-    """A zero-width design interval cannot define a candidate domain."""
+def test_candidate_bounds_require_positive_width(
+    region_type: type[BoundingBoxRegion]
+    | type[ConvexHullRegion]
+    | type[PlanarRegion]
+    | type[CornerRemovalRegion],
+) -> None:
+    """A zero-width design interval cannot define a candidate domain.
+
+    Parameters
+    ----------
+    region_type : type
+        Candidate-region class selected by pytest for the same public behavior.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents zero-width coordinates from defining candidate domains.
+    """
     with pytest.raises(ValueError, match="positive width"):
         region_type(Box(np.array([0.0, 1.0]), np.array([1.0, 1.0])))
 
@@ -73,14 +110,54 @@ def test_candidate_bounds_require_positive_width(region_type: type) -> None:
     [Box(np.array([-0.5, 0.0]), np.array([0.5, 1.0])), Box(np.zeros(3), np.ones(3))],
 )
 def test_region_rejects_a_stored_box_outside_its_domain(
-    region_type: type, field: str, envelope: Box
+    region_type: type[BoundingBoxRegion]
+    | type[ConvexHullRegion]
+    | type[PlanarRegion]
+    | type[CornerRemovalRegion],
+    field: str,
+    envelope: Box,
 ) -> None:
-    """A stored candidate or proposal box must lie in the domain and match its dimension."""
+    """A stored candidate or proposal box must lie in the domain and match its dimension.
+
+    Parameters
+    ----------
+    region_type : type
+        Candidate-region class selected by pytest for the same public behavior.
+    field : str
+        Stored box field that must reject an outside or dimension-mismatched envelope.
+    envelope : Box
+        Deliberately outside or wrong-dimensional stored box.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents stored envelopes from escaping or mismatching the design domain.
+    """
     with pytest.raises(ValueError, match=field):
         region_type(Box(np.zeros(2), np.ones(2)), **{field: envelope})
 
 
 def test_bounding_box_fit_and_growth() -> None:
+    """Fit only inside rows, then expand the box within its unit domain.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents box fits from using rejected rows or growing beyond outer bounds.
+
+    The retained extrema are (0.2, 0.3) and (0.7, 0.8). Growth by 0.2 moves each face and
+    clips it to [0, 1].
+    """
     region = BoundingBoxRegion.fit(
         Box(np.zeros(2), np.ones(2)),
         np.array([[0.2, 0.3], [0.7, 0.8], [0.9, 0.1]]),
@@ -97,9 +174,20 @@ def test_bounding_box_fit_and_growth() -> None:
 def test_bounding_box_generation_slack_update_and_growth() -> None:
     """Generation encloses the two kept points; slack expands only the sampling proposal.
 
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents proposal slack from changing retained box geometry and measure.
+
     The kept corners [0, 0] and [2, 1] define area two. Unit slack permits the full supplied
-    proposal domain. Replacement evidence moves the retained upper endpoint to two.
-    Growth by one quarter of the five-unit domain adds 1.25 on each side, clipped at minus one.
+    proposal domain. Replacement evidence moves the retained upper endpoint to two. Growth
+    by one quarter of the five-unit domain adds 1.25 on each side, clipped at minus one.
     """
 
     points = np.array(
@@ -130,14 +218,43 @@ def test_bounding_box_generation_slack_update_and_growth() -> None:
 
 
 def test_expanded_fitted_box_samples_new_envelope() -> None:
-    """A fitted box's proposal envelope follows its expanded geometry."""
+    """A fitted box's proposal envelope follows its expanded geometry.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents fitted-box growth from retaining a stale sampling envelope.
+    """
     region = BoundingBoxRegion.fit(Box([0], [1]), [[0.4], [0.6]], [True, True]).expanded(0.2)
     np.testing.assert_allclose(region.sampling_box.as_array(), [[0.2], [0.8]], atol=1e-12)
 
 
 @pytest.mark.parametrize("constructor", [BoundingBoxRegion, ConvexHullRegion])
-def test_generate_replaces_update_accumulates(constructor: Callable[..., object] | None) -> None:
-    """Regeneration discards prior evidence while incremental update retains it."""
+def test_generate_replaces_update_accumulates(
+    constructor: type[BoundingBoxRegion] | type[ConvexHullRegion],
+) -> None:
+    """Regeneration discards prior evidence while incremental update retains it.
+
+    Parameters
+    ----------
+    constructor : type
+        Bounding-box or convex-hull region constructor selected by pytest.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents regeneration and incremental update from sharing evidence semantics.
+    """
     first = constructor(Box([0], [1])).generated([[0.1], [0.4]])
     replacement = first.generated([[0.6], [0.9]])
     update = first.update_candidate_space([[0.6], [0.9]])
@@ -147,14 +264,49 @@ def test_generate_replaces_update_accumulates(constructor: Callable[..., object]
 
 @pytest.mark.parametrize("labels", [[np.nan, 1], [2, 1], ["yes", "no"], [1 + 0j, 0j]])
 @pytest.mark.parametrize("region_type", [BoundingBoxRegion, ConvexHullRegion])
-def test_fitting_rejects_corrupt_raw_labels(labels: object, region_type: type) -> None:
-    """Public fits reject invalid labels before Boolean conversion."""
+def test_fitting_rejects_corrupt_raw_labels(
+    labels: list[float | int | complex | str],
+    region_type: type[BoundingBoxRegion]
+    | type[ConvexHullRegion]
+    | type[PlanarRegion]
+    | type[CornerRemovalRegion],
+) -> None:
+    """Public fits reject invalid labels before Boolean conversion.
+
+    Parameters
+    ----------
+    labels : list
+        Deliberately invalid membership labels, including nonbinary or nonreal values.
+    region_type : type
+        Candidate-region class selected by pytest for the same public behavior.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents invalid labels from silently becoming Boolean fit evidence.
+    """
     with pytest.raises(ValueError, match="is_inside"):
         region_type.fit(Box([0], [1]), [[0], [1]], labels)
 
 
 def test_box_fit_rejects_inside_evidence_outside_declared_domain() -> None:
-    """An outer-domain row cannot survive as an active inside design."""
+    """An outer-domain row cannot survive as an active inside design.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents out-of-domain designs from being retained as inside box evidence.
+    """
     with pytest.raises(ValueError, match="inside"):
         BoundingBoxRegion.fit(Box([0], [1]), [[-1], [0.5]], [1, 1])
     region = BoundingBoxRegion.fit(Box([0], [1]), [[-1], [0.5], [0.75]], [0, 1, 1])
@@ -162,7 +314,19 @@ def test_box_fit_rejects_inside_evidence_outside_declared_domain() -> None:
 
 
 def test_box_apply_restricts_old_evidence_and_new_labels_override_duplicates() -> None:
-    """Removed history cannot stretch a freshly trimmed sample-backed box."""
+    """Removed history cannot stretch a freshly trimmed sample-backed box.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents removed or duplicate history from stretching a newly trimmed box.
+    """
     bounds = Box(np.array([0.0]), np.array([1.0]))
     original = BoundingBoxRegion.fit(bounds, [[0.0], [0.5], [1.0]], [True, True, True])
     updated = original.apply_trimming([[0.2], [0.8], [1.0]], [True, True, False], ())
@@ -179,7 +343,19 @@ def test_box_apply_restricts_old_evidence_and_new_labels_override_duplicates() -
 
 
 def test_box_trial_copy_ranks_like_the_full_refit_without_evidence() -> None:
-    """A box trial copy has the full refit's box, membership, and measure, but no evidence."""
+    """A box trial copy has the full refit's box, membership, and measure, but no evidence.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents lightweight box trials from changing full-refit membership or ranking.
+    """
     bounds = Box(np.array([0.0]), np.array([1.0]))
     original = BoundingBoxRegion.fit(bounds, [[0.0], [0.5], [1.0]], [True, True, True])
     arguments = ([[0.2], [0.8], [1.0]], [True, True, False], ())
@@ -201,7 +377,19 @@ def test_box_trial_copy_ranks_like_the_full_refit_without_evidence() -> None:
 
 
 def test_box_outside_only_update_retains_other_history() -> None:
-    """An outside-only label update removes its duplicate while preserving other rows."""
+    """An outside-only label update removes its duplicate while preserving other rows.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents an outside-only update from deleting unrelated retained history.
+    """
     bounds = Box(np.array([0.0]), np.array([1.0]))
     original = BoundingBoxRegion.fit(bounds, [[0.0], [0.5], [1.0]], [True, True, True])
     updated = original.apply_trimming([[1.0]], [False], ())
@@ -212,6 +400,21 @@ def test_box_outside_only_update_retains_other_history() -> None:
 
 
 def test_convex_hull_membership() -> None:
+    """Distinguish a triangle's interior from a point inside only its bounding box.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents convex-hull membership from using the rectangular envelope alone.
+
+    Convex-hull membership requires every facet inequality, not only coordinate bounds.
+    """
     points = np.array([[0, 0], [1, 0], [0, 1], [0.2, 0.2]])
     region = ConvexHullRegion.fit(Box(np.zeros(2), np.ones(2)), points, np.ones(4, dtype=bool))
     classification = region.classify([[0.2, 0.2], [0.8, 0.8]])
@@ -219,7 +422,22 @@ def test_convex_hull_membership() -> None:
 
 
 def test_convex_hull_shape_marks_only_vertices_and_uses_physical_units() -> None:
-    """Retain interior active designs without calling them shape vertices."""
+    """Retain interior active designs without calling them shape vertices.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents interior evidence from becoming shape vertices or changing physical area.
+
+    The right triangle has perpendicular sides 10 and 100, so its area is 10 * 100 / 2 =
+    500.
+    """
 
     points = np.array(
         [[10, 100], [20, 100], [10, 200], [12, 120]],
@@ -264,7 +482,30 @@ def test_convex_hull_classification_is_translation_and_scale_invariant(
 ) -> None:
     """A transformed unit square classifies the same transformed queries in every hull setting.
 
-    The center is inside, a point beyond one edge is outside, and a vertex stays on the hull.
+    Parameters
+    ----------
+    scale : float
+        Finite coordinate or objective scale used by the controlled numerical fixture.
+    transform : numpy.ndarray
+        Worksheet transform called with an archive member name and its XML bytes.
+    translation : numpy.ndarray
+        Finite translation vector applied equally to hull evidence and query designs.
+    normalize_variables : bool
+        Whether to compute the controlled geometry in normalized coordinates.
+    reverse_vertices : bool
+        Whether to reverse the supplied hull-evidence row order.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents coordinate transforms or vertex order from changing hull classification.
+
+    The center is inside, a point beyond one edge is outside, and a vertex stays on the
+    hull.
     """
     vertices = scale * (_SQUARE @ transform.T) + translation
     queries = np.array([[0.5, 0.5], [1.5, 0.5], [1.0, 1.0], [-0.25, 0.5]])
@@ -283,7 +524,22 @@ def test_convex_hull_classification_is_translation_and_scale_invariant(
 
 
 def test_normalized_anisotropic_hull_is_immutable_and_has_analytic_measure() -> None:
-    """Normalization supports a rectangle with widely different units."""
+    """Normalization supports a rectangle with widely different units.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents anisotropic normalization from corrupting measure or mutable geometry.
+
+    The rectangle's physical widths are one and 1e-15. Their product gives area 1e-15 after
+    normalized fitting.
+    """
     points = np.array([[0, 0], [1, 0], [1, 1e-15], [0, 1e-15]])
     region = ConvexHullRegion.fit(
         Box([0, 0], [1, 1e-15]), points, np.ones(4, dtype=bool), normalize_variables=True
@@ -297,7 +553,22 @@ def test_normalized_anisotropic_hull_is_immutable_and_has_analytic_measure() -> 
 
 
 def test_balanced_simplex_has_analytic_normalized_measure() -> None:
-    """A four-dimensional unit simplex has fraction 1/24 in a unit-volume box."""
+    """A four-dimensional unit simplex has fraction 1/24 in a unit-volume box.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents balanced coordinate scales from changing a simplex's analytic volume.
+
+    A d-dimensional unit simplex has volume 1/d!. The product of the chosen physical widths
+    is one.
+    """
     widths = np.array([1e3, 1e3, 1e-3, 1e-3])
     points = np.vstack((np.zeros(4), np.diag(widths)))
     hull = ConvexHullRegion.fit(
@@ -308,7 +579,19 @@ def test_balanced_simplex_has_analytic_normalized_measure() -> None:
 
 
 def test_subnormal_normalized_hull_reports_unrepresentable_physical_facets() -> None:
-    """The finite length cannot justify infinite inverse-width facet coefficients."""
+    """The finite length cannot justify infinite inverse-width facet coefficients.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents unrepresentable physical facets from appearing as valid hull geometry.
+    """
     with pytest.raises(GeometryUnavailableError, match="physical hull facet") as caught:
         ConvexHullRegion.fit(
             Box([0.0], [1e-320]), [[2e-321], [8e-321]], [True, True], normalize_variables=True
@@ -319,12 +602,23 @@ def test_subnormal_normalized_hull_reports_unrepresentable_physical_facets() -> 
 def test_thin_normalized_hull_reports_facets_that_disagree_with_its_evidence() -> None:
     """The unit coordinate (y + 1.5) / 3 of this triangle lies near 0.5.
 
-    A normalized fit computes the facet offsets at this magnitude and transforms them back to
-    physical coordinates, so each physical offset rounds by up to about 1e-16. The physical
-    allowance is 64 * eps times the largest of |x| @ |normal|, |normal| @ ptp(points), and
-    |offset|. The triangle lies at y = 0 and is 1e-4 thick, so for a slanted facet these terms
-    are at most 1e-4 and the allowance is about 1.4e-18. The vertex residuals of the slanted
-    facets, about 8.7e-17, exceed it about 60 times.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents inconsistent transformed facets from silently disagreeing with evidence.
+
+    A normalized fit computes the facet offsets at this magnitude and transforms them back
+    to physical coordinates, so each physical offset rounds by up to about 1e-16. The
+    physical allowance is 64 * eps times the largest of |x| @ |normal|, |normal| @
+    ptp(points), and |offset|. The triangle lies at y = 0 and is 1e-4 thick, so for a
+    slanted facet these terms are at most 1e-4 and the allowance is about 1.4e-18. The
+    vertex residuals of the slanted facets, about 8.7e-17, exceed it about 60 times.
     """
     with pytest.raises(GeometryUnavailableError) as caught:
         ConvexHullRegion.fit(
@@ -341,7 +635,25 @@ def test_thin_normalized_hull_reports_facets_that_disagree_with_its_evidence() -
 def test_square_hull_growth_preserves_direction_after_unit_change(
     width: float, normalize_direction: bool
 ) -> None:
-    """Positive growth expands a symmetric square by a Euclidean unit direction."""
+    """Positive growth expands a symmetric square by a Euclidean unit direction.
+
+    Parameters
+    ----------
+    width : float
+        Finite positive domain width; cases change physical units without changing unit
+        coordinates.
+    normalize_direction : bool
+        Whether hull growth normalizes directions by domain widths.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents unit changes from reversing or rescaling symmetric hull growth.
+    """
     domain = Box([0.0, 0.0], [width, width])
     points = width * np.array([[0.4, 0.4], [0.6, 0.4], [0.4, 0.6], [0.6, 0.6]])
     region = ConvexHullRegion.fit(
@@ -361,7 +673,19 @@ def test_square_hull_growth_preserves_direction_after_unit_change(
 
 
 def test_hull_membership_tolerance_is_retained_and_outer_bounds_stay_hard() -> None:
-    """A chosen facet tolerance accepts nearby hull points inside the outer domain."""
+    """A chosen facet tolerance accepts nearby hull points inside the outer domain.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents retained facet tolerance from relaxing the hard outer domain.
+    """
     points = [[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]]
     region = ConvexHullRegion.fit(
         Box([0, 0], [1, 1]), points, [1, 1, 1, 1], classification_tolerance=0.01
@@ -376,7 +700,20 @@ def test_hull_membership_tolerance_is_retained_and_outer_bounds_stay_hard() -> N
 
 
 def test_hull_pickle_retains_independent_read_only_geometry() -> None:
-    """Hull vertices and facets remain independent copies after saving and restoring the region."""
+    """Hull vertices and facets remain independent copies after saving and restoring the
+    region.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents pickle restoration from exposing mutable or aliased hull arrays.
+    """
     points = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=float)
     region = ConvexHullRegion.fit(Box([0, 0], [1, 1]), points, [1, 1, 1, 1])
     points[:] = 0.5
@@ -389,7 +726,19 @@ def test_hull_pickle_retains_independent_read_only_geometry() -> None:
 
 
 def test_hull_apply_restricts_history_using_new_inside_evidence() -> None:
-    """A new triangle removes old corner evidence while retaining interior history."""
+    """A new triangle removes old corner evidence while retaining interior history.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents trimmed hull history from retaining excluded corners or duplicate labels.
+    """
     bounds = Box(np.zeros(2), np.ones(2))
     original = ConvexHullRegion.fit(
         bounds,
@@ -415,7 +764,19 @@ def test_hull_apply_restricts_history_using_new_inside_evidence() -> None:
 
 
 def test_hull_inside_only_update_can_use_full_dimensional_history() -> None:
-    """A sparse all-inside update merges history without requiring a separate fresh hull."""
+    """A sparse all-inside update merges history without requiring a separate fresh hull.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents sparse inside-only updates from discarding full-dimensional history.
+    """
     bounds = Box(np.zeros(2), np.ones(2))
     original = ConvexHullRegion.fit(
         bounds,
@@ -430,7 +791,19 @@ def test_hull_inside_only_update_can_use_full_dimensional_history() -> None:
 
 
 def test_normalized_hull_apply_preserves_a_full_dimensional_tiny_span() -> None:
-    """Normalization keeps a thin physical triangle representable during trimming."""
+    """Normalization keeps a thin physical triangle representable during trimming.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents normalized trimming from collapsing a representable tiny-span triangle.
+    """
     bounds = Box([0.0, 0.0], [1e-18, 1.0])
     region = ConvexHullRegion(bounds, normalize_variables=True).initialize_from_box(bounds)
     trial = region.apply_trimming(
@@ -447,9 +820,20 @@ def test_normalized_hull_apply_preserves_a_full_dimensional_tiny_span() -> None:
 def test_pending_hull_is_its_box_and_a_consistent_refresh_keeps_the_box() -> None:
     """A hull initialized from [0.3, 0.7]^2 is that box until evidence removes volume.
 
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents pending hull refresh from shrinking an unchanged seed box.
+
     Its measure is the box area 0.16, and growth by 0.1 moves each face to [0.2, 0.8]^2 with
-    area 0.36. Interior samples that are all inside fit the box corners too, so the refreshed
-    hull keeps the area 0.36 instead of shrinking to the sample hull.
+    area 0.36. Interior samples that are all inside fit the box corners too, so the
+    refreshed hull keeps the area 0.36 instead of shrinking to the sample hull.
     """
     bounds = Box([0.0, 0.0], [1.0, 1.0])
     region = ConvexHullRegion(bounds).initialize_from_box(Box([0.3, 0.3], [0.7, 0.7]))
@@ -465,7 +849,19 @@ def test_pending_hull_is_its_box_and_a_consistent_refresh_keeps_the_box() -> Non
 
 
 def test_flat_pending_hull_has_flat_box_membership_and_zero_measure() -> None:
-    """A point seed is the point: it accepts only itself and has measure zero."""
+    """A point seed is the point: it accepts only itself and has measure zero.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents a point seed from admitting other points or claiming positive measure.
+    """
     region = ConvexHullRegion(Box([0.0, 0.0], [1.0, 1.0])).initialize_from_box(
         Box([0.4, 0.5], [0.4, 0.5])
     )
@@ -476,7 +872,19 @@ def test_flat_pending_hull_has_flat_box_membership_and_zero_measure() -> None:
 
 
 def test_pending_hull_fit_beyond_the_corner_limit_reports_work_limit() -> None:
-    """A 17-variable box has 2**17 = 131,072 corners, more than the limit of 100,000."""
+    """A 17-variable box has 2**17 = 131,072 corners, more than the limit of 100,000.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents pending-hull corner enumeration from exceeding its explicit work limit.
+    """
     bounds = Box(np.zeros(17), np.ones(17))
     region = ConvexHullRegion(bounds).initialize_from_box(bounds)
     with pytest.raises(GeometryUnavailableError) as unavailable:
@@ -487,8 +895,20 @@ def test_pending_hull_fit_beyond_the_corner_limit_reports_work_limit() -> None:
 def test_hull_variant_score_policy_changes_the_score_but_not_the_labels() -> None:
     """The point (1.2, 0.5) violates only the facet x <= 1 of the unit square, by 0.2.
 
-    The default variant score is the Euclidean norm of the facet violations, 0.2. With weight
-    three, the norm becomes 0.6. Inside rows score the negative geometric mean of their margins.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents hull variant scoring from changing labels or ignoring score weights.
+
+    The default variant score is the Euclidean norm of the facet violations, 0.2. With
+    weight three, the norm becomes 0.6. Inside rows score the negative geometric mean of
+    their margins.
     """
     square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
     domain = Box([-1.0, -1.0], [2.0, 2.0])
@@ -508,15 +928,44 @@ def test_hull_variant_score_policy_changes_the_score_but_not_the_labels() -> Non
 
 
 @pytest.mark.parametrize("scores", [[np.nan, -1.0], [1j, -1.0], ["low", "high"]])
-def test_analytical_scores_that_are_not_real_numbers_raise(scores: list[object]) -> None:
-    """A NaN, complex, or text score is a failed evaluation, not an outside label."""
+def test_analytical_scores_that_are_not_real_numbers_raise(
+    scores: list[float | complex | str],
+) -> None:
+    """A NaN, complex, or text score is a failed evaluation, not an outside label.
+
+    Parameters
+    ----------
+    scores : list
+        Invalid analytical scores containing NaN, complex values, or text.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents malformed analytical scores from silently becoming outside labels.
+    """
     region = AnalyticalRegion(Box([0.0], [1.0]), score_function=lambda samples: scores)
     with pytest.raises(ValueError, match="real scores without NaN"):
         region.classify([[0.2], [0.8]])
 
 
 def test_analytical_infinite_scores_keep_their_labels() -> None:
-    """Negative infinity is inside and positive infinity is outside."""
+    """Negative infinity is inside and positive infinity is outside.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents infinite analytical scores from losing their satisfaction signs.
+    """
     region = AnalyticalRegion(
         Box([0.0], [1.0]), score_function=lambda samples: np.array([-np.inf, np.inf])
     )
@@ -524,7 +973,19 @@ def test_analytical_infinite_scores_keep_their_labels() -> None:
 
 
 def test_analytical_region_supports_queries_but_rejects_mutation() -> None:
-    """Expose the minimal required interface while keeping test-only limits explicit."""
+    """Expose the minimal required interface while keeping test-only limits explicit.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents analytical queries from allowing mutation or unsupported updates.
+    """
 
     definition = RegionDefinition(
         np.array([[0.25], [0.75]]),
@@ -562,34 +1023,102 @@ def test_analytical_region_supports_queries_but_rejects_mutation() -> None:
 
 
 def test_definition_rejects_nonfinite_evidence() -> None:
-    """Public evidence records reject a NaN coordinate at construction."""
+    """Public evidence records reject a NaN coordinate at construction.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents nonfinite coordinates from entering region evidence records.
+    """
     with pytest.raises(ValueError, match="finite"):
         RegionDefinition([[np.nan]], [True])
 
 
 @pytest.mark.parametrize("labels", [[np.nan], [2], [1j], ["yes"]])
-def test_definition_rejects_labels_that_are_not_binary(labels: object) -> None:
-    """NaN, integer two, complex, and text labels cannot become region membership."""
+def test_definition_rejects_labels_that_are_not_binary(
+    labels: list[float | int | complex | str],
+) -> None:
+    """NaN, integer two, complex, and text labels cannot become region membership.
+
+    Parameters
+    ----------
+    labels : list
+        Deliberately invalid membership labels, including nonbinary or nonreal values.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents nonbinary labels from silently entering region evidence records.
+    """
     with pytest.raises(ValueError, match="is_inside"):
         RegionDefinition([[0.0]], labels)
 
 
 @pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
 def test_region_update_rejects_nonfinite_design_coordinates(value: float) -> None:
-    """A NaN or infinite coordinate is rejected at the common sample boundary."""
+    """A NaN or infinite coordinate is rejected at the common sample boundary.
+
+    Parameters
+    ----------
+    value : float
+        NaN, positive infinity, or negative infinity used as a design coordinate.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents nonfinite design coordinates from reaching region updates.
+    """
     with pytest.raises(ValueError, match="samples"):
         PlanarRegion(Box([0], [1])).update_candidate_space([[value]])
 
 
 def test_region_equality_uses_exact_sample_shape_and_content() -> None:
-    """Ordinary snapshot equality remains exact rather than numerically approximate."""
+    """Ordinary snapshot equality remains exact rather than numerically approximate.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents approximate or shape-blind equality of region evidence snapshots.
+    """
     first = RegionDefinition([[0.2], [0.8]], [1, 1])
     assert first == RegionDefinition(np.array([[0.2], [0.8]]), [True, True])
     assert first != RegionDefinition([[0.2], [0.800000000001]], [1, 1])
 
 
 def test_component_layout_rejects_lossy_or_incomplete_inputs() -> None:
-    """Indices and dimensions are validated before integer conversion."""
+    """Indices and dimensions are validated before integer conversion.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents lossy component-index conversion and incomplete coordinate coverage.
+    """
 
     with pytest.raises(ValueError, match="finite nonnegative integers"):
         ComponentLayout((np.array([0.9]), np.array([1.1])), 2)
@@ -602,7 +1131,19 @@ def test_component_layout_rejects_lossy_or_incomplete_inputs() -> None:
 
 
 def test_component_layout_stores_read_only_snapshots() -> None:
-    """Caller aliases and returned arrays cannot change a read-only layout."""
+    """Caller aliases and returned arrays cannot change a read-only layout.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents caller aliases from mutating stored component indices.
+    """
 
     source = np.array([0, 1])
     layout = ComponentLayout((source,), 2)

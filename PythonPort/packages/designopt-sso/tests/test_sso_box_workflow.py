@@ -13,9 +13,11 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable
+from typing import Never
 
 import numpy as np
 import pytest
+from numpy.typing import ArrayLike
 
 from designopt.core import DesignEvaluation
 from designopt.core.geometry import Box
@@ -27,6 +29,7 @@ from designopt.sso import (
     MappingEvaluator,
     SsoTerminationReason,
     TrimmingOrderMode,
+    TrimmingPasses,
     growth_rate_adaptation_linear,
     growth_rate_adaptation_volume,
     growth_rate_adaptation_volume_conservative,
@@ -37,18 +40,64 @@ from designopt.sso import (
 
 
 def _good(points: np.ndarray) -> DesignEvaluation:
-    """Return strictly good, physically feasible labels for every controlled row."""
+    """Return strictly good, physically feasible labels for every controlled row.
+
+    Parameters
+    ----------
+    points : numpy.ndarray
+        Finite real design coordinates, with one design per row.
+
+    Returns
+    -------
+    DesignEvaluation
+        One performance column and one physical column both equal to -1, with one row per
+        design.
+
+    Notes
+    -----
+    Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
+    physical matrix means no physical requirements. Positive infinity marks model rejection.
+    """
     return DesignEvaluation(-np.ones((len(points), 1)), -np.ones((len(points), 1)))
 
 
-def _fixed_sampler(points: object) -> Callable[[Box, int, np.random.Generator], np.ndarray]:
-    """Create a box sampler for a controlled example with literal values."""
+def _fixed_sampler(points: ArrayLike) -> Callable[[Box, int, np.random.Generator], np.ndarray]:
+    """Create a box sampler for a controlled example with literal values.
+
+    Parameters
+    ----------
+    points : ArrayLike
+        Finite real design coordinates, with one design per row.
+
+    Returns
+    -------
+    callable
+        Box-sampling callback returning a copy of the captured real design matrix,
+        independently of its requested count.
+    """
     values = np.asarray(points, dtype=float)
     return lambda box, count, rng: values.copy()
 
 
 def _constant(samples: np.ndarray) -> DesignEvaluation:
-    """Return a satisfying one-requirement evaluation for controlled rows."""
+    """Return a satisfying one-requirement evaluation for controlled rows.
+
+    Parameters
+    ----------
+    samples : numpy.ndarray
+        Finite real design matrix with one design per row.
+
+    Returns
+    -------
+    DesignEvaluation
+        One performance column equal to -1 and an empty physical matrix, with one row per
+        design.
+
+    Notes
+    -----
+    Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
+    physical matrix means no physical requirements. Positive infinity marks model rejection.
+    """
     return DesignEvaluation(-np.ones((len(samples), 1)), np.empty((len(samples), 0)))
 
 
@@ -60,7 +109,24 @@ class CircleEvaluator:
     """
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Subtract the squared-radius limit from each sample's squared distance."""
+        """Subtract the squared-radius limit from each sample's squared distance.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite real design matrix with one design per row.
+
+        Returns
+        -------
+        DesignEvaluation
+            One performance column sum(samples**2, axis=1) - 0.5 and no physical requirements,
+            with one row per design.
+
+        Notes
+        -----
+        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
+        physical matrix means no physical requirements. Positive infinity marks model rejection.
+        """
         deficit = (np.sum(samples**2, axis=1) - 0.5)[:, None]
         return DesignEvaluation(deficit, np.empty((samples.shape[0], 0)))
 
@@ -69,13 +135,42 @@ class CountingThresholdEvaluator:
     """Record batch sizes and label designs by their first coordinate."""
 
     def __init__(self, *, all_acceptable: bool = False) -> None:
-        """Initialize an evaluator with optional all-acceptable performance."""
+        """Initialize an evaluator with optional all-acceptable performance.
+
+        Parameters
+        ----------
+        all_acceptable : bool, optional, default=False
+            Whether all performance rows pass while physical feasibility still follows the
+            threshold.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
 
         self.all_acceptable = all_acceptable
         self.batch_sizes: list[int] = []
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Return performance and physical deficits for one sample batch."""
+        """Return performance and physical deficits for one sample batch.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite real design matrix with one design per row.
+
+        Returns
+        -------
+        DesignEvaluation
+            With all_acceptable=False, performance is x - 0.5 and physical is -1. With True,
+            performance is -1 and physical is x - 0.5. The instance records the batch size.
+
+        Notes
+        -----
+        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
+        physical matrix means no physical requirements. Positive infinity marks model rejection.
+        """
 
         self.batch_sizes.append(samples.shape[0])
         performance = (
@@ -89,7 +184,24 @@ class ThresholdEvaluator:
     """Label designs below one half as acceptable and useful."""
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Return the performance deficit of one sample batch."""
+        """Return the performance deficit of one sample batch.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite real design matrix with one design per row.
+
+        Returns
+        -------
+        DesignEvaluation
+            One performance column x - 0.5 and one physical column equal to -1, where x is
+            coordinate zero.
+
+        Notes
+        -----
+        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
+        physical matrix means no physical requirements. Positive infinity marks model rejection.
+        """
 
         deficit = samples[:, 0][:, None] - 0.5
         return DesignEvaluation(deficit, np.full_like(deficit, -1.0))
@@ -99,7 +211,24 @@ class AllBadEvaluator:
     """Reject every supplied sample using a positive performance deficit."""
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Return a strictly positive deficit for every supplied sample."""
+        """Return a strictly positive deficit for every supplied sample.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite real design matrix with one design per row.
+
+        Returns
+        -------
+        DesignEvaluation
+            One performance column equal to +1 and no physical requirements, with one row per
+            design.
+
+        Notes
+        -----
+        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
+        physical matrix means no physical requirements. Positive infinity marks model rejection.
+        """
 
         return DesignEvaluation(
             np.ones((samples.shape[0], 1)),
@@ -108,6 +237,22 @@ class AllBadEvaluator:
 
 
 def test_box_optimizer_reproducible_and_typed() -> None:
+    """Compare seeded runs and verify every saved design, deficit, and trimming label.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents seeded box runs from changing geometry or misaligning saved evidence.
+
+    The circular performance deficit is the squared Euclidean radius minus 0.5. Saved labels
+    must match that formula row by row.
+    """
     domain = Box(np.full(2, -1.0), np.ones(2))
     options = BoxSsoOptions(
         maximum_exploration_iterations=2,
@@ -163,6 +308,17 @@ def test_box_optimizer_reproducible_and_typed() -> None:
 def test_box_run_with_default_options_approaches_the_exact_solution_box() -> None:
     """The seeded default run finds the box x0**2 <= 1, x1**2 <= 0.25 within five percent.
 
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents default box search from losing the analytic independent-interval solution.
+
     The two independent requirements are satisfied exactly on [-1, 1] x [-0.5, 0.5], whose
     side lengths are 2 and 1. Sampled trimming places each bound between a kept and a
     rejected row, so the run can only approach these bounds.
@@ -185,10 +341,33 @@ def test_box_run_with_default_options_approaches_the_exact_solution_box() -> Non
 
 
 def test_box_rejects_outside_samples_before_evaluator() -> None:
-    """A caller-supplied sampler cannot send out-of-domain rows to an evaluator."""
+    """A caller-supplied sampler cannot send out-of-domain rows to an evaluator.
 
-    def evaluator(samples: np.ndarray) -> DesignEvaluation:
-        """Fail if a rejected proposal reaches expensive evaluation."""
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents out-of-domain custom samples from reaching evaluator work.
+    """
+
+    def evaluator(samples: np.ndarray) -> Never:
+        """Fail if a rejected proposal reaches expensive evaluation.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite real design matrix with one design per row. Unused by this callback.
+
+        Returns
+        -------
+        Never
+            No return value. This controlled callback always raises the stated exception.
+        """
         raise AssertionError("outside samples reached evaluator")
 
     with pytest.raises(ValueError, match="sampler"):
@@ -205,10 +384,38 @@ def test_box_rejects_outside_samples_before_evaluator() -> None:
 
 
 def test_box_rejects_expanding_trim_result() -> None:
-    """A custom trimming strategy must restrict its input candidate."""
+    """A custom trimming strategy must restrict its input candidate.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents custom trimming from expanding its input candidate box.
+    """
 
     def trimmer(*args: object, **kwargs: object) -> tuple[Box, float]:
-        """Return an invalid expanded candidate."""
+        """Return an invalid expanded candidate.
+
+        Parameters
+        ----------
+        *args : object
+            Positional arguments of the injected collaborator; their values are not used by this
+            callback. Unused by this callback.
+        **kwargs : object
+            Keyword arguments of the injected collaborator; their values are not used by this
+            callback. Unused by this callback.
+
+        Returns
+        -------
+        tuple
+            Controlled candidate box and its nonnegative scalar measure; deliberately omitted
+            pass diagnostics stay unavailable.
+        """
         return Box([-5], [5]), 10.0
 
     with pytest.raises(ValueError, match="trimmer"):
@@ -227,20 +434,64 @@ def test_box_rejects_expanding_trim_result() -> None:
 
 
 def test_capped_custom_trimmer_must_report_its_completed_passes() -> None:
-    """A capped trim result without pass evidence cannot be reported as complete work."""
+    """A capped trim result without pass evidence cannot be reported as complete work.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents capped custom trimming from claiming work without pass evidence.
+    """
 
     def unreported(
-        samples: object,
-        is_viable: object,
-        order: object,
+        samples: np.ndarray,
+        is_viable: np.ndarray,
+        order: np.ndarray,
         candidate_box: Box,
         *,
-        measure: object,
+        measure: Callable[[Box, float], float],
         slack: float,
-        passes: object,
+        passes: TrimmingPasses,
         controls: BoxTrimmingControls,
     ) -> tuple[Box, float]:
-        """Return the input box without completed-pass or completeness evidence."""
+        """Return the input box without completed-pass or completeness evidence.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite real design matrix with one design per row. Unused by this callback.
+        is_viable : numpy.ndarray
+            Boolean row mask selecting designs that are both acceptable and useful. Unused by
+            this callback.
+        order : numpy.ndarray
+            Zero-based rejected-row indices; each matrix column defines one removal order.
+            Unused by this callback.
+        candidate_box : Box
+            Current candidate box supplied to the trimming callback.
+        measure : callable
+            Box measure callback called with a box and its viable fraction. Unused by this
+            callback.
+        slack : float
+            Fraction in [0, 1] locating the trim between retained and rejected coordinates.
+            Unused by this callback.
+        passes : TrimmingPasses
+            Policy selecting the trimming passes requested by the workflow. Unused by this
+            callback.
+        controls : BoxTrimmingControls
+            Trimming pass limit and other workflow-owned trimming controls. Unused by this
+            callback.
+
+        Returns
+        -------
+        tuple
+            Controlled candidate box and its nonnegative scalar measure; deliberately omitted
+            pass diagnostics stay unavailable.
+        """
         return candidate_box, 1.0
 
     with pytest.raises(ValueError, match="passes_completed"):
@@ -262,13 +513,35 @@ def test_capped_custom_trimmer_must_report_its_completed_passes() -> None:
 def test_cap_that_refuses_the_first_batch_reports_not_run() -> None:
     """A run without an evaluated batch is not-run; the refusing cap stays in the reasons.
 
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents an unfunded first batch from claiming that an optimization ran.
+
     The one-row cap cannot fund a two-row batch, so the run returns its seed without
-    evidence. The termination priority puts not-run first, and termination_reasons keeps
-    the evaluation limit that stopped the work.
+    evidence. The SsoTerminationReason priority puts not-run first, and termination_reasons
+    keeps the evaluation limit that stopped the work.
     """
 
-    def forbidden(samples: np.ndarray) -> DesignEvaluation:
-        """Fail if the unfunded batch reaches the evaluator."""
+    def forbidden(samples: np.ndarray) -> Never:
+        """Fail if the unfunded batch reaches the evaluator.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite real design matrix with one design per row. Unused by this callback.
+
+        Returns
+        -------
+        Never
+            No return value. This controlled callback always raises the stated exception.
+        """
         raise AssertionError("unfunded evaluation")
 
     result = optimize_box(
@@ -331,6 +604,24 @@ def test_exact_evaluation_cap_keeps_specific_termination_reasons(
 ) -> None:
     """A cap reached at the last iteration is an evaluation limit; specific outcomes persist.
 
+    Parameters
+    ----------
+    run : str
+        Controlled exploration or consolidation scenario selected by pytest.
+    reasons : tuple
+        Expected ordered tuple of specific termination reasons.
+    rows : int
+        Number of expected evaluated designs or body rows in the controlled table.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents exact caps from erasing termination reasons or funding partial batches.
+
     The cap never sets the iteration limits, so exploration keeps its 20 iterations. Two-row
     batches under a four-row cap fund two exploration iterations; the next whole batch does
     not fit, and consolidation cannot start. Under a two-row cap, the only funded
@@ -350,10 +641,27 @@ def test_custom_growth_factor_is_clipped_to_the_configured_range(
 ) -> None:
     """A custom growth policy cannot leave the default factor range [0.2, 1.5].
 
-    The first rate 0.1 becomes 0.1 * 1.5 = 0.15 for factor two and 0.1 * 0.2 = 0.02 for zero.
-    The box [0.25, 0.75] grows to [0.15, 0.85], so the measured size increases and the policy
-    runs. Half of the two controlled rows are acceptable, so the full-purity exception does not
-    apply.
+    Parameters
+    ----------
+    factor : float
+        Finite scale or growth factor selected by the controlled case.
+    expected : float
+        Analytically expected scalar, coordinate values, or score for this parameterized
+        case.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents custom growth factors from escaping their configured clip range.
+
+    The first rate 0.1 becomes 0.1 * 1.5 = 0.15 for factor two and 0.1 * 0.2 = 0.02 for
+    zero. The box [0.25, 0.75] grows to [0.15, 0.85], so the measured size increases and the
+    policy runs. Half of the two controlled rows are acceptable, so the full-purity
+    exception does not apply.
     """
     result = optimize_box(
         lambda samples: DesignEvaluation(samples - 0.5, np.empty((len(samples), 0))),
@@ -389,14 +697,30 @@ def test_each_built_in_growth_policy_sets_the_second_exploration_rate(
 ) -> None:
     """Each built-in policy works as ``growth_adaptation`` and gives the hand-calculated rate.
 
+    Parameters
+    ----------
+    policy : callable
+        Scoped geometry work limits and comparison precision for the controlled proof.
+    expected_factor : float
+        Analytically expected multiplier of the first exploration growth rate.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents built-in growth policies from using the wrong geometric-volume ratio.
+
     The initial box [1, 2]**2 grows by 0.125 of the domain width 4 to [0.5, 2.5]**2.
     Relative to the domain volume 16, the grown volume is Vg = 0.25 and the prior volume is
     Vp = 0.0625. Three of the four controlled rows have x0 <= 2, so purity is p = 0.75; the
-    default target is t = 0.7. The acceptable fraction of added volume is
-    a = (Vg * p - Vp) / (Vg - Vp) = 2 / 3; it does not depend on the volume unit. In d = 2
-    dimensions with the minimum exponent m = 1, the exponent is e = d - (d - m) * a = 4 / 3.
-    The second rate is 0.125 times the policy factor; every factor and rate lies inside the
-    default clip ranges.
+    default target is t = 0.7. The acceptable fraction of added volume is a = (Vg * p - Vp)
+    / (Vg - Vp) = 2 / 3; it does not depend on the volume unit. In d = 2 dimensions with the
+    minimum exponent m = 1, the exponent is e = d - (d - m) * a = 4 / 3. The second rate is
+    0.125 times the policy factor; every factor and rate lies inside the default clip
+    ranges.
     """
     result = optimize_box(
         lambda samples: DesignEvaluation(samples[:, :1] - 2.0, np.empty((len(samples), 0))),
@@ -421,10 +745,21 @@ def test_each_built_in_growth_policy_sets_the_second_exploration_rate(
 def test_rollback_reduces_the_next_growth_rate_also_at_full_purity() -> None:
     """Every rolled-back batch multiplies the next rate by min(0.5, minimum_growth_factor).
 
-    Every row has good performance but is physically infeasible. In requirement space Omega2,
-    purity is then one, but no row is useful, so each batch rolls back. The default minimum
-    growth factor 0.2 gives the rates 0.1, 0.02, and 0.004. No batch is accepted, so the
-    returned box keeps no evaluated witness and the run reports ``no-valid-sample``.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents full performance purity from suppressing rollback rate reduction.
+
+    Every row has good performance but is physically infeasible. In requirement space
+    Omega2, purity is then one, but no row is useful, so each batch rolls back. The default
+    minimum growth factor 0.2 gives the rates 0.1, 0.02, and 0.004. No batch is accepted, so
+    the returned box keeps no evaluated witness and the run reports ``no-valid-sample``.
     """
     result = optimize_box(
         lambda samples: DesignEvaluation(-np.ones((len(samples), 1)), np.ones((len(samples), 1))),
@@ -454,6 +789,17 @@ def test_rollback_reduces_the_next_growth_rate_also_at_full_purity() -> None:
 
 def test_custom_box_measure_does_not_change_the_growth_rate() -> None:
     """Growth adaptation compares geometric volumes, not the configured box measure.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents custom trimming measures from changing volume-based growth adaptation.
 
     The squared volume is a valid trimming objective, but its ratios are not volume ratios.
     Both runs see the same first batch, so the second rate equals the volume-policy rate of
@@ -486,14 +832,42 @@ def test_custom_box_measure_does_not_change_the_growth_rate() -> None:
 def test_pure_consolidation_batch_still_applies_iteration_leanness() -> None:
     """Purity skips ordinary trimming, not leanness, under ``LeannessPolicy.ALWAYS``.
 
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents purity-based trim skipping from suppressing required iteration leanness.
+
     Every row has good performance, so purity is one and trimming is skipped. The first row
-    of each batch is physically infeasible, so it is not useful, and leanness moves the lower
-    bound halfway to the nearest kept row: (0.1 + 0.2) / 2 = 0.15 in the unit box, then
-    (0.235 + 0.32) / 2 = 0.2775 in the box [0.15, 1].
+    of each batch is physically infeasible, so it is not useful, and leanness moves the
+    lower bound halfway to the nearest kept row: (0.1 + 0.2) / 2 = 0.15 in the unit box,
+    then (0.235 + 0.32) / 2 = 0.2775 in the box [0.15, 1].
     """
 
     def evaluator(samples: np.ndarray) -> DesignEvaluation:
-        """Return good performance and an infeasible first row."""
+        """Return good performance and an infeasible first row.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite real design matrix with one design per row.
+
+        Returns
+        -------
+        DesignEvaluation
+            Performance -1 for every row. Physical deficit is +1 for the first row and -1 for
+            all remaining rows, each in one column.
+
+        Notes
+        -----
+        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
+        physical matrix means no physical requirements. Positive infinity marks model rejection.
+        """
         physical = np.where(np.arange(len(samples)) == 0, 1.0, -1.0)[:, None]
         return DesignEvaluation(-np.ones((len(samples), 1)), physical)
 
@@ -531,9 +905,28 @@ def test_custom_geometry_change_controls_exploration_convergence(
 ) -> None:
     """A custom metric replaces the normalized endpoint change of the convergence test.
 
+    Parameters
+    ----------
+    metric : callable
+        Distance metric name, or custom geometry-change callback, for the selected
+        controlled case.
+    reason : SsoTerminationReason
+        Expected primary optimization termination reason.
+    count : int
+        Expected number of completed exploration iterations.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents custom geometry metrics from being ignored by exploration convergence.
+
     Every row is acceptable, so each batch keeps its grown box. Growth by 0.1 moves each
-    endpoint by 0.1 in unit coordinates, above the default tolerance 0.01, so the default metric
-    never converges. A metric that returns zero converges after the first batch.
+    endpoint by 0.1 in unit coordinates, above the default tolerance 0.01, so the default
+    metric never converges. A metric that returns zero converges after the first batch.
     """
     result = optimize_box(
         _good,
@@ -556,8 +949,26 @@ def test_custom_geometry_change_controls_exploration_convergence(
 
 
 @pytest.mark.parametrize("bad", [-1.0, np.nan, np.inf, [0.0, 0.0], "small"])
-def test_invalid_custom_geometry_change_is_rejected(bad: object) -> None:
-    """A custom convergence metric must return a finite nonnegative real scalar."""
+def test_invalid_custom_geometry_change_is_rejected(
+    bad: float | complex | list[float] | str | None,
+) -> None:
+    """A custom convergence metric must return a finite nonnegative real scalar.
+
+    Parameters
+    ----------
+    bad : float | complex | list[float] | str | None
+        Deliberately invalid callback result: a negative, nonfinite, nonreal, or nonscalar
+        value.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents invalid geometry-change values from certifying convergence.
+    """
     with pytest.raises(ValueError, match="geometry_change"):
         optimize_box(
             _good,
@@ -577,10 +988,21 @@ def test_invalid_custom_geometry_change_is_rejected(bad: object) -> None:
 def test_saved_geometry_change_is_recorded_under_fixed_iterations() -> None:
     """The save_geometry_change diagnostic records the comparison without convergence.
 
-    Fixed iterations disable exploration convergence, so the comparison runs only on request.
-    Growth by 0.1 moves each endpoint by 0.1 in unit coordinates, and every row is acceptable,
-    so each accepted batch changes the box by 0.1. The diagnostic changes no decision: both
-    runs evaluate both batches and return the same box.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents fixed-iteration runs from ignoring requested geometry diagnostics.
+
+    Fixed iterations disable exploration convergence, so the comparison runs only on
+    request. Growth by 0.1 moves each endpoint by 0.1 in unit coordinates, and every row is
+    acceptable, so each accepted batch changes the box by 0.1. The diagnostic changes no
+    decision: both runs evaluate both batches and return the same box.
     """
     results = [
         optimize_box(
@@ -608,7 +1030,19 @@ def test_saved_geometry_change_is_recorded_under_fixed_iterations() -> None:
 
 
 def test_budget_does_not_evaluate_a_partial_final_batch() -> None:
-    """Stop when the remaining budget cannot fund the scheduled batch."""
+    """Stop when the remaining budget cannot fund the scheduled batch.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents remaining evaluation budgets from funding partial scheduled batches.
+    """
 
     evaluator = CountingThresholdEvaluator()
     options = BoxSsoOptions(
@@ -630,7 +1064,19 @@ def test_budget_does_not_evaluate_a_partial_final_batch() -> None:
 
 
 def test_end_only_leanness_uses_early_final_consolidation_sample() -> None:
-    """Apply final leanness even when purity ends consolidation early."""
+    """Apply final leanness even when purity ends consolidation early.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents early consolidation completion from skipping final-only leanness.
+    """
 
     evaluator = CountingThresholdEvaluator(all_acceptable=True)
 
@@ -639,7 +1085,26 @@ def test_end_only_leanness_uses_early_final_consolidation_sample() -> None:
         number_samples: int,
         rng: np.random.Generator,
     ) -> np.ndarray:
-        """Return one useful and one non-useful point."""
+        """Return one useful and one non-useful point.
+
+        Parameters
+        ----------
+        box : Box
+            Finite box defining the coordinate bounds of the controlled geometry. Unused by this
+            callback.
+        number_samples : int
+            Nonnegative requested sample count, or a literal cell value in workbook fixtures.
+            Unused by this callback.
+        rng : numpy.random.Generator
+            Local NumPy random number generator supplied by the workflow. Unused by this
+            callback.
+
+        Returns
+        -------
+        numpy.ndarray
+            Design matrix whose rows and coordinate values follow the controlled sampling rule
+            stated above.
+        """
 
         del box, number_samples, rng
         return np.array([[0.2], [0.8]])
@@ -664,38 +1129,110 @@ def test_end_only_leanness_uses_early_final_consolidation_sample() -> None:
 
 
 def test_sampling_order_and_trimming_callbacks_are_used() -> None:
-    """Route the box iteration through each configured strategy function."""
+    """Route the box iteration through each configured strategy function.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents configured sampler, orderer, or trimmer callbacks from being bypassed.
+    """
 
     def sampler(
         box: Box,
         number_samples: int,
         rng: np.random.Generator,
     ) -> np.ndarray:
-        """Return a repeatable mixed-performance sample."""
+        """Return a repeatable mixed-performance sample.
+
+        Parameters
+        ----------
+        box : Box
+            Finite box defining the coordinate bounds of the controlled geometry. Unused by this
+            callback.
+        number_samples : int
+            Nonnegative requested sample count, or a literal cell value in workbook fixtures.
+            Unused by this callback.
+        rng : numpy.random.Generator
+            Local NumPy random number generator supplied by the workflow. Unused by this
+            callback.
+
+        Returns
+        -------
+        numpy.ndarray
+            Design matrix whose rows and coordinate values follow the controlled sampling rule
+            stated above.
+        """
 
         del box, number_samples, rng
         return np.array([[0.2], [0.8]])
 
     def orderer(
-        is_exclude: object,
-        score: object,
+        is_exclude: np.ndarray,
+        score: np.ndarray,
         *,
-        mode: object,
+        mode: TrimmingOrderMode,
         rng: np.random.Generator,
     ) -> np.ndarray:
-        """Return the controlled rejected row as the trimming target."""
+        """Return the controlled rejected row as the trimming target.
+
+        Parameters
+        ----------
+        is_exclude : numpy.ndarray
+            Boolean row mask selecting rejected designs for trimming order. Unused by this
+            callback.
+        score : numpy.ndarray
+            Real ranking score per sampled design. Unused by this callback.
+        mode : TrimmingOrderMode
+            Trimming-order direction policy supplied by the workflow. Unused by this callback.
+        rng : numpy.random.Generator
+            Local NumPy random number generator supplied by the workflow. Unused by this
+            callback.
+
+        Returns
+        -------
+        numpy.ndarray
+            Integer matrix of zero-based rejected-row indices, with one removal order per
+            column.
+        """
 
         del is_exclude, score, mode, rng
         return np.array([[1]])
 
     def trimmer(
-        samples: object,
-        is_viable: object,
-        order: object,
+        samples: np.ndarray,
+        is_viable: np.ndarray,
+        order: np.ndarray,
         candidate_box: Box,
         **kwargs: object,
     ) -> tuple[Box, float]:
-        """Return a smaller box from the retained row to expose trimmer forwarding."""
+        """Return a smaller box from the retained row to expose trimmer forwarding.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite real design matrix with one design per row.
+        is_viable : numpy.ndarray
+            Boolean row mask selecting designs that are both acceptable and useful.
+        order : numpy.ndarray
+            Zero-based rejected-row indices; each matrix column defines one removal order.
+        candidate_box : Box
+            Current candidate box supplied to the trimming callback. Unused by this callback.
+        **kwargs : object
+            Keyword arguments of the injected collaborator; their values are not used by this
+            callback. Unused by this callback.
+
+        Returns
+        -------
+        tuple
+            Controlled candidate box and its nonnegative scalar measure; deliberately omitted
+            pass diagnostics stay unavailable.
+        """
 
         del candidate_box, kwargs
         points = np.asarray(samples)
@@ -724,19 +1261,49 @@ def test_sampling_order_and_trimming_callbacks_are_used() -> None:
 
 
 def test_default_box_optimization_orders_both_directions() -> None:
-    """Pass the two-direction mode through the default box trimming loop."""
+    """Pass the two-direction mode through the default box trimming loop.
 
-    modes: list[object] = []
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents default trimming from losing its two-direction ordering policy.
+    """
+
+    modes: list[TrimmingOrderMode] = []
     widths: list[int] = []
 
     def orderer(
-        is_exclude: object,
-        score: object,
+        is_exclude: np.ndarray,
+        score: np.ndarray,
         *,
-        mode: object,
+        mode: TrimmingOrderMode,
         rng: np.random.Generator,
     ) -> np.ndarray:
-        """Record the requested mode and delegate to the shared orderer."""
+        """Record the requested mode and delegate to the shared orderer.
+
+        Parameters
+        ----------
+        is_exclude : numpy.ndarray
+            Boolean row mask selecting rejected designs for trimming order.
+        score : numpy.ndarray
+            Real ranking score per sampled design.
+        mode : TrimmingOrderMode
+            Trimming-order direction policy supplied by the workflow.
+        rng : numpy.random.Generator
+            Local NumPy random number generator supplied by the workflow.
+
+        Returns
+        -------
+        numpy.ndarray
+            Integer matrix of zero-based rejected-row indices, with one removal order per
+            column.
+        """
 
         modes.append(mode)
         order = trimming_order(is_exclude, score, mode=mode, rng=rng)  # type: ignore[arg-type]
@@ -744,7 +1311,26 @@ def test_default_box_optimization_orders_both_directions() -> None:
         return order
 
     def sampler(box: Box, number_samples: int, rng: np.random.Generator) -> np.ndarray:
-        """Return a repeatable mixed-performance sample."""
+        """Return a repeatable mixed-performance sample.
+
+        Parameters
+        ----------
+        box : Box
+            Finite box defining the coordinate bounds of the controlled geometry. Unused by this
+            callback.
+        number_samples : int
+            Nonnegative requested sample count, or a literal cell value in workbook fixtures.
+            Unused by this callback.
+        rng : numpy.random.Generator
+            Local NumPy random number generator supplied by the workflow. Unused by this
+            callback.
+
+        Returns
+        -------
+        numpy.ndarray
+            Design matrix whose rows and coordinate values follow the controlled sampling rule
+            stated above.
+        """
 
         del box, number_samples, rng
         return np.array([[0.2], [0.4], [0.9]])
@@ -771,10 +1357,43 @@ def test_default_box_optimization_orders_both_directions() -> None:
 
 
 def test_box_omega2_trimming_retains_useful_designs() -> None:
-    """Acceptable but physically useless rows cannot displace viable anchors."""
+    """Acceptable but physically useless rows cannot displace viable anchors.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents acceptable but physically useless rows from displacing viable anchors.
+    """
     samples = [[0.5], [0.2], [0.1], [0.9]]
 
     def evaluator(points: np.ndarray) -> DesignEvaluation:
+        """Violate performance for 0.3 < x < 0.7 and physical feasibility for x < 0.6.
+
+        Parameters
+        ----------
+        points : numpy.ndarray
+            Finite real design coordinates, with one design per row.
+
+        Returns
+        -------
+        DesignEvaluation
+            Performance +1 for 0.3 < x < 0.7 and -1 elsewhere; physical deficit is 0.6 - x. This
+            fixture uses one-coordinate design rows.
+
+        Notes
+        -----
+        Both deficit groups must identify useful accepted anchors under the Omega2 requirement-
+        space rule.
+
+        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
+        physical matrix means no physical requirements. Positive infinity marks model rejection.
+        """
         return DesignEvaluation(np.where((points > 0.3) & (points < 0.7), 1.0, -1.0), 0.6 - points)
 
     result = optimize_box(
@@ -795,7 +1414,19 @@ def test_box_omega2_trimming_retains_useful_designs() -> None:
 
 
 def test_consolidation_accepts_pure_enough_box_before_trim() -> None:
-    """Meeting the configured purity preserves the current box before trimming."""
+    """Meeting the configured purity preserves the current box before trimming.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents needless trimming after consolidation already meets its purity target.
+    """
     result = optimize_box(
         lambda points: DesignEvaluation(points - 0.5, -np.ones_like(points)),
         Box([0], [1]),
@@ -817,8 +1448,19 @@ def test_consolidation_accepts_pure_enough_box_before_trim() -> None:
 def test_failed_exploration_never_claims_convergence() -> None:
     """A rolled-back all-bad sample does not prove successful stabilization.
 
-    Every batch rolls back, so the returned box keeps no evaluated acceptable and useful row.
-    The run reports ``no-valid-sample`` instead of a limit.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents rolled-back exploration batches from claiming successful convergence.
+
+    Every batch rolls back, so the returned box keeps no evaluated acceptable and useful
+    row. The run reports ``no-valid-sample`` instead of a limit.
     """
     result = optimize_box(
         lambda points: DesignEvaluation(np.ones_like(points), -np.ones_like(points)),
@@ -837,8 +1479,26 @@ def test_failed_exploration_never_claims_convergence() -> None:
 
 
 @pytest.mark.parametrize("bad", [np.nan, np.inf, -1.0, [1.0], 1j, None, "invalid"])
-def test_initial_measure_rejects_invalid_callback_results(bad: object) -> None:
-    """Even a zero-iteration run validates its measure function."""
+def test_initial_measure_rejects_invalid_callback_results(
+    bad: float | complex | list[float] | str | None,
+) -> None:
+    """Even a zero-iteration run validates its measure function.
+
+    Parameters
+    ----------
+    bad : float | complex | list[float] | str | None
+        Deliberately invalid callback result: a negative, nonfinite, nonreal, or nonscalar
+        value.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents zero-iteration runs from accepting invalid measure callback results.
+    """
     with pytest.raises(ValueError, match="measure"):
         optimize_box(
             _good,
@@ -849,7 +1509,22 @@ def test_initial_measure_rejects_invalid_callback_results(bad: object) -> None:
 
 
 def test_zero_domain_normalization_and_consolidation_growth_are_unavailable() -> None:
-    """Undefined normalization is NaN and consolidation records no growth rate."""
+    """Undefined normalization is NaN and consolidation records no growth rate.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents zero-domain metrics from inventing finite ratios or consolidation growth.
+
+    A zero-width domain has no nonzero measure denominator. Consolidation does not grow the
+    box, so its growth rate is unavailable.
+    """
     result = optimize_box(
         _good,
         [0.5],
@@ -865,7 +1540,19 @@ def test_zero_domain_normalization_and_consolidation_growth_are_unavailable() ->
 
 
 def test_disabled_adaptation_supports_purity_endpoint_and_zero_geometry_tolerance() -> None:
-    """Disabled adaptation permits useful zero-growth and purity endpoint controls."""
+    """Disabled adaptation permits useful zero-growth and purity endpoint controls.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents disabled adaptation from rejecting valid zero-growth endpoint settings.
+    """
     result = optimize_box(
         _good,
         Box([0.4], [0.6]),
@@ -898,13 +1585,46 @@ def test_box_run_continues_after_an_incomplete_trim_and_reports_work_limit(
 ) -> None:
     """A one-pass cap leaves the first trim incomplete; the second trim completes.
 
-    Two-row batches use a four-row evaluation cap in two iterations. The cap therefore
-    ends the run at the end of a two-iteration schedule, or before a third iteration.
-    The incomplete trim takes precedence over the iteration or evaluation limit.
+    Parameters
+    ----------
+    exploration_iterations : int
+        Positive exploration schedule length, allowing two completed batches.
+    evaluation_cap : int | None
+        Optional total row cap; None permits the scheduled evaluation work.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents incomplete trims from stopping later work or hiding work-limit status.
+
+    Two-row batches use a four-row evaluation cap in two iterations. The cap therefore ends
+    the run at the end of a two-iteration schedule, or before a third iteration. The
+    incomplete trim takes precedence over the iteration or evaluation limit.
     """
 
     def evaluator(samples: np.ndarray) -> DesignEvaluation:
-        """Accept designs below 0.5."""
+        """Accept designs below 0.5.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite real design matrix with one design per row.
+
+        Returns
+        -------
+        DesignEvaluation
+            One performance column x - 0.5 and no physical requirements. The boundary x = 0.5 is
+            accepted.
+
+        Notes
+        -----
+        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
+        physical matrix means no physical requirements. Positive infinity marks model rejection.
+        """
         return DesignEvaluation(samples - 0.5, np.empty((len(samples), 0)))
 
     options = BoxSsoOptions(
@@ -934,8 +1654,22 @@ def test_box_run_continues_after_an_incomplete_trim_and_reports_work_limit(
 def test_debug_logging_reports_label_evaluation_counts(caplog: pytest.LogCaptureFixture) -> None:
     """Debug logging includes the observed per-label sample counts.
 
-    The grown box [-0.3, 0.3] lies inside the disk of squared radius 0.5, so all four samples are
-    acceptable.
+    Parameters
+    ----------
+    caplog : pytest.LogCaptureFixture
+        Pytest log capture fixture. It restores the logger levels changed by the test.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents debug diagnostics from losing observed per-label evaluation counts.
+
+    The grown box [-0.3, 0.3] lies inside the disk of squared radius 0.5, so all four
+    samples are acceptable.
     """
 
     options = BoxSsoOptions(
@@ -963,9 +1697,24 @@ def test_box_run_at_standard_info_severity_reports_progress_for_each_iteration(
 ) -> None:
     """``logging_level=logging.INFO`` writes one INFO progress record per iteration.
 
-    ``logging.INFO`` is the standard severity 20. The logger admits DEBUG records here, so only
-    the option threshold excludes the DEBUG label-count records. The grown box [-0.3, 0.3] lies
-    inside the disk of squared radius 0.5, so both iterations sample acceptable designs.
+    Parameters
+    ----------
+    caplog : pytest.LogCaptureFixture
+        Pytest log capture fixture. It restores the logger levels changed by the test.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents standard INFO severity from hiding progress or admitting DEBUG records.
+
+    ``logging.INFO`` is the standard severity 20. The logger admits DEBUG records here, so
+    only the option threshold excludes the DEBUG label-count records. The grown box [-0.3,
+    0.3] lies inside the disk of squared radius 0.5, so both iterations sample acceptable
+    designs.
     """
 
     options = BoxSsoOptions(
@@ -992,7 +1741,22 @@ def test_box_run_at_standard_info_severity_reports_progress_for_each_iteration(
 def test_box_consolidation_warns_and_preserves_candidate_box(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """An all-rejected consolidation sample logs a warning and keeps the candidate box."""
+    """An all-rejected consolidation sample logs a warning and keeps the candidate box.
+
+    Parameters
+    ----------
+    caplog : pytest.LogCaptureFixture
+        Pytest log capture fixture. It restores the logger levels changed by the test.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents all-rejected consolidation from shrinking the box or hiding its warning.
+    """
 
     domain = Box(np.zeros(1), np.ones(1))
     initial = Box(np.zeros(1), np.ones(1))
@@ -1021,7 +1785,22 @@ def test_box_consolidation_warns_and_preserves_candidate_box(
 
 
 def test_box_warning_is_silenced_by_the_logging_level(caplog: pytest.LogCaptureFixture) -> None:
-    """``logging_level='off'`` suppresses the diagnostic."""
+    """``logging_level='off'`` suppresses the diagnostic.
+
+    Parameters
+    ----------
+    caplog : pytest.LogCaptureFixture
+        Pytest log capture fixture. It restores the logger levels changed by the test.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents logging disabled by the caller from emitting box-workflow warnings.
+    """
 
     domain = Box(np.zeros(1), np.ones(1))
     options = BoxSsoOptions(

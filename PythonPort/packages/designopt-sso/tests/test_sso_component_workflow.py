@@ -19,9 +19,10 @@ from typing import Never
 
 import numpy as np
 import pytest
+from numpy.typing import ArrayLike
 
 from designopt.core import DesignEvaluation
-from designopt.core.arrays import FloatArray
+from designopt.core.arrays import BoolArray, FloatArray, IntArray
 from designopt.core.geometry import Box
 from designopt.sso import (
     BoundingBoxRegion,
@@ -51,33 +52,104 @@ from designopt.sso import (
 from designopt.sso.batch import (
     sso_stochastic_options,
 )
-from designopt.sso.models import SsoTerminationReason
+from designopt.sso.models import ComponentSamplingStrategy, SsoTerminationReason
 from designopt.sso.regions import GeometryUnavailableError
 from designopt.sso.regions.base import TrimmingGeometryUnavailableError
 
 
 def accepted(samples: FloatArray) -> DesignEvaluation:
-    """Accept every design through a satisfied performance requirement."""
+    """Accept every design through a satisfied performance requirement.
+
+    Parameters
+    ----------
+    samples : ndarray of float
+        Finite real design matrix with one row per sample and one column per coordinate.
+
+    Returns
+    -------
+    DesignEvaluation
+        Evaluation with performance shape (n, 1) filled with -1 and physical shape (n, 0).
+
+    Notes
+    -----
+    One deficit of -1 satisfies the performance requirement. There are no physical requirement
+    columns.
+    """
     return DesignEvaluation(-np.ones((len(samples), 1)), np.empty((len(samples), 0)))
 
 
-def _good(points: np.ndarray) -> DesignEvaluation:
-    """Return strictly good, physically feasible labels for every controlled row."""
+def _good(points: FloatArray) -> DesignEvaluation:
+    """Return strictly good, physically feasible labels for every controlled row.
+
+    Parameters
+    ----------
+    points : ndarray of float
+        Controlled design rows in global coordinate order.
+
+    Returns
+    -------
+    DesignEvaluation
+        Evaluation with one performance and one physical column, both filled with -1 for every
+        input row.
+
+    Notes
+    -----
+    Both requirement groups receive -1, so every row is jointly acceptable and useful.
+    """
     return DesignEvaluation(-np.ones((len(points), 1)), -np.ones((len(points), 1)))
 
 
-def _fixed_candidate_sampler(points: np.ndarray) -> Callable[..., SamplingResult]:
-    """Return a candidate sampler that supplies the same controlled rows on every call."""
+def _fixed_candidate_sampler(points: FloatArray) -> Callable[..., SamplingResult]:
+    """Return a candidate sampler that supplies the same controlled rows on every call.
+
+    Parameters
+    ----------
+    points : ndarray of float
+        Controlled design rows in global coordinate order.
+
+    Returns
+    -------
+    callable
+        Sampling callback with the controlled row-generation behavior described above.
+
+    Notes
+    -----
+    The returned closure retains the supplied matrix and ignores changing candidates. Callers
+    use it only when those rows lie inside every requested candidate.
+    """
 
     def sampler(
-        regions: object,
-        layout: object,
+        regions: Sequence[CandidateRegion],
+        layout: ComponentLayout,
         count: int,
         rng: np.random.Generator,
         *,
         controls: SamplingControls,
     ) -> SamplingResult:
-        """Return the controlled rows and no padding."""
+        """Return the controlled rows and no padding.
+
+        Parameters
+        ----------
+        regions : Sequence[CandidateRegion]
+            Candidate component regions in layout order. Ignored by this controlled callback.
+        layout : ComponentLayout
+            Component-to-global coordinate mapping and complete design dimension. Ignored by
+            this controlled callback.
+        count : int
+            Requested sample count, a nonnegative integer.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+        controls : SamplingControls
+            Typed work and retention controls supplied at the callback boundary. Ignored by this
+            controlled callback.
+
+        Returns
+        -------
+        SamplingResult
+            Controlled sample rows, padding rows, proposal count, and batch count. No model
+            evaluations occur here.
+        """
         return SamplingResult(points, np.empty((0, points.shape[1])), count, 1)
 
     return sampler
@@ -87,13 +159,42 @@ class CountingThresholdEvaluator:
     """Record batch sizes and label designs by their first coordinate."""
 
     def __init__(self, *, all_acceptable: bool = False) -> None:
-        """Initialize an evaluator with optional all-acceptable performance."""
+        """Initialize an evaluator with optional all-acceptable performance.
+
+        Parameters
+        ----------
+        all_acceptable : bool
+            Whether performance is always satisfied and the threshold instead controls physical
+            feasibility. Default: False.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
 
         self.all_acceptable = all_acceptable
         self.batch_sizes: list[int] = []
 
-    def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Return performance and physical deficits for one sample batch."""
+    def evaluate(self, samples: FloatArray) -> DesignEvaluation:
+        """Return performance and physical deficits for one sample batch.
+
+        Parameters
+        ----------
+        samples : ndarray of float
+            Finite real design matrix with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        DesignEvaluation
+            Evaluation with one column per channel. With all_acceptable enabled, performance is
+            -1 and physical deficit is x0 - 0.5; otherwise the channels exchange these rules.
+
+        Notes
+        -----
+        The selected channel uses x0 - 0.5; the other channel is -1. Batch-size records count
+        actual new model rows.
+        """
 
         self.batch_sizes.append(samples.shape[0])
         performance = (
@@ -106,21 +207,60 @@ class CountingThresholdEvaluator:
 class FixedComponentSampler:
     """Return repeatable evaluated and padding designs."""
 
-    def __init__(self, *, padding: np.ndarray | None = None) -> None:
-        """Store an optional fixed padding array."""
+    def __init__(self, *, padding: FloatArray | None = None) -> None:
+        """Store an optional fixed padding array.
+
+        Parameters
+        ----------
+        padding : ndarray of float | None
+            Fixed full-design padding rows, or None for an empty two-coordinate padding matrix.
+            Default: None.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
 
         self.padding = np.empty((0, 2)) if padding is None else padding
 
     def __call__(
         self,
-        regions: Sequence[object],
+        regions: Sequence[CandidateRegion],
         layout: ComponentLayout,
         number_samples: int,
         rng: np.random.Generator,
         *,
         controls: SamplingControls,
     ) -> SamplingResult:
-        """Generate alternating accepted and rejected evaluated rows."""
+        """Generate alternating accepted and rejected evaluated rows.
+
+        Parameters
+        ----------
+        regions : Sequence[CandidateRegion]
+            Candidate component regions in layout order. Ignored by this controlled callback.
+        layout : ComponentLayout
+            Component-to-global coordinate mapping and complete design dimension.
+        number_samples : int
+            Requested sample count, a nonnegative integer.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+        controls : SamplingControls
+            Typed work and retention controls supplied at the callback boundary. Ignored by this
+            controlled callback.
+
+        Returns
+        -------
+        SamplingResult
+            Controlled sample rows, padding rows, proposal count, and batch count. No model
+            evaluations occur here.
+
+        Notes
+        -----
+        The repeated rows alternate x0 = 0.2 and 0.8. The threshold evaluator therefore assigns
+        alternating accepted and rejected labels.
+        """
 
         del regions, rng, controls
         base = np.array([[0.2, 0.2], [0.8, 0.8]])
@@ -132,20 +272,58 @@ class RecordingComponentTrimmer:
     """Record trimming inputs while preserving all candidate regions."""
 
     def __init__(self) -> None:
-        """Initialize empty call storage."""
+        """Initialize empty call storage.
+
+        No explicit arguments.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
 
         self.calls: list[tuple[np.ndarray, np.ndarray]] = []
 
     def __call__(
         self,
-        samples: object,
-        is_viable: object,
-        order: object,
-        regions: Sequence[object],
+        samples: ArrayLike,
+        is_viable: ArrayLike,
+        order: ArrayLike,
+        regions: Sequence[CandidateRegion],
         layout: ComponentLayout,
         **kwargs: object,
     ) -> ComponentTrimResult:
-        """Record sample and viability arrays and return unchanged regions."""
+        """Record sample and viability arrays and return unchanged regions.
+
+        Parameters
+        ----------
+        samples : array-like
+            Finite real design matrix with one row per sample and one column per coordinate.
+        is_viable : array-like
+            Boolean mask of jointly acceptable and useful rows supplied to trimming.
+        order : array-like
+            Zero-based removal indices, as a vector or a matrix with one removal order per
+            column. Ignored by this controlled callback.
+        regions : Sequence[CandidateRegion]
+            Candidate component regions in layout order.
+        layout : ComponentLayout
+            Component-to-global coordinate mapping and complete design dimension. Ignored by
+            this controlled callback.
+        **kwargs : object
+            Additional keyword options forwarded by the workflow. Ignored by this controlled
+            callback.
+
+        Returns
+        -------
+        ComponentTrimResult
+            Component regions, their measures, and selected cut descriptions, with only the work
+            facts explicitly supplied by this callback.
+
+        Notes
+        -----
+        This callback intentionally reports no search work facts. Missing measures fall back to
+        the current sampling-box measure for this controlled no-change result.
+        """
 
         del order, layout, kwargs
         points = np.asarray(samples, dtype=float)
@@ -163,8 +341,23 @@ class RecordingComponentTrimmer:
 class AllBadEvaluator:
     """Reject every supplied sample using a positive performance deficit."""
 
-    def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Return a strictly positive deficit for every supplied sample."""
+    def evaluate(self, samples: FloatArray) -> DesignEvaluation:
+        """Return a strictly positive deficit for every supplied sample.
+
+        Parameters
+        ----------
+        samples : ndarray of float
+            Finite real design matrix with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        DesignEvaluation
+            Evaluation with performance shape (n, 1) filled with +1 and physical shape (n, 0).
+
+        Notes
+        -----
+        A positive performance deficit rejects every row. No physical requirements are imposed.
+        """
 
         return DesignEvaluation(
             np.ones((samples.shape[0], 1)),
@@ -180,7 +373,22 @@ _NO_ITERATIONS = ComponentSsoOptions(
 
 
 def test_initial_component_regions_must_stay_in_the_declared_domain() -> None:
-    """A supplied region cannot evaluate an undeclared component coordinate."""
+    """A supplied region cannot evaluate an undeclared component coordinate.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Every initial local domain must be contained in its corresponding global design-space
+    coordinates.
+
+    Regression: Prevent supplied component regions from admitting undeclared coordinates.
+    """
     with pytest.raises(ValueError, match="design space"):
         optimize_components(
             lambda x: x,
@@ -191,8 +399,27 @@ def test_initial_component_regions_must_stay_in_the_declared_domain() -> None:
 
 
 @pytest.mark.parametrize("value", [(0.3, 0.4), [0.3, 0.4], np.array([0.3, 0.4])])
-def test_numeric_component_initial_points_use_the_box_contract(value: object) -> None:
-    """Equivalent tuple, list, and ndarray point forms initialize the same point geometry."""
+def test_numeric_component_initial_points_use_the_box_contract(
+    value: tuple[float, float] | list[float] | FloatArray,
+) -> None:
+    """Equivalent tuple, list, and ndarray point forms initialize the same point geometry.
+
+    Parameters
+    ----------
+    value : tuple[float, float] | list[float] | ndarray of float
+        Point (0.3, 0.4) represented as a tuple, list, or NumPy vector.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A point seed is a zero-width box with equal lower and upper coordinate vectors.
+
+    Regression: Prevent tuple, list, and ndarray point seeds from initializing different geometry.
+    """
     result = optimize_components(
         accepted,
         value,
@@ -206,11 +433,41 @@ def test_numeric_component_initial_points_use_the_box_contract(value: object) ->
 
 
 def test_point_seed_with_zero_growth_raises_before_sampling() -> None:
-    """Zero growth keeps a point seed a point, so exploration cannot start."""
+    """Zero growth keeps a point seed a point, so exploration cannot start.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A point cannot acquire nonzero proposal width when growth is zero.
+
+    Regression: Prevent zero-growth point exploration from sampling or evaluating a degenerate seed.
+    """
     evaluated: list[int] = []
 
     def model(designs: FloatArray) -> DesignEvaluation:
-        """Record each evaluated batch."""
+        """Record each evaluated batch.
+
+        Parameters
+        ----------
+        designs : ndarray of float
+            Finite real design matrix with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        DesignEvaluation
+            Evaluation with one satisfied performance column (-1) per design row and no physical
+            requirement columns.
+
+        Notes
+        -----
+        A point cannot acquire nonzero proposal width when growth is zero.
+        """
         evaluated.append(len(designs))
         return accepted(designs)
 
@@ -231,7 +488,22 @@ def test_point_seed_with_zero_growth_raises_before_sampling() -> None:
 
 
 def test_mixed_numeric_and_region_initialization_is_rejected() -> None:
-    """A mixed sequence fails at initialization before region evaluation."""
+    """A mixed sequence fails at initialization before region evaluation.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Initialization must interpret the complete seed as either numeric geometry or a sequence of
+    regions.
+
+    Regression: Reject ambiguous mixtures of numeric seed values and region objects.
+    """
     with pytest.raises(ValueError, match="mixed"):
         optimize_components(
             accepted,
@@ -243,7 +515,21 @@ def test_mixed_numeric_and_region_initialization_is_rejected() -> None:
 
 
 def test_mixed_factories_initialize_in_declared_component_coordinates() -> None:
-    """Distinct factory policies and seeds follow a nontrivial component layout."""
+    """Distinct factory policies and seeds follow a nontrivial component layout.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Each layout index vector orders the local bounds and its region-specific proposal policy.
+
+    Regression: Mixed region factories using sorted or global coordinate order for local seeds.
+    """
     domain = Box(np.zeros(4), np.ones(4))
     seed = Box(np.array([0.1, 0.2, 0.3, 0.4]), np.array([0.9, 0.8, 0.7, 0.6]))
     layout = ComponentLayout((np.array([2, 0]), np.array([3, 1])), 4)
@@ -283,9 +569,29 @@ def test_mixed_factories_initialize_in_declared_component_coordinates() -> None:
 )
 @pytest.mark.parametrize("seed", [Box([0.4, 0.4], [0.6, 0.6]), [0.5, 0.5]])
 def test_all_good_component_seeds_expand_and_clip(
-    constructor: Callable[..., object] | None, seed: object
+    constructor: Callable[..., CandidateRegion] | None, seed: Box | list[float]
 ) -> None:
-    """Default and advertised region factories explore outside box/point seeds."""
+    """Default and advertised region factories explore outside box/point seeds.
+
+    Parameters
+    ----------
+    constructor : callable or None
+        Configured candidate-region factory, or None for the workflow default.
+    seed : Box | list[float]
+        Initial point or box geometry in the unit-square domain.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Accepted exploration grows point and box seeds while clipping each component envelope to its
+    declared domain.
+
+    Regression: Advertised factories staying frozen at the seed or growing beyond the domain.
+    """
     result = optimize_components(
         _good,
         seed,
@@ -317,13 +623,43 @@ def test_all_good_component_seeds_expand_and_clip(
 
 
 def test_component_optimizer_runs() -> None:
-    """The component workflow retains viable rows and excludes a separable reject."""
+    """The component workflow retains viable rows and excludes a separable reject.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The first-coordinate threshold accepts 0.2 and 0.4 but rejects 0.9 within the unit square.
+
+    Regression: Keep viable rows, remove separable rejection, and retain the true deficits.
+    """
 
     domain = Box(np.zeros(2), np.ones(2))
     layout = ComponentLayout((np.array([0]), np.array([1])), 2)
 
-    def threshold(samples: np.ndarray) -> DesignEvaluation:
-        """Make the first coordinate's upper half unacceptable."""
+    def threshold(samples: FloatArray) -> DesignEvaluation:
+        """Make the first coordinate's upper half unacceptable.
+
+        Parameters
+        ----------
+        samples : ndarray of float
+            Finite real design matrix with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        DesignEvaluation
+            Evaluation with one performance column x0 - 0.5 and physical shape (n, 0).
+
+        Notes
+        -----
+        The first-coordinate threshold accepts 0.2 and 0.4 but rejects 0.9 within the unit
+        square.
+        """
         return DesignEvaluation(samples[:, :1] - 0.5, np.empty((len(samples), 0)))
 
     def candidate_samples(
@@ -334,7 +670,35 @@ def test_component_optimizer_runs() -> None:
         *,
         controls: SamplingControls,
     ) -> SamplingResult:
-        """Return three known fractional x positions inside the current box."""
+        """Return three known fractional x positions inside the current box.
+
+        Parameters
+        ----------
+        regions : Sequence[CandidateRegion]
+            Candidate component regions in layout order.
+        layout : ComponentLayout
+            Component-to-global coordinate mapping and complete design dimension. Ignored by
+            this controlled callback.
+        count : int
+            Requested sample count, a nonnegative integer. Ignored by this controlled callback.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+        controls : SamplingControls
+            Typed work and retention controls supplied at the callback boundary. Ignored by this
+            controlled callback.
+
+        Returns
+        -------
+        SamplingResult
+            Controlled sample rows, padding rows, proposal count, and batch count. No model
+            evaluations occur here.
+
+        Notes
+        -----
+        The first-coordinate threshold accepts 0.2 and 0.4 but rejects 0.9 within the unit
+        square.
+        """
         del layout, count, rng, controls
         interval = regions[0].sampling_box
         x_values = interval.lower[0] + np.array([0.2, 0.4, 0.9]) * interval.lengths[0]
@@ -384,8 +748,17 @@ def test_component_optimizer_runs() -> None:
 def default_component_run() -> ComponentOptimizationResult:
     """Run the default component options on two independent interval requirements.
 
-    The requirements x0**2 <= 1 and x1**2 <= 0.25 give exact intervals of length 2 and 1.
-    One module-scoped run serves the quality and termination tests.
+    No inputs.
+
+    Returns
+    -------
+    ComponentOptimizationResult
+        Run the default component options on two independent interval requirements.
+
+    Notes
+    -----
+    The requirements x0**2 <= 1 and x1**2 <= 0.25 give exact intervals of length 2 and 1. One
+    module-scoped run serves the quality and termination tests.
     """
     evaluator = MappingEvaluator(
         lambda designs: np.column_stack((designs[:, 0] ** 2, designs[:, 1] ** 2)),
@@ -404,7 +777,24 @@ def default_component_run() -> ComponentOptimizationResult:
 def test_component_run_with_default_options_approaches_the_exact_product_space(
     default_component_run: ComponentOptimizationResult,
 ) -> None:
-    """The seeded default run keeps component lengths within five percent of 2 and 1."""
+    """The seeded default run keeps component lengths within five percent of 2 and 1.
+
+    Parameters
+    ----------
+    default_component_run : ComponentOptimizationResult
+        Module-scoped seeded component run for two independent squared-coordinate requirements.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The independent squared-coordinate requirements have exact interval lengths two and one.
+
+    Regression: Default component search substantially underfilling the known feasible product.
+    """
     assert default_component_run.final_component_measure is not None
     np.testing.assert_allclose(default_component_run.final_component_measure, [2.0, 1.0], rtol=0.05)
 
@@ -414,10 +804,24 @@ def test_component_run_with_default_options_runs_to_its_iteration_limit(
 ) -> None:
     """Updates keep only the coordinate extrema of earlier evidence, so evidence stays bounded.
 
-    Measure estimates then stay within their sample budget for every iteration. Fixed
-    iterations do not stop on purity, so the run ends at its limit. Its status is
-    ``consolidation-complete`` when the last consolidation batch met the default purity one,
-    and ``iteration-limit`` otherwise.
+    Parameters
+    ----------
+    default_component_run : ComponentOptimizationResult
+        Module-scoped seeded component run for two independent squared-coordinate requirements.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Measure estimates then stay within their sample budget for every iteration. Fixed iterations
+    do not stop on purity, so the run ends at its limit. Its status is
+    ``consolidation-complete`` when the last consolidation batch met the default purity one, and
+    ``iteration-limit`` otherwise, as the ``SsoTerminationReason`` priority states.
+
+    Regression: Bounded default evidence causing early stops or incorrect final status priority.
     """
     last = default_component_run.iterations[-1]
     expected = (
@@ -436,7 +840,20 @@ class _UnmeasurableCornerRegion(CornerRemovalRegion):
 
     @property
     def measure(self) -> float | None:
-        """Return the pending box measure, or raise a work-limit error for evidence."""
+        """Return the pending box measure, or raise a work-limit error for evidence.
+
+        No explicit arguments.
+
+        Returns
+        -------
+        float | None
+            The pending box measure, or raise a work-limit error for evidence.
+
+        Notes
+        -----
+        Before evidence, a supplied sampling box can be measured. Evidence deliberately triggers
+        a typed work-limit failure.
+        """
         if self.definition is None:
             return None if self.sampling_bounds is None else self.sampling_bounds.measure
         raise GeometryUnavailableError("measure exceeds the test budget", status="work-limit")
@@ -445,13 +862,24 @@ class _UnmeasurableCornerRegion(CornerRemovalRegion):
 def test_unmeasurable_regions_keep_the_seed_and_report_work_limit() -> None:
     """Every region with evidence reports that its measure exceeds a work limit.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     No trimmed region can then be measured, so the run keeps the initial point regions and
-    records the work-limit evidence of every incomplete trim. Consolidation samples these
-    point regions, so its rows are the acceptable seed (0, 0). They are witnesses inside the
-    returned regions, so ``no-valid-sample`` does not apply (sso-search:SSO-16). The last
-    consolidation batch is pure, so the termination priority names
-    ``consolidation-complete`` first; the incomplete trims keep ``work-limit`` second, ahead of
-    the iteration limit (sso-search:SSO-07).
+    records the work-limit evidence of every incomplete trim. Consolidation samples these point
+    regions, so its rows are the acceptable seed (0, 0). They are witnesses inside the returned
+    regions, so ``no-valid-sample`` does not apply (sso-search:SSO-16). The last consolidation
+    batch is pure, so the ``SsoTerminationReason`` priority names ``consolidation-complete``
+    incomplete trims keep ``work-limit`` second, ahead of the iteration limit
+    (sso-search:SSO-07).
+
+    Regression: Unavailable trim measures replacing the seed or hiding work-limit evidence.
     """
 
     evaluator = MappingEvaluator(
@@ -487,8 +915,19 @@ def test_unmeasurable_regions_keep_the_seed_and_report_work_limit() -> None:
 def test_unavailable_hull_refit_leaves_the_trim_incomplete_and_keeps_the_region() -> None:
     """Removing the rejected row (0, 0.2) leaves the thin triangle as the new inside evidence.
 
-    Its normalized refit fails the facet consistency check, so no removal is available.
-    The run keeps the zero-growth box hull, of area 3 * 0.5 = 1.5, with all four rows inside.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Its normalized refit fails the facet consistency check, so no removal is available. The run
+    keeps the zero-growth box hull, of area 3 * 0.5 = 1.5, with all four rows inside.
+
+    Regression: Prevent an inconsistent normalized hull refit from committing partial geometry.
     """
     rows = np.array([[-1.0, 0.0], [0.0, 0.0001], [1.0, 0.0], [0.0, 0.2]])
     result = optimize_components(
@@ -520,9 +959,20 @@ def test_unavailable_hull_refit_leaves_the_trim_incomplete_and_keeps_the_region(
 def test_growth_that_cannot_refit_a_hull_stops_with_the_supplied_region() -> None:
     """A plain fit of the thin triangle passes the facet consistency check.
 
-    Zero growth refits the same vertices in unit coordinates, where the check fails.
-    The run therefore stops before it evaluates a design: it is ``not-run``, and the
-    unavailable geometry that stopped it follows in ``termination_reasons``.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Zero growth refits the same vertices in unit coordinates, where the check fails. The run
+    therefore stops before it evaluates a design: it is ``not-run``, and the unavailable
+    geometry that stopped it follows in ``termination_reasons``.
+
+    Regression: Prevent failed growth refits from evaluating rows or replacing the supplied hull.
     """
     domain = Box([-2.0, -1.5], [2.0, 1.5])
     plain = ConvexHullRegion.fit(domain, [[-1.0, 0.0], [0.0, 0.0001], [1.0, 0.0]], [True] * 3)
@@ -530,7 +980,24 @@ def test_growth_that_cannot_refit_a_hull_stops_with_the_supplied_region() -> Non
     evaluated: list[int] = []
 
     def model(designs: FloatArray) -> FloatArray:
-        """Record each evaluated batch."""
+        """Record each evaluated batch.
+
+        Parameters
+        ----------
+        designs : ndarray of float
+            Finite real design matrix with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        ndarray of float
+            The second design coordinate as a raw response column of shape (n, 1), if evaluation
+            is unexpectedly reached.
+
+        Notes
+        -----
+        Geometry preparation precedes model work, so failure yields no iteration and retains the
+        original candidate.
+        """
         evaluated.append(len(designs))
         return designs[:, 1:2]
 
@@ -558,7 +1025,22 @@ def test_growth_that_cannot_refit_a_hull_stops_with_the_supplied_region() -> Non
 
 
 def test_previous_evaluations_are_reused_without_reevaluation() -> None:
-    """Combine prior labels for trimming while evaluating only new rows."""
+    """Combine prior labels for trimming while evaluating only new rows.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Trimming can combine retained evidence with new rows while evaluation counts include only
+    newly evaluated designs.
+
+    Regression: Prevent reused samples from consuming model rows again or losing their prior labels.
+    """
 
     evaluator = CountingThresholdEvaluator()
     trimmer = RecordingComponentTrimmer()
@@ -591,7 +1073,22 @@ def test_previous_evaluations_are_reused_without_reevaluation() -> None:
 
 
 def test_padding_is_bounded_supplemented_and_passed_to_trimming() -> None:
-    """Supplement retained padding within the requested hard maximum."""
+    """Supplement retained padding within the requested hard maximum.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Two supplied rows plus one supplement meet the three-row cap without becoming viable
+    anchors.
+
+    Regression: Honor padding bounds, exclusion labels, and postprocessed proposal counts.
+    """
 
     trimmer = RecordingComponentTrimmer()
     padding = np.array([[0.1, 0.9], [0.9, 0.1]])
@@ -627,8 +1124,19 @@ def test_padding_is_bounded_supplemented_and_passed_to_trimming() -> None:
 def test_component_adaptive_growth_uses_the_supplied_factor() -> None:
     """The supplied half-factor reduces the next exploration growth rate from 0.1 to 0.05.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     The seed [0.25, 0.75]**2 grows to [0.15, 0.85]**2, so the product measure increases from
     0.25 to 0.49 and the accepted batch adapts the rate. Half of the rows are acceptable.
+
+    Regression: Prevent component exploration from ignoring a configured growth adaptation callback.
     """
 
     adaptation_calls: list[float] = []
@@ -639,7 +1147,30 @@ def test_component_adaptive_growth_uses_the_supplied_factor() -> None:
         dimension: int,
         acceptable_fraction: float,
     ) -> float:
-        """Return a repeatable growth factor and record the purity."""
+        """Return a repeatable growth factor and record the purity.
+
+        Parameters
+        ----------
+        purity : float
+            Observed acceptable fraction between zero and one.
+        target : float
+            Requested acceptable fraction between zero and one, positive in these cases. Ignored
+            by this controlled callback.
+        dimension : int
+            Positive integer number of design coordinates. Ignored by this controlled callback.
+        acceptable_fraction : float
+            Estimated acceptable fraction of added volume; this controlled adaptation callback
+            ignores it. Ignored by this controlled callback.
+
+        Returns
+        -------
+        float
+            Constant multiplier 0.5, which halves the next exploration growth rate.
+
+        Notes
+        -----
+        The returned factor 0.5 multiplies growth 0.1 to obtain the next rate 0.05.
+        """
 
         del target, dimension, acceptable_fraction
         adaptation_calls.append(purity)
@@ -676,7 +1207,34 @@ def _interval_quarter_rows(
     *,
     controls: SamplingControls,
 ) -> SamplingResult:
-    """Return the rows at 0.2 and 0.8 of each current component interval."""
+    """Return the rows at 0.2 and 0.8 of each current component interval.
+
+    Parameters
+    ----------
+    regions : Sequence[CandidateRegion]
+        Candidate component regions in layout order.
+    layout : ComponentLayout
+        Component-to-global coordinate mapping and complete design dimension.
+    count : int
+        Requested sample count, a nonnegative integer.
+    rng : np.random.Generator
+        Local NumPy random generator supplied by the caller. Ignored by this controlled
+        callback.
+    controls : SamplingControls
+        Typed work and retention controls supplied at the callback boundary. Ignored by this
+        controlled callback.
+
+    Returns
+    -------
+    SamplingResult
+        Controlled sample rows, padding rows, proposal count, and batch count. No model
+        evaluations occur here.
+
+    Notes
+    -----
+    Each local interval contributes its 0.2 and 0.8 fractional coordinates. The helper is used
+    with two one-dimensional components only.
+    """
     del rng, controls
     rows = np.column_stack(
         [region.sampling_box.interpolate(np.array([[0.2], [0.8]]))[:, 0] for region in regions]
@@ -684,8 +1242,24 @@ def _interval_quarter_rows(
     return SamplingResult(np.resize(rows, (count, layout.dimension)), np.empty((0, 2)), count, 1)
 
 
-def _left_half_acceptable(samples: np.ndarray) -> DesignEvaluation:
-    """Accept designs whose first coordinate is at most 0.5."""
+def _left_half_acceptable(samples: FloatArray) -> DesignEvaluation:
+    """Accept designs whose first coordinate is at most 0.5.
+
+    Parameters
+    ----------
+    samples : ndarray of float
+        Finite real design matrix with one row per sample and one column per coordinate.
+
+    Returns
+    -------
+    DesignEvaluation
+        Evaluation with one performance column x0 - 0.5 and one physical column filled with -1.
+
+    Notes
+    -----
+    The margin x0 - 0.5 is nonpositive on the accepted left half. Physical deficit -1 keeps
+    every row useful.
+    """
     return DesignEvaluation(samples[:, :1] - 0.5, -np.ones((len(samples), 1)))
 
 
@@ -710,10 +1284,29 @@ def test_component_exploration_converges_only_within_its_geometry_tolerance(
 ) -> None:
     """Exploration stops when the region moves less than its tolerance and purity is met.
 
-    Each trim moves the first component boundary, so a near-zero tolerance never converges.
-    A one-cell, one-combination geometry work cap leaves the change unavailable, so it cannot
-    certify convergence.
-    Both of those runs use all three iterations.
+    Parameters
+    ----------
+    tolerance : float
+        Nonnegative geometry-change threshold for exploration convergence.
+    geometry_work : GeometryWorkPolicy
+        Limits on the geometric calculations used to certify convergence.
+    iterations : int
+        Expected number of completed optimization iterations.
+    reason : SsoTerminationReason
+        Expected operation stop reason in the selected case.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Each trim moves the first component boundary, so a near-zero tolerance never converges. A
+    one-cell, one-combination geometry work cap leaves the change unavailable, so it cannot
+    certify convergence. Both of those runs use all three iterations.
+
+    Regression: Purity alone or unavailable geometry change certifying exploration convergence.
     """
     result = optimize_components(
         _left_half_acceptable,
@@ -744,7 +1337,23 @@ def test_component_consolidation_converges_only_after_purity_meets_its_target(
 ) -> None:
     """The first sample has purity 0.5; after trimming, the second sample has purity 1.
 
+    Parameters
+    ----------
+    target : float
+        Requested acceptable fraction between zero and one, positive in these cases.
+    iterations : int
+        Expected number of completed optimization iterations.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     A target of 0.5 stops after the first iteration. A target of 0.75 needs the second.
+
+    Regression: Nonfixed consolidation stopping before the configured purity target is reached.
     """
     result = optimize_components(
         _left_half_acceptable,
@@ -770,12 +1379,27 @@ def test_component_consolidation_converges_only_after_purity_meets_its_target(
 
 
 def test_shape_flags_and_final_component_leanness_are_effective() -> None:
-    """Include shape points in construction without protecting them in final leanness."""
+    """Include shape points in construction without protecting them in final leanness.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Shape points may guide intermediate trimming; final leanness protects useful evaluated rows
+    only.
+
+    Regression: Prevent construction shape points from protecting final unsupported geometry.
+    """
 
     trimmer = RecordingComponentTrimmer()
 
     def shape_sampler(
-        regions: Sequence[object],
+        regions: Sequence[CandidateRegion],
         layout: ComponentLayout,
         sampling_box: Box,
         shape_type: ShapeType,
@@ -783,7 +1407,39 @@ def test_shape_flags_and_final_component_leanness_are_effective() -> None:
         *,
         controls: ShapeSamplingControls,
     ) -> SamplingResult:
-        """Return one repeatable shape-defining design without sampling work."""
+        """Return one repeatable shape-defining design without sampling work.
+
+        Parameters
+        ----------
+        regions : Sequence[CandidateRegion]
+            Candidate component regions in layout order. Ignored by this controlled callback.
+        layout : ComponentLayout
+            Component-to-global coordinate mapping and complete design dimension. Ignored by
+            this controlled callback.
+        sampling_box : Box
+            Global proposal box supplied to the shape sampler. Ignored by this controlled
+            callback.
+        shape_type : ShapeType
+            Configured shape policy for construction samples. Ignored by this controlled
+            callback.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+        controls : ShapeSamplingControls
+            Typed work and retention controls supplied at the callback boundary. Ignored by this
+            controlled callback.
+
+        Returns
+        -------
+        SamplingResult
+            Controlled sample rows, padding rows, proposal count, and batch count. No model
+            evaluations occur here.
+
+        Notes
+        -----
+        Shape points may guide intermediate trimming; final leanness protects useful evaluated
+        rows only.
+        """
 
         del regions, layout, sampling_box, shape_type, rng, controls
         return SamplingResult(np.array([[0.4, 0.4]]), np.empty((0, 2)), 0, 0)
@@ -823,29 +1479,85 @@ def test_shape_flags_and_final_component_leanness_are_effective() -> None:
 def test_minimum_purity_rolls_back_and_factory_is_injected() -> None:
     """Discard low-purity growth and retain the factory's configured seed geometry.
 
-    The rollback reduces the next rate by the default factor 0.2, from 0.1 to 0.02. No batch
-    is accepted, so the returned regions keep no evaluated witness, and the run reports
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The rollback reduces the next rate by the default factor 0.2, from 0.1 to 0.02. No batch is
+    accepted, so the returned regions keep no evaluated witness, and the run reports
     ``no-valid-sample``.
+
+    Regression: Low-purity growth replacing factory seed geometry or retaining rejected evidence.
     """
 
     class EnvelopeRegion(PlanarRegion):
         """Initialize a starting region with explicit bounds for the rollback test."""
 
         def initialize_from_box(self, initial_box: Box) -> PlanarRegion:
-            """Use a fixed feasible seed envelope around the input point."""
+            """Use a fixed feasible seed envelope around the input point.
+
+            Parameters
+            ----------
+            initial_box : Box
+                Validated seed box in the component's local coordinate order. Ignored by this
+                controlled callback.
+
+            Returns
+            -------
+            PlanarRegion
+                Use a fixed feasible seed envelope around the input point.
+
+            Notes
+            -----
+            Rollback restores the seed and reduces the growth rate by the configured rollback
+            factor.
+            """
 
             del initial_box
             return super().initialize_from_box(Box([0.4], [0.6]))
 
     def low_purity_sampler(
-        regions: Sequence[object],
+        regions: Sequence[CandidateRegion],
         layout: ComponentLayout,
         number_samples: int,
         rng: np.random.Generator,
         *,
         controls: SamplingControls,
     ) -> SamplingResult:
-        """Return one acceptable design and nine rejected designs."""
+        """Return one acceptable design and nine rejected designs.
+
+        Parameters
+        ----------
+        regions : Sequence[CandidateRegion]
+            Candidate component regions in layout order. Ignored by this controlled callback.
+        layout : ComponentLayout
+            Component-to-global coordinate mapping and complete design dimension. Ignored by
+            this controlled callback.
+        number_samples : int
+            Requested sample count, a nonnegative integer. Ignored by this controlled callback.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+        controls : SamplingControls
+            Typed work and retention controls supplied at the callback boundary. Ignored by this
+            controlled callback.
+
+        Returns
+        -------
+        SamplingResult
+            Controlled sample rows, padding rows, proposal count, and batch count. No model
+            evaluations occur here.
+
+        Notes
+        -----
+        Rollback restores the seed and reduces the growth rate by the configured rollback
+        factor.
+        """
 
         del regions, layout, number_samples, rng, controls
         samples = np.full((10, 2), 0.55)
@@ -885,8 +1597,22 @@ def test_final_leanness_after_a_pure_consolidation_sample_keeps_only_the_useful_
 ) -> None:
     """Final leanness uses the evidence of a consolidation sample that needed no main trim.
 
+    Parameters
+    ----------
+    leanness : LeannessPolicy
+        Per-iteration or end-only leanness policy selected by the case.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     Both rows have good performance, so the sample meets the purity 0.5 and the run reports
     ``consolidation-complete``.
+
+    Regression: A purity shortcut discarding the latest evidence needed for final leanness.
     """
     points = np.array([[0.2, 0.2], [0.8, 0.8]])
     domain = Box([0, 0], [1, 1])
@@ -913,11 +1639,43 @@ def test_final_leanness_after_a_pure_consolidation_sample_keeps_only_the_useful_
 
 
 def test_optimizer_retains_region_and_reports_unavailable_boundary_work() -> None:
-    """An exploration work cap preserves useful designs and returns explicit incomplete evidence."""
+    """An exploration work cap preserves useful designs and returns explicit incomplete evidence.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    An unavailable boundary change cannot satisfy a convergence test, while accepted region
+    geometry remains usable.
+
+    Regression: Keep useful regions and report unavailable change without certifying convergence.
+    """
     points = np.array([[0.25, 0.25], [0.25, 0.75], [0.75, 0.5]])
 
-    def evaluator(samples: np.ndarray) -> DesignEvaluation:
-        """Retain the two rows left of x=.5 and reject the third row."""
+    def evaluator(samples: FloatArray) -> DesignEvaluation:
+        """Retain the two rows left of x=.5 and reject the third row.
+
+        Parameters
+        ----------
+        samples : ndarray of float
+            Finite real design matrix with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        DesignEvaluation
+            Evaluation with one performance column x0 - 0.5 and one physical column filled with
+            -1.
+
+        Notes
+        -----
+        An unavailable boundary change cannot satisfy a convergence test, while accepted region
+        geometry remains usable.
+        """
         return DesignEvaluation(samples[:, :1] - 0.5, -np.ones((samples.shape[0], 1)))
 
     result = optimize_components(
@@ -953,23 +1711,88 @@ def test_optimizer_retains_region_and_reports_unavailable_boundary_work() -> Non
 
 @pytest.mark.parametrize("policy", [LeannessPolicy.ALWAYS, LeannessPolicy.END_ONLY])
 def test_useful_shape_rows_are_intermediate_anchors_only(policy: LeannessPolicy) -> None:
-    """A useful artificial .7 shape row cannot protect final leanness geometry."""
+    """A useful artificial .7 shape row cannot protect final leanness geometry.
+
+    Parameters
+    ----------
+    policy : LeannessPolicy
+        Per-iteration or end-only leanness policy selected by the case.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Final leanness uses evaluated usefulness evidence; construction anchors do not establish
+    useful physical designs.
+
+    Regression: Prevent artificial useful shape rows from protecting the final returned region.
+    """
     points = np.array([[0.2], [0.8]])
     observed_anchors: list[np.ndarray] = []
 
-    def evaluator(values: np.ndarray) -> DesignEvaluation:
-        """Only .2 is useful among the actual evaluated rows."""
+    def evaluator(values: FloatArray) -> DesignEvaluation:
+        """Only .2 is useful among the actual evaluated rows.
+
+        Parameters
+        ----------
+        values : ndarray of float
+            Controlled numeric values supplied by the selected case.
+
+        Returns
+        -------
+        DesignEvaluation
+            Evaluation whose performance matrix is -1 and physical deficit matrix is values -
+            0.5, both with the input shape (n, d).
+
+        Notes
+        -----
+        Final leanness uses evaluated usefulness evidence; construction anchors do not establish
+        useful physical designs.
+        """
         return DesignEvaluation(-np.ones_like(values), values - 0.5)
 
     def trimmer(
-        samples: np.ndarray,
-        viable: np.ndarray,
-        order: np.ndarray,
-        regions: tuple[object, ...],
+        samples: FloatArray,
+        viable: BoolArray,
+        order: IntArray,
+        regions: tuple[CandidateRegion, ...],
         layout: ComponentLayout,
         **options: object,
     ) -> ComponentTrimResult:
-        """Observe the artificial row as a viable construction anchor."""
+        """Observe the artificial row as a viable construction anchor.
+
+        Parameters
+        ----------
+        samples : ndarray of float
+            Finite real design matrix with one row per sample and one column per coordinate.
+        viable : ndarray of bool
+            Boolean mask of evaluated rows that the selected requirement space protects.
+        order : ndarray of int
+            Zero-based removal indices, as a vector or a matrix with one removal order per
+            column. Ignored by this controlled callback.
+        regions : tuple[CandidateRegion, ...]
+            Candidate component regions in layout order.
+        layout : ComponentLayout
+            Component-to-global coordinate mapping and complete design dimension. Ignored by
+            this controlled callback.
+        **options : object
+            Scoped keyword options forwarded by the calling workflow. Ignored by this controlled
+            callback.
+
+        Returns
+        -------
+        ComponentTrimResult
+            Component regions, their measures, and selected cut descriptions, with only the work
+            facts explicitly supplied by this callback.
+
+        Notes
+        -----
+        Final leanness uses evaluated usefulness evidence; construction anchors do not establish
+        useful physical designs.
+        """
         assert viable[np.isclose(samples[:, 0], 0.7)].all()
         assert np.any(np.isclose(samples[:, 0], 0.7))
         observed_anchors.append(samples[viable].copy())
@@ -1008,21 +1831,85 @@ def test_useful_shape_rows_are_intermediate_anchors_only(policy: LeannessPolicy)
 
 
 def test_custom_component_trim_cannot_expand_the_active_candidate() -> None:
-    """Preserving the outer domain does not authorize expanded trim geometry."""
+    """Preserving the outer domain does not authorize expanded trim geometry.
 
-    def evaluator(points: np.ndarray) -> DesignEvaluation:
-        """Make the upper row unacceptable so consolidation invokes trimming."""
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A trimming result must be a subset of the current candidate, not merely of the declared
+    design space.
+
+    Regression: Reject custom trims that expand active geometry while keeping the same outer domain.
+    """
+
+    def evaluator(points: FloatArray) -> DesignEvaluation:
+        """Make the upper row unacceptable so consolidation invokes trimming.
+
+        Parameters
+        ----------
+        points : ndarray of float
+            Controlled design rows in global coordinate order.
+
+        Returns
+        -------
+        DesignEvaluation
+            Evaluation with performance matrix points - 0.5 and physical matrix -1, both with
+            the input shape (n, d).
+
+        Notes
+        -----
+        A trimming result must be a subset of the current candidate, not merely of the declared
+        design space.
+        """
         return DesignEvaluation(points - 0.5, -np.ones_like(points))
 
     def trimmer(
-        samples: np.ndarray,
-        viable: np.ndarray,
-        order: np.ndarray,
-        regions: tuple[object, ...],
+        samples: FloatArray,
+        viable: BoolArray,
+        order: IntArray,
+        regions: tuple[CandidateRegion, ...],
         layout: ComponentLayout,
         **options: object,
     ) -> ComponentTrimResult:
-        """Return an invalid expansion with the original declared outer domain."""
+        """Return an invalid expansion with the original declared outer domain.
+
+        Parameters
+        ----------
+        samples : ndarray of float
+            Finite real design matrix with one row per sample and one column per coordinate.
+            Ignored by this controlled callback.
+        viable : ndarray of bool
+            Boolean mask of evaluated rows that the selected requirement space protects. Ignored
+            by this controlled callback.
+        order : ndarray of int
+            Zero-based removal indices, as a vector or a matrix with one removal order per
+            column. Ignored by this controlled callback.
+        regions : tuple[CandidateRegion, ...]
+            Candidate component regions in layout order. Ignored by this controlled callback.
+        layout : ComponentLayout
+            Component-to-global coordinate mapping and complete design dimension. Ignored by
+            this controlled callback.
+        **options : object
+            Scoped keyword options forwarded by the calling workflow. Ignored by this controlled
+            callback.
+
+        Returns
+        -------
+        ComponentTrimResult
+            Component regions, their measures, and selected cut descriptions, with only the work
+            facts explicitly supplied by this callback.
+
+        Notes
+        -----
+        A trimming result must be a subset of the current candidate, not merely of the declared
+        design space.
+        """
         return ComponentTrimResult((PlanarRegion(Box([0], [1])),), np.array([1.0]), (None,))
 
     with pytest.raises(ValueError, match=r"trimmer.*contained"):
@@ -1047,7 +1934,25 @@ def test_custom_component_trim_cannot_expand_the_active_candidate() -> None:
 def test_component_consolidation_warns_and_preserves_regions(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """An all-rejected consolidation sample logs a warning and keeps the candidate region."""
+    """An all-rejected consolidation sample logs a warning and keeps the candidate region.
+
+    Parameters
+    ----------
+    caplog : pytest.LogCaptureFixture
+        Pytest log-capture fixture; its context restores the selected logger level after the
+        call.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The workflow warns, retains the existing region, and stops after the unsuitable batch.
+
+    Regression: All-rejected consolidation trimming away the candidate without viable anchors.
+    """
 
     domain = Box(np.zeros(1), np.ones(1))
     options = ComponentSsoOptions(
@@ -1077,7 +1982,21 @@ def test_component_consolidation_warns_and_preserves_regions(
 
 
 def test_component_report_includes_padding_proposals_on_purity_shortcut() -> None:
-    """Count one primary local proposal and five supplemental full-design rows."""
+    """Count one primary local proposal and five supplemental full-design rows.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The reported total includes one primary proposal and five generated padding proposals.
+
+    Regression: Prevent successful purity shortcuts from omitting supplemental sampler work.
+    """
     domain = Box([0], [1])
     result = optimize_components(
         accepted,
@@ -1108,17 +2027,53 @@ def test_sampler_exhaustion_ends_the_run_with_work_limit_and_keeps_completed_rec
 ) -> None:
     """A sampler that uses its three-proposal cap stops the run, not the caller.
 
+    Parameters
+    ----------
+    mode : str
+        Sampler binding form: functools.partial or configured batch options.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     The first consolidation iteration accepts its one proposal and completes. In the second,
     every proposal lies outside the triangular region, so the sampler stops after the cap of
-    three proposals. The run keeps the completed record, and its sampler total also charges
-    the three attempted proposals of the stopped iteration. The last evaluated consolidation
-    batch was pure, so the termination priority names ``consolidation-complete`` first;
-    the sampler work limit that stopped the run follows.
+    three proposals. The run keeps the completed record, and its sampler total also charges the
+    three attempted proposals of the stopped iteration. The last evaluated consolidation batch
+    was pure, so the ``SsoTerminationReason`` priority names ``consolidation-complete`` first.
+    sampler work limit that stopped the run follows.
+
+    Regression: Sampler exhaustion escaping the optimizer or erasing completed and attempted work.
     """
     generated = []
 
     def inside_then_rejected(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
-        """Propose an inside row on the first call and rows beyond the cut afterwards."""
+        """Propose an inside row on the first call and rows beyond the cut afterwards.
+
+        Parameters
+        ----------
+        box : Box
+            Box that defines the coordinate bounds of the requested samples.
+        count : int
+            Requested sample count, a nonnegative integer.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+
+        Returns
+        -------
+        ndarray of float
+            Matrix of shape (count, box.dimension) at fractional position 0.1 on the first call
+            and 0.9 on subsequent calls.
+
+        Notes
+        -----
+        The failed second iteration contributes proposals but no model rows or completed
+        iteration record.
+        """
         del rng
         coordinate = 0.1 if not generated else 0.9
         rows = box.interpolate(np.full((count, box.dimension), coordinate))
@@ -1166,8 +2121,24 @@ def test_sampler_exhaustion_ends_the_run_with_work_limit_and_keeps_completed_rec
     assert result.model_work.total_rows == 1
 
 
-def _wrapped_individual_sampler(wrapping: str) -> object:
-    """Return the built-in individual sampler, plain or wrapped in a selected way."""
+def _wrapped_individual_sampler(wrapping: str) -> ComponentSamplingStrategy:
+    """Return the built-in individual sampler, plain or wrapped in a selected way.
+
+    Parameters
+    ----------
+    wrapping : str
+        Sampler binding form: plain, partial, or lambda.
+
+    Returns
+    -------
+    callable
+        The built-in individual sampler, plain or wrapped in a selected way.
+
+    Notes
+    -----
+    All forms forward the same controls record; only the partial form fixes the already-default
+    maximum batch count of 1000.
+    """
     if wrapping == "plain":
         return sample_individual_feasible
     if wrapping == "partial":
@@ -1178,13 +2149,45 @@ def _wrapped_individual_sampler(wrapping: str) -> object:
 
 
 def _inside_centered_circle(samples: FloatArray) -> DesignEvaluation:
-    """Accept designs inside the circle of radius 0.5 around (0.5, 0.5)."""
+    """Accept designs inside the circle of radius 0.5 around (0.5, 0.5).
+
+    Parameters
+    ----------
+    samples : ndarray of float
+        Finite real design matrix with one row per sample and one column per coordinate.
+
+    Returns
+    -------
+    DesignEvaluation
+        Evaluation with one performance column sum((samples - 0.5)**2) - 0.25 and physical shape
+        (n, 0).
+
+    Notes
+    -----
+    Squared distance minus 0.25 is nonpositive inside the radius-0.5 disk. No physical
+    requirements are imposed.
+    """
     radius = np.sum((samples - 0.5) ** 2, axis=1, keepdims=True)
     return DesignEvaluation(radius - 0.25, np.empty((len(samples), 0)))
 
 
 def test_sampler_wrapping_does_not_change_a_capped_run() -> None:
-    """Plain, partial, and lambda forms of one sampler receive the same controls."""
+    """Plain, partial, and lambda forms of one sampler receive the same controls.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Plain, partial, and lambda callbacks must receive the same operation controls and seeded
+    inputs.
+
+    Regression: Prevent wrapper identity from changing sampler controls or capped-run results.
+    """
     runs = [
         optimize_components(
             _inside_centered_circle,
@@ -1217,12 +2220,43 @@ def test_sampler_wrapping_does_not_change_a_capped_run() -> None:
 def test_sampler_cap_below_component_minimum_stops_before_sampling(wrapping: str) -> None:
     """Two components need four local rows; a three-proposal cap cannot supply them.
 
+    Parameters
+    ----------
+    wrapping : str
+        Sampler binding form: plain, partial, or lambda.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     The run evaluates no batch, so it is ``not-run``, with the work limit second.
+
+    Regression: Impossible sampler budgets advancing the generator or evaluating model rows.
     """
     evaluated = []
 
     def model(samples: FloatArray) -> DesignEvaluation:
-        """Record model work, which the cap must prevent."""
+        """Record model work, which the cap must prevent.
+
+        Parameters
+        ----------
+        samples : ndarray of float
+            Finite real design matrix with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        DesignEvaluation
+            Evaluation with one satisfied performance column (-1) per design row and no physical
+            requirement columns, if an unexpected call occurs.
+
+        Notes
+        -----
+        Two rows of two components need at least four local proposals, exceeding the
+        three-proposal allowance.
+        """
         evaluated.append(len(samples))
         return accepted(samples)
 
@@ -1253,18 +2287,62 @@ def test_sampler_cap_below_component_minimum_stops_before_sampling(wrapping: str
 
 @pytest.mark.parametrize("use_padding", [True, False])
 def test_custom_sampler_receives_the_configured_caps_in_controls(use_padding: bool) -> None:
-    """The sampler sees the proposal cap and the padding cap, or zero padding when disabled."""
+    """The sampler sees the proposal cap and the padding cap, or zero padding when disabled.
+
+    Parameters
+    ----------
+    use_padding : bool
+        Whether the workflow enables supplemental padding.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The controls record carries the operation proposal cap and resolves disabled padding to
+    zero.
+
+    Regression: Custom samplers missing proposal limits or receiving padding when disabled.
+    """
     received: list[SamplingControls] = []
 
     def sampler(
-        regions: object,
+        regions: Sequence[CandidateRegion],
         layout: ComponentLayout,
         count: int,
         rng: np.random.Generator,
         *,
         controls: SamplingControls,
     ) -> SamplingResult:
-        """Record the controls and return controlled feasible rows."""
+        """Record the controls and return controlled feasible rows.
+
+        Parameters
+        ----------
+        regions : Sequence[CandidateRegion]
+            Candidate component regions in layout order. Ignored by this controlled callback.
+        layout : ComponentLayout
+            Component-to-global coordinate mapping and complete design dimension.
+        count : int
+            Requested sample count, a nonnegative integer.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+        controls : SamplingControls
+            Typed work and retention controls supplied at the callback boundary.
+
+        Returns
+        -------
+        SamplingResult
+            Controlled sample rows, padding rows, proposal count, and batch count. No model
+            evaluations occur here.
+
+        Notes
+        -----
+        The controls record carries the operation proposal cap and resolves disabled padding to
+        zero.
+        """
         del regions, rng
         received.append(controls)
         return SamplingResult(
@@ -1312,11 +2390,29 @@ def test_component_geometry_unavailable_preserves_evidence_and_reports_truthfull
 ) -> None:
     """Unavailable proposals retain safe regions and cannot certify convergence or a work limit.
 
+    Parameters
+    ----------
+    stage : str
+        Operation stage where the controlled failure is injected.
+    statuses : tuple[str, ...]
+        Distinct controlled geometry-unavailability status values supplied by the case.
+    reason : SsoTerminationReason
+        Expected operation stop reason in the selected case.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     No trim can complete, so the run uses every scheduled iteration: 3 + 2, or 1 for the
     final-leanness stage. It then reports the incomplete trims instead of the iteration limit.
     In the final-leanness stage, both rows have good performance, so the consolidation batch is
     pure. The ``SsoTerminationReason`` priority names ``consolidation-complete`` first, then the
     unavailable leanness, then the reached two-row evaluation cap.
+
+    Regression: Unavailable trim geometry being called converged or losing distinct failure causes.
     """
 
     @dataclass(frozen=True, slots=True, eq=False)
@@ -1327,11 +2423,42 @@ def test_component_geometry_unavailable_preserves_evidence_and_reports_truthfull
 
         def propose_trimming(
             self,
-            samples: object,
+            samples: ArrayLike,
             remove_index: int,
-            is_keep: object,
+            is_keep: ArrayLike,
         ) -> Never:
-            """Report arithmetic unavailability through the region's public exception."""
+            """Report arithmetic unavailability through the region's public exception.
+
+            Parameters
+            ----------
+            samples : array-like
+                Finite real design matrix with one row per sample and one column per coordinate.
+                Ignored by this controlled callback.
+            remove_index : int
+                Zero-based index of the sample row that the proposal should remove. Ignored by
+                this controlled callback.
+            is_keep : array-like
+                Boolean mask of sample rows that the proposed trim should protect. Ignored by
+                this controlled callback.
+
+            Returns
+            -------
+            Never
+                No normal return; this controlled failure always raises the exception described
+                below.
+
+            Raises
+            ------
+            GeometryUnavailableError
+                Raised when its selected controlled failure path is reached.
+            TrimmingGeometryUnavailableError
+                Raised when its selected controlled failure path is reached.
+
+            Notes
+            -----
+            Arithmetic and tolerance failures outrank generic limits; retained useful geometry
+            and completion facts remain separate.
+            """
             del samples, remove_index, is_keep
             if self.failure_status == "arithmetic-unavailable":
                 raise TrimmingGeometryUnavailableError("controlled proposal arithmetic")
@@ -1340,14 +2467,41 @@ def test_component_geometry_unavailable_preserves_evidence_and_reports_truthfull
             )
 
     def sampler(
-        regions: object,
+        regions: Sequence[CandidateRegion],
         layout: ComponentLayout,
         count: int,
         rng: np.random.Generator,
         *,
         controls: SamplingControls,
     ) -> SamplingResult:
-        """Supply two in-box rows with manually controlled requirement classes."""
+        """Supply two in-box rows with manually controlled requirement classes.
+
+        Parameters
+        ----------
+        regions : Sequence[CandidateRegion]
+            Candidate component regions in layout order. Ignored by this controlled callback.
+        layout : ComponentLayout
+            Component-to-global coordinate mapping and complete design dimension.
+        count : int
+            Requested sample count, a nonnegative integer. Ignored by this controlled callback.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+        controls : SamplingControls
+            Typed work and retention controls supplied at the callback boundary. Ignored by this
+            controlled callback.
+
+        Returns
+        -------
+        SamplingResult
+            Controlled sample rows, padding rows, proposal count, and batch count. No model
+            evaluations occur here.
+
+        Notes
+        -----
+        Arithmetic and tolerance failures outrank generic limits; retained useful geometry and
+        completion facts remain separate.
+        """
         del regions, count, rng, controls
         rows = domain.interpolate(np.array([[0.2] * layout.dimension, [0.8] * layout.dimension]))
         return SamplingResult(rows, np.empty((0, layout.dimension)), 2, 1)
@@ -1355,7 +2509,24 @@ def test_component_geometry_unavailable_preserves_evidence_and_reports_truthfull
     observed = []
 
     def model(samples: FloatArray) -> DesignEvaluation:
-        """Make the second row physically unusable and optionally performance-bad."""
+        """Make the second row physically unusable and optionally performance-bad.
+
+        Parameters
+        ----------
+        samples : ndarray of float
+            Finite real design matrix with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        DesignEvaluation
+            Two-row evaluation with physical column [-1, 1]. Performance is [-1, -1] at final
+            leanness and [-1, 1] at the other stages.
+
+        Notes
+        -----
+        Arithmetic and tolerance failures outrank generic limits; retained useful geometry and
+        completion facts remain separate.
+        """
         observed.append(len(samples))
         return DesignEvaluation(
             np.array([[-1.0], [-1.0 if stage == "final" else 1.0]]),
@@ -1363,14 +2534,46 @@ def test_component_geometry_unavailable_preserves_evidence_and_reports_truthfull
         )
 
     def unchanged(
-        samples: object,
-        is_viable: object,
-        order: object,
+        samples: ArrayLike,
+        is_viable: ArrayLike,
+        order: ArrayLike,
         regions: Sequence[PlanarRegion],
-        layout: object,
+        layout: ComponentLayout,
         **kwargs: object,
     ) -> ComponentTrimResult:
-        """Retain certified unchanged geometry so only leanness attempts removal."""
+        """Retain certified unchanged geometry so only leanness attempts removal.
+
+        Parameters
+        ----------
+        samples : array-like
+            Finite real design matrix with one row per sample and one column per coordinate.
+            Ignored by this controlled callback.
+        is_viable : array-like
+            Boolean mask of jointly acceptable and useful rows supplied to trimming. Ignored by
+            this controlled callback.
+        order : array-like
+            Zero-based removal indices, as a vector or a matrix with one removal order per
+            column. Ignored by this controlled callback.
+        regions : Sequence[PlanarRegion]
+            Candidate component regions in layout order.
+        layout : ComponentLayout
+            Component-to-global coordinate mapping and complete design dimension. Ignored by
+            this controlled callback.
+        **kwargs : object
+            Additional keyword options forwarded by the workflow. Ignored by this controlled
+            callback.
+
+        Returns
+        -------
+        ComponentTrimResult
+            Component regions, their measures, and selected cut descriptions, with only the work
+            facts explicitly supplied by this callback.
+
+        Notes
+        -----
+        Arithmetic and tolerance failures outrank generic limits; retained useful geometry and
+        completion facts remain separate.
+        """
         del samples, is_viable, order, layout, kwargs
         return ComponentTrimResult(
             tuple(regions),
@@ -1443,9 +2646,25 @@ def test_component_unavailable_trim_takes_precedence_over_the_evaluation_limit(
 ) -> None:
     """An unavailable trim proposal leaves the only funded trim incomplete.
 
-    One two-row batch uses a two-row evaluation cap. The cap therefore ends the run at the
-    end of a one-iteration schedule, or before a second iteration. The unavailable trim
-    takes precedence over the iteration or evaluation limit.
+    Parameters
+    ----------
+    exploration_iterations : int
+        Requested exploration limit: one or two iterations.
+    evaluation_cap : int | None
+        Positive total model-row cap, or None when no row cap is requested.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    One two-row batch uses a two-row evaluation cap. The cap therefore ends the run at the end
+    of a one-iteration schedule, or before a second iteration. The unavailable trim takes
+    precedence over the iteration or evaluation limit.
+
+    Regression: Prevent a reached row or iteration limit from hiding an unavailable trim.
     """
 
     @dataclass(frozen=True, slots=True, eq=False)
@@ -1454,18 +2673,63 @@ def test_component_unavailable_trim_takes_precedence_over_the_evaluation_limit(
 
         def propose_trimming(
             self,
-            samples: object,
+            samples: ArrayLike,
             remove_index: int,
-            is_keep: object,
+            is_keep: ArrayLike,
         ) -> Never:
-            """Report arithmetic unavailability through the region's public exception."""
+            """Report arithmetic unavailability through the region's public exception.
+
+            Parameters
+            ----------
+            samples : array-like
+                Finite real design matrix with one row per sample and one column per coordinate.
+                Ignored by this controlled callback.
+            remove_index : int
+                Zero-based index of the sample row that the proposal should remove. Ignored by
+                this controlled callback.
+            is_keep : array-like
+                Boolean mask of sample rows that the proposed trim should protect. Ignored by
+                this controlled callback.
+
+            Returns
+            -------
+            Never
+                No normal return; this controlled failure always raises the exception described
+                below.
+
+            Raises
+            ------
+            GeometryUnavailableError
+                Always raised when this deliberately failing callback is invoked.
+
+            Notes
+            -----
+            Specific geometry failure takes precedence even when the same batch exhausts the
+            evaluation allowance.
+            """
             del samples, remove_index, is_keep
             raise GeometryUnavailableError(
                 "controlled proposal arithmetic", status="arithmetic-unavailable"
             )
 
     def deficit(samples: FloatArray) -> DesignEvaluation:
-        """Accept designs below 0.5."""
+        """Accept designs below 0.5.
+
+        Parameters
+        ----------
+        samples : ndarray of float
+            Finite real design matrix with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        DesignEvaluation
+            Evaluation with performance matrix samples - 0.5 and physical shape (n, 0).
+
+        Notes
+        -----
+        Specific geometry failure takes precedence even when the same batch exhausts the
+        evaluation allowance.
+        """
         return DesignEvaluation(samples - 0.5, np.empty((len(samples), 0)))
 
     result = optimize_components(
@@ -1497,39 +2761,132 @@ def test_component_progress_measure_matches_the_accepted_iteration_state(
 ) -> None:
     """Progress reports the accepted trimmed measure, or the prior measure when no trim occurs.
 
+    Parameters
+    ----------
+    case : str
+        Accepted-iteration path: trimming, growth rollback, or satisfied consolidation purity.
+    caplog : pytest.LogCaptureFixture
+        Pytest log-capture fixture; its context restores the selected logger level after the
+        call.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     The unit interval has measure one. A controlled cut retains [0, 0.4], with measure 0.4.
-    Adaptive exploration rolls back low-purity samples.
-    Satisfied consolidation purity skips trimming.
-    Both cases retain the prior interval instead.
+    Adaptive exploration rolls back low-purity samples. Satisfied consolidation purity skips
+    trimming. Both cases retain the prior interval instead.
+
+    Regression: Progress logs reporting proposed geometry after rollback or skipped trimming.
     """
     domain = Box([0.0], [1.0])
 
     def sampler(
-        regions: Sequence[object],
+        regions: Sequence[CandidateRegion],
         layout: ComponentLayout,
         count: int,
         rng: np.random.Generator,
         *,
         controls: SamplingControls,
     ) -> SamplingResult:
-        """Return one retained point and one rejected point inside the input interval."""
+        """Return one retained point and one rejected point inside the input interval.
+
+        Parameters
+        ----------
+        regions : Sequence[CandidateRegion]
+            Candidate component regions in layout order. Ignored by this controlled callback.
+        layout : ComponentLayout
+            Component-to-global coordinate mapping and complete design dimension. Ignored by
+            this controlled callback.
+        count : int
+            Requested sample count, a nonnegative integer. Ignored by this controlled callback.
+        rng : np.random.Generator
+            Local NumPy random generator supplied by the caller. Ignored by this controlled
+            callback.
+        controls : SamplingControls
+            Typed work and retention controls supplied at the callback boundary. Ignored by this
+            controlled callback.
+
+        Returns
+        -------
+        SamplingResult
+            Controlled sample rows, padding rows, proposal count, and batch count. No model
+            evaluations occur here.
+
+        Notes
+        -----
+        Accepted trim reports 0.4; rollback and satisfied-purity shortcuts retain the prior
+        measure one.
+        """
         del regions, layout, count, rng, controls
         return SamplingResult(np.array([[0.2], [0.8]]), np.empty((0, 1)), 2, 1)
 
-    def evaluate(points: np.ndarray) -> DesignEvaluation:
-        """Return mixed labels for trimming/rollback, or satisfied labels for the no-trim case."""
+    def evaluate(points: FloatArray) -> DesignEvaluation:
+        """Return mixed labels for trimming/rollback, or satisfied labels for the no-trim case.
+
+        Parameters
+        ----------
+        points : ndarray of float
+            Controlled design rows in global coordinate order.
+
+        Returns
+        -------
+        DesignEvaluation
+            Evaluation with no physical columns. Performance is column -1 for satisfied-purity
+            and points - 0.5 for trimming or rollback.
+
+        Notes
+        -----
+        Accepted trim reports 0.4; rollback and satisfied-purity shortcuts retain the prior
+        measure one.
+        """
         deficit = -np.ones((len(points), 1)) if case == "satisfied-purity" else points - 0.5
         return DesignEvaluation(deficit, np.empty((len(points), 0)))
 
     def trimmer(
-        samples: object,
-        viable: object,
-        order: object,
-        regions: Sequence[object],
+        samples: ArrayLike,
+        viable: ArrayLike,
+        order: ArrayLike,
+        regions: Sequence[CandidateRegion],
         layout: ComponentLayout,
         **options: object,
     ) -> ComponentTrimResult:
-        """Return a substantial controlled interval reduction with matching geometric measure."""
+        """Return a substantial controlled interval reduction with matching geometric measure.
+
+        Parameters
+        ----------
+        samples : array-like
+            Finite real design matrix with one row per sample and one column per coordinate.
+            Ignored by this controlled callback.
+        viable : array-like
+            Boolean mask of evaluated rows that the selected requirement space protects. Ignored
+            by this controlled callback.
+        order : array-like
+            Zero-based removal indices, as a vector or a matrix with one removal order per
+            column. Ignored by this controlled callback.
+        regions : Sequence[CandidateRegion]
+            Candidate component regions in layout order. Ignored by this controlled callback.
+        layout : ComponentLayout
+            Component-to-global coordinate mapping and complete design dimension. Ignored by
+            this controlled callback.
+        **options : object
+            Scoped keyword options forwarded by the calling workflow. Ignored by this controlled
+            callback.
+
+        Returns
+        -------
+        ComponentTrimResult
+            Component regions, their measures, and selected cut descriptions, with only the work
+            facts explicitly supplied by this callback.
+
+        Notes
+        -----
+        Accepted trim reports 0.4; rollback and satisfied-purity shortcuts retain the prior
+        measure one.
+        """
         del samples, viable, order, regions, layout, options
         return ComponentTrimResult(
             (BoundingBoxRegion(domain, Box([0.0], [0.4])),), np.array([0.4]), (None,)
