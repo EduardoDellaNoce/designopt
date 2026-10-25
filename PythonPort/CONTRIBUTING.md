@@ -184,6 +184,12 @@ Use `--timing-file <path>` and `--junit-file <path>` to choose other files.
 A file duration is the sum of the setup, call, and teardown durations that pytest reports for its tests.
 A fixture's setup and teardown count toward the test that runs them. Collection and process startup are not included.
 The durations describe cost; they set no limit.
+To find where the time goes inside the tests, add `--sample-profile <path>`.
+A background thread then samples the Python stack of the test process about every 5 ms and writes a JSON profile:
+the DesignOpt functions with the most time, the library calls that they make, and the time of each test.
+The run prints the ten DesignOpt functions with the most time. The sampling costs about one percent of the run time.
+`uv run python -m tooling.sampling_profile <script> <profile.json>` profiles one script, such as an example.
+`tooling/sampling_profile.py` describes the method and its limits.
 With `--fail-on-skips`, the runner removes ambient test-selection and import-redirection settings.
 It rejects selected tests without execution outcomes, including collection and runtime skips.
 Ordinary diagnostic runs retain ambient pytest options for deliberate local selections.

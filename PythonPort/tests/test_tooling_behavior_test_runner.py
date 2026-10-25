@@ -81,6 +81,20 @@ def test_runner_records_each_test_file(tmp_path: Path) -> None:
     }
 
 
+def test_strict_run_writes_the_requested_sampling_profile(tmp_path: Path) -> None:
+    """A strict run keeps the profile plugin and charges the samples to the running test."""
+    suite = _suite(
+        tmp_path / "suite",
+        {"test_wait.py": "import time\n\ndef test_wait():\n    time.sleep(0.2)\n"},
+    )
+    profile = tmp_path / "reports" / "profile.json"
+    arguments = [str(suite), "--fail-on-skips", "--sample-profile", str(profile)]
+    assert run_all_tests.main([*arguments, *_outputs(tmp_path / "reports")]) == 0
+    report = json.loads(profile.read_text(encoding="utf-8"))
+    by_label = {Path(row["label"]).name: row["seconds"] for row in report["labels"]}
+    assert by_label["test_wait.py::test_wait"] >= 0.1
+
+
 def test_file_timing_sums_the_phase_durations_of_each_file(tmp_path: Path) -> None:
     timing = FileTiming(tmp_path / "timing.json")
     for nodeid, duration in (

@@ -157,6 +157,10 @@
     limits.
   - Example tests: the raw-real-input file (core covers it) and the duplicate X-Ray export test are removed. The
     standalone lane now runs `starting_recipes.py`.
+- Profiling: `run_all_tests.py --sample-profile PATH` samples the Python stack of the test process and writes a JSON
+  profile with the DesignOpt functions that take the most time, their library calls, and the time of each test. It also
+  works in strict runs. `python -m tooling.sampling_profile SCRIPT OUT.json` profiles one script. The sampler reads
+  the stack from a background thread, so it needs no trace hook and costs about one percent of the run time.
 - Headless tests: the root `conftest.py` now sets `MPLBACKEND=Agg` before any import, for every pytest run.
   It replaces an ambient value: before, plain `pytest` used the interactive `tkagg` backend of the environment, and
   2 of 4 rerun figure tests failed nondeterministically. The `MPLBACKEND` settings of `run_all_tests.py` and
