@@ -15,6 +15,7 @@ from designopt.core.geometry.box import (
     Box,
     bounding_boxes,
     box_measure,
+    box_volumes,
     grow_box,
     points_in_box,
 )
@@ -43,6 +44,7 @@ __all__: list[str] = [
     "HullConsistencyError",
     "bounding_boxes",
     "box_measure",
+    "box_volumes",
     "circle_2d",
     "compute_convex_hull",
     "convex_hull",

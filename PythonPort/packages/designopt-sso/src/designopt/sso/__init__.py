@@ -102,6 +102,7 @@ from designopt.sso.models import (
     SsoTerminationReason,
     TrimmingOrderMode,
     TrimmingPasses,
+    TrimmingTimings,
 )
 from designopt.sso.purity import SolutionSpacePurityEstimate, estimate_solution_space_purity
 from designopt.sso.regions import (
@@ -207,6 +208,7 @@ __all__ = [
     "TrimmableCandidateRegion",
     "TrimmingOrderMode",
     "TrimmingPasses",
+    "TrimmingTimings",
     "balanced_component_choice",
     "box_measure_minimum_length",
     "box_measure_volume",

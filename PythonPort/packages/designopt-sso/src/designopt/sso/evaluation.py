@@ -28,6 +28,7 @@ from scipy.spatial.distance import cdist
 from designopt.core import (
     BottomUpMapping,
     CallableMapping,
+    DeficitConversionPolicy,
     DeficitScoringPolicy,
     DesignEvaluation,
     DesignEvaluator,
@@ -37,7 +38,6 @@ from designopt.core import (
     SurrogateMappingOutput,
     coerce_evaluation,
     coerce_mapping_result,
-    measure_to_deficit,
     requirement_space_labels,
 )
 from designopt.core.arrays import (
@@ -332,6 +332,14 @@ class MappingEvaluator(ImmutableArrayRecord):
         weights of a response group are invalid: for example a lower limit of ``+inf``, an upper
         limit of ``-inf``, reversed finite limits, a zero normalization factor, a nonpositive
         weight, or vector settings of different lengths. The mapping is never called then.
+
+    Notes
+    -----
+    The evaluator is frozen. A changed configuration is a new evaluator, for example from
+    :func:`dataclasses.replace`, and its construction checks the settings again. Each response
+    group keeps its checked settings as a :class:`designopt.core.DeficitConversionPolicy`, so
+    an evaluation checks only the returned measures. The automatic normalization factors
+    depend on the limits only, so they are computed once too.
     """
 
     mapping: BottomUpMapping | Callable[[FloatArray], object] = field(
@@ -345,27 +353,40 @@ class MappingEvaluator(ImmutableArrayRecord):
         default_factory=MeasureDeficitOptions
     )
     physical_deficit_options: MeasureDeficitOptions = field(default_factory=MeasureDeficitOptions)
+    _performance_conversion: DeficitConversionPolicy = field(
+        init=False, repr=False, compare=False, metadata={"immutable": "opaque"}
+    )
+    _physical_conversion: DeficitConversionPolicy = field(
+        init=False, repr=False, compare=False, metadata={"immutable": "opaque"}
+    )
 
     def __post_init__(self) -> None:
-        """Validate the conversion settings of both response groups, then freeze the record.
+        """Check and prepare the conversion settings of both response groups, then freeze.
 
         A configuration error must fail before model work: a mapping batch can be an expensive
-        simulation. Convert a zero-row measure batch of each response group with its limits,
-        normalization factor, and weights (see :func:`_validate_conversion_settings`). The
-        conversion function itself checks the settings, so the validation rules stay in one
-        place. :meth:`evaluate` still checks
-        the measure width that the mapping returns.
+        simulation. Build one checked conversion per response group (see
+        :func:`_deficit_conversion`). The core conversion checks the settings, so the
+        validation rules stay in one place.
+        :meth:`evaluate` still checks the measure width that the mapping returns.
 
         Raises
         ------
         ValueError
             A limit, normalization factor, or weight of a response group is invalid.
         """
-        _validate_conversion_settings(
-            self.performance_lower, self.performance_upper, self.performance_deficit_options
+        object.__setattr__(
+            self,
+            "_performance_conversion",
+            _deficit_conversion(
+                self.performance_lower, self.performance_upper, self.performance_deficit_options
+            ),
         )
-        _validate_conversion_settings(
-            self.physical_lower, self.physical_upper, self.physical_deficit_options
+        object.__setattr__(
+            self,
+            "_physical_conversion",
+            _deficit_conversion(
+                self.physical_lower, self.physical_upper, self.physical_deficit_options
+            ),
         )
         ImmutableArrayRecord.__post_init__(self)
 
@@ -440,18 +461,8 @@ class MappingEvaluator(ImmutableArrayRecord):
         physical_measure = (
             absent if result.physical_feasibility is None else result.physical_feasibility
         )
-        performance, performance_factor = _measure_deficit(
-            performance_measure,
-            self.performance_lower,
-            self.performance_upper,
-            self.performance_deficit_options,
-        )
-        physical, physical_factor = _measure_deficit(
-            physical_measure,
-            self.physical_lower,
-            self.physical_upper,
-            self.physical_deficit_options,
-        )
+        performance, performance_factor = self._performance_conversion.convert(performance_measure)
+        physical, physical_factor = self._physical_conversion.convert(physical_measure)
         return DesignEvaluation(
             performance,
             physical,
@@ -487,57 +498,15 @@ class MappingEvaluator(ImmutableArrayRecord):
         return CallableMapping(self.mapping).response(samples)
 
 
-def _measure_deficit(
-    measure: FloatArray,
-    lower: object,
-    upper: object,
-    options: MeasureDeficitOptions,
-) -> tuple[FloatArray, FloatArray]:
-    """Convert measures and preserve explicit model rejection independently of active limits.
+def _deficit_conversion(
+    lower: object, upper: object, options: MeasureDeficitOptions
+) -> DeficitConversionPolicy:
+    """Check the conversion settings of one response group and return its conversion.
 
     A mapping returns ``+inf`` to reject a design, so ``reject_positive_infinity=True`` gives
     every ``+inf`` measure a ``+inf`` deficit, also in columns without an active upper limit.
-
-    Parameters
-    ----------
-    measure : numpy.ndarray
-        Real measure matrix without NaN, with one design per row.
-    lower, upper : array_like
-        Scalar or per-measure limits accepted by :func:`designopt.core.measure_to_deficit`.
-    options : MeasureDeficitOptions
-        Normalization factor and weights for this group. Automatic factors come from the limits
-        only, so the deficit of a design does not depend on the other rows of the batch.
-
-    Returns
-    -------
-    deficit, normalization_factor : numpy.ndarray
-        Weighted signed deficits with the shape of ``measure``, and the factor used for each
-        measure column.
-    """
-    return measure_to_deficit(
-        measure,
-        lower,
-        upper,
-        options.normalization_factor,
-        options.weight,
-        weight_lower_limit=options.weight_lower_limit,
-        weight_upper_limit=options.weight_upper_limit,
-        normalize_with_measure=False,
-        reject_positive_infinity=True,
-    )
-
-
-def _validate_conversion_settings(
-    lower: object, upper: object, options: MeasureDeficitOptions
-) -> None:
-    """Check the conversion settings of one response group without a measure.
-
-    Infer a provisional measure width: the largest entry count among the non-scalar limits,
-    normalization factor, and weights, or one when every setting is a scalar. Then convert a
-    zero-row measure batch of that width with :func:`_measure_deficit`. The conversion checks the
-    limits, the normalization factors, and the weights without any measure value, so this check
-    and the evaluation apply the same rules. The width that the mapping actually returns is
-    checked again at evaluation.
+    Automatic factors come from the limits only (``normalize_with_measure=False``), so the
+    deficit of a design does not depend on the other rows of the batch.
 
     Parameters
     ----------
@@ -546,26 +515,28 @@ def _validate_conversion_settings(
     options : MeasureDeficitOptions
         Normalization factor and weights of the group.
 
+    Returns
+    -------
+    DeficitConversionPolicy
+        Checked conversion whose :meth:`~designopt.core.DeficitConversionPolicy.convert`
+        returns the deficits and the factors used for each measure column.
+
     Raises
     ------
     ValueError
-        A setting is invalid, or two vector settings have different lengths.
+        A setting is invalid, or two vector settings have different lengths. The width that
+        the mapping actually returns is checked at evaluation.
     """
-    sizes = [
-        as_float_array(value, name="conversion setting").size
-        for value in (
-            lower,
-            upper,
-            options.normalization_factor,
-            options.weight,
-            options.weight_lower_limit,
-            options.weight_upper_limit,
-        )
-        if value is not None
-    ]
-    vector_sizes = [size for size in sizes if size != 1]
-    width = max(vector_sizes) if vector_sizes else 1
-    _measure_deficit(np.empty((0, width)), lower, upper, options)
+    return DeficitConversionPolicy(
+        lower,
+        upper,
+        options.normalization_factor,
+        options.weight,
+        options.weight_lower_limit,
+        options.weight_upper_limit,
+        normalize_with_measure=False,
+        reject_positive_infinity=True,
+    )
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -662,13 +633,17 @@ class FastForwardEvaluator(ImmutableArrayRecord):
     physical_default_deficit: object | None = None
     performance_trusted_range: FloatArray | None = None
     physical_trusted_range: FloatArray | None = None
+    _base: MappingEvaluator = field(
+        init=False, repr=False, compare=False, metadata={"immutable": "opaque"}
+    )
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data.
 
-        Check the trusted ranges, then the limits and deficit options of both response groups
-        with the zero-row conversion of :class:`MappingEvaluator`, so an invalid setting fails
-        here, before any prediction.
+        Check the trusted ranges, then build the base :class:`MappingEvaluator` of the
+        surrogate mapping once. Its construction checks the limits and deficit options of both
+        response groups, so an invalid setting fails here, before any prediction. The record is
+        frozen, so every evaluation uses the same base evaluator.
 
         Raises
         ------
@@ -697,12 +672,22 @@ class FastForwardEvaluator(ImmutableArrayRecord):
             if value is not None:
                 object.__setattr__(self, name, as_float_array(value, name=name))
         # Invalid limits, scales, or weights fail here, before any prediction.
-        _validate_conversion_settings(
-            self.performance_lower, self.performance_upper, self.performance_deficit_options
+        mapping = SurrogateMapping(
+            performance_model=self.performance_model,
+            feasibility_model=self.physical_model,
+            performance_trusted_range=self.performance_trusted_range,
+            feasibility_trusted_range=self.physical_trusted_range,
         )
-        _validate_conversion_settings(
-            self.physical_lower, self.physical_upper, self.physical_deficit_options
+        base = MappingEvaluator(
+            mapping,
+            self.performance_lower,
+            self.performance_upper,
+            self.physical_lower,
+            self.physical_upper,
+            self.performance_deficit_options,
+            self.physical_deficit_options,
         )
+        object.__setattr__(self, "_base", base)
         ImmutableArrayRecord.__post_init__(self)
 
     def evaluate(self, samples: FloatArray) -> DesignEvaluation:
@@ -729,21 +714,7 @@ class FastForwardEvaluator(ImmutableArrayRecord):
         """
 
         design_sample = as_samples(samples)
-        mapping = SurrogateMapping(
-            performance_model=self.performance_model,
-            feasibility_model=self.physical_model,
-            performance_trusted_range=self.performance_trusted_range,
-            feasibility_trusted_range=self.physical_trusted_range,
-        )
-        base = MappingEvaluator(
-            mapping,
-            self.performance_lower,
-            self.performance_upper,
-            self.physical_lower,
-            self.physical_upper,
-            self.performance_deficit_options,
-            self.physical_deficit_options,
-        ).evaluate(design_sample)
+        base = self._base.evaluate(design_sample)
         performance = (
             _repeat_deficit_default(
                 self.performance_default_deficit,

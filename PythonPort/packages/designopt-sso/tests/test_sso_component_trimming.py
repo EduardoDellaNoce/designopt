@@ -13,6 +13,7 @@ from __future__ import annotations
 import pickle
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from time import perf_counter
 
 import numpy as np
 import pytest
@@ -137,6 +138,25 @@ def test_omitted_cut_history_keeps_the_generated_diagnostic_count() -> None:
     assert result.diagnostics_generated >= 1
     assert result.regions[0].classify([[0.2]]).is_inside[0]
     assert result.final_viable_inside == 1
+
+
+def test_trimming_reports_step_times_that_fit_in_the_call() -> None:
+    """The propose, rank, and apply times are nonnegative and sum to at most the call time."""
+    start = perf_counter()
+    result = trim_components(
+        [[0.2], [0.6], [0.8]],
+        [True, False, False],
+        [[1, 2], [2, 1]],
+        (PlanarRegion(Box([0], [1])),),
+        ComponentLayout(([0],), 1),
+        passes="single",
+    )
+    elapsed = perf_counter() - start
+    assert result.timings is not None
+    steps = (result.timings.propose, result.timings.rank, result.timings.apply)
+    assert all(step >= 0.0 for step in steps)
+    assert result.timings.propose > 0.0
+    assert sum(steps) <= elapsed
 
 
 def test_component_chooser_uses_final_counts_independently_of_cut_history() -> None:

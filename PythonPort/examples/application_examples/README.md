@@ -131,7 +131,9 @@ an approved replacement is supplied; the Python code's license does not grant
 rights in these data.
 
 Use `feasibility_data_folder` to select another compatible catalogue directory.
-Each evaluation reads the catalogue files again, so an edited file takes effect at the next evaluation.
+Each evaluation checks the status of the catalogue files and reads a file only when it is new or changed.
+The model keeps the facets of the files it read, keyed by path, file identity, size, and modification time.
+An edited or replaced file changes that key, so it takes effect at the next evaluation.
 Each catalogue stores a convex hull, the smallest convex region that encloses the catalogue's component-property points.
 Read the [catalogue-hull limitation](data/quadrotor_catalogues/README.md) when interpreting physical-feasibility scores.
 Hull membership does not establish commercial availability.

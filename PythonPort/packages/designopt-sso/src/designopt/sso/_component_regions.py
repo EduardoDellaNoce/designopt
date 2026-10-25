@@ -95,8 +95,10 @@ def _combined_sampling_box(
     lower = np.empty(layout.dimension, dtype=float)
     upper = np.empty(layout.dimension, dtype=float)
     for region, indices in zip(regions, layout.indices, strict=True):
-        lower[indices] = region.sampling_box.lower
-        upper[indices] = region.sampling_box.upper
+        # A box-region sampling box summarizes all retained evidence, so read it once.
+        box = region.sampling_box
+        lower[indices] = box.lower
+        upper[indices] = box.upper
     return Box(lower, upper)
 
 
@@ -168,7 +170,7 @@ def _region_shape_points(region: CandidateRegion, sampling_box: Box) -> FloatArr
     """
     definition = region.definition
     if definition is not None:
-        eligible = sampling_box.classify(definition.samples)[0]
+        eligible = sampling_box.contains(definition.samples)
         shape = definition.samples[np.asarray(definition.is_shape, dtype=bool) & eligible]
         if shape.size:
             return np.unique(shape, axis=0)
@@ -301,7 +303,7 @@ def sample_component_shapes(
                 region.definition.samples[
                     np.asarray(region.definition.is_shape, dtype=bool)
                     & (region.definition.is_inside if inside else ~region.definition.is_inside)
-                    & box.classify(region.definition.samples)[0]
+                    & box.contains(region.definition.samples)
                 ],
                 axis=0,
             )

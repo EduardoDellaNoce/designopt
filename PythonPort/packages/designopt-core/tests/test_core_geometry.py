@@ -25,6 +25,7 @@ from designopt.core.geometry import (
     HullConsistencyError,
     bounding_boxes,
     box_measure,
+    box_volumes,
     circle_2d,
     compute_convex_hull,
     convex_hull,
@@ -102,6 +103,32 @@ def test_box_measure_compensates_extreme_widths_and_scales_by_a_reference() -> N
         0.125, rel=1e-15
     )
     assert box_measure(box, factor=0.0) == 0.0
+
+
+def test_box_volumes_equal_box_measure_row_by_row() -> None:
+    """Many boxes at once give the single-box measures bit for bit, also at range limits.
+
+    The rows cover an ordinary box, compensating widths 1e-200 and 1e200, a zero width,
+    opposite-sign bounds whose width overflows, and a product below the normal range.
+    """
+    lower = np.array([[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [-1.7e308, -1.0], [0.0, 0.0]])
+    upper = np.array([[2.0, 3.0], [1e-200, 1e200], [0.0, 1.0], [1.7e308, 1.0], [1e-160, 1e-160]])
+    factors = np.array([0.5, 1.0, 1.0, 0.25, 1.0])
+    expected = [
+        box_measure(Box(low, high), factor=factor)
+        for low, high, factor in zip(lower, upper, factors, strict=True)
+    ]
+    assert_array_equal(box_volumes(lower, upper, factors), expected)
+
+
+def test_box_contains_is_the_membership_of_classify_without_scores() -> None:
+    """A far point whose unit coordinate overflows is outside; classify raises for it."""
+    box = Box([0.0, 0.0], [1e-300, 1.0])
+    points = np.array([[0.0, 0.5], [1e-300, 1.0], [0.5e-300, -0.1]])
+    assert_array_equal(box.contains(points), box.classify(points)[0])
+    assert_array_equal(box.contains([[1e10, 0.5]]), [False])
+    with pytest.raises(ValueError, match="not finite"):
+        box.classify([[1e10, 0.5]])
 
 
 def test_box_snapshot_survives_source_mutation_and_pickle() -> None:

@@ -466,6 +466,7 @@ def _component_iteration_record(
         trimming_candidates_proposed=candidates[0],
         trimming_candidates_completed=candidates[1],
         trimming_diagnostics_generated=candidates[2],
+        trimming_timings=trimming_result.timings if trimming_result else None,
         growth_rate_update=growth_rate_update,
         growth_rate_after_rollback=growth_rate_after_rollback,
     )

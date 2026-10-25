@@ -327,6 +327,19 @@ def test_restrictive_infinite_limit_is_a_configuration_error(
         measure_to_deficit([[1.0], [5.0]], lower_limit=lower_limit, upper_limit=upper_limit)
 
 
+def test_conversion_policy_keeps_its_settings_after_caller_array_writes() -> None:
+    """A policy converts with the settings it received, also when the caller later changes them.
+
+    With upper limit 0 and weight 2, the measure 1 violates by 1 and gets the deficit 2. A later
+    write of -1 into the caller's weight array must not change that violation.
+    """
+    weights = np.array([2.0, 2.0])
+    policy = DeficitConversionPolicy(upper_limit=0.0, normalization_factor=1.0, weight=weights)
+    weights[0] = -1.0
+    deficit, _ = policy.convert([[1.0, 1.0]])
+    assert_allclose(deficit, [[2.0, 2.0]], rtol=1e-12)
+
+
 def test_finite_solver_residuals_preserve_sign_and_weighted_magnitude() -> None:
     """Infinities become -1 and +1 before weighting: -1 * 2, 1 * 0.5, and -0.5 * 4."""
     raw = np.array([[-np.inf, np.inf, -0.5]])
@@ -438,6 +451,7 @@ def test_conversion_policy_reuses_reference_factors_and_snapshots_weights() -> N
     [
         (lambda: DeficitConversionPolicy(normalization_factor=-1.0), "normalization_factor"),
         (lambda: DeficitConversionPolicy(lower_limit=2.0, upper_limit=1.0), "lower"),
+        (lambda: DeficitConversionPolicy(lower_limit=np.inf), "admits no measure"),
         (lambda: DeficitScoringPolicy(deficit_weight=-1.0), "deficit_weight"),
         (lambda: deficit_to_label_score(np.empty((0, 0)), -1.0), "deficit_weight"),
     ],

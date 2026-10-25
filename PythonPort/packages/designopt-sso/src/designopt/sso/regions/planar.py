@@ -32,6 +32,7 @@ from designopt.core.arrays import (
     IntArray,
     as_float_array,
     as_vector,
+    read_only_array,
 )
 from designopt.core.evaluation import DeficitScoringPolicy
 from designopt.core.geometry import Box, grow_box
@@ -147,6 +148,35 @@ class PlanarCut(ImmutableArrayRecord):
         object.__setattr__(self, "inward_normal", normal)
         object.__setattr__(self, "normalization", safe)
         ImmutableArrayRecord.__post_init__(self)
+
+    @classmethod
+    def _from_checked(
+        cls, anchor: FloatArray, inward_normal: FloatArray, normalization: FloatArray
+    ) -> PlanarCut:
+        """Return a cut from read-only vectors that already passed the checks of the constructor.
+
+        Proposal generation builds many cuts at once and checks them together (see
+        :func:`planar_trimming_candidates`). This path skips the per-cut checks and copies; each
+        field holds the numbers that the constructor would store.
+
+        Parameters
+        ----------
+        anchor, inward_normal : FloatArray
+            Read-only finite vectors of equal length; the normal is nonzero.
+        normalization : FloatArray
+            Read-only finite vector without zero entries, such that
+            ``inward_normal / normalization`` is finite and nonzero.
+
+        Returns
+        -------
+        PlanarCut
+            Cut that stores the supplied vectors without copying them.
+        """
+        cut = object.__new__(cls)
+        object.__setattr__(cut, "anchor", anchor)
+        object.__setattr__(cut, "inward_normal", inward_normal)
+        object.__setattr__(cut, "normalization", normalization)
+        return cut
 
     @property
     def direction(self) -> FloatArray:
@@ -1277,7 +1307,7 @@ class PlanarRegion(ImmutableArrayRecord):
             if check_count >= self.check_redundancy_cadence:
                 check_count = 0
         # Only rows in the domain start a bounded domain ray; outside rows stay unchanged.
-        movable = self.definition.samples[self.bounds.classify(self.definition.samples)[0]]
+        movable = self.definition.samples[self.bounds.contains(self.definition.samples)]
         sample_unit = self.bounds.unit_coordinates(movable)
         unit = (
             unit_directions(sample_unit - center_unit)
@@ -1778,8 +1808,22 @@ def planar_trimming_candidates(
         raise TrimmingGeometryUnavailableError(
             "planar trimming arithmetic is outside the floating-point range"
         )
+    # Check all cuts at once with the rules of the PlanarCut constructor, then store read-only
+    # rows of the checked arrays instead of validating and copying every cut again.
+    if not np.all(np.any(normals != 0.0, axis=1)):
+        raise ValueError("inward_normal must be nonzero")
+    with np.errstate(over="ignore", under="ignore"):
+        cut_directions = normals / scale
+    if not np.all(np.isfinite(cut_directions)) or not np.all(np.any(cut_directions != 0.0, axis=1)):
+        raise ValueError(
+            "planar cut direction inward_normal / normalization is outside the floating-point range"
+        )
+    anchors = read_only_array(anchors, dtype=np.float64)
+    normals = read_only_array(normals, dtype=np.float64)
+    normalization = read_only_array(scale, dtype=np.float64)
     cuts = tuple(
-        PlanarCut(anchor, normal, scale) for anchor, normal in zip(anchors, normals, strict=True)
+        PlanarCut._from_checked(anchor, normal, normalization)
+        for anchor, normal in zip(anchors, normals, strict=True)
     )
     # Replay each mask with the membership test that applying the cut uses.
     try:

@@ -341,8 +341,8 @@ class DeficitConversionPolicy(ImmutableArrayRecord):
     ----------
     lower_limit, upper_limit : array_like, optional
         Scalar or per-measure admissible limits; NaN denotes an absent limit. A lower limit
-        of ``+inf`` or an upper limit of ``-inf`` admits no measure, so :meth:`convert` raises
-        ``ValueError`` for it, as :func:`measure_to_deficit` does.
+        of ``+inf`` or an upper limit of ``-inf`` admits no measure, so the construction raises
+        ``ValueError`` for it, with the message of :func:`measure_to_deficit`.
     normalization_factor : array_like, optional
         Positive finite divisors, or NaN for automatic limit-based factors.
     weight : array_like, default=1.0
@@ -364,8 +364,10 @@ class DeficitConversionPolicy(ImmutableArrayRecord):
     TypeError
         If ``normalize_with_measure`` or ``reject_positive_infinity`` is not Boolean.
     ValueError
-        If finite limits are reversed, factors are invalid, or weights are not positive and
-        finite.
+        If finite limits are reversed, a lower limit is ``+inf`` or an upper limit is ``-inf``,
+        two settings with more than one entry have different entry counts, factors are
+        invalid, or weights are not positive and finite. The messages are those of
+        :func:`measure_to_deficit`.
 
     Notes
     -----
@@ -375,6 +377,15 @@ class DeficitConversionPolicy(ImmutableArrayRecord):
     Increasing a weight raises violations and moves satisfying margins toward zero.
     Positive weights preserve feasibility signs in exact arithmetic.
     They can change rankings and the controlling limit.
+
+    The policy validates its settings once, at construction, and keeps them in prepared form:
+    absent limits as infinities, and one entry per measure column, or one entry for every
+    column when all settings are scalars. Without ``normalize_with_measure``, the automatic
+    factors depend on the limits only, so the policy computes them once too.
+    :meth:`convert` then checks only the measures. A frozen policy cannot change; a new
+    policy, for example from :func:`dataclasses.replace`, validates its settings again. Each
+    conversion gives the same deficits and factors as :func:`measure_to_deficit` with the
+    same settings.
     """
 
     lower_limit: object = -np.inf
@@ -385,28 +396,40 @@ class DeficitConversionPolicy(ImmutableArrayRecord):
     weight_upper_limit: object | None = None
     normalize_with_measure: bool = False
     reject_positive_infinity: bool = False
+    _settings: _DeficitSettings = field(
+        init=False, repr=False, compare=False, metadata={"immutable": "opaque"}
+    )
 
     def __post_init__(self) -> None:
-        """Validate option values, then recursively copy supported containers."""
+        """Validate and prepare the settings, then recursively copy supported containers."""
         if not isinstance(self.normalize_with_measure, bool):
             raise TypeError("normalize_with_measure must be boolean")
         if not isinstance(self.reject_positive_infinity, bool):
             raise TypeError("reject_positive_infinity must be boolean")
-        lower = as_float_array(self.lower_limit, name="lower_limit")
-        upper = as_float_array(self.upper_limit, name="upper_limit")
+        # Reversed limits are reported before invalid factors and weights, as before.
+        lower = as_float_array(self.lower_limit, name="lower_limit").reshape(-1)
+        upper = as_float_array(self.upper_limit, name="upper_limit").reshape(-1)
         if lower.size == upper.size or lower.size == 1 or upper.size == 1:
-            lower_values, upper_values = np.broadcast_arrays(lower.reshape(-1), upper.reshape(-1))
-            if np.any(
-                np.isfinite(lower_values)
-                & np.isfinite(upper_values)
-                & (lower_values > upper_values)
-            ):
+            lower, upper = np.broadcast_arrays(lower, upper)
+            if np.any(np.isfinite(lower) & np.isfinite(upper) & (lower > upper)):
                 raise ValueError("finite lower limits must not exceed upper limits")
-        _validate_normalization_factor(self.normalization_factor)
-        for name in ("weight", "weight_lower_limit", "weight_upper_limit"):
-            value = getattr(self, name)
-            if value is not None:
-                _validate_positive_weights(value, name)
+        _validate_factors_and_weights(
+            self.normalization_factor,
+            self.weight,
+            self.weight_lower_limit,
+            self.weight_upper_limit,
+        )
+        settings = _deficit_settings(
+            self.lower_limit,
+            self.upper_limit,
+            self.normalization_factor,
+            self.weight,
+            self.weight_lower_limit,
+            self.weight_upper_limit,
+            normalize_with_measure=self.normalize_with_measure,
+            width=None,
+        )
+        object.__setattr__(self, "_settings", settings)
         ImmutableArrayRecord.__post_init__(self)
 
     def convert(self, measure: object) -> tuple[FloatArray, FloatArray]:
@@ -427,18 +450,15 @@ class DeficitConversionPolicy(ImmutableArrayRecord):
         Raises
         ------
         ValueError
-            If data or policy values violate :func:`measure_to_deficit`.
+            If the measures contain NaN or are not a real matrix, a setting with more than one
+            entry does not have one entry per measure column, or a deficit is not representable,
+            with the messages of :func:`measure_to_deficit`.
         """
-        return measure_to_deficit(
-            measure,
-            self.lower_limit,
-            self.upper_limit,
-            self.normalization_factor,
-            self.weight,
-            weight_lower_limit=self.weight_lower_limit,
-            weight_upper_limit=self.weight_upper_limit,
-            normalize_with_measure=self.normalize_with_measure,
-            reject_positive_infinity=self.reject_positive_infinity,
+        values = as_samples(measure, name="measure", finite=False)
+        if np.any(np.isnan(values)):
+            raise ValueError("measure must not contain NaN")
+        return self._settings.convert(
+            values, reject_positive_infinity=self.reject_positive_infinity
         )
 
 
@@ -716,7 +736,155 @@ def measure_to_deficit(
         raise TypeError("normalize_with_measure must be boolean")
     if not isinstance(reject_positive_infinity, bool):
         raise TypeError("reject_positive_infinity must be boolean")
-    # Validate the supplied factors and weights once, before they are repeated across columns.
+    # Validate the supplied factors and weights first, before the measures, as before.
+    _validate_factors_and_weights(
+        normalization_factor, weight, weight_lower_limit, weight_upper_limit
+    )
+    values = as_samples(measure, name="measure", finite=False)
+    if np.any(np.isnan(values)):
+        raise ValueError("measure must not contain NaN")
+    settings = _deficit_settings(
+        lower_limit,
+        upper_limit,
+        normalization_factor,
+        weight,
+        weight_lower_limit,
+        weight_upper_limit,
+        normalize_with_measure=normalize_with_measure,
+        width=values.shape[1],
+    )
+    return settings.convert(values, reject_positive_infinity=reject_positive_infinity)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _DeficitSettings:
+    """Store the validated settings of one measure-to-deficit conversion.
+
+    :func:`_deficit_settings` builds this record once, and :meth:`convert` applies it to each
+    measure batch. Each array has ``width`` entries, one per measure column, or one entry for
+    every column when ``width`` is ``None``.
+
+    Attributes
+    ----------
+    lower, upper : numpy.ndarray
+        Limits with ``-inf`` for an absent lower limit and ``+inf`` for an absent upper limit.
+    factor : numpy.ndarray
+        Positive normalization factors. NaN marks an automatic factor that needs the observed
+        measures, which happens only with ``normalize_with_measure``.
+    lower_weight, upper_weight : numpy.ndarray
+        Positive finite weights of the lower and upper limits.
+    width : int or None
+        Required measure column count, or ``None`` when every setting is a scalar.
+    vector_name : str or None
+        Name of the first setting with one entry per column when ``width`` was inferred. A
+        batch with another column count raises the error of that setting, as
+        :func:`~designopt.core.arrays.expand_row` does. ``None`` when the width was given,
+        because :func:`_deficit_settings` then already checked it.
+    normalize_with_measure : bool
+        Whether the automatic factors may use observed statistics.
+    """
+
+    lower: FloatArray
+    upper: FloatArray
+    factor: FloatArray
+    lower_weight: FloatArray
+    upper_weight: FloatArray
+    width: int | None
+    vector_name: str | None
+    normalize_with_measure: bool
+
+    def convert(
+        self, values: FloatArray, *, reject_positive_infinity: bool
+    ) -> tuple[FloatArray, FloatArray]:
+        """Convert a validated measure matrix to deficits with these settings.
+
+        Parameters
+        ----------
+        values : numpy.ndarray
+            Real measure matrix without NaN, of shape ``(n_samples, n_measures)``.
+        reject_positive_infinity : bool
+            Give a deficit of ``+inf`` to every measure of ``+inf``.
+
+        Returns
+        -------
+        deficit, normalization_factor : numpy.ndarray
+            Weighted signed deficits with the shape of ``values``, and a new array of the
+            factors used, one per measure column.
+
+        Raises
+        ------
+        ValueError
+            If ``n_measures`` differs from ``width``, or a deficit of a finite measure with a
+            finite active limit is not representable as a finite float64.
+
+        Notes
+        -----
+        The arithmetic is that of :func:`measure_to_deficit`: elementwise, so a setting that
+        applies to every column gives the same values as its repeated row.
+        """
+        n_measure = values.shape[1]
+        if self.width is not None and self.width != n_measure:
+            raise ValueError(f"{self.vector_name} must be scalar or contain {n_measure} entries")
+        shape = (n_measure,)
+        lower = np.broadcast_to(self.lower, shape)
+        upper = np.broadcast_to(self.upper, shape)
+        lower_weight = np.broadcast_to(self.lower_weight, shape)
+        upper_weight = np.broadcast_to(self.upper_weight, shape)
+        factor = np.array(np.broadcast_to(self.factor, shape))
+        automatic = np.isnan(factor)
+        if np.any(automatic):
+            factor[automatic] = measure_normalization_factor(
+                values[:, automatic],
+                lower[automatic],
+                upper[automatic],
+                normalize_with_measure=self.normalize_with_measure,
+            )
+        lower_deficit = np.full(values.shape, -np.inf)
+        upper_deficit = np.full(values.shape, -np.inf)
+        active_lower = np.isfinite(lower)
+        active_upper = np.isfinite(upper)
+        # Out-of-range differences give infinity; the finiteness check below reports them.
+        with np.errstate(over="ignore", invalid="ignore"):
+            below_lower = lower[active_lower] - values[:, active_lower]
+            lower_deficit[:, active_lower] = below_lower / factor[active_lower]
+            above_upper = values[:, active_upper] - upper[active_upper]
+            upper_deficit[:, active_upper] = above_upper / factor[active_upper]
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            weighted_lower = lower_deficit / lower_weight
+            weighted_upper = upper_deficit / upper_weight
+            np.multiply(lower_deficit, lower_weight, out=weighted_lower, where=lower_deficit > 0.0)
+            np.multiply(upper_deficit, upper_weight, out=weighted_upper, where=upper_deficit > 0.0)
+            deficit = np.maximum(weighted_lower, weighted_upper)
+        if reject_positive_infinity:
+            # A +inf measure is the model's rejection signal, so it overrides every limit.
+            deficit[values == np.inf] = np.inf
+        finite_response = np.isfinite(values) & (active_lower | active_upper)
+        if np.any(np.isinf(deficit[finite_response])) or np.any(np.isnan(deficit)):
+            raise ValueError("normalized deficit is not representable as finite float64")
+        return deficit, factor
+
+
+def _validate_factors_and_weights(
+    normalization_factor: object,
+    weight: object,
+    weight_lower_limit: object | None,
+    weight_upper_limit: object | None,
+) -> None:
+    """Validate the supplied factors and weights before they are repeated across columns.
+
+    Parameters
+    ----------
+    normalization_factor : array_like
+        Positive factors, or NaN for automatic factors.
+    weight, weight_lower_limit, weight_upper_limit : array_like or None
+        Positive finite weights; ``None`` skips a direction-specific weight.
+
+    Raises
+    ------
+    ValueError
+        If a factor or a weight is invalid (see :func:`_validate_normalization_factor` and
+        :func:`_validate_positive_weights`).
+    """
     _validate_normalization_factor(normalization_factor)
     for name, value in (
         ("weight", weight),
@@ -725,23 +893,79 @@ def measure_to_deficit(
     ):
         if value is not None:
             _validate_positive_weights(value, name)
-    values = as_samples(measure, name="measure", finite=False)
-    if np.any(np.isnan(values)):
-        raise ValueError("measure must not contain NaN")
-    n_measure = values.shape[1]
-    lower = expand_row(lower_limit, n_measure, name="lower_limit")
-    upper = expand_row(upper_limit, n_measure, name="upper_limit")
-    factor = expand_row(normalization_factor, n_measure, name="normalization_factor").copy()
-    lower_weight = expand_row(
-        weight if weight_lower_limit is None else weight_lower_limit,
-        n_measure,
-        name="weight_lower_limit",
+
+
+def _deficit_settings(
+    lower_limit: object,
+    upper_limit: object,
+    normalization_factor: object,
+    weight: object,
+    weight_lower_limit: object | None,
+    weight_upper_limit: object | None,
+    *,
+    normalize_with_measure: bool,
+    width: int | None,
+) -> _DeficitSettings:
+    """Validate and expand the settings of one measure-to-deficit conversion.
+
+    Expand every setting to one entry per measure column, replace absent limits by
+    infinities, and reject restrictive infinite and reversed limits. Without
+    ``normalize_with_measure``, compute the automatic factors from the limits. The caller
+    validates the factors and weights first, with :func:`_validate_factors_and_weights`.
+
+    Parameters
+    ----------
+    lower_limit, upper_limit, normalization_factor, weight : array_like
+        Settings as accepted by :func:`measure_to_deficit`.
+    weight_lower_limit, weight_upper_limit : array_like or None
+        Direction-specific weights overriding ``weight``.
+    normalize_with_measure : bool
+        Whether automatic factors may use observed statistics. Then they stay NaN until
+        :meth:`_DeficitSettings.convert` sees the measures.
+    width : int or None
+        Measure column count. ``None`` infers it from the used settings: the largest entry
+        count of a setting with more than one entry, or one entry for every column when all
+        settings are scalars.
+
+    Returns
+    -------
+    _DeficitSettings
+        Validated settings with ``width`` entries per array.
+
+    Raises
+    ------
+    ValueError
+        With the messages of :func:`measure_to_deficit`: a setting with another entry count, a
+        lower limit of ``+inf`` or an upper limit of ``-inf``, or reversed finite limits.
+
+    Notes
+    -----
+    The checks run in the order of the former single conversion, so a call with several
+    faults reports the same one. An automatic factor of a column depends only on that
+    column's limits (:func:`measure_normalization_factor`), so computing it on one shared
+    entry gives the value of every column.
+    """
+    named = (
+        ("lower_limit", lower_limit),
+        ("upper_limit", upper_limit),
+        ("normalization_factor", normalization_factor),
+        ("weight_lower_limit", weight if weight_lower_limit is None else weight_lower_limit),
+        ("weight_upper_limit", weight if weight_upper_limit is None else weight_upper_limit),
     )
-    upper_weight = expand_row(
-        weight if weight_upper_limit is None else weight_upper_limit,
-        n_measure,
-        name="weight_upper_limit",
-    )
+    vector_name = None
+    size = width
+    if width is None:
+        sizes = [(name, as_float_array(value, name=name).size) for name, value in named]
+        vector_sizes = [(name, count) for name, count in sizes if count != 1]
+        if vector_sizes:
+            vector_name = vector_sizes[0][0]
+            size = max(count for _, count in vector_sizes)
+    # expand_row can return a view of a caller array; owned copies keep later caller writes
+    # from changing the prepared settings.
+    rows = [
+        expand_row(value, 1 if size is None else size, name=name).copy() for name, value in named
+    ]
+    lower, upper, factor, lower_weight, upper_weight = rows
     lower = np.where(np.isnan(lower), -np.inf, lower)
     upper = np.where(np.isnan(upper), np.inf, upper)
     if np.any(lower == np.inf) or np.any(upper == -np.inf):
@@ -751,38 +975,23 @@ def measure_to_deficit(
         )
     if np.any(np.isfinite(lower) & np.isfinite(upper) & (lower > upper)):
         raise ValueError("finite lower limits must not exceed upper limits")
-
     automatic = np.isnan(factor)
-    if np.any(automatic):
+    if not normalize_with_measure and np.any(automatic):
         factor[automatic] = measure_normalization_factor(
-            values[:, automatic],
+            np.empty((0, int(np.count_nonzero(automatic)))),
             lower[automatic],
             upper[automatic],
-            normalize_with_measure=normalize_with_measure,
         )
-    lower_deficit = np.full(values.shape, -np.inf)
-    upper_deficit = np.full(values.shape, -np.inf)
-    active_lower = np.isfinite(lower)
-    active_upper = np.isfinite(upper)
-    # Out-of-range differences give infinity; the finiteness check below reports them.
-    with np.errstate(over="ignore", invalid="ignore"):
-        below_lower = lower[active_lower] - values[:, active_lower]
-        lower_deficit[:, active_lower] = below_lower / factor[active_lower]
-        above_upper = values[:, active_upper] - upper[active_upper]
-        upper_deficit[:, active_upper] = above_upper / factor[active_upper]
-    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        weighted_lower = lower_deficit / lower_weight
-        weighted_upper = upper_deficit / upper_weight
-        np.multiply(lower_deficit, lower_weight, out=weighted_lower, where=lower_deficit > 0.0)
-        np.multiply(upper_deficit, upper_weight, out=weighted_upper, where=upper_deficit > 0.0)
-        deficit = np.maximum(weighted_lower, weighted_upper)
-    if reject_positive_infinity:
-        # A +inf measure is the model's rejection signal, so it overrides every limit.
-        deficit[values == np.inf] = np.inf
-    finite_response = np.isfinite(values) & (active_lower | active_upper)
-    if np.any(np.isinf(deficit[finite_response])) or np.any(np.isnan(deficit)):
-        raise ValueError("normalized deficit is not representable as finite float64")
-    return deficit, factor
+    return _DeficitSettings(
+        lower,
+        upper,
+        factor,
+        lower_weight,
+        upper_weight,
+        None if width is None and vector_name is None else size,
+        vector_name,
+        normalize_with_measure,
+    )
 
 
 def finite_solver_residuals(measure_deficit: object, deficit_weight: object = 1.0) -> FloatArray:

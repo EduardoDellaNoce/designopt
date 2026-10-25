@@ -11,6 +11,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +19,7 @@ import pytest
 
 import run_all_tests
 from tooling.pytest_timing import FileTiming
+from tooling.sampling_profile import SWITCH_INTERVAL_SECONDS, StackSampler
 
 
 def _suite(root: Path, files: dict[str, str]) -> Path:
@@ -79,6 +81,32 @@ def test_runner_records_each_test_file(tmp_path: Path) -> None:
         "test_alpha.py": 2,
         "test_beta.py": 1,
     }
+
+
+def test_strict_run_writes_the_requested_sampling_profile(tmp_path: Path) -> None:
+    """A strict run keeps the profile plugin and charges the samples to the running test."""
+    suite = _suite(
+        tmp_path / "suite",
+        {"test_wait.py": "import time\n\ndef test_wait():\n    time.sleep(0.2)\n"},
+    )
+    profile = tmp_path / "reports" / "profile.json"
+    arguments = [str(suite), "--fail-on-skips", "--sample-profile", str(profile)]
+    assert run_all_tests.main([*arguments, *_outputs(tmp_path / "reports")]) == 0
+    report = json.loads(profile.read_text(encoding="utf-8"))
+    by_label = {Path(row["label"]).name: row["seconds"] for row in report["labels"]}
+    assert by_label["test_wait.py::test_wait"] >= 0.1
+
+
+def test_sampler_shortens_the_switch_interval_only_while_it_samples() -> None:
+    """A short interval lets the sampler take each sample on time; stopping restores it."""
+    former = sys.getswitchinterval()
+    sampler = StackSampler()
+    sampler.start()
+    try:
+        assert sys.getswitchinterval() == pytest.approx(SWITCH_INTERVAL_SECONDS)
+    finally:
+        sampler.stop()
+    assert sys.getswitchinterval() == former
 
 
 def test_file_timing_sums_the_phase_durations_of_each_file(tmp_path: Path) -> None:

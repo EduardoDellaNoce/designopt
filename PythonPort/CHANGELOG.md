@@ -18,7 +18,9 @@
     satisfying margins by their weights; `classification_evaluation_metrics` returns nine values. New: `box_measure`,
     filter continuation state, and `marching_tetrahedra`. Audit round 2: an explicit hull tolerance skips the unused
     automatic allowance, and `numdiff` checks only the fitted stencils, so a fully fixed call with an unusable
-    requested stencil returns zero derivatives.
+    requested stencil returns zero derivatives. Performance: `box_volumes` measures many boxes at once, and
+    `Box.contains` tests membership without scores. `DeficitConversionPolicy` checks and prepares its settings at
+    construction, so restrictive infinite limits fail there.
   - Point: see [packages/designopt-point/CHANGELOG.md](packages/designopt-point/CHANGELOG.md). Result signals:
     steepest descent, conjugate gradient, quasi-Newton, and modified Newton report `STALLED`, not success, when the
     objective-change stop fires away from a stationary point; budget stops are never a success; SciPy work limits
@@ -66,7 +68,18 @@
     and `redundancy_batch_size` is removed. The family records share `stop_reason` with `"completed"`, and a
     conflicting common-design tolerance raises. Mapping-evaluator settings fail at construction. Candidate plots
     require `step_size` in `(0, 1]` and gain `maximum_grid_points` and `membership_batch_size`; X-Ray checks the
-    total-sample rule at the projection request and drops its heuristic byte estimates.
+    total-sample rule at the projection request and drops its heuristic byte estimates. Performance: box-region fits
+    test face projections by membership only, which about halves the cost of box component trimming. For the built-in
+    `BoundingBoxRegion` only, evidence merges fit only the box and trial copies skip the evidence record; box trimming
+    validates measure weights once. Box component trimming runs about 1.8 times faster again. Realistic SSO:
+    box trimming measures all moves of a removal sample at once (3.5 to 4 times faster with 15 variables, about 1.6 times
+    slower with 2), and box component trimming ranks proposals on `trial_membership` (619 -> 25 s on a 15-variable case).
+    Behavior change: `trim_box` converts every `slack` with `float(slack)`, so its type no longer changes the interpolation.
+    New: `TrimmingTimings` splits component trimming time into its propose, rank, and apply steps.
+    Performance: an anchored box-trimming pass starts where its unanchored pass excluded the anchor (CarCrash2D
+    settings 0.57 -> 0.35 s, 15-variable brachistochrone settings 1.55 -> 1.02 s), with identical results.
+    Mapping evaluators check their deficit settings once, at construction (one-row evaluation 356 -> 211 microseconds).
+    Box SSO times its trimming order, trim, and leanness apart, as component SSO does.
   - Surrogate: see [packages/designopt-surrogate/CHANGELOG.md](packages/designopt-surrogate/CHANGELOG.md).
     Top-down learning skips unscheduled rounds and reports its region fallback truthfully; Gaussian-process searches
     score only folds of the named kernel and count only fits that run. New: `LearningStopReason` and
@@ -90,7 +103,7 @@
     the window draws projections with the library rule. `XRayViewState` is removed. Audit consolidation: the
     save path no longer limits export bytes, and selections no longer record raw predicted deficits. Audit round 2:
     the panel and raster caps are removed, and an oversized projection configuration reaches the window and fails at
-    the job submission.
+    the job submission. Performance: a save renders the figure once and crops the projection images from it.
 - Examples (the examples project has no changelog of its own):
   - `solution_space_sphere` and `data_to_model_to_solution_space` validate their regions with the new
     `estimate_solution_space_purity`. `solution_space_sphere.run()` returns the box and the estimate, and
@@ -138,12 +151,22 @@
     `number_samples_requested`, `number_good`, and `grid_shape`, and the script `tests/run_benchmark_export_checks.py`.
   - The compensation benchmark renames its fields: `good_feasible_count` to `satisfying_count`,
     `bad_infeasible_count` to `returned_violating_count`, and `feasible_fraction` to `satisfying_fraction`.
-  - The quadrotor catalogue cache and `refresh_component_catalogues` are removed; each evaluation reads the files.
+  - `refresh_component_catalogues` is removed. The quadrotor catalogue cache keeps the facets of each file that it read,
+    keyed by the absolute path, the file identity, the size, and the modification time, so an edited or replaced file
+    takes effect at the next evaluation. The default data folder is resolved once at import. Before, each model call
+    resolved the folder and each file path and read the five files. Together with the one-time deficit checks of
+    `MappingEvaluator`, `uav_seed_search` ran 42.2 -> 29.5 s; most of the rest is the convex-hull facet scoring.
   - `xray_session.run` raises the controller error when a requested optimization fails, instead of returning normally.
   - `truss_analysis` prints hand-derived member forces beside the computed ones and counts the designs that meet the
     limits.
   - Example tests: the raw-real-input file (core covers it) and the duplicate X-Ray export test are removed. The
     standalone lane now runs `starting_recipes.py`.
+- Profiling: `run_all_tests.py --sample-profile PATH` samples the Python stack of the test process and writes a JSON
+  profile with the DesignOpt functions that take the most time, their library calls, and the time of each test. It also
+  works in strict runs. `python -m tooling.sampling_profile SCRIPT OUT.json` profiles one script. The sampler reads
+  the stack from a background thread, so it needs no trace hook. While it samples, it sets the interpreter switch
+  interval to 0.1 ms; with the default 5 ms, calls that release the GIL, such as file-status calls, absorbed the time
+  of the Python code before them. The shorter interval applies to every thread of the process.
 - Headless tests: the root `conftest.py` now sets `MPLBACKEND=Agg` before any import, for every pytest run.
   It replaces an ambient value: before, plain `pytest` used the interactive `tkagg` backend of the environment, and
   2 of 4 rerun figure tests failed nondeterministically. The `MPLBACKEND` settings of `run_all_tests.py` and

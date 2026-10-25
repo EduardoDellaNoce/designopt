@@ -36,12 +36,15 @@ from .base import CandidateRegion, SamplingMethod, _strict_logical
 from .layout import ComponentLayout
 
 
-def _validate_region_dimensions(
+def _validated_sampling_boxes(
     regions: Sequence[CandidateRegion], layout: ComponentLayout
-) -> None:
-    """Require each region and its sampling box to match its component width.
+) -> list[Box]:
+    """Return the sampling box of each region after checking it against its component width.
 
-    Callers check first that ``regions`` has one entry per layout component.
+    Callers check first that ``regions`` has one entry per layout component. A region is
+    immutable, so its sampling box stays the same during one sampling call. A box-region
+    sampling box summarizes all retained evidence, so the samplers read it once here instead
+    of once per proposal batch.
 
     Parameters
     ----------
@@ -50,14 +53,23 @@ def _validate_region_dimensions(
     layout : ComponentLayout
         Coordinates of each component.
 
+    Returns
+    -------
+    list of Box
+        Sampling box of each region, in layout order.
+
     Raises
     ------
     ValueError
         If a region or its sampling box has a dimension other than its component width.
     """
+    boxes = []
     for region, indices in zip(regions, layout.indices, strict=True):
-        if region.bounds.dimension != indices.size or region.sampling_box.dimension != indices.size:
+        box = region.sampling_box
+        if region.bounds.dimension != indices.size or box.dimension != indices.size:
             raise ValueError("region dimension must match component layout")
+        boxes.append(box)
+    return boxes
 
 
 def _check_sampling_cancelled(cancellation: Callable[[], bool] | None) -> None:
@@ -422,7 +434,7 @@ def sample_all_feasible(
     if not callable(base_sampler):
         raise TypeError("sampler must be callable or None")
     sampler_options = _sampling_options(sampling_method_options, "sampling_method_options")
-    _validate_region_dimensions(regions, layout)
+    sampling_boxes = _validated_sampling_boxes(regions, layout)
     if number_samples == 0:
         empty = np.empty((0, layout.dimension), dtype=float)
         return SamplingResult(empty, empty.copy(), 0, 0)
@@ -435,8 +447,8 @@ def sample_all_feasible(
     need = number_samples
     lower = np.empty(layout.dimension, dtype=float)
     upper = np.empty(layout.dimension, dtype=float)
-    for region, indices in zip(regions, layout.indices, strict=True):
-        box = region.bounds if sample_design_space else region.sampling_box
+    for region, indices, sampling_box in zip(regions, layout.indices, sampling_boxes, strict=True):
+        box = region.bounds if sample_design_space else sampling_box
         lower[indices] = box.lower
         upper[indices] = box.upper
     proposal_box = Box(lower, upper)
@@ -595,7 +607,7 @@ def sample_individual_feasible(
     if not callable(base_sampler):
         raise TypeError("sampler must be callable or None")
     sampler_options = _sampling_options(sampling_method_options, "sampling_method_options")
-    _validate_region_dimensions(regions, layout)
+    sampling_boxes = _validated_sampling_boxes(regions, layout)
     if number_samples == 0:
         empty = np.empty((0, layout.dimension), dtype=float)
         return SamplingResult(empty, empty.copy(), 0, 0)
@@ -625,7 +637,7 @@ def sample_individual_feasible(
                 if batch_size <= 0:
                     limit = "maximum_evaluations_per_component"
                     break
-            box = region.bounds if sample_design_space else region.sampling_box
+            box = region.bounds if sample_design_space else sampling_boxes[component]
             _check_sampling_cancelled(cancellation)
             points = _sample_from_method(
                 base_sampler,
@@ -689,14 +701,14 @@ def sample_individual_feasible(
             high = proposed_count - 1
     padding_count = low
     padding = np.full((padding_count, layout.dimension), np.nan, dtype=float)
-    for component_padding, region, indices in zip(
-        padding_components, regions, layout.indices, strict=True
+    for component_padding, region, indices, sampling_box in zip(
+        padding_components, regions, layout.indices, sampling_boxes, strict=True
     ):
         retained = min(component_padding.shape[0], padding_count)
         if retained:
             padding[:retained, indices] = component_padding[:retained]
         if retained < padding_count:
-            box = region.bounds if sample_design_space else region.sampling_box
+            box = region.bounds if sample_design_space else sampling_box
             attempted_total += padding_count - retained
             batches_total += 1
             padding[retained:, indices] = _sample_from_method(
@@ -973,15 +985,15 @@ def sample_set_hit_and_run(
     )
     if cancellation is not None and not callable(cancellation):
         raise TypeError("cancellation must be callable or None")
-    _validate_region_dimensions(regions, layout)
+    sampling_boxes = _validated_sampling_boxes(regions, layout)
     if number_samples == 0:
         empty = np.empty((0, layout.dimension), dtype=float)
         return SamplingResult(empty, empty.copy(), 0, 0)
     samples = np.empty((number_samples, layout.dimension), dtype=float)
     attempted = 0
     batches = 0
-    for region, indices in zip(regions, layout.indices, strict=True):
-        box = region.bounds if sample_design_space else region.sampling_box
+    for region, indices, sampling_box in zip(regions, layout.indices, sampling_boxes, strict=True):
+        box = region.bounds if sample_design_space else sampling_box
         if boundary_locator is None and not np.all(np.isfinite(box.lengths)):
             raise ValueError("hit-and-run box side length is outside the floating-point range")
         definition = region.definition

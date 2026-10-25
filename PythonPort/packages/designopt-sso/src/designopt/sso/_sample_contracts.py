@@ -72,7 +72,12 @@ def _binary_labels(value: object, count: int, name: str = "is_inside") -> BoolAr
         silently become membership evidence.
     """
     raw = np.asarray(value)
-    if raw.shape != (count,) or raw.dtype.kind not in "biuf" or not np.all(np.isin(raw, [0, 1])):
+    # A Boolean array is binary by its type, so only numeric labels need a value check.
+    if (
+        raw.shape != (count,)
+        or raw.dtype.kind not in "biuf"
+        or (raw.dtype.kind != "b" and not np.all((raw == 0) | (raw == 1)))
+    ):
         raise ValueError(f"{name} must contain one binary entry per sample")
     return np.asarray(raw, dtype=bool)
 

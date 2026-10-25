@@ -651,6 +651,63 @@ def test_adaptation_uses_the_actual_pre_growth_measure(component: bool) -> None:
 
 
 @pytest.mark.parametrize("component", [False, True])
+def test_trimmed_iteration_times_order_trim_and_leanness_apart(component: bool) -> None:
+    """A trimmed iteration reports the removal order, the trim, and the leanness pass apart.
+
+    Box and component SSO use the same stage names, so their times are comparable. The stage
+    times never overlap, so their sum fits in the iteration total.
+    """
+
+    def disk(samples: np.ndarray) -> DesignEvaluation:
+        """Accept the designs inside the disk of radius sqrt(0.5)."""
+        return DesignEvaluation(
+            np.sum(samples**2, axis=1, keepdims=True) - 0.5, np.empty((len(samples), 0))
+        )
+
+    domain, initial = Box([-1, -1], [1, 1]), Box([-0.6, -0.6], [0.6, 0.6])
+    common = dict(
+        number_samples=60,
+        maximum_exploration_iterations=1,
+        maximum_consolidation_iterations=0,
+        adaptive_growth=False,
+        apply_leanness=LeannessPolicy.ALWAYS,
+    )
+    if component:
+        result = optimize_components(
+            disk,
+            initial,
+            domain,
+            ComponentLayout(([0, 1],), 2),
+            options=ComponentSsoOptions(**common),
+            rng=np.random.default_rng(3),
+        )
+    else:
+        result = optimize_box(
+            disk, initial, domain, options=BoxSsoOptions(**common), rng=np.random.default_rng(3)
+        )
+    timings = result.iterations[0].timings
+    assert timings.trimming_order > 0.0
+    assert timings.trim > 0.0
+    assert timings.leanness > 0.0
+    stages = (
+        timings.adapt_growth_rate
+        + timings.grow
+        + timings.generate
+        + timings.evaluate
+        + timings.label
+        + timings.count
+        + timings.shape
+        + timings.prepare
+        + timings.trimming_order
+        + timings.trim
+        + timings.leanness
+        + timings.measure
+        + timings.convergence
+    )
+    assert stages <= timings.total
+
+
+@pytest.mark.parametrize("component", [False, True])
 @pytest.mark.parametrize("policy", [LeannessPolicy.ALWAYS, LeannessPolicy.END_ONLY])
 def test_no_trim_consolidation_uses_latest_useful_evidence(
     component: bool, policy: LeannessPolicy
@@ -782,6 +839,8 @@ def test_partial_trim_search_records_honest_iteration_evidence(component: bool) 
     assert result.iterations[0].trimming_search_complete is False
     assert result.iterations[0].trimming_passes_completed == 1
     assert result.iterations[0].residual_exclusions == 0
+    if component:
+        assert result.iterations[0].trimming_timings is not None
 
 
 @pytest.mark.parametrize("component", [False, True])
@@ -836,6 +895,8 @@ def test_custom_trim_unknown_work_facts_remain_unavailable(component: bool) -> N
     assert result.iterations[0].trimming_search_complete is None
     assert result.iterations[0].trimming_passes_completed is None
     assert result.iterations[0].residual_exclusions == 1
+    if component:
+        assert result.iterations[0].trimming_timings is None
     assert result.termination_reason.value == "iteration-limit"
 
 

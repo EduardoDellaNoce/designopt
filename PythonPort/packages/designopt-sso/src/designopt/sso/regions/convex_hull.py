@@ -602,6 +602,34 @@ class ConvexHullRegion(ImmutableArrayRecord):
         )
         return self.generated(points, labels)
 
+    def _fitted_membership(
+        self, samples: FloatArray, is_inside: BoolArray, queries: FloatArray
+    ) -> BoolArray:
+        """Return which query rows lie in the hull fitted to labeled samples.
+
+        The evidence merge uses this test to restrict prior inside evidence.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Validated finite rows with one column per domain coordinate.
+        is_inside : BoolArray
+            Aligned inside labels with at least one true entry.
+        queries : FloatArray
+            Validated finite rows to test.
+
+        Returns
+        -------
+        BoolArray
+            Membership of each query row in the fitted hull, as :meth:`classify` decides it.
+
+        Raises
+        ------
+        GeometryUnavailableError, ValueError
+            As for :meth:`generated` and :meth:`classify`.
+        """
+        return self.generated(samples, is_inside).classify(queries).is_inside
+
     def classify(self, samples: ArrayLike) -> RegionClassification:
         """Classify points by facet deficits and hard outer bounds.
 

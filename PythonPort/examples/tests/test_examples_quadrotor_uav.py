@@ -29,6 +29,7 @@ from examples.application_examples.quadrotor_uav import (
     QuadrotorResult,
     QuadrotorSpeedDiagnostics,
     battery_cost,
+    component_physical_feasibility,
     drone_individual_design_model,
     esc_cost,
     frame_cost,
@@ -319,6 +320,34 @@ def test_system_and_fleet_use_all_injected_component_catalogues(tmp_path: Path) 
     )
     np.testing.assert_allclose(system.physical_feasibility, expected, atol=1e-12)
     np.testing.assert_allclose(fleet.physical_feasibility, expected, atol=1e-12)
+
+
+def test_replaced_catalogue_file_takes_effect_at_the_next_call(tmp_path: Path) -> None:
+    """The catalogue cache reads a replaced file again, so scores follow the current file.
+
+    The first square hull ``[1, 3]^2`` puts the frame design ``(4, 4)`` one unit outside. The
+    replacement hull ``[1, 5]^2`` puts it one unit inside.
+    """
+
+    def save_square_hull(file: Path, upper: float) -> None:
+        _write_catalogue(
+            file.parent,
+            "frame",
+            np.array([[1.0, 0.0], [upper, 0.0], [0.0, 1.0], [0.0, upper]]),
+            np.array([[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]]),
+            file=file,
+        )
+
+    catalogue = tmp_path / "frame_facets.csv"
+    save_square_hull(catalogue, 3.0)
+    design = np.array([[4.0, 4.0]])
+    before = component_physical_feasibility("frame", design, data_folder=tmp_path)
+    replacement = tmp_path / "replacement.csv"
+    save_square_hull(replacement, 5.0)
+    replacement.replace(catalogue)
+    after = component_physical_feasibility("frame", design, data_folder=tmp_path)
+    np.testing.assert_allclose(before, [1.0], atol=1e-12)
+    np.testing.assert_allclose(after, [-1.0], atol=1e-12)
 
 
 def test_quadrotor_result_snapshot_is_owned_equal_and_pickle_readonly() -> None:

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Behavior change and performance: `DeficitConversionPolicy` validates and prepares every setting at construction. A lower
+  limit of `+inf`, an upper limit of `-inf`, and two vector settings with different entry counts now raise `ValueError` when
+  the policy is built, with the messages of `measure_to_deficit`; before, they raised at the first `convert`. Without
+  `normalize_with_measure`, the automatic factors depend on the limits only, so the policy computes them once. `convert`
+  then checks only the measures and their column count. Deficits, factors, and error messages do not change.
+  `measure_to_deficit` uses the same prepared settings for one call.
+- New: `box_volumes(lower, upper, factors=1.0)` measures many boxes at once, one per row, and equals `box_measure` with unit
+  weights bit for bit for each box, also at range limits. Products of up to 512 fractions
+  are formed before one binary split, because a power-of-two scale in the normal range leaves every rounding unchanged.
+- New: `Box.contains(samples)` returns the inclusive membership of `Box.classify` without violation scores.
+  It does not raise for a far point whose unit coordinate overflows.
+- Behavior change: `bounding_boxes` tests each face projection with `Box`-style coordinate comparisons only.
+  Results do not change; a far sample whose unused violation score is not finite no longer raises.
 - Breaking behavior change and new option: `designopt.core.numdiff.gradient` and `hessian` default to relative steps,
   `h * max(abs(x), typical_x)`; the new `typical_x` defaults to 1.0. Before, the absolute default
   step rounded away from about `abs(x) = 1e8` (gradient) or `1e12` (Hessian) and raised `ValueError`. Steps for

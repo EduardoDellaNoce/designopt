@@ -749,15 +749,17 @@ class IterationTimings:
     prepare : float
         Seconds spent assembling the trimming sample set.  Component runs only.
     trimming_order : float
-        Seconds spent computing the removal order.  Component runs only; the
-        box workflow includes its ordering in ``trim``.
+        Seconds spent computing the removal order.
     trim : float
-        Seconds spent trimming the candidate region.
+        Seconds spent trimming the candidate region: the check of the removal order, the
+        trimming function, and the checks of its result. The removal order itself and the
+        leanness pass are not included.
     leanness : float
-        Seconds spent applying the leanness pass.  Component runs only; the
-        box workflow includes its leanness pass in ``trim``.
+        Seconds spent applying the iteration leanness pass, with its own order. The
+        measurement of the lean region counts in ``measure``.
     measure : float
-        Seconds spent measuring the candidate region.
+        Seconds spent measuring the candidate region, including the lean region after
+        an iteration leanness pass.
     convergence : float
         Seconds spent checking convergence.
     total : float
@@ -778,6 +780,38 @@ class IterationTimings:
     measure: float = 0.0
     convergence: float = 0.0
     total: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class TrimmingTimings:
+    """Wall-clock seconds of the three steps of one component trimming search.
+
+    The search repeats three steps for each rejected row of each pass. The component regions
+    propose cuts, the search ranks the proposals, and the search applies the selected cut.
+    Each attribute sums one step over all passes. The sum is at most the ``trim`` time of the
+    iteration: it excludes the evidence refresh before the first pass and the comparison of
+    complete passes.
+
+    Attributes
+    ----------
+    propose : float
+        Seconds the regions spend proposing cuts (``propose_trimming``).
+    rank : float
+        Seconds spent finding the membership of each proposal and ranking it. This includes
+        trial membership, trial copies, cut diagnostics, and both rankings.
+    apply : float
+        Seconds spent applying the selected cuts in full and measuring their membership.
+
+    Notes
+    -----
+    The split shows which step limits a slow trim. Proposal time grows with the cost of the
+    region's cut construction, such as planar hulls. Ranking time grows with the number of
+    proposals and the cost of each trial. Apply time grows with the cost of one full refit.
+    """
+
+    propose: float = 0.0
+    rank: float = 0.0
+    apply: float = 0.0
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -953,6 +987,11 @@ class ComponentIterationRecord(SsoIterationRecord):
         Proposed cut descriptions and completed candidate-cut work.
     trimming_diagnostics_generated : int
         Applied-cut diagnostic count, also when the history is not retained.
+    trimming_timings : TrimmingTimings | None
+        Seconds of the propose, rank, and apply steps of the trimming search. ``None`` when
+        the iteration did not trim or the trimming function does not report the steps, such
+        as a custom trimmer. Iteration leanness is not included; its time is
+        ``timings.leanness``.
     geometry_evidence : tuple[GeometryEvidence, ...]
         Boundary comparisons in component order. Empty means not processed. The comparison
         runs for an accepted exploration batch that can converge (convergence enabled, a
@@ -985,6 +1024,7 @@ class ComponentIterationRecord(SsoIterationRecord):
     trimming_candidates_proposed: int = 0
     trimming_candidates_completed: int = 0
     trimming_diagnostics_generated: int = 0
+    trimming_timings: TrimmingTimings | None = None
     geometry_evidence: tuple[GeometryEvidence, ...] = ()
     trimming_geometry_evidence: tuple[GeometryEvidence, ...] = ()
 

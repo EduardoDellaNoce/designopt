@@ -6,6 +6,63 @@
   Sampling, cache keys, confidence intervals, and classification counts are unchanged.
   Custom `Box` subclasses retain their separate measure-property reads.
 
+- Behavior change: box SSO records the trimming stages apart, as component SSO does.
+  `IterationTimings.trimming_order` holds the removal order, `trim` the order check, the trimming function, and the checks
+  of its result, and `leanness` the iteration leanness pass; the measurement of the lean box adds to `measure`. Before, box
+  SSO counted all of these in `trim` and left `trimming_order` and `leanness` at zero. `total` does not change.
+- Performance: `MappingEvaluator` keeps one checked `DeficitConversionPolicy` per response group, built at construction,
+  and `FastForwardEvaluator` builds its base `MappingEvaluator` once. An evaluation then checks only the returned measures;
+  before, each evaluation validated and expanded the limits, factors, and weights again and recomputed the automatic
+  factors. Invalid settings still fail at construction, also for a changed copy from `dataclasses.replace`. A one-row
+  evaluation ran 356 -> 211 microseconds; point optimizers make one such call per design. A vector `weight` that
+  `weight_lower_limit` and `weight_upper_limit` both override no longer sets the provisional measure width, so it no longer
+  raises a spurious length error at construction. Deficits and factors do not change.
+- Performance: an anchored `trim_box` pass starts at the order position at which the unanchored pass with the same order
+  excluded its anchor. Before that position, both passes select the same cuts (see the `trim_box` Notes), so the pass
+  starts from the recorded box and the samples that were still inside. Before, only an anchored pass whose unanchored pass
+  kept the anchor to the end was skipped. Selected boxes, measures, pass counts, completeness, residual counts, and errors
+  do not change. A custom measure receives a subsequence of its former calls, with the same arguments in the same order;
+  as for the skipped duplicate passes, this requires a measure that returns the same value for the same inputs. With
+  shared sample rows, the two-variable car-crash settings ran 0.57 -> 0.35 s and the 15-variable brachistochrone settings
+  1.55 -> 1.02 s; the trimming of the `solution_space_sphere` example ran 5.4 -> 2.6 s.
+- New: `TrimmingTimings` reports the wall-clock seconds of the three steps of a component trimming search: the regions
+  propose cuts (`propose`), the search ranks the proposals (`rank`), and it applies the selected cuts (`apply`).
+  `ComponentTrimResult.timings` and `ComponentIterationRecord.trimming_timings` hold them, or `None` for a custom trimmer
+  and an iteration without trimming. They show which step limits a slow `trim` time.
+- Performance: `trim_box` builds all boundary moves of one removal sample as arrays. The built-in `box_measure_volume` measures
+  them with one `box_volumes` call; another measure is called once per allowed move, in ranking order. Results, errors, and
+  custom-measure calls do not change. Tradeoff: with 2 or 3 variables the array setup costs more than it saves, so the two-variable car-crash
+  settings ran 0.36 -> 0.57 s; with 5 variables the search ran 1.5 times faster and with 15 variables 3.5 to 4 times faster
+  (15-variable brachistochrone settings: 5.8 -> 1.5 s).
+- Behavior change: `trim_box` converts every accepted `slack` with `float(slack)`, so its type no longer changes the interpolation.
+  For example, a `float32` slack no longer rounds the interpolation term to single precision, a `Fraction` slack no longer
+  forms `1 - slack` exactly before rounding, and a `float64` slack no longer raises there under `np.errstate(under="raise")`.
+- New: `BoundingBoxRegion.trial_membership(samples, is_inside)` returns the exact membership of a mixed-label trimming trial, and
+  a built-in box trial copy holds that box. A mixed-label update keeps a prior inside row only inside the box of the new inside
+  rows, so that box is the refit unless a repeated outside row overrides a face row; that case falls back to the full merge.
+  Component trimming ranks a box proposal on this membership and builds a trial copy only when a ranking reads a measure. Before,
+  every proposal merged and deduplicated all retained evidence. A 15-variable component SSO with five box components ran
+  619 -> 25 s with identical regions.
+- Performance: the region samplers read each sampling box once per call, planar proposals check their cuts together, and
+  box-level membership tests use `Box.contains`. Results do not change.
+- Performance: box-region evidence merges restrict prior inside evidence with the fitted box alone, through the new
+  private `_fitted_membership` of box and hull regions. Before, the merge built a complete preliminary region, with its
+  evidence record and face-support rows, and classified the prior rows with violation scores. Hull regions keep the
+  complete fit. A box trial copy, `apply_trimming(..., trial=True)`, now holds the fitted box with `definition=None`:
+  its membership and measure equal the full refit, and component trimming still applies the selected proposal in
+  full. `box_measure_volume` leaves the weight validation to `box_measure`, which already performs it, so box
+  trimming validates the weights of each candidate cut once. Both box shortcuts apply only to the built-in class;
+  subclasses keep the complete fit and their own `classify`. Regions, evidence, and results do not change. A weight
+  that does not broadcast now raises the `box_measure` message. A far prior row whose unused violation score is not
+  finite, such as `1e300` for a fitted box of width `1e-300`, no longer raises `ValueError` in the merge; membership
+  needs no score. In 4-D benchmarks, component trimming and the
+  component workflow ran about 1.8 times faster, and box SSO about 1.2 times faster.
+- Performance: `BoundingBoxRegion.fit` tests the face projections and the domain containment with inclusive coordinate
+  comparisons only. Before, it called `Box.classify`, which also computes normalized
+  violation scores that the fit discarded. The nearest face rows come from a linear minimum instead of a stable sort;
+  the first row still wins an exact tie. Boolean labels skip the binary-value check. Regions, evidence, and results do
+  not change. A far evidence row whose unused score is not finite no longer raises `ValueError` in the fit, because
+  the fit needs no score. In a 4-D component benchmark with two 2-D box regions, trimming took about half the time.
 - Documentation (R3-06): the `plot_candidate_space_3d` docstring states that the drawn surface is exact for an affine
   score when the score preprocessing keeps the affine values, and that for any score each vertex lies within one grid
   step of a membership change in each coordinate, also on the cut edges where the boundary meets an envelope face.

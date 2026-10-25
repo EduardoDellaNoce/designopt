@@ -15,7 +15,9 @@ The run records the duration of each test file in ``--timing-file`` and prints t
 files. Strict runs also write a JUnit report, an Extensible Markup Language (XML) file of
 test outcomes. By default both files go to a new ``artifacts/YYYY-MM-DD-HH-MM-SS_tests``
 folder, so each run keeps its own evidence. Optional coverage reports measure the
-exercised source without a pass or fail threshold.
+exercised source without a pass or fail threshold. ``--sample-profile`` samples the Python
+stack of the test process and writes where the time goes (see ``tooling.sampling_profile``);
+while it samples, the requested interpreter switch interval is 0.1 ms instead of 5 ms.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -78,6 +80,14 @@ def _parser() -> argparse.ArgumentParser:
         "--coverage-xml",
         type=Path,
         help="Write a Cobertura coverage report to this path.",
+    )
+    parser.add_argument(
+        "--sample-profile",
+        type=Path,
+        help=(
+            "Sample the Python stack of the test process and write the profile as JSON to "
+            "this path (see tooling.sampling_profile)."
+        ),
     )
     parser.add_argument(
         "--markers",
@@ -185,10 +195,11 @@ def _pytest_environment(options: argparse.Namespace, base_temp: Path) -> dict[st
 def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, ...]:
     """Return the pytest command for the parsed runner options.
 
-    Translate test paths, private caches, the timing report, coverage outputs, and the skip
-    policy into explicit arguments. JUnit is a test-report format in Extensible Markup
-    Language (XML). The root ``conftest.py`` registers the skip policy, which defines
-    ``--fail-on-skips``; the timing plugin is registered here.
+    Translate test paths, private caches, the timing report, the sampling profile, coverage
+    outputs, and the skip policy into explicit arguments. JUnit is a test-report format in
+    Extensible Markup Language (XML). The root ``conftest.py`` registers the skip policy,
+    which defines ``--fail-on-skips``; the timing and profile plugins are registered here, so
+    they also work in strict runs, which remove ambient pytest options.
     """
 
     command = [
@@ -205,6 +216,14 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
     ]
     if options.junit_file is not None:
         command.append(f"--junitxml={_prepare_parent(options.junit_file)}")
+    if options.sample_profile is not None:
+        command.extend(
+            (
+                "-p",
+                "tooling.sampling_profile",
+                f"--designopt-sample-profile={_prepare_parent(options.sample_profile)}",
+            )
+        )
     if options.fail_on_skips:
         command.append("--fail-on-skips")
     if options.markers is not None:

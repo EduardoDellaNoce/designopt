@@ -16,12 +16,14 @@ import logging
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from time import perf_counter
+from typing import NamedTuple
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core import DesignEvaluation, DesignEvaluator
-from designopt.core.arrays import BoolArray, FloatArray
-from designopt.core.geometry import Box, bounding_boxes, box_measure, grow_box
+from designopt.core.arrays import BoolArray, FloatArray, IntArray
+from designopt.core.geometry import Box, bounding_boxes, box_measure, box_volumes, grow_box
 
 from ._iteration import _change_ratio, _common_metric_fields, _retained_fields
 from ._sample_contracts import _points, _trim_inputs
@@ -188,7 +190,7 @@ def box_measure_volume(
     box: Box,
     fraction_useful: float = 1.0,
     *,
-    weight: object = 1.0,
+    weight: float | ArrayLike = 1.0,
     reference_box: Box | None = None,
 ) -> float:
     """Return the usefulness-weighted generalized volume of a box.
@@ -237,13 +239,12 @@ def box_measure_volume(
     about 1e-15 relative to the plain power.
     """
 
-    weights = np.broadcast_to(np.asarray(weight, dtype=float), box.lengths.shape)
-    if np.any(~np.isfinite(weights)) or np.any(weights <= 0):
-        raise ValueError("weight must be positive and finite")
     if not np.isfinite(fraction_useful) or not 0 <= fraction_useful <= 1:
         raise ValueError("fraction_useful must lie in [0, 1]")
+    # box_measure validates the weights and the reference box. Box trimming calls this
+    # measure once per candidate cut, so the weights are not validated twice.
     return box_measure(
-        box, factor=float(fraction_useful), weights=weights, reference_box=reference_box
+        box, factor=float(fraction_useful), weights=weight, reference_box=reference_box
     )
 
 
@@ -468,6 +469,137 @@ def _is_better_box_trim(
     return viable_candidate > viable_current
 
 
+def _best_boundary_move(
+    points: FloatArray,
+    viable: BoolArray,
+    requested: BoolArray,
+    inside: BoolArray,
+    current: Box,
+    remove_index: int,
+    slack: float,
+    anchor: int | None,
+    measure: BoxMeasure,
+) -> tuple[Box, BoolArray] | None:
+    """Return the best boundary move that excludes one removal sample, or ``None``.
+
+    In each dimension, the lower face can move up and the upper face down to the removal
+    sample. With ``slack`` below one and a viable inside sample on the retained side, the new
+    face lies between the removal sample and the nearest such sample:
+    ``remove * slack + nearest * (1 - slack)``. This weighted average is linear interpolation.
+    A move must keep ``anchor`` inside and must not cross the opposite face. The allowed moves
+    are ranked as :func:`_is_better_box_trim` ranks them, and the first best move in dimension
+    order, lower face first, wins.
+
+    Parameters
+    ----------
+    points : FloatArray
+        Samples, one per row.
+    viable, requested : BoolArray
+        Viable samples, and samples requested for exclusion.
+    inside : BoolArray
+        Samples inside ``current``.
+    current : Box
+        Current box.
+    remove_index : int
+        Zero-based index of the sample to exclude; it lies inside ``current``.
+    slack : float
+        Interpolation fraction in ``[0, 1]``.
+    anchor : int or None
+        Zero-based index of a protected sample, or ``None``.
+    measure : BoxMeasure
+        Measure function called as ``measure(box, viable_fraction)``.
+
+    Returns
+    -------
+    tuple of Box and BoolArray, or None
+        The moved box and the samples inside it, or ``None`` when no move is allowed.
+
+    Raises
+    ------
+    ValueError
+        If a measure is not a finite nonnegative real scalar.
+
+    Notes
+    -----
+    Each move changes one bound, so its membership is one inclusive comparison per sample.
+    All moves of one removal sample are built as arrays. The built-in
+    :func:`box_measure_volume` measures them in one
+    :func:`~designopt.core.geometry.box_volumes` call, which repeats the arithmetic of
+    :func:`~designopt.core.geometry.box_measure` exactly. Another measure is called once per
+    allowed move, in ranking order.
+    """
+    dimension_count = points.shape[1]
+    remove = points[remove_index]
+    kept = points[inside & viable]
+    # Nearest viable inside coordinate on each retained side of the removal sample. The
+    # infinite fill marks a side without such a coordinate, because every sample is finite.
+    closest_lower = np.min(kept, axis=0, where=kept >= remove, initial=np.inf)
+    closest_upper = np.max(kept, axis=0, where=kept <= remove, initial=-np.inf)
+    for dimension in np.flatnonzero((closest_lower == 0.0) | (closest_upper == 0.0)):
+        # The coordinates -0.0 and +0.0 tie, and the reduction order decides which sign is
+        # kept. Repeat the one-dimensional reduction of the move-by-move search there.
+        coordinate = kept[:, dimension]
+        greater = coordinate[coordinate >= remove[dimension]]
+        lesser = coordinate[coordinate <= remove[dimension]]
+        closest_lower[dimension] = np.min(greater) if greater.size else np.inf
+        closest_upper[dimension] = np.max(lesser) if lesser.size else -np.inf
+    new_lower, new_upper = remove.copy(), remove.copy()
+    if slack < 1:
+        has_lower, has_upper = closest_lower < np.inf, closest_upper > -np.inf
+        # The move-by-move search formed the nearest-coordinate term in Python floats, which
+        # never signal an underflow, so no NumPy error setting applies to it here either.
+        with np.errstate(under="ignore"):
+            lower_term = closest_lower[has_lower] * (1 - slack)
+            upper_term = closest_upper[has_upper] * (1 - slack)
+        new_lower[has_lower] = remove[has_lower] * slack + lower_term
+        new_upper[has_upper] = remove[has_upper] * slack + upper_term
+    # Move 2k moves the lower face of dimension k, and move 2k + 1 its upper face.
+    allowed = np.empty(2 * dimension_count, dtype=bool)
+    allowed[0::2] = new_lower <= current.upper
+    allowed[1::2] = current.lower <= new_upper
+    if anchor is not None:
+        allowed[0::2] &= points[anchor] >= new_lower
+        allowed[1::2] &= points[anchor] <= new_upper
+    masks = np.empty((points.shape[0], 2 * dimension_count), dtype=bool)
+    masks[:, 0::2] = points >= new_lower
+    masks[:, 1::2] = points <= new_upper
+    masks &= inside[:, None]
+    inside_counts = np.count_nonzero(masks, axis=0)
+    viable_counts = np.count_nonzero(masks[viable], axis=0)
+    excluded_counts = np.count_nonzero(masks[requested], axis=0)
+    fractions = np.where(inside_counts > 0, viable_counts / np.maximum(inside_counts, 1), 0.0)
+    lowers = np.repeat(current.lower[None, :], 2 * dimension_count, axis=0)
+    uppers = np.repeat(current.upper[None, :], 2 * dimension_count, axis=0)
+    diagonal = np.arange(dimension_count)
+    lowers[2 * diagonal, diagonal] = new_lower
+    uppers[2 * diagonal + 1, diagonal] = new_upper
+    moves = np.flatnonzero(allowed)
+    if measure is box_measure_volume:
+        values = box_volumes(lowers[moves], uppers[moves], fractions[moves])
+        if not np.all(np.isfinite(values)):
+            raise ValueError("measure must return a finite nonnegative real scalar")
+    else:
+        values = np.array(
+            [
+                _measure_value(measure, Box(lowers[move], uppers[move]), float(fractions[move]))
+                for move in moves
+            ],
+            dtype=float,
+        )
+    if moves.size == 0:
+        return None
+    # The ranking of _is_better_box_trim is lexicographic: larger measure, then fewer requested
+    # exclusions, then more viable samples. Narrow the moves in that order; the first remaining
+    # move is the first best, as in a sequential scan.
+    top = values == np.max(values)
+    excluded = excluded_counts[moves]
+    top &= excluded == np.min(excluded[top])
+    retained = viable_counts[moves]
+    top &= retained == np.max(retained[top])
+    best = int(moves[np.argmax(top)])
+    return Box(lowers[best], uppers[best]), masks[:, best].copy()
+
+
 def trim_box(
     samples: object,
     is_viable: object,
@@ -504,7 +636,8 @@ def trim_box(
         Called as ``measure(box, viable_fraction)``.
     slack : float, default=0.5
         Interpolation fraction from the nearest viable coordinate toward the
-        removed coordinate; must lie in ``[0, 1]``.
+        removed coordinate; must lie in ``[0, 1]``. Every value, such as a NumPy scalar or a
+        ``Fraction``, is converted with ``float(slack)``.
     passes : TrimmingPasses, default=TrimmingPasses.FULL
         SINGLE tries all orders without an anchor. FULL also tries each viable
         anchor initially inside the box. REDUCED marks as covered the anchors that the
@@ -530,19 +663,25 @@ def trim_box(
 
     Notes
     -----
-    An anchored pass is an exact duplicate when the unanchored pass with the same
-    removal order kept the anchor inside its final box. Both passes start from the same
-    box and samples. At each step, the anchor rule only removes candidate cuts that would
-    exclude the anchor. The unanchored pass selected a cut that kept the anchor, and
-    removing other candidates cannot displace the first best candidate of a fixed ranking.
-    The anchored pass therefore selects the same cuts and ends with the same box and
-    inside samples. That box was already ranked, so ranking it again cannot change the
-    selection.
-    The function therefore does not repeat an exact duplicate pass. It counts the pass as
-    completed in ``passes_completed`` and toward ``maximum_passes``. The best pass of its
-    anchor group and the REDUCED coverage use the known box and inside samples of the
-    unanchored pass. The selected box and every reported count are the same as if the pass
-    had run.
+    An anchored pass repeats the unanchored pass with the same removal order up to the
+    position at which that unanchored pass excluded the anchor. Both passes start from the
+    same box and samples. At each step, the anchor rule only removes candidate cuts that
+    would exclude the anchor. Before that position, the unanchored pass selected cuts that
+    kept the anchor, and removing other candidates cannot displace the first best candidate
+    of a fixed ranking. The anchored pass therefore selects the same cuts there and reaches
+    that position with the same box and inside samples.
+    The function records, for each unanchored pass, the box before each order position and
+    the position at which each sample left the box. An anchored pass starts at the position
+    at which the unanchored pass excluded its anchor, from the recorded box and the samples
+    that were still inside. It runs only the remaining removals, with the anchor rule.
+    When the unanchored pass kept the anchor to the end, the anchored pass is an exact
+    duplicate. Its box was already ranked, so ranking it again cannot change the selection,
+    and the function does not run it. A shortened or skipped pass counts as completed in
+    ``passes_completed`` and toward ``maximum_passes``. The best pass of its anchor group and
+    the REDUCED coverage use its box and inside samples. The selected box and every reported
+    count are the same as if every pass had run from the start. The skipped removals make no
+    ``measure`` calls, so this reuse requires a measure that returns the same value for the
+    same box and fraction.
     """
 
     points, viable, removal = _trim_inputs(
@@ -554,6 +693,9 @@ def trim_box(
     )
     if not 0 <= slack <= 1:
         raise ValueError("slack must lie in [0, 1]")
+    # A NumPy scalar or another number type would set the precision and error signals of the
+    # interpolation; double precision keeps them independent of the type of the slack value.
+    slack = float(slack)
     if removal.ndim == 1:
         removal = removal[:, None]
     initial = candidate_box or Box(np.min(points, axis=0), np.max(points, axis=0))
@@ -562,7 +704,7 @@ def trim_box(
     if not isinstance(controls, BoxTrimmingControls):
         raise TypeError("controls must be BoxTrimmingControls")
     maximum_passes = controls.maximum_passes
-    initial_inside = initial.classify(points)[0]
+    initial_inside = initial.contains(points)
     if removal.size == 0:
         initial_measure, _ = _candidate_statistics(initial, initial_inside, viable, measure)
         return BoxTrimResult(initial, initial_measure, 0, True, 0)
@@ -576,9 +718,21 @@ def trim_box(
     pass_count = 0
     search_complete = True
     anchor_candidates = np.flatnonzero(viable & initial_inside)
+    order_length = removal.shape[0]
     # Final box, inside mask, measure, viable count, and excluded count of each unanchored
     # pass, in order-column order.
     unanchored: list[tuple[Box, BoolArray, float, int, int]] = []
+    # Replay record of each unanchored pass: the box before each order position, and the
+    # position at which each sample left the box (order_length for a sample that stayed).
+    # Only anchored passes read it, so it is kept only when one can follow: with a viable
+    # anchor, without SINGLE, and when the cap leaves room after the unanchored passes.
+    unanchored_boxes: list[list[Box]] = []
+    unanchored_exits: list[IntArray] = []
+    keep_replay = (
+        passes is not TrimmingPasses.SINGLE
+        and anchor_candidates.size > 0
+        and (maximum_passes is None or maximum_passes > removal.shape[1])
+    )
     # Anchors covered by the best pass of an earlier group, or already processed.
     covered = np.zeros(anchor_candidates.size, dtype=bool)
     anchor: int | None = None
@@ -594,7 +748,10 @@ def trim_box(
                 search_complete = False
                 break
             pass_count += 1
-            if anchor is not None and unanchored[column_index][1][anchor]:
+            start = 0
+            if anchor is not None:
+                start = int(unanchored_exits[column_index][anchor])
+            if start == order_length:
                 # Exact duplicate of the unanchored pass (see Notes): count it, do not repeat
                 # it. Its known result still competes for the best pass of this group.
                 _, inside, value, viable_count, excluded_count = unanchored[column_index]
@@ -611,73 +768,43 @@ def trim_box(
                     group_viable_count = viable_count
                     group_excluded_count = excluded_count
                 continue
-            current = initial
-            inside = initial_inside.copy()
-            for remove_index in order_column:
+            record = anchor is None and keep_replay
+            boxes: list[Box] = []
+            exits = np.full(points.shape[0] if record else 0, order_length, dtype=np.int64)
+            if anchor is None:
+                current = initial
+                inside = initial_inside.copy()
+            else:
+                # Resume where the unanchored pass excluded the anchor (see Notes).
+                current = unanchored_boxes[column_index][start]
+                inside = initial_inside & (unanchored_exits[column_index] >= start)
+            for position in range(start, order_length):
+                remove_index = order_column[position]
+                if record:
+                    boxes.append(current)
                 if not inside[remove_index]:
                     continue
-                candidate_best: Box | None = None
-                candidate_inside: BoolArray | None = None
-                candidate_measure = -np.inf
-                candidate_viable_count = -1
-                candidate_excluded_count = points.shape[0] + 1
-                for dimension in range(points.shape[1]):
-                    coordinate = points[:, dimension]
-                    remove_value = coordinate[remove_index]
-                    inside_viable = inside & viable
-                    greater = coordinate[inside_viable & (coordinate >= remove_value)]
-                    lesser = coordinate[inside_viable & (coordinate <= remove_value)]
-                    closest_lower = float(np.min(greater)) if greater.size else None
-                    closest_upper = float(np.max(lesser)) if lesser.size else None
-                    for boundary, closest in ((0, closest_lower), (1, closest_upper)):
-                        new_bound = (
-                            float(remove_value)
-                            if slack >= 1 or closest is None
-                            else float(remove_value * slack + closest * (1 - slack))
-                        )
-                        if anchor is not None:
-                            anchor_value = points[anchor, dimension]
-                            allowed = (
-                                anchor_value >= new_bound
-                                if boundary == 0
-                                else anchor_value <= new_bound
-                            )
-                            if not allowed:
-                                continue
-                        lower, upper = current.lower.copy(), current.upper.copy()
-                        if boundary == 0:
-                            lower[dimension] = new_bound
-                        else:
-                            upper[dimension] = new_bound
-                        if np.any(lower > upper):
-                            continue
-                        candidate = Box(lower, upper)
-                        candidate_mask = inside & (
-                            coordinate >= new_bound if boundary == 0 else coordinate <= new_bound
-                        )
-                        value, viable_count = _candidate_statistics(
-                            candidate, candidate_mask, viable, measure
-                        )
-                        excluded_count = int(np.count_nonzero(candidate_mask & requested))
-                        if _is_better_box_trim(
-                            value,
-                            viable_count,
-                            excluded_count,
-                            candidate_measure,
-                            candidate_viable_count,
-                            candidate_excluded_count,
-                        ):
-                            candidate_best = candidate
-                            candidate_inside = candidate_mask
-                            candidate_measure = value
-                            candidate_viable_count = viable_count
-                            candidate_excluded_count = excluded_count
-                if candidate_best is not None and candidate_inside is not None:
-                    current, inside = candidate_best, candidate_inside
+                move = _best_boundary_move(
+                    points,
+                    viable,
+                    requested,
+                    inside,
+                    current,
+                    int(remove_index),
+                    slack,
+                    anchor,
+                    measure,
+                )
+                if move is not None:
+                    if record:
+                        exits[inside & ~move[1]] = position
+                    current, inside = move
             value, viable_count = _candidate_statistics(current, inside, viable, measure)
             excluded_count = int(np.count_nonzero(inside & requested))
             if anchor is None:
                 unanchored.append((current, inside, value, viable_count, excluded_count))
+                unanchored_boxes.append(boxes)
+                unanchored_exits.append(exits)
             if _is_better_box_trim(
                 value,
                 viable_count,
@@ -714,7 +841,7 @@ def trim_box(
         if uncovered.size == 0:
             break
         anchor = int(anchor_candidates[uncovered[0]])
-    residual = int(np.count_nonzero(best_box.classify(points)[0] & requested))
+    residual = int(np.count_nonzero(best_box.contains(points) & requested))
     return BoxTrimResult(best_box, float(best_measure), pass_count, search_complete, residual)
 
 
@@ -786,7 +913,7 @@ def make_box_lean(
         raise ValueError("slack must lie in [0, 1]")
     removal = removal.reshape(-1)
     lean = candidate_box if candidate_box is not None else bounding_boxes(points, keep)[1]
-    inside = lean.classify(points)[0]
+    inside = lean.contains(points)
     keep_reference = inside & keep
     for remove_index in removal:
         if not inside[remove_index]:
@@ -824,7 +951,7 @@ def make_box_lean(
                 if np.any(lower > upper):
                     continue
                 trial = Box(lower, upper)
-                trial_inside = trial.classify(points)[0]
+                trial_inside = trial.contains(points)
                 if np.array_equal(trial_inside & keep, keep_reference):
                     lean, inside = trial, trial_inside
     return lean
@@ -914,6 +1041,27 @@ def _record(
     )
 
 
+class _BoxTrimTimes(NamedTuple):
+    """Seconds of the trimming stages of one box iteration.
+
+    Attributes
+    ----------
+    trimming_order : float
+        Removal order of the trimming search.
+    trim : float
+        Check of the order, the trimming function, and the checks of its result.
+    leanness : float
+        Iteration leanness pass with its own order.
+    measure : float
+        Measurement of the lean box.
+    """
+
+    trimming_order: float = 0.0
+    trim: float = 0.0
+    leanness: float = 0.0
+    measure: float = 0.0
+
+
 def _trim_box_candidate(
     samples: FloatArray,
     labels: DesignLabels,
@@ -926,7 +1074,7 @@ def _trim_box_candidate(
     measure: BoxMeasure,
     orderer: Callable[..., np.ndarray],
     trimmer: Callable[..., tuple[Box, float] | BoxTrimResult],
-) -> BoxTrimResult:
+) -> tuple[BoxTrimResult, _BoxTrimTimes]:
     """Apply configured trimming and optional per-iteration leanness.
 
     A rollback keeps the current box without trimming. Otherwise order the nonacceptable
@@ -964,6 +1112,9 @@ def _trim_box_candidate(
     BoxTrimResult
         Trimmed (and possibly lean) box, its measure, and the trimming diagnostics with the
         count of requested exclusions still inside.
+    _BoxTrimTimes
+        Seconds of the removal order, the trimming function with the order and result checks,
+        the leanness pass, and the lean-box measurement. A rollback reports zeros.
 
     Raises
     ------
@@ -973,13 +1124,16 @@ def _trim_box_candidate(
     """
 
     if rollback:
-        return BoxTrimResult(current, current_measure)
+        return BoxTrimResult(current, current_measure), _BoxTrimTimes()
+    start = perf_counter()
     order = orderer(
         ~labels.is_acceptable,
         labels.score,
         mode=options.trimming_order,
         rng=rng,
     )
+    order_time = perf_counter() - start
+    start = perf_counter()
     _, _, order = _trim_inputs(
         samples, labels.is_acceptable_and_useful, order, before.dimension, "is_viable"
     )
@@ -1015,20 +1169,22 @@ def _trim_box_candidate(
         raise ValueError("trimmer candidate must be contained within the input box")
     if not np.isfinite(measure_after) or measure_after < 0:
         raise ValueError("trimmer measure must be finite and nonnegative")
-    residual = int(np.count_nonzero(after.classify(samples)[0][np.unique(order)]))
+    residual = int(np.count_nonzero(after.contains(samples)[np.unique(order)]))
     diagnostics = replace(diagnostics, residual_exclusions=residual)
+    trim_time = perf_counter() - start
     if options.apply_leanness is not LeannessPolicy.ALWAYS:
-        return diagnostics
-    after, lean_measure = _apply_box_leanness(
+        return diagnostics, _BoxTrimTimes(order_time, trim_time)
+    after, lean_measure, lean_times = _apply_box_leanness(
         samples, labels, after, options, rng, measure, orderer
     )
-    return BoxTrimResult(
+    lean_result = BoxTrimResult(
         after,
         lean_measure,
         diagnostics.passes_completed,
         diagnostics.search_complete,
         diagnostics.residual_exclusions,
     )
+    return lean_result, lean_times._replace(trimming_order=order_time, trim=trim_time)
 
 
 def _apply_box_leanness(
@@ -1039,7 +1195,7 @@ def _apply_box_leanness(
     rng: np.random.Generator,
     measure: BoxMeasure,
     orderer: Callable[..., np.ndarray],
-) -> tuple[Box, float]:
+) -> tuple[Box, float, _BoxTrimTimes]:
     """Apply per-iteration leanness to one box and measure the lean box.
 
     Order the rows that are not useful from low to high score, remove the boundaries that
@@ -1067,15 +1223,17 @@ def _apply_box_leanness(
 
     Returns
     -------
-    tuple[Box, float]
-        Lean box, which keeps every acceptable and useful row of ``box``, and its finite
-        nonnegative measure.
+    tuple[Box, float, _BoxTrimTimes]
+        Lean box, which keeps every acceptable and useful row of ``box``, its finite
+        nonnegative measure, and the seconds of the leanness pass (``leanness``) and of the
+        lean-box measurement (``measure``).
 
     Raises
     ------
     ValueError
         If the measure function returns a value that is not a finite nonnegative real scalar.
     """
+    start = perf_counter()
     lean_order = orderer(
         ~labels.is_useful,
         labels.score,
@@ -1089,12 +1247,15 @@ def _apply_box_leanness(
         box,
         slack=options.trimming_slack,
     )
-    inside = lean.classify(samples)[0]
+    leanness_time = perf_counter() - start
+    start = perf_counter()
+    inside = lean.contains(samples)
     inside_count = int(np.count_nonzero(inside))
     useful_fraction = (
         np.count_nonzero(inside & labels.is_useful) / inside_count if inside_count else 0.0
     )
-    return lean, _measure_value(measure, lean, useful_fraction)
+    lean_measure = _measure_value(measure, lean, useful_fraction)
+    return lean, lean_measure, _BoxTrimTimes(leanness=leanness_time, measure=perf_counter() - start)
 
 
 def _box_geometry_change(prior: Box, current: Box, domain: Box, options: BoxSsoOptions) -> float:
@@ -1502,7 +1663,6 @@ def optimize_box(
                     if growth_rate_after_rollback is None
                     else f"; the growth rate is reduced to {growth_rate_after_rollback:g}",
                 )
-            start = perf_counter()
             purity_satisfied = (
                 phase is OptimizationPhase.CONSOLIDATION
                 and purity >= config.consolidation_purity
@@ -1515,16 +1675,17 @@ def optimize_box(
             if not rollback:
                 last_leanness_data = (samples, labels)
             trimming_result = None
+            trim_times = _BoxTrimTimes()
             if purity_satisfied:
                 # Purity skips ordinary trimming, not leanness: under ALWAYS, the pure batch
                 # still removes boundaries that no acceptable and useful row supports.
                 after, measure_after = current, measure_before
                 if config.apply_leanness is LeannessPolicy.ALWAYS:
-                    after, measure_after = _apply_box_leanness(
+                    after, measure_after, trim_times = _apply_box_leanness(
                         samples, labels, current, config, generator, measure_fn, orderer
                     )
             else:
-                trimming_result = _trim_box_candidate(
+                trimming_result, trim_times = _trim_box_candidate(
                     samples,
                     labels,
                     before,
@@ -1539,7 +1700,6 @@ def optimize_box(
                 )
                 after = trimming_result.candidate_box
                 measure_after = trimming_result.measure
-            trim_time = perf_counter() - start
             start = perf_counter()
             # The boundary comparison serves exploration convergence, so it runs for an
             # accepted exploration batch when convergence stopping is enabled. The
@@ -1568,8 +1728,10 @@ def optimize_box(
                 evaluate=evaluate_time,
                 label=label_time,
                 count=count_time,
-                measure=measure_time,
-                trim=trim_time,
+                measure=measure_time + trim_times.measure,
+                trimming_order=trim_times.trimming_order,
+                trim=trim_times.trim,
+                leanness=trim_times.leanness,
                 convergence=convergence_time,
                 total=perf_counter() - start_total,
             )
@@ -1626,7 +1788,7 @@ def optimize_box(
     if last_leanness_data is not None:
         witness_samples, witness_labels = last_leanness_data
         has_useful_retained_evidence = bool(
-            np.any(witness_labels.is_acceptable_and_useful & current.classify(witness_samples)[0])
+            np.any(witness_labels.is_acceptable_and_useful & current.contains(witness_samples))
         )
     # Classify the stop from the facts in the SsoTerminationReason priority: not-run, a missing
     # witness, consolidation purity, exploration convergence, work limits and incomplete

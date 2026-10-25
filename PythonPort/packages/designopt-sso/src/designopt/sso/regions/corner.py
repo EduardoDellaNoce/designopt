@@ -169,7 +169,7 @@ def _classify_corner_geometry(
     so the redundancy proof examines the declared bounded geometry.
     """
 
-    inside = bounds.classify(points)[0]
+    inside = bounds.contains(points)
     for cut in cuts:
         inside &= ~_corner_removal(cut, points)
     return inside
@@ -1197,7 +1197,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         )
         # Only rows in the domain start a bounded domain ray; outside rows stay unchanged.
         samples = self.definition.samples
-        contained = self.bounds.classify(samples)[0]
+        contained = self.bounds.contains(samples)
         movable = samples[contained]
         # A physical step of growth_rate * widths * unit is a unit-domain step of growth_rate.
         unit = unit_directions((movable - center) / scale)
@@ -1210,7 +1210,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         evidence = np.vstack(
             (
                 samples[~contained],
-                extremes[self.bounds.classify(extremes)[0]],
+                extremes[self.bounds.contains(extremes)],
                 positive,
                 negative,
                 *(cut.anchor[None, :] for cut in anchors),
