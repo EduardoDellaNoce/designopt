@@ -2,7 +2,8 @@
 
 This workspace implements DesignOpt numerical methods in Rust.
 Native numerical crates run without a Python runtime.
-Optional Python bindings expose selected Rust workflows to Python users.
+Python, C++17, and Julia interfaces expose native workflows to other languages.
+The C++ and Julia interfaces use a shared C application binary interface (ABI), without Python.
 
 The port is under active development. Feature parity is not yet established.
 The baseline alignment uses Python commit `fe61e1b8669cb93d2516c9e2b9a7859c1d39e2c2`.
@@ -30,9 +31,27 @@ These checks do not establish complete Python parity. Historical timings do not 
 | [Plotting](crates/designopt-plotting/README.md) | Native SVG scientific figures and design overlays. |
 | [X-Ray](crates/designopt-xray/README.md) | Headless projection/session engine, workbook and session exchange, and optional native desktop interface. |
 | [Python interfaces](python/README.md) | Optional NumPy interfaces over native algorithms. |
+| [C++ interfaces](cpp/README.md) | Header-only C++17 ownership, typed values, callbacks, and generated numerical facades. |
+| [Julia interfaces](julia/DesignOptRust/README.md) | Native numerical calls, Julia arrays, scoped callbacks, and copied diagnostic evidence. |
+| [Operation bridge](crates/designopt-bridge/README.md) | Shared native dispatch, typed values, and truthful result/error transport. |
 
 Start with the [native tutorials and applications](crates/designopt-examples/README.md).
 Each component owns its numerical tests and states its remaining limits.
+
+## Use C++ or Julia
+
+Build the shared native library with `cargo build --release -p designopt-capi` from `RustPort`.
+The [C++ guide](cpp/README.md) shows CMake configuration and native callback examples.
+The [Julia guide](julia/DesignOptRust/README.md) shows local package setup and shared-library selection.
+Both expose core numerics, point optimization, regions, solution-space workflows, and surrogate models.
+Their initial scope excludes scientific file/table IO, truss/application workflows, plotting, and X-Ray.
+
+Calls retain native defaults, work limits, optional histories, and feasibility evidence.
+A successful foreign call does not imply a successful optimization.
+Read the result's `success`, `status`, `solver_status`, and optional `feasible` fields.
+The foreign interfaces copy host arrays and require object/callback use on their creating thread.
+These checks protect native state and add boundary cost.
+See [local qualification](qualification.md#foreign-rust-qualification) for separate Rust, C++, and Julia checks.
 
 ## Use the Rust libraries
 

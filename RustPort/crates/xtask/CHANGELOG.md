@@ -1,5 +1,22 @@
 # Qualification runner changes
 
+## 2026-10-25
+
+- Recognize prepared-output clauses in current C API export invocations.
+  Validate each transport macro arm separately. Keep unknown syntax and inconsistent symbol names as source-check failures.
+  Add a source-only fixture for current grammar and rejection behavior without launching a compiler or runtime.
+- Add the explicit foreign lane to inventory, behavior, static, package, and combined qualification.
+  Keep default features and existing lane behavior. Do not execute foreign binary entry points automatically.
+- Validate every declared bridge and C API dependency from current Cargo metadata, including aliases and optional edges.
+  Keep the C API dependent only on the safe bridge. Reject excluded reachable workspace dependencies.
+- Check current workspace lint inheritance, C API unsafe confinement, and the release unwind policy during foreign static qualification.
+  Compare discovered C header declarations with direct and transport-macro Rust export names.
+  Keep these inventories calculated. Add no operation list, stored count, coverage threshold, or parity requirement.
+- Use Rust syntax and TOML parsers for source checks. Use strict Clippy for unsafe documentation.
+  Retain source-check evidence without fabricating a child exit code.
+  Retain exact source and header inputs. Reject changes detected before inspection completes.
+- State that foreign Cargo results qualify Rust only. C++ and Julia require separate compiler and runtime tests.
+
 ## 2026-10-24
 
 - Pass the workspace-relative manifest to Cargo from the explicit workspace working directory.

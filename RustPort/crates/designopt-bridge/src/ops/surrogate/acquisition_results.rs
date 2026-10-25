@@ -1,0 +1,67 @@
+//! Exact typed result records from the owning native/PyO3 conversion contract.
+use super::*;
+
+/// Copy native optimization_result evidence without changing unavailable fields or numerical status.
+pub(in crate::ops::surrogate) fn optimization_result(
+    record: &AcquisitionOptimizationResult,
+) -> BridgeResult<Record> {
+    let mut result = Record::new();
+    result.set_item("designs", record.designs.to_owned().to_value())?;
+    result.set_item("acquisition", record.acquisition.to_owned().to_value())?;
+    result.set_item("converged", record.converged)?;
+    result.set_item(
+        "terminations",
+        record
+            .terminations
+            .iter()
+            .map(|value| match value {
+                AcquisitionTermination::StepTolerance => "step_tolerance",
+                AcquisitionTermination::IterationLimit => "iteration_limit",
+                AcquisitionTermination::FixedDomain => "fixed_domain",
+            })
+            .collect::<Vec<_>>(),
+    )?;
+    result.set_item("predictor_rows", record.predictor_rows)?;
+    result.set_item("optimizer_iterations", record.optimizer_iterations)?;
+    result.set_item("objective_history", &record.objective_history)?;
+    Ok(result)
+}
+
+/// Copy native selection_result evidence without changing unavailable fields or numerical status.
+pub(in crate::ops::surrogate) fn selection_result(
+    record: &CandidateSelection,
+) -> BridgeResult<Record> {
+    let mut result = Record::new();
+    result.set_item("designs", record.designs.to_owned().to_value())?;
+    result.set_item(
+        "acquisition",
+        record
+            .acquisition
+            .as_ref()
+            .map(|value| value.to_owned().to_value()),
+    )?;
+    result.set_item(
+        "candidates",
+        record
+            .candidates
+            .as_ref()
+            .map(|value| value.to_owned().to_value()),
+    )?;
+    result.set_item(
+        "candidate_acquisition",
+        record
+            .candidate_acquisition
+            .as_ref()
+            .map(|value| value.to_owned().to_value()),
+    )?;
+    result.set_item(
+        "optimizer_result",
+        record
+            .optimizer_result
+            .as_ref()
+            .map(optimization_result)
+            .transpose()?,
+    )?;
+    result.set_item("used_region_fallback", record.used_region_fallback)?;
+    Ok(result)
+}

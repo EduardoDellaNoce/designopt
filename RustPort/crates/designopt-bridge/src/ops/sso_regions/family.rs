@@ -1,0 +1,1315 @@
+//! Native family options and operation handlers.
+
+use super::components::prepared_regions;
+use super::evidence::to_value;
+use super::family_execution::{HostOptimizer, prepared_assignments};
+use super::shared::*;
+use crate::*;
+use designopt_core::DesignBox;
+use designopt_regions::CandidateRegion;
+use designopt_sso::family::*;
+use ndarray::{Array1, ArrayView1, ArrayView2, Axis};
+use rand::{RngCore, SeedableRng};
+use rand_chacha::ChaCha8Rng;
+
+/// Read assignment_order inputs with strict typed values and unchanged native defaults.
+fn assignment_order(name: &str) -> BridgeResult<AssignmentOrder> {
+    match name {
+        "by_groups" => Ok(AssignmentOrder::ByGroups),
+        "rgs" => Ok(AssignmentOrder::RestrictedGrowth),
+        _ => Err(BridgeError::invalid("order must be by_groups or rgs")),
+    }
+}
+
+/// Read continuous_options inputs with strict typed values and unchanged native defaults.
+fn continuous_options(dictionary: Option<&Value>) -> BridgeResult<ContinuousSearchOptions> {
+    let mut options = ContinuousSearchOptions {
+        method: ContinuousSearchMethod::SequentialQuadraticProgramming,
+        ..Default::default()
+    };
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary.as_record()? {
+            match key.as_str() {
+                "method" => {
+                    options.method = match value.as_text()? {
+                        "sequential_quadratic_programming" => {
+                            ContinuousSearchMethod::SequentialQuadraticProgramming
+                        }
+                        "differential_evolution" => ContinuousSearchMethod::DifferentialEvolution,
+                        "coordinate_poll" => ContinuousSearchMethod::CoordinatePoll,
+                        _ => return Err(BridgeError::invalid("invalid continuous search method")),
+                    }
+                }
+                "maximum_iterations" => options.maximum_iterations = read(value)?,
+                "maximum_evaluations" => options.maximum_evaluations = read(value)?,
+                "population_per_dimension" => options.population_per_dimension = read(value)?,
+                "mutation_factor" => options.mutation_factor = read(value)?,
+                "crossover_probability" => options.crossover_probability = read(value)?,
+                "initial_step" => options.initial_step = read(value)?,
+                "minimum_step" => options.minimum_step = read(value)?,
+                "step_contraction" => options.step_contraction = read(value)?,
+                "stop_when_feasible" => options.stop_when_feasible = read(value)?,
+                "retain_history" => options.retain_history = read(value)?,
+                name => {
+                    return Err(BridgeError::invalid(format!(
+                        "unknown continuous_options option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Read common_options inputs with strict typed values and unchanged native defaults.
+fn common_options(dictionary: Option<&Value>) -> BridgeResult<CommonDesignOptions> {
+    let mut options = CommonDesignOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary.as_record()? {
+            match key.as_str() {
+                "known_designs" => {
+                    options.known_designs = value
+                        .as_list()?
+                        .iter()
+                        .map(vector)
+                        .collect::<BridgeResult<Vec<_>>>()?
+                }
+                "initial_design" => {
+                    options.initial_design = if matches!(value, Value::None) {
+                        None
+                    } else {
+                        Some(vector(value)?)
+                    }
+                }
+                "stop_when_existing_feasible" => options.stop_when_existing_feasible = read(value)?,
+                "check_score_optimization" => options.check_score_optimization = read(value)?,
+                "existing_sample_ranking" => options.existing_sample_ranking = ranking(value)?,
+                "score_function"
+                | "membership_residual_function"
+                | "membership_residual_options"
+                | "score_optimizer"
+                | "score_optimizer_options" => {}
+                "check_existing_samples" => options.check_existing_samples = read(value)?,
+                "use_variant_score" => options.use_variant_score = read(value)?,
+                "feasibility_tolerance" => options.feasibility_tolerance = read(value)?,
+                "maximum_classification_cells" => {
+                    options.maximum_classification_cells = read(value)?
+                }
+                "search" => options.search = continuous_options(Some(value))?,
+                name => {
+                    return Err(BridgeError::invalid(format!(
+                        "unknown common_options option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Read grouping_options inputs with strict typed values and unchanged native defaults.
+fn grouping_options(dictionary: Option<&Value>) -> BridgeResult<GroupingOptions> {
+    let mut options = GroupingOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary.as_record()? {
+            match key.as_str() {
+                "evaluation_budget" => options.evaluation_budget = read(value)?,
+                "auto_repeat_search_maximum_variants" => {
+                    options.auto_repeat_search_maximum_variants = read(value)?
+                }
+                "auto_depth_level_maximum_variants" => {
+                    options.auto_depth_level_maximum_variants = read(value)?
+                }
+                "maximum_classification_cells" => {
+                    options.maximum_classification_cells = read(value)?
+                }
+                "retain_history" => options.retain_history = read(value)?,
+                name => {
+                    return Err(BridgeError::invalid(format!(
+                        "unknown grouping_options option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Read random_options inputs with strict typed values and unchanged native defaults.
+fn random_options(dictionary: Option<&Value>) -> BridgeResult<RandomGroupingOptions> {
+    let mut options = RandomGroupingOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary.as_record()? {
+            match key.as_str() {
+                "number_samples" => options.number_samples = read(value)?,
+                "maximum_sampling_attempts" => options.maximum_sampling_attempts = read(value)?,
+                "sample_ranking" => options.sample_ranking = ranking(value)?,
+                "feasibility_tolerance" => options.feasibility_tolerance = read(value)?,
+                "work" => options.work = grouping_options(Some(value))?,
+                name => {
+                    return Err(BridgeError::invalid(format!(
+                        "unknown random_options option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Read genetic_options inputs with strict typed values and unchanged native defaults.
+fn genetic_options(dictionary: Option<&Value>) -> BridgeResult<AssignmentGeneticOptions> {
+    let mut options = AssignmentGeneticOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary.as_record()? {
+            match key.as_str() {
+                "population_size" => options.population_size = read(value)?,
+                "maximum_generations" => options.maximum_generations = read(value)?,
+                "mutation_probability" => options.mutation_probability = read(value)?,
+                "tournament_size" => options.tournament_size = read(value)?,
+                name => {
+                    return Err(BridgeError::invalid(format!(
+                        "unknown genetic_options option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Read family_options inputs with strict typed values and unchanged native defaults.
+fn family_options(dictionary: Option<&Value>) -> BridgeResult<FamilyOptimizationOptions> {
+    let mut options = FamilyOptimizationOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary.as_record()? {
+            match key.as_str() {
+                "assignment_search" => {
+                    options.assignment_search = if value
+                        .as_text()
+                        .is_ok_and(|name| name == "exhaustive")
+                    {
+                        FamilyAssignmentSearch::Exhaustive
+                    } else {
+                        let dictionary = value;
+                        if dictionary.as_record()?.len() != 1 {
+                            return Err(BridgeError::invalid(
+                                "assignment_search needs exactly genetic",
+                            ));
+                        }
+                        let value = dictionary.field("genetic")?.ok_or_else(|| {
+                            BridgeError::invalid("assignment_search needs exhaustive or genetic")
+                        })?;
+                        FamilyAssignmentSearch::Genetic(genetic_options(Some(value))?)
+                    }
+                }
+                "evaluation_budget" => options.evaluation_budget = read(value)?,
+                "maximum_objective_evaluations" => {
+                    options.maximum_objective_evaluations = read(value)?
+                }
+                "maximum_classification_cells" => {
+                    options.maximum_classification_cells = read(value)?
+                }
+                "continuous" => options.continuous = continuous_options(Some(value))?,
+                "common_design" => options.common_design = common_options(Some(value))?,
+                "feasibility_tolerance" => options.feasibility_tolerance = read(value)?,
+                "use_variant_score" => options.use_variant_score = read(value)?,
+                "retain_candidates" => options.retain_candidates = read(value)?,
+                name => {
+                    return Err(BridgeError::invalid(format!(
+                        "unknown family_options option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Read ranking inputs with strict typed values and unchanged native defaults.
+fn ranking(value: &Value) -> BridgeResult<SampleRanking> {
+    match value.as_text()? {
+        "worst-case" => Ok(SampleRanking::WorstCase),
+        "cumulative" => Ok(SampleRanking::Cumulative),
+        _ => Err(BridgeError::invalid(
+            "ranking must be worst-case or cumulative",
+        )),
+    }
+}
+
+/// Read one canonical native assignment or a strictly checked index sequence.
+pub(super) fn assignment(value: &Value) -> BridgeResult<AssignmentScheme> {
+    if matches!(value, Value::Object(_)) {
+        cloned(value)
+    } else {
+        Ok(AssignmentScheme::new(read(value)?)?)
+    }
+}
+/// Own a canonical native assignment in original variant order.
+fn assignment_value(value: &AssignmentScheme) -> Value {
+    Value::Object(ObjectCell::new("AssignmentScheme", value.clone()))
+}
+/// Construct checked restricted-growth labels without silently canonicalizing invalid input.
+fn assignment_new(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
+    Ok(assignment_value(&AssignmentScheme::new(read(
+        args.required("groups")?,
+    )?)?))
+}
+/// Relabel arbitrary nonnegative group identifiers by first appearance.
+fn canonicalize(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
+    Ok(assignment_value(&AssignmentScheme::canonicalize(&read::<
+        Vec<usize>,
+    >(
+        args.required("labels")?,
+    )?)))
+}
+/// Return copied canonical group labels.
+fn groups(object: &ObjectRef, _context: &mut CallContext) -> BridgeResult<Value> {
+    object.with::<AssignmentScheme, _>(|value| to_value(value.groups()))
+}
+/// Return the number of native nonempty sharing groups.
+fn number_of_groups(object: &ObjectRef, _context: &mut CallContext) -> BridgeResult<Value> {
+    object.with::<AssignmentScheme, _>(|value| to_value(&value.number_of_groups()))
+}
+/// Return original zero-based variant memberships in canonical group order.
+fn memberships(object: &ObjectRef, _context: &mut CallContext) -> BridgeResult<Value> {
+    object.with::<AssignmentScheme, _>(|value| to_value(&value.memberships()))
+}
+/// Construct a lazy native partition traversal. No complete enumeration occurs before the first next call.
+fn iter_assignments(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
+    let count = args.usize("n_variants")?;
+    let order = assignment_order(
+        args.optional("order")
+            .map(Value::as_text)
+            .transpose()?
+            .unwrap_or("by_groups"),
+    )?;
+    let iterator = if let Some(patterns) = args.optional("allowed_patterns") {
+        AssignmentIter::restricted(count, &read::<Vec<Vec<bool>>>(patterns)?, order)?
+    } else {
+        AssignmentIter::new(count, order)
+    };
+    Ok(Value::Object(ObjectCell::new(
+        "AssignmentIterator",
+        iterator,
+    )))
+}
+/// Return the same owner-thread lazy iterator object without collecting its remaining space.
+fn iterator_self(
+    object: &ObjectRef,
+    _args: &Args,
+    _context: &mut CallContext,
+) -> BridgeResult<Value> {
+    object.with::<AssignmentIter, _>(|_| Ok(Value::Object(object.clone())))
+}
+/// Return the next canonical assignment, or None after complete traversal.
+fn iterator_next(
+    object: &ObjectRef,
+    _args: &Args,
+    _context: &mut CallContext,
+) -> BridgeResult<Value> {
+    object.with_mut::<AssignmentIter, _>(|value| {
+        Ok(value
+            .next()
+            .as_ref()
+            .map(assignment_value)
+            .unwrap_or(Value::None))
+    })
+}
+/// Collect every canonical partition using the unchanged native enumeration policy.
+fn assignments(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
+    Ok(Value::List(
+        all_assignment_schemes(
+            args.usize("n_variants")?,
+            assignment_order(
+                args.optional("order")
+                    .map(Value::as_text)
+                    .transpose()?
+                    .unwrap_or("by_groups"),
+            )?,
+        )?
+        .iter()
+        .map(assignment_value)
+        .collect(),
+    ))
+}
+/// Read a checked native box sequence in original variant order.
+fn boxes(value: &Value) -> BridgeResult<Vec<DesignBox>> {
+    value.as_list()?.iter().map(design_box).collect()
+}
+/// Copy exact box grouping with canonical assignment and reusable native shared boxes.
+fn box_group_value(value: &BoxGrouping) -> BridgeResult<Value> {
+    let mut output = to_value(value)?;
+    set(
+        &mut output,
+        "assignment",
+        assignment_value(&value.assignment),
+    )?;
+    set(
+        &mut output,
+        "shared_boxes",
+        Value::List(value.shared_boxes.iter().map(box_value).collect()),
+    )?;
+    Ok(output)
+}
+/// Group ordered finite intervals using the native minimum-cardinality stabbing algorithm.
+fn intervals(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
+    let input = args.required("intervals")?;
+    let intervals = if matches!(input, Value::RealArray { .. }) {
+        let values = matrix(input)?;
+        if values.ncols() != 2 {
+            return Err(BridgeError::invalid(
+                "intervals require two endpoints per row",
+            ));
+        }
+        values
+            .rows()
+            .into_iter()
+            .map(|row| [row[0], row[1]])
+            .collect::<Vec<_>>()
+    } else {
+        input
+            .as_list()?
+            .iter()
+            .map(|value| {
+                let pair = if matches!(value, Value::RealArray { .. }) {
+                    vector(value)?.to_vec()
+                } else {
+                    value
+                        .as_list()?
+                        .iter()
+                        .map(Value::as_real)
+                        .collect::<BridgeResult<Vec<_>>>()?
+                };
+                if pair.len() != 2 {
+                    return Err(BridgeError::invalid("intervals require two endpoints"));
+                }
+                Ok([pair[0], pair[1]])
+            })
+            .collect::<BridgeResult<Vec<_>>>()?
+    };
+    box_group_value(&group_intervals(&intervals)?)
+}
+/// Greedily group boxes per ordered coordinate component. Only one-dimensional groups receive a minimum-count certificate.
+fn box_groups(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
+    let components = args
+        .optional("component_indices")
+        .map(read::<Vec<Vec<usize>>>)
+        .transpose()?;
+    Ok(Value::List(
+        group_boxes(&boxes(args.required("boxes")?)?, components.as_deref())?
+            .iter()
+            .map(box_group_value)
+            .collect::<BridgeResult<_>>()?,
+    ))
+}
+/// Preserve optional configured callbacks or options. Explicit None remains unavailable.
+fn setting<'a>(value: Option<&'a Value>, name: &str) -> BridgeResult<Option<&'a Value>> {
+    Ok(value
+        .map(|value| value.field(name))
+        .transpose()?
+        .flatten()
+        .filter(|value| !matches!(value, Value::None)))
+}
+/// Flatten a strict real scalar or real array. Boolean and heterogeneous lists are not residual arrays.
+fn flat(value: &Value) -> BridgeResult<Vec<f64>> {
+    match value {
+        Value::RealArray { data, .. } => Ok(data.clone()),
+        _ => Ok(vec![value.as_real()?]),
+    }
+}
+/// Invoke a callback with an appended options record when Python's keyword-options contract supplied one.
+fn callback_value(
+    callback: &Value,
+    mut values: Vec<Value>,
+    options: Option<&Value>,
+    latch: &FailureLatch,
+) -> BridgeResult<Value> {
+    if let Some(options) = options {
+        options.as_record()?;
+        values.push(options.clone());
+    }
+    invoke(callback.as_callback()?, values, latch)
+}
+/// Preserve callback conversion failures in the operation latch before crossing a native callback boundary.
+fn callback_result<T>(result: BridgeResult<T>, latch: &FailureLatch) -> designopt_core::Result<T> {
+    result.map_err(|error| {
+        latch.capture(HostFailure::new(error.message.clone()));
+        native_callback(error)
+    })
+}
+/// Copy inequality-only physical residuals. Equalities belong to the separate complete-family channel.
+fn physical(
+    callback: &Value,
+    options: Option<&Value>,
+    point: ArrayView1<'_, f64>,
+    latch: &FailureLatch,
+) -> designopt_core::Result<Vec<f64>> {
+    callback_result(
+        to_value(&point.to_owned())
+            .and_then(|point| callback_value(callback, vec![point], options, latch))
+            .and_then(|value| flat(&value)),
+        latch,
+    )
+}
+/// Copy family inequality and signed equality channels independently.
+fn complete_constraints(
+    callback: &Value,
+    options: Option<&Value>,
+    point: ArrayView1<'_, f64>,
+    assignment: &AssignmentScheme,
+    latch: &FailureLatch,
+) -> designopt_core::Result<FamilyConstraints> {
+    let result = (|| {
+        let value = callback_value(
+            callback,
+            vec![to_value(&point.to_owned())?, assignment_value(assignment)],
+            options,
+            latch,
+        )?;
+        if let Value::List(channels) = &value {
+            if channels.len() != 2 {
+                return Err(BridgeError::invalid(
+                    "family constraint tuple requires inequality and equality channels",
+                ));
+            }
+            Ok(FamilyConstraints {
+                inequalities: flat(&channels[0])?,
+                equalities: flat(&channels[1])?,
+            })
+        } else {
+            Ok(FamilyConstraints {
+                inequalities: flat(&value)?,
+                equalities: Vec::new(),
+            })
+        }
+    })();
+    callback_result(result, latch)
+}
+/// Stop before the next numerical request when a cancellation callback returns True or raises.
+fn cancelled(callback: &Value, latch: &FailureLatch) -> bool {
+    match callback_value(callback, Vec::new(), None, latch).and_then(|value| value.as_bool()) {
+        Ok(stop) => stop,
+        Err(error) => {
+            latch.capture(HostFailure::new(error.message));
+            true
+        }
+    }
+}
+/// Select exact original owning region objects for a native subset callback.
+fn selected_objects(
+    selected: &[&dyn CandidateRegion],
+    all: &[&dyn CandidateRegion],
+    objects: &[Value],
+) -> BridgeResult<Value> {
+    Ok(Value::List(
+        selected
+            .iter()
+            .map(|region| {
+                all.iter()
+                    .position(|candidate| std::ptr::eq(*candidate, *region))
+                    .map(|index| objects[index].clone())
+                    .ok_or_else(|| {
+                        BridgeError::invalid("subset callback received an unknown region")
+                    })
+            })
+            .collect::<BridgeResult<_>>()?,
+    ))
+}
+/// Copy a configured finder answer. Native code independently verifies every claimed witness and certificate.
+fn finder(
+    callback: &Value,
+    selected: &[&dyn CandidateRegion],
+    all: &[&dyn CandidateRegion],
+    objects: &[Value],
+    latch: &FailureLatch,
+) -> designopt_core::Result<CommonDesignResult> {
+    let result = (|| {
+        let value = callback_value(
+            callback,
+            vec![selected_objects(selected, all, objects)?],
+            None,
+            latch,
+        )?;
+        let outcome = match required(&value, "outcome")?.as_text()? {
+            "feasible" => SearchOutcome::Feasible,
+            "certified_infeasible" => SearchOutcome::CertifiedInfeasible,
+            "search_miss" => SearchOutcome::SearchMiss,
+            _ => return Err(BridgeError::invalid("invalid finder outcome")),
+        };
+        let design = setting(Some(&value), "design")?.map(vector).transpose()?;
+        let score = setting(Some(&value), "score")?.map(read).transpose()?;
+        let evaluations = setting(Some(&value), "evaluations")?
+            .map(read)
+            .transpose()?
+            .unwrap_or(0);
+        Ok(CommonDesignResult {
+            outcome,
+            design,
+            score,
+            bounds: None,
+            termination: FamilyTermination::Complete,
+            diagnostics: FamilyDiagnostics {
+                scored_rows: evaluations,
+                ..Default::default()
+            },
+            search: None,
+            adapter_output: None,
+            evidence: None,
+            reason: "configured-finder".into(),
+            certificate: if outcome == SearchOutcome::CertifiedInfeasible {
+                Some("configured-finder-certificate".into())
+            } else {
+                None
+            },
+        })
+    })();
+    callback_result(result, latch)
+}
+/// Copy common-design evidence and canonical immutable native bounds.
+fn common_value(value: &CommonDesignResult) -> BridgeResult<Value> {
+    let mut output = to_value(value)?;
+    set(
+        &mut output,
+        "bounds",
+        value.bounds.as_ref().map(box_value).unwrap_or(Value::None),
+    )?;
+    Ok(output)
+}
+/// Copy conclusive subset answers without exposing mutable native memo state.
+fn subsets_value(values: &[SubsetResult]) -> BridgeResult<Value> {
+    Ok(Value::List(
+        values
+            .iter()
+            .map(|value| {
+                Ok(Value::Record(vec![
+                    ("members".into(), to_value(&value.members)?),
+                    ("result".into(), common_value(&value.result)?),
+                ]))
+            })
+            .collect::<BridgeResult<_>>()?,
+    ))
+}
+/// Copy canonical groups, native witnesses, actual completion, and subset evidence together.
+fn grouping_value(value: &GroupingResult) -> BridgeResult<Value> {
+    let mut output = to_value(value)?;
+    set(
+        &mut output,
+        "assignment",
+        assignment_value(&value.assignment),
+    )?;
+    set(&mut output, "complete", Value::Bool(value.complete()))?;
+    set(
+        &mut output,
+        "bounds",
+        Value::List(
+            value
+                .bounds
+                .iter()
+                .map(|value| value.as_ref().map(box_value).unwrap_or(Value::None))
+                .collect(),
+        ),
+    )?;
+    set(
+        &mut output,
+        "subset_results",
+        subsets_value(&value.subset_results)?,
+    )?;
+    set(
+        &mut output,
+        "history",
+        value
+            .history
+            .as_ref()
+            .map(|values| {
+                Ok::<_, BridgeError>(Value::List(
+                    values
+                        .iter()
+                        .map(common_value)
+                        .collect::<BridgeResult<_>>()?,
+                ))
+            })
+            .transpose()?
+            .unwrap_or(Value::None),
+    )?;
+    Ok(output)
+}
+/// Select the native commonality workflow while sharing only its callback-conversion boundary.
+#[derive(Clone, Copy)]
+enum CommonWorkflow {
+    Find,
+    Group,
+    Validate,
+}
+/// Run native common-design, clique/random grouping, or cardinality-frontier commonality validation.
+/// Each branch calls its owning native algorithm. No membership, optimization, or search mathematics is repeated here.
+fn common_workflow(
+    args: &Args,
+    context: &mut CallContext,
+    workflow: CommonWorkflow,
+) -> BridgeResult<Value> {
+    let owned = prepared_regions(args.required("regions")?, context)?;
+    let refs = owned
+        .iter()
+        .map(|region| region as &dyn CandidateRegion)
+        .collect::<Vec<_>>();
+    let objects = args.list("regions")?;
+    let options = if matches!(workflow, CommonWorkflow::Find) {
+        args.optional("options")
+    } else {
+        args.optional("common_options")
+    };
+    let constraint = args.optional("constraint");
+    let constraint_options = args.optional("constraint_options");
+    let cancellation = args.optional("cancellation");
+    let finder_callback = args.optional("finder");
+    let sampler = args.optional("sampler");
+    let score_callback = setting(options, "score_function")?;
+    let guidance_callback = setting(options, "membership_residual_function")?;
+    let guidance_options = setting(options, "membership_residual_options")?;
+    let optimizer_callback = if matches!(workflow, CommonWorkflow::Find) {
+        args.optional("optimizer")
+            .or(setting(options, "score_optimizer")?)
+    } else {
+        setting(options, "score_optimizer")?
+    };
+    let mut optimizer = optimizer_callback
+        .map(|value| {
+            HostOptimizer::new(value, setting(options, "score_optimizer_options")?, context)
+        })
+        .transpose()?;
+    let latch = context.failure_latch.clone();
+    let mut physical_callback = |point: ArrayView1<'_, f64>| {
+        physical(
+            constraint.expect("supplied physical callback"),
+            constraint_options,
+            point,
+            &latch,
+        )
+    };
+    let mut cancel = || {
+        cancelled(
+            cancellation.expect("supplied cancellation callback"),
+            &latch,
+        )
+    };
+    let mut score = |points: ArrayView2<'_, f64>| {
+        callback_result(
+            to_value(&points.to_owned())
+                .and_then(|value| {
+                    callback_value(
+                        score_callback.expect("supplied score callback"),
+                        vec![value],
+                        None,
+                        &latch,
+                    )
+                })
+                .and_then(|value| flat(&value))
+                .map(Array1::from_vec),
+            &latch,
+        )
+    };
+    let mut guidance = |point: ArrayView1<'_, f64>, selected: &[&dyn CandidateRegion]| {
+        callback_result(
+            (|| {
+                callback_value(
+                    guidance_callback.expect("supplied guidance callback"),
+                    vec![
+                        to_value(&point.insert_axis(Axis(0)).to_owned())?,
+                        selected_objects(selected, &refs, objects)?,
+                    ],
+                    guidance_options,
+                    &latch,
+                )
+                .and_then(|value| flat(&value))
+            })(),
+            &latch,
+        )
+    };
+    let mut configured_finder = |selected: &[&dyn CandidateRegion]| {
+        finder(
+            finder_callback.expect("supplied finder callback"),
+            selected,
+            &refs,
+            objects,
+            &latch,
+        )
+    };
+    let mut custom_sampler = |bounds: &DesignBox, count: usize, rng: &mut dyn RngCore| {
+        callback_result(
+            (|| {
+                let value = callback_value(
+                    sampler.expect("supplied sampler callback"),
+                    vec![
+                        to_value(bounds.lower())?,
+                        to_value(bounds.upper())?,
+                        Value::UInt(count as u64),
+                        Value::UInt(rng.next_u64()),
+                    ],
+                    None,
+                    &latch,
+                )?;
+                let samples = matrix(&value)?;
+                if samples.dim() != (count, bounds.dimension()) {
+                    return Err(BridgeError::invalid(
+                        "sampler must return number_samples rows of the requested width",
+                    ));
+                }
+                Ok(samples)
+            })(),
+            &latch,
+        )
+    };
+    let mut rng = ChaCha8Rng::seed_from_u64(default(args, "seed", 0u64)?);
+    if matches!(workflow, CommonWorkflow::Group)
+        && args
+            .optional("method")
+            .map(Value::as_text)
+            .transpose()?
+            .unwrap_or("clique_auto")
+            == "random"
+    {
+        if options.is_some() || finder_callback.is_some() {
+            return Err(BridgeError::invalid(
+                "random grouping accepts physical/ranking/sampler controls, not common-design controls",
+            ));
+        }
+        let result = random_compatible_groups(
+            &refs,
+            &random_options(args.optional("options"))?,
+            &mut rng,
+            &mut RandomGroupingExecution {
+                constraint: constraint
+                    .map(|_| &mut physical_callback as &mut VariantConstraint<'_>),
+                sampler: sampler.map(|_| &mut custom_sampler as &mut GroupingSampler<'_>),
+            },
+            cancellation.map(|_| &mut cancel as &mut dyn FnMut() -> bool),
+        );
+        latch.check()?;
+        return grouping_value(&result?);
+    }
+    if sampler.is_some() {
+        return Err(BridgeError::invalid(
+            "sampler applies only to random grouping",
+        ));
+    }
+    let common = CommonDesignExecution {
+        constraint: constraint.map(|_| &mut physical_callback as &mut VariantConstraint<'_>),
+        score: score_callback.map(|_| &mut score as &mut CommonScore<'_>),
+        membership_residual: guidance_callback
+            .map(|_| &mut guidance as &mut MembershipResidual<'_>),
+        optimizer: optimizer
+            .as_mut()
+            .map(|value| value as &mut dyn FamilyContinuousOptimizer),
+    };
+    match workflow {
+        CommonWorkflow::Find => {
+            let mut common = common;
+            let result = find_common_design_with_execution(
+                &refs,
+                &common_options(options)?,
+                &mut rng,
+                &mut common,
+                cancellation.map(|_| &mut cancel as &mut dyn FnMut() -> bool),
+            );
+            latch.check()?;
+            common_value(&result?)
+        }
+        CommonWorkflow::Group => {
+            let method = match args
+                .optional("method")
+                .map(Value::as_text)
+                .transpose()?
+                .unwrap_or("clique_auto")
+            {
+                "clique_auto" => CliqueSelectionMethod::Auto,
+                "clique_repeat_search" => CliqueSelectionMethod::RepeatSearch,
+                "clique_depth_level" => CliqueSelectionMethod::DepthLevel,
+                "clique_pure_backtracking" => CliqueSelectionMethod::PureBacktracking,
+                _ => return Err(BridgeError::invalid("unsupported grouping method")),
+            };
+            let mut execution = GroupingExecution {
+                common,
+                finder: finder_callback
+                    .map(|_| &mut configured_finder as &mut CommonDesignFinder<'_>),
+            };
+            let result = clique_compatible_groups(
+                &refs,
+                method,
+                &common_options(options)?,
+                &grouping_options(args.optional("options"))?,
+                &mut rng,
+                &mut execution,
+                cancellation.map(|_| &mut cancel as &mut dyn FnMut() -> bool),
+            );
+            latch.check()?;
+            grouping_value(&result?)
+        }
+        CommonWorkflow::Validate => {
+            let patterns = args
+                .optional("patterns")
+                .map(read::<Vec<Vec<bool>>>)
+                .transpose()?;
+            let mut execution = GroupingExecution {
+                common,
+                finder: finder_callback
+                    .map(|_| &mut configured_finder as &mut CommonDesignFinder<'_>),
+            };
+            let result = validate_component_commonality(
+                &refs,
+                patterns.as_deref(),
+                &common_options(options)?,
+                &grouping_options(args.optional("options"))?,
+                &mut rng,
+                &mut execution,
+                cancellation.map(|_| &mut cancel as &mut dyn FnMut() -> bool),
+            );
+            latch.check()?;
+            let result = result?;
+            let mut output = to_value(&result)?;
+            set(
+                &mut output,
+                "subset_results",
+                subsets_value(&result.subset_results)?,
+            )?;
+            set(
+                &mut output,
+                "entries",
+                Value::List(
+                    result
+                        .entries
+                        .iter()
+                        .map(|entry| {
+                            Ok(Value::Record(vec![
+                                ("pattern".into(), to_value(&entry.pattern)?),
+                                ("evidence".into(), common_value(&entry.evidence)?),
+                            ]))
+                        })
+                        .collect::<BridgeResult<_>>()?,
+                ),
+            )?;
+            Ok(output)
+        }
+    }
+}
+/// Find a shared design with authoritative membership, one tolerance, and native final verification.
+fn find_common(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    common_workflow(args, context, CommonWorkflow::Find)
+}
+/// Group native regions with explicit clique search or physically filtered random coverage.
+fn group_regions(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    common_workflow(args, context, CommonWorkflow::Group)
+}
+/// Validate native cardinality-frontier commonality patterns and retain unresolved/next-row evidence.
+fn commonality(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    common_workflow(args, context, CommonWorkflow::Validate)
+}
+/// Copy a qualified assignment and its native bounds and evidence without inventing feasibility.
+fn candidate_value(value: &FamilyOptimizationCandidate) -> BridgeResult<Value> {
+    let mut output = to_value(value)?;
+    set(
+        &mut output,
+        "assignment",
+        assignment_value(&value.assignment),
+    )?;
+    set(
+        &mut output,
+        "bounds",
+        value.bounds.as_ref().map(box_value).unwrap_or(Value::None),
+    )?;
+    Ok(output)
+}
+/// Optimize packed native family costs with separate physical inequalities and complete-family residual channels.
+fn optimize_family(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let box_input = args.optional("boxes");
+    let region_input = args.optional("regions");
+    if box_input.is_some() == region_input.is_some() {
+        return Err(BridgeError::invalid(
+            "supply exactly one of boxes or regions",
+        ));
+    }
+    if region_input.is_some() && args.optional("coordinates").is_some() {
+        return Err(BridgeError::invalid("coordinates applies only to boxes"));
+    }
+    let boxes = box_input.map(boxes).transpose()?;
+    let owned = region_input
+        .map(|value| prepared_regions(value, context))
+        .transpose()?;
+    let coordinates = args
+        .optional("coordinates")
+        .map(read::<Vec<usize>>)
+        .transpose()?
+        .unwrap_or_else(|| {
+            boxes
+                .as_ref()
+                .and_then(|boxes| boxes.first())
+                .map_or_else(Vec::new, |bounds| (0..bounds.dimension()).collect())
+        });
+    let refs = owned.as_ref().map_or_else(Vec::new, |regions| {
+        regions
+            .iter()
+            .map(|region| region as &dyn CandidateRegion)
+            .collect::<Vec<_>>()
+    });
+    let objects = region_input.map(Value::as_list).transpose()?.unwrap_or(&[]);
+    let geometry = if let Some(boxes) = &boxes {
+        FamilyGeometry::Boxes {
+            boxes,
+            coordinates: &coordinates,
+        }
+    } else {
+        FamilyGeometry::Components { regions: &refs }
+    };
+    let assignments = args
+        .optional("assignments")
+        .map(|value| {
+            value
+                .as_list()?
+                .iter()
+                .map(assignment)
+                .collect::<BridgeResult<Vec<_>>>()
+        })
+        .transpose()?;
+    let options = args.optional("options");
+    let nested = setting(options, "common_design")?;
+    let score_callback = setting(nested, "score_function")?;
+    let guidance_callback = setting(nested, "membership_residual_function")?;
+    let guidance_options = setting(nested, "membership_residual_options")?;
+    let mut optimizer = args
+        .optional("optimizer")
+        .map(|value| HostOptimizer::new(value, args.optional("optimizer_options"), context))
+        .transpose()?;
+    let mut common_optimizer = args
+        .optional("common_optimizer")
+        .or(setting(nested, "score_optimizer")?)
+        .map(|value| {
+            HostOptimizer::new(value, setting(nested, "score_optimizer_options")?, context)
+        })
+        .transpose()?;
+    let cost = args.required("cost")?;
+    let constraint = args.optional("constraint");
+    let family_constraint = args.optional("family_constraint");
+    let cancellation = args.optional("cancellation");
+    let finder_callback = args.optional("finder");
+    let latch = context.failure_latch.clone();
+    let mut objective = |point: ArrayView1<'_, f64>, assignment: &AssignmentScheme| {
+        callback_result(
+            to_value(&point.to_owned())
+                .and_then(|point| {
+                    callback_value(
+                        cost,
+                        vec![point, assignment_value(assignment)],
+                        None,
+                        &latch,
+                    )
+                })
+                .and_then(|value| value.as_real()),
+            &latch,
+        )
+    };
+    let mut physical_callback = |point: ArrayView1<'_, f64>| {
+        physical(
+            constraint.expect("supplied physical callback"),
+            args.optional("constraint_options"),
+            point,
+            &latch,
+        )
+    };
+    let mut complete = |point: ArrayView1<'_, f64>, assignment: &AssignmentScheme| {
+        complete_constraints(
+            family_constraint.expect("supplied family callback"),
+            args.optional("family_constraint_options"),
+            point,
+            assignment,
+            &latch,
+        )
+    };
+    let mut score = |points: ArrayView2<'_, f64>| {
+        callback_result(
+            to_value(&points.to_owned())
+                .and_then(|value| {
+                    callback_value(
+                        score_callback.expect("supplied score callback"),
+                        vec![value],
+                        None,
+                        &latch,
+                    )
+                })
+                .and_then(|value| flat(&value))
+                .map(Array1::from_vec),
+            &latch,
+        )
+    };
+    let mut guidance = |point: ArrayView1<'_, f64>, selected: &[&dyn CandidateRegion]| {
+        callback_result(
+            (|| {
+                callback_value(
+                    guidance_callback.expect("supplied guidance callback"),
+                    vec![
+                        to_value(&point.insert_axis(Axis(0)).to_owned())?,
+                        selected_objects(selected, &refs, objects)?,
+                    ],
+                    guidance_options,
+                    &latch,
+                )
+                .and_then(|value| flat(&value))
+            })(),
+            &latch,
+        )
+    };
+    let mut configured_finder = |selected: &[&dyn CandidateRegion]| {
+        finder(
+            finder_callback.expect("supplied finder callback"),
+            selected,
+            &refs,
+            objects,
+            &latch,
+        )
+    };
+    let mut cancel = || {
+        cancelled(
+            cancellation.expect("supplied cancellation callback"),
+            &latch,
+        )
+    };
+    let mut execution = FamilyExecution {
+        prepared_assignments: prepared_assignments(args.optional("prepared_assignments"))?,
+        optimizer: optimizer
+            .as_mut()
+            .map(|value| value as &mut dyn FamilyContinuousOptimizer),
+        family_constraint: family_constraint
+            .map(|_| &mut complete as &mut CompleteFamilyConstraint<'_>),
+        common: GroupingExecution {
+            common: CommonDesignExecution {
+                constraint: None,
+                score: score_callback.map(|_| &mut score as &mut CommonScore<'_>),
+                membership_residual: guidance_callback
+                    .map(|_| &mut guidance as &mut MembershipResidual<'_>),
+                optimizer: common_optimizer
+                    .as_mut()
+                    .map(|value| value as &mut dyn FamilyContinuousOptimizer),
+            },
+            finder: finder_callback.map(|_| &mut configured_finder as &mut CommonDesignFinder<'_>),
+        },
+    };
+    let result = optimize_product_family_with_execution(
+        geometry,
+        assignments.as_deref(),
+        &family_options(options)?,
+        &mut ChaCha8Rng::seed_from_u64(default(args, "seed", 0u64)?),
+        &mut objective,
+        constraint.map(|_| &mut physical_callback as &mut VariantConstraint<'_>),
+        cancellation.map(|_| &mut cancel as &mut dyn FnMut() -> bool),
+        &mut execution,
+    );
+    latch.check()?;
+    let result = result?;
+    let mut output = to_value(&result)?;
+    set(
+        &mut output,
+        "best",
+        result
+            .best
+            .as_ref()
+            .map(candidate_value)
+            .transpose()?
+            .unwrap_or(Value::None),
+    )?;
+    set(
+        &mut output,
+        "candidates",
+        result
+            .candidates
+            .as_ref()
+            .map(|values| {
+                Ok::<_, BridgeError>(Value::List(
+                    values
+                        .iter()
+                        .map(candidate_value)
+                        .collect::<BridgeResult<_>>()?,
+                ))
+            })
+            .transpose()?
+            .unwrap_or(Value::None),
+    )?;
+    set(
+        &mut output,
+        "subset_results",
+        subsets_value(&result.subset_results)?,
+    )?;
+    set(
+        &mut output,
+        "assignment_results",
+        Value::List(
+            result
+                .assignment_results
+                .iter()
+                .map(|answer| {
+                    let mut item = to_value(answer)?;
+                    set(
+                        &mut item,
+                        "assignment",
+                        assignment_value(&answer.assignment),
+                    )?;
+                    Ok(item)
+                })
+                .collect::<BridgeResult<_>>()?,
+        ),
+    )?;
+    Ok(output)
+}
+/// Enumerate restricted component assignments under one shared admitted-state budget.
+fn restricted(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
+    to_value(&restricted_assignment_schemes(
+        &read::<Vec<usize>>(args.required("n_variants")?)?,
+        &read::<Vec<Vec<Vec<bool>>>>(args.required("patterns_by_component")?)?,
+        assignment_order(
+            args.optional("order")
+                .map(Value::as_text)
+                .transpose()?
+                .unwrap_or("by_groups"),
+        )?,
+        args.optional("evaluation_budget").map(read).transpose()?,
+    )?)
+}
+
+/// Register real native assignment, common-design, grouping, and product-family operations.
+pub(super) fn register(registry: &mut Registry) {
+    use ParamKind::*;
+    registry.register_class(const { Class{name:"AssignmentScheme",doc:"Canonical native product-variant sharing labels. Equal labels share a component design. Factory: AssignmentScheme.canonicalize for arbitrary identifiers.",constructor:Some(Operation{name:"AssignmentScheme",family:"sso_regions",doc:"Validate restricted-growth canonical group labels.",params:&[p("groups",Any)],run:assignment_new}),methods:&[],getters:&[Getter{name:"groups",doc:"Copied canonical labels.",get:groups},Getter{name:"number_of_groups",doc:"Native nonempty group count.",get:number_of_groups},Getter{name:"memberships",doc:"Original variant indices per group.",get:memberships}]} }).expect("unique assignment class");
+    registry.register_class(const { Class{name:"AssignmentIterator",doc:"Lazy native partition traversal. Factory: iter_assignment_schemes. __next__ returns None after complete traversal.",constructor: Option::None,methods:&[Method{name:"__iter__",doc:"Return this iterator without collecting it.",params:&[],run:iterator_self},Method{name:"__next__",doc:"Return the next native assignment or None after exhaustion.",params:&[],run:iterator_next}],getters:&[]} }).expect("unique assignment iterator class");
+    for operation in const {
+        [
+            Operation {
+                name: "AssignmentScheme.canonicalize",
+                family: "sso_regions",
+                doc: "Relabel nonnegative identifiers by first appearance, preserving sharing.",
+                params: &[p("labels", Any)],
+                run: canonicalize,
+            },
+            Operation {
+                name: "iter_assignment_schemes",
+                family: "sso_regions",
+                doc: "Iterate every canonical native partition lazily with optional complete-group Boolean restrictions.",
+                params: &[
+                    p("n_variants", UInt),
+                    k("order", Text, "by_groups"),
+                    k("allowed_patterns", Any, "None"),
+                ],
+                run: iter_assignments,
+            },
+            Operation {
+                name: "assignment_schemes",
+                family: "sso_regions",
+                doc: "Collect every canonical native partition. Use iter_assignment_schemes for a prefix.",
+                params: &[p("n_variants", UInt), k("order", Text, "by_groups")],
+                run: assignments,
+            },
+            Operation {
+                name: "group_intervals",
+                family: "sso_regions",
+                doc: "Group ordered finite intervals with native minimum-cardinality one-dimensional stabbing.",
+                params: &[p("intervals", Any)],
+                run: intervals,
+            },
+            Operation {
+                name: "group_boxes",
+                family: "sso_regions",
+                doc: "Greedily group native boxes per ordered component. Only one-dimensional groups have a minimum-count certificate.",
+                params: &[p("boxes", List), o("component_indices", Any, "None")],
+                run: box_groups,
+            },
+            Operation {
+                name: "find_common_design",
+                family: "sso_regions",
+                doc: "Find a shared native design with authoritative membership and independent final verification. Callback options records append to positional callback arguments. Optimizer scope evaluate takes a raw sample matrix and returns trial records or None when admission stops.",
+                params: &[
+                    p("regions", List),
+                    k("options", Optional(&Record), "None"),
+                    k("seed", UInt, "0"),
+                    k("constraint", Optional(&Callback), "None"),
+                    k("constraint_options", Optional(&Record), "None"),
+                    k("cancellation", Optional(&Callback), "None"),
+                    k("optimizer", Optional(&Callback), "None"),
+                ],
+                run: find_common,
+            },
+            Operation {
+                name: "group_regions",
+                family: "sso_regions",
+                doc: "Group native regions by explicit clique search or random coverage. Random sampling can change grouping quality; native default clique search stays unchanged.",
+                params: &[
+                    p("regions", List),
+                    k("method", Text, "clique_auto"),
+                    k("common_options", Optional(&Record), "None"),
+                    k("options", Optional(&Record), "None"),
+                    k("seed", UInt, "0"),
+                    k("constraint", Optional(&Callback), "None"),
+                    k("constraint_options", Optional(&Record), "None"),
+                    k("cancellation", Optional(&Callback), "None"),
+                    k("finder", Optional(&Callback), "None"),
+                    k("sampler", Optional(&Callback), "None"),
+                ],
+                run: group_regions,
+            },
+            Operation {
+                name: "validate_component_commonality",
+                family: "sso_regions",
+                doc: "Validate cardinality-frontier native commonality patterns, retaining conclusive and unresolved evidence.",
+                params: &[
+                    p("regions", List),
+                    o("patterns", Any, "None"),
+                    k("common_options", Optional(&Record), "None"),
+                    k("options", Optional(&Record), "None"),
+                    k("seed", UInt, "0"),
+                    k("constraint", Optional(&Callback), "None"),
+                    k("constraint_options", Optional(&Record), "None"),
+                    k("cancellation", Optional(&Callback), "None"),
+                    k("finder", Optional(&Callback), "None"),
+                ],
+                run: commonality,
+            },
+            Operation {
+                name: "optimize_product_family",
+                family: "sso_regions",
+                doc: "Optimize native packed family costs with separate group inequalities and complete-family residual channels. High-level native local constrained defaults stay unchanged. Final native checks qualify every host proposal.",
+                params: &[
+                    p("cost", Callback),
+                    k("boxes", Optional(&List), "None"),
+                    k("coordinates", Any, "None"),
+                    k("regions", Optional(&List), "None"),
+                    k("assignments", Optional(&List), "None"),
+                    k("options", Optional(&Record), "None"),
+                    k("seed", UInt, "0"),
+                    k("constraint", Optional(&Callback), "None"),
+                    k("constraint_options", Optional(&Record), "None"),
+                    k("family_constraint", Optional(&Callback), "None"),
+                    k("family_constraint_options", Optional(&Record), "None"),
+                    k("cancellation", Optional(&Callback), "None"),
+                    k("prepared_assignments", Optional(&List), "None"),
+                    k("optimizer", Optional(&Callback), "None"),
+                    k("optimizer_options", Optional(&Record), "None"),
+                    k("common_optimizer", Optional(&Callback), "None"),
+                    k("finder", Optional(&Callback), "None"),
+                ],
+                run: optimize_family,
+            },
+            Operation {
+                name: "restricted_assignment_schemes",
+                family: "sso_regions",
+                doc: "Enumerate native restricted component assignments under one authoritative admitted-state budget.",
+                params: &[
+                    p("n_variants", Any),
+                    p("patterns_by_component", List),
+                    k("order", Text, "by_groups"),
+                    k("evaluation_budget", Optional(&UInt), "None"),
+                ],
+                run: restricted,
+            },
+        ]
+    } {
+        registry
+            .register_operation(operation)
+            .expect("unique native family operation");
+    }
+}

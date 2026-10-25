@@ -23,7 +23,8 @@ $qa = Join-Path $qaLaunch 'xtask.exe'
 Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'debug/xtask.exe') -Destination $qa
 ```
 
-The runner uses only `serde`, `serde_json`, and the Rust standard library.
+The runner uses `serde`, `serde_json`, `proc-macro2`, `syn`, `toml_edit`, and the Rust standard library.
+Rust syntax parsing excludes comments and literals from source checks. TOML parsing reads lint and release settings.
 It does not install a compiler, Python, or a graphical interface runtime.
 The copied launcher runs outside the build directory.
 Windows can then replace `debug/xtask.exe` during a concurrent or later Cargo build.
@@ -110,7 +111,7 @@ Package metadata can declare a lane explicitly:
 
 ```toml
 [package.metadata.qualification]
-lane = "development" # native, python, gui, or development
+lane = "development" # native, python, gui, development, or foreign
 binary_runtime = "manual" # headless or manual; independent from feature availability
 ```
 
@@ -160,6 +161,77 @@ The GUI lane checks Rust source and builds. It does not verify graphical interac
 For example, `designopt-xray` belongs to both native and GUI qualification configurations.
 Its default features build the headless engine. `--lane gui` enables `designopt-xray/gui` for GUI qualification.
 Its manual binary runtime policy excludes automatic entry-point execution in both configurations.
+
+### Foreign Rust qualification
+
+Use the explicit `foreign` lane for `designopt-bridge` and `designopt-capi`.
+All five commands accept this lane:
+
+```powershell
+& $qa inventory --lane foreign --artifacts artifacts/2026-10-25_foreign-inventory
+& $qa test --lane foreign --artifacts artifacts/2026-10-25_foreign-rust-tests
+& $qa static --lane foreign --artifacts artifacts/2026-10-25_foreign-rust-static
+& $qa package --lane foreign --artifacts artifacts/2026-10-25_foreign-rust-package
+& $qa all --lane foreign --continue-all --artifacts artifacts/2026-10-25_foreign-rust-all
+```
+
+Use a fresh result directory for each invocation.
+`--package NAME` restricts Cargo commands to current packages in this lane.
+The foreign architecture checks still inspect both boundary packages and current workspace source.
+Both boundary packages must exist and declare `lane = "foreign"`.
+Native selection excludes them. Existing Python, GUI, and development behavior stays unchanged.
+Foreign selection retains Cargo default features. It does not enable a feature named `foreign`.
+Foreign behavior runs Cargo tests. It does not execute binary entry points automatically.
+Package examples remain compile-only checks.
+
+Every foreign command validates declared dependencies from current Cargo metadata.
+The C API may depend only on the current safe bridge package.
+It must declare that bridge as a normal, nonoptional workspace path dependency.
+The bridge may declare these dependencies:
+`designopt-core`, `designopt-point`, `designopt-sso`, `designopt-regions`, `designopt-surrogate`,
+`ndarray`, `nalgebra`, `rand`, `rand_chacha`, `serde`, and `serde_json`.
+DesignOpt dependencies must reference their current workspace paths.
+These are architectural dependency choices. They are not an operation inventory.
+
+Checks inspect aliases, optional dependencies, development dependencies, build dependencies, and target-specific dependencies.
+Inactive declared edges also participate. Target conditions are not evaluated.
+The reachable workspace graph must exclude Python, GUI, truss, plotting, X-Ray, and application dependencies.
+Known Python and GUI dependency names cannot hide behind aliases.
+`designopt-io` remains permitted through numerical packages. Direct bridge access remains forbidden.
+This check does not resolve or audit transitive registry dependencies.
+
+Foreign static qualification adds one in-process source check before package static commands.
+It requires `workspace.lints.rust.unsafe_code = "forbid"`.
+Every workspace package except the C API must keep workspace lint inheritance.
+The C API manifest must deny `unsafe_code` and `clippy::undocumented_unsafe_blocks`.
+Discovered Rust `unsafe` tokens may occur only in `designopt-capi/src/ffi`.
+Comments and string literals do not count as code tokens.
+These checks preserve the numerical crates' unsafe prohibition.
+They do not prove that an unsafe operation is correct.
+
+The source check rejects an explicit release panic setting other than `unwind`.
+An absent release panic setting retains Cargo's unwind default.
+This check inspects workspace source settings. It does not establish the effective compiler environment.
+
+The source check discovers `dopt_` function declarations from the actual C API header.
+It recognizes current `DOPT_API` declarations with one return-type token and excludes function-pointer fields.
+Unsupported declaration structures require checker review. A C compiler must check the full C syntax separately.
+It compares those names with discovered direct Rust exports and current transport-macro exports.
+It understands the current `export!` and `scalar_accessor!` forms and checks their forwarding structure.
+Unsupported export macro structures, explicit `export_name`, and include-generated items require checker review.
+No stored symbol count or per-operation list controls the comparison.
+New exports, including `dopt_error_details`, enter the calculated sets automatically.
+An empty set, duplicate name, or unequal set fails the check.
+This checks source names. Separate compiler/link tests must check signatures and emitted symbols.
+
+Strict foreign Clippy commands additionally deny `clippy::undocumented_unsafe_blocks` and `clippy::missing_safety_doc`.
+Clippy checks unsafe documentation. Source text matching does not certify safety comments or pointer validity.
+
+A successful foreign Cargo run qualifies the selected Rust commands only.
+Run separate C++ compiler, header, link, and runtime tests.
+Run separate Julia precompile and runtime tests.
+The runner invokes neither wrapper. It does not claim those tests ran.
+No coverage threshold, language parity inventory, stored verification total, or asset hash requirement is added.
 
 ## What each group establishes
 

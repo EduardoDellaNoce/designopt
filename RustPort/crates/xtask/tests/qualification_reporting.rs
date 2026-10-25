@@ -308,6 +308,73 @@ fn native_inventory_rejects_default_enabled_python_dependency() {
     );
 }
 
+/// Explicit foreign selection discovers the bridge and C API without selecting native or Python packages.
+/// A small workspace without Git metadata also verifies that default native selection excludes both foreign packages.
+#[test]
+fn foreign_inventory_selects_declared_packages_and_preserves_native_selection() {
+    let fixture = Fixture::new();
+    fixture.add_package("designopt-core", "");
+    fixture.add_package("designopt-bridge", "[package.metadata.qualification]\nlane = \"foreign\"\n[dependencies]\ndesignopt-core = { path = \"../designopt-core\" }\n");
+    fixture.add_package("designopt-capi", "[package.metadata.qualification]\nlane = \"foreign\"\n[dependencies]\ndesignopt-bridge = { path = \"../designopt-bridge\" }\n");
+    assert!(!fixture.root.join(".git").exists());
+    for (folder, extra, expected) in [
+        (
+            "foreign-current",
+            vec!["--lane", "foreign"],
+            serde_json::json!(["designopt-bridge", "designopt-capi"]),
+        ),
+        (
+            "native-with-foreign",
+            vec![],
+            serde_json::json!(["designopt-core", "native_first"]),
+        ),
+    ] {
+        let output = fixture.execute("inventory", folder, &extra);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report = fixture.report(folder);
+        assert_eq!(report["status"], "passed");
+        assert_eq!(report["selected_packages"], expected);
+    }
+}
+
+/// A C API dependency cannot bypass the bridge, including through an optional renamed edge.
+/// Current Cargo metadata identifies the real dependency. Inventory fails before any compilation or runtime command.
+#[test]
+fn foreign_inventory_rejects_a_declared_dependency_outside_the_capi_boundary() {
+    let fixture = Fixture::new();
+    fixture.add_package("designopt-core", "");
+    fixture.add_package(
+        "designopt-bridge",
+        "[package.metadata.qualification]\nlane = \"foreign\"\n",
+    );
+    fixture.add_package("designopt-capi", "[package.metadata.qualification]\nlane = \"foreign\"\n[dependencies]\ndesignopt-bridge = { path = \"../designopt-bridge\" }\nnative_alias = { package = \"designopt-core\", path = \"../designopt-core\", optional = true }\n");
+    let output = fixture.execute(
+        "inventory",
+        "foreign-wrong-boundary",
+        &["--lane", "foreign"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let report = fixture.report("foreign-wrong-boundary");
+    assert_eq!(report["status"], "failed");
+    let diagnostic = report["error"].as_str().expect("boundary diagnostic");
+    assert!(
+        diagnostic.contains("designopt-capi declares forbidden dependency designopt-core"),
+        "{diagnostic}"
+    );
+    assert!(diagnostic.contains("native_alias"), "{diagnostic}");
+    assert!(
+        report["steps"]
+            .as_array()
+            .expect("steps")
+            .iter()
+            .all(|step| step["group"] == "inventory")
+    );
+}
+
 /// Declared headless binaries run without options despite optional GUI support and retain unsuccessful exit codes.
 /// Two fixture binaries prove automatic discovery, the runtime policy, continued execution, and failure propagation.
 #[test]

@@ -1,0 +1,88 @@
+//! Native uniform, Latin, factorial, and budgeted rejection sampling.
+
+use super::*;
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+
+/// Register basic samplers. Each seed owns a local stream; callbacks return strict Boolean vectors.
+pub(super) fn register(registry: &mut Registry) {
+    add_op(
+        registry,
+        "sample_latin_hypercube",
+        "Draw native randomized Latin rows. Each free coordinate visits every stratum once. No maximin refinement runs; fixed coordinates remain exact.",
+        const {
+            &[
+                req("bounds", ParamKind::Object),
+                req("count", ParamKind::UInt),
+                kw("seed", ParamKind::UInt, "0"),
+            ]
+        },
+        |a, _| {
+            let b = native::<DesignBox>(a.required("bounds")?)?;
+            let mut rng = ChaCha8Rng::seed_from_u64(seed(a)?);
+            Ok(real(&designopt_core::sample_latin_hypercube(
+                &b,
+                a.usize("count")?,
+                &mut rng,
+            )?))
+        },
+    );
+    add_op(
+        registry,
+        "sample_full_factorial",
+        "Return every native coordinate-level combination. First coordinate changes fastest. One level uses midpoints; condensed levels exclude endpoints.",
+        const {
+            &[
+                req("bounds", ParamKind::Object),
+                req("levels", ParamKind::UInt),
+                kw("condensed", ParamKind::Bool, "false"),
+            ]
+        },
+        |a, _| {
+            Ok(real(&designopt_core::sample_full_factorial(
+                &native::<DesignBox>(a.required("bounds")?)?,
+                a.usize("levels")?,
+                bool_or(a, "condensed", false)?,
+            )?))
+        },
+    );
+    add_op(
+        registry,
+        "sample_rejection",
+        "Draw native uniform proposals and retain Boolean-accepted rows. Preserve partial samples, proposal/batch counts, termination, time, and optional proposal history.",
+        const {
+            &[
+                req("bounds", ParamKind::Object),
+                req("count", ParamKind::UInt),
+                req("criterion", ParamKind::Callback),
+                kw("seed", ParamKind::UInt, "0"),
+                kw("batch_size", ParamKind::UInt, "1024"),
+                kw("max_proposals", ParamKind::UInt, "1000000"),
+                kw("retain_history", ParamKind::Bool, "false"),
+            ]
+        },
+        |a, c| {
+            let o = designopt_core::RejectionSamplingOptions {
+                batch_size: size_or(a, "batch_size", 1024)?,
+                max_proposals: size_or(a, "max_proposals", 1_000_000)?,
+                retain_history: bool_or(a, "retain_history", false)?,
+            };
+            let mut rng = ChaCha8Rng::seed_from_u64(seed(a)?);
+            let mut criterion = |x: ndarray::ArrayView2<'_, f64>| {
+                invoke(
+                    a.callback("criterion").expect("bound callback"),
+                    vec![real(&x)],
+                    c,
+                    |v| b1(&v),
+                )
+            };
+            evidence(&designopt_core::sample_rejection(
+                &native::<DesignBox>(a.required("bounds")?)?,
+                a.usize("count")?,
+                &mut rng,
+                &mut criterion,
+                &o,
+            )?)
+        },
+    );
+}

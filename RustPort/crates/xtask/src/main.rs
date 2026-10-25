@@ -3,6 +3,8 @@
 //! Cargo metadata supplies package names, source targets, and declared dependencies.
 //! The result describes executed checks. It does not establish language or feature parity.
 
+mod foreign;
+
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -28,7 +30,7 @@ Options:
   --manifest-path PATH Workspace Cargo.toml (default: this source workspace).
   --target-dir PATH    Explicit Cargo build directory; useful for short snapshot paths.
   --package NAME       Select an exact workspace package; repeat for more packages.
-  --lane NAME          native (default), python, gui, or development.
+  --lane NAME          native (default), python, gui, development, or foreign.
   --fail-fast          Stop after the first failed command (default).
   --continue-all       Continue independent checks after failures; still exit with failure.
   --offline            Disallow Cargo network access.
@@ -38,6 +40,7 @@ Options:
 
 Native selection excludes optional runtime and development packages.
 Python and GUI lanes activate matching python or gui features when present.
+Foreign checks cover Rust only. C++ and Julia require separate compiler and runtime tests.
 Native binaries with a headless runtime policy run without arguments.
 Unknown GUI-capable binary runtimes require explicit invocation.
 Examples are compiled, never executed.
@@ -161,6 +164,8 @@ struct Report {
     limitations: Vec<String>,
     error: Option<String>,
     steps: Vec<Step>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    foreign_source: Option<foreign::SourceInventory>,
 }
 
 struct Runner {
@@ -249,7 +254,7 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
     if options.artifacts.as_os_str().is_empty() {
         return Err("--artifacts requires a new result folder".to_owned());
     }
-    if !["native", "python", "gui", "development"].contains(&options.lane.as_str()) {
+    if !["native", "python", "gui", "development", "foreign"].contains(&options.lane.as_str()) {
         return Err(format!("unknown lane {:?}", options.lane));
     }
     Ok(options)
@@ -336,10 +341,11 @@ fn run(mut options: Options) -> Result<bool, String> {
             "Metadata records declared workspace dependencies, including optional and target-specific edges. It is not a resolved external dependency audit.".to_owned(),
             "Native selection uses explicit package metadata or known Python/GUI dependency and feature markers. Default features remain enabled.".to_owned(),
             "Native binaries with a headless runtime policy run without arguments. Manual binary runtime policies require explicit invocation. Cargo example targets are compiled, never executed. Python import, wheel installation, and graphical interaction require separate qualification.".to_owned(),
-            "Sources are not snapshotted. Run at a coherent checkpoint; concurrent edits can invalidate results.".to_owned(),
+            "Cargo commands use live sources. Run at a coherent checkpoint; concurrent edits can invalidate results.".to_owned(),
         ],
         error: None,
         steps: Vec::new(),
+        foreign_source: None,
     };
     let mut runner = Runner {
         options,
@@ -697,6 +703,12 @@ impl Runner {
         if self.options.lane == "native" {
             validate_native_dependencies(&selected, &self.report.packages, &[], None)?;
         }
+        if self.options.lane == "foreign" {
+            foreign::validate_dependencies(&self.report.packages)?;
+            self.report.limitations.push("Foreign Cargo checks qualify Rust commands only. Separate C++ compiler/link/runtime tests and Julia precompile/runtime tests are required. Neither wrapper was executed by this runner.".to_owned());
+            self.report.limitations.push("Foreign dependency checks inspect all declared workspace edges, including optional and target-specific edges. They do not audit transitive registry dependencies.".to_owned());
+            self.report.limitations.push("Foreign source checks compare discovered header and Rust export names. They do not prove signatures, linked symbols, pointer safety, callback correctness, or language parity. Strict Clippy checks unsafe documentation.".to_owned());
+        }
         self.report.selected_packages = selected
             .iter()
             .map(|package| package.name.clone())
@@ -721,11 +733,82 @@ impl Runner {
             if self.options.action != "all" && self.options.action != group {
                 continue;
             }
+            if group == "static" && self.options.lane == "foreign" {
+                self.foreign_source_checks()?;
+            }
             for package in &selected {
                 self.package_checks(group, package)?;
             }
         }
         Ok(())
+    }
+
+    /// Check the current foreign sources and retain a separate static result without a child process.
+    /// Inputs come from current metadata and disk. Failure has no fabricated numeric exit code.
+    fn foreign_source_checks(&mut self) -> Result<(), String> {
+        let number = self.report.steps.len() + 1;
+        let stdout = self
+            .options
+            .artifacts
+            .join(format!("{number:03}-static.stdout.log"));
+        let stderr = self
+            .options
+            .artifacts
+            .join(format!("{number:03}-static.stderr.log"));
+        self.report.steps.push(Step {
+            group: "static".to_owned(),
+            label: "foreign source policy and header exports".to_owned(),
+            program: "xtask:foreign-source".to_owned(),
+            arguments: Vec::new(),
+            status: if self.stopped { "not_run" } else { "running" }.to_owned(),
+            exit_code: None,
+            error: None,
+            elapsed_ms: 0,
+            stdout: stdout.clone(),
+            stderr: stderr.clone(),
+        });
+        self.save()?;
+        if self.stopped {
+            self.report
+                .steps
+                .last_mut()
+                .ok_or("missing source step")?
+                .error = Some("not run after an earlier failure under fail-fast".to_owned());
+            return self.save();
+        }
+        println!("running [static] foreign source policy and header exports");
+        io::stdout().flush().map_err(io_error)?;
+        File::create(&stderr).map_err(io_error)?;
+        let started = Instant::now();
+        let result = foreign::check_sources(
+            &self.report.workspace_root,
+            &self.report.packages,
+            &self.options.artifacts.join("foreign-source-snapshot"),
+        );
+        let step = self.report.steps.last_mut().ok_or("missing source step")?;
+        step.elapsed_ms = started.elapsed().as_millis();
+        match result {
+            Ok(inventory) => {
+                serde_json::to_writer_pretty(File::create(stdout).map_err(io_error)?, &inventory)
+                    .map_err(|error| error.to_string())?;
+                self.report.foreign_source = Some(inventory);
+                step.status = "passed".to_owned();
+            }
+            Err(reason) => {
+                File::create(stdout).map_err(io_error)?;
+                fs::write(stderr, &reason).map_err(io_error)?;
+                step.status = "failed".to_owned();
+                step.error = Some(reason);
+                if !self.options.continue_all {
+                    self.stopped = true;
+                }
+            }
+        }
+        println!(
+            "{} [static] {} ({} ms)",
+            step.status, step.label, step.elapsed_ms
+        );
+        self.save()
     }
 
     /// Run one check group for a selected package, including an explicit runtime feature.
@@ -812,6 +895,7 @@ impl Runner {
             if !is_format
                 && package.features.contains_key(&self.options.lane)
                 && self.options.lane != "native"
+                && self.options.lane != "foreign"
             {
                 requested.push(self.options.lane.clone());
             }
@@ -830,6 +914,14 @@ impl Runner {
             }
             if is_clippy {
                 arguments.extend(["--".to_owned(), "-D".to_owned(), "warnings".to_owned()]);
+                if self.options.lane == "foreign" {
+                    arguments.extend([
+                        "-D".to_owned(),
+                        "clippy::undocumented_unsafe_blocks".to_owned(),
+                        "-D".to_owned(),
+                        "clippy::missing_safety_doc".to_owned(),
+                    ]);
+                }
             }
             let label = if command[0] == "run" {
                 format!("{}: binary {label}", package.name)
@@ -861,7 +953,7 @@ fn package_lane(package: &Package) -> Result<String, String> {
         let lane = lane
             .as_str()
             .ok_or("package.metadata.qualification.lane must be a string")?;
-        if !["native", "python", "gui", "development"].contains(&lane) {
+        if !["native", "python", "gui", "development", "foreign"].contains(&lane) {
             return Err(format!(
                 "{} has unknown qualification lane {lane:?}",
                 package.name

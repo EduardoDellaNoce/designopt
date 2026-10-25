@@ -478,6 +478,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "designopt-bridge"
+version = "0.1.0"
+dependencies = [
+ "designopt-core",
+ "designopt-point",
+ "designopt-regions",
+ "designopt-sso",
+ "designopt-surrogate",
+ "nalgebra",
+ "ndarray",
+ "rand",
+ "rand_chacha",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "designopt-capi"
+version = "0.1.0"
+dependencies = [
+ "designopt-bridge",
+]
+
+[[package]]
 name = "designopt-core"
 version = "0.1.0"
 dependencies = [
@@ -4194,8 +4218,11 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "proc-macro2",
  "serde",
  "serde_json",
+ "syn 2.0.119",
+ "toml_edit",
 ]
 
 [[package]]

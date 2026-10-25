@@ -11,6 +11,15 @@
 
 ## Unreleased
 
+### C++ and Julia native interfaces
+
+- Add a safe typed operation bridge and C ABI v1.0 for native numerical workflows.
+- Add C++17 ownership wrappers, generated facades, callbacks, and two educational examples.
+- Add the Julia package with sample-major array transport and scoped native callbacks.
+- Preserve missing observations, native termination fields, first host failures, and copied structured error evidence.
+- Add the foreign qualification lane with calculated dependency, unsafe-code, and C-symbol checks.
+  Keep C++ compiler and Julia package qualification separate from Rust checks.
+
 ### Follow the updated dev-del numerical workflows
 
 - Align box updates with retained-evidence merging and last-label precedence.
