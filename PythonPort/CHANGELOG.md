@@ -73,6 +73,8 @@
     slower with 2), and box component trimming ranks proposals on `trial_membership` (619 -> 25 s on a 15-variable case).
     Behavior change: `trim_box` converts every `slack` with `float(slack)`, so its type no longer changes the interpolation.
     New: `TrimmingTimings` splits component trimming time into its propose, rank, and apply steps.
+    Performance: an anchored box-trimming pass starts where its unanchored pass excluded the anchor (CarCrash2D
+    settings 0.57 -> 0.35 s, 15-variable brachistochrone settings 1.55 -> 1.02 s), with identical results.
     Mapping evaluators check their deficit settings once, at construction (one-row evaluation 356 -> 211 microseconds).
   - Surrogate: see [packages/designopt-surrogate/CHANGELOG.md](packages/designopt-surrogate/CHANGELOG.md).
     Top-down learning skips unscheduled rounds and reports its region fallback truthfully; Gaussian-process searches

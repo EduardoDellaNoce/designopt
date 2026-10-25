@@ -21,7 +21,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designopt.core import DesignEvaluation, DesignEvaluator
-from designopt.core.arrays import BoolArray, FloatArray
+from designopt.core.arrays import BoolArray, FloatArray, IntArray
 from designopt.core.geometry import Box, bounding_boxes, box_measure, box_volumes, grow_box
 
 from ._iteration import _change_ratio, _common_metric_fields, _retained_fields
@@ -662,19 +662,25 @@ def trim_box(
 
     Notes
     -----
-    An anchored pass is an exact duplicate when the unanchored pass with the same
-    removal order kept the anchor inside its final box. Both passes start from the same
-    box and samples. At each step, the anchor rule only removes candidate cuts that would
-    exclude the anchor. The unanchored pass selected a cut that kept the anchor, and
-    removing other candidates cannot displace the first best candidate of a fixed ranking.
-    The anchored pass therefore selects the same cuts and ends with the same box and
-    inside samples. That box was already ranked, so ranking it again cannot change the
-    selection.
-    The function therefore does not repeat an exact duplicate pass. It counts the pass as
-    completed in ``passes_completed`` and toward ``maximum_passes``. The best pass of its
-    anchor group and the REDUCED coverage use the known box and inside samples of the
-    unanchored pass. The selected box and every reported count are the same as if the pass
-    had run.
+    An anchored pass repeats the unanchored pass with the same removal order up to the
+    position at which that unanchored pass excluded the anchor. Both passes start from the
+    same box and samples. At each step, the anchor rule only removes candidate cuts that
+    would exclude the anchor. Before that position, the unanchored pass selected cuts that
+    kept the anchor, and removing other candidates cannot displace the first best candidate
+    of a fixed ranking. The anchored pass therefore selects the same cuts there and reaches
+    that position with the same box and inside samples.
+    The function records, for each unanchored pass, the box before each order position and
+    the position at which each sample left the box. An anchored pass starts at the position
+    at which the unanchored pass excluded its anchor, from the recorded box and the samples
+    that were still inside. It runs only the remaining removals, with the anchor rule.
+    When the unanchored pass kept the anchor to the end, the anchored pass is an exact
+    duplicate. Its box was already ranked, so ranking it again cannot change the selection,
+    and the function does not run it. A shortened or skipped pass counts as completed in
+    ``passes_completed`` and toward ``maximum_passes``. The best pass of its anchor group and
+    the REDUCED coverage use its box and inside samples. The selected box and every reported
+    count are the same as if every pass had run from the start. The skipped removals make no
+    ``measure`` calls, so this reuse requires a measure that returns the same value for the
+    same box and fraction.
     """
 
     points, viable, removal = _trim_inputs(
@@ -711,9 +717,21 @@ def trim_box(
     pass_count = 0
     search_complete = True
     anchor_candidates = np.flatnonzero(viable & initial_inside)
+    order_length = removal.shape[0]
     # Final box, inside mask, measure, viable count, and excluded count of each unanchored
     # pass, in order-column order.
     unanchored: list[tuple[Box, BoolArray, float, int, int]] = []
+    # Replay record of each unanchored pass: the box before each order position, and the
+    # position at which each sample left the box (order_length for a sample that stayed).
+    # Only anchored passes read it, so it is kept only when one can follow: with a viable
+    # anchor, without SINGLE, and when the cap leaves room after the unanchored passes.
+    unanchored_boxes: list[list[Box]] = []
+    unanchored_exits: list[IntArray] = []
+    keep_replay = (
+        passes is not TrimmingPasses.SINGLE
+        and anchor_candidates.size > 0
+        and (maximum_passes is None or maximum_passes > removal.shape[1])
+    )
     # Anchors covered by the best pass of an earlier group, or already processed.
     covered = np.zeros(anchor_candidates.size, dtype=bool)
     anchor: int | None = None
@@ -729,7 +747,10 @@ def trim_box(
                 search_complete = False
                 break
             pass_count += 1
-            if anchor is not None and unanchored[column_index][1][anchor]:
+            start = 0
+            if anchor is not None:
+                start = int(unanchored_exits[column_index][anchor])
+            if start == order_length:
                 # Exact duplicate of the unanchored pass (see Notes): count it, do not repeat
                 # it. Its known result still competes for the best pass of this group.
                 _, inside, value, viable_count, excluded_count = unanchored[column_index]
@@ -746,9 +767,20 @@ def trim_box(
                     group_viable_count = viable_count
                     group_excluded_count = excluded_count
                 continue
-            current = initial
-            inside = initial_inside.copy()
-            for remove_index in order_column:
+            record = anchor is None and keep_replay
+            boxes: list[Box] = []
+            exits = np.full(points.shape[0] if record else 0, order_length, dtype=np.int64)
+            if anchor is None:
+                current = initial
+                inside = initial_inside.copy()
+            else:
+                # Resume where the unanchored pass excluded the anchor (see Notes).
+                current = unanchored_boxes[column_index][start]
+                inside = initial_inside & (unanchored_exits[column_index] >= start)
+            for position in range(start, order_length):
+                remove_index = order_column[position]
+                if record:
+                    boxes.append(current)
                 if not inside[remove_index]:
                     continue
                 move = _best_boundary_move(
@@ -763,11 +795,15 @@ def trim_box(
                     measure,
                 )
                 if move is not None:
+                    if record:
+                        exits[inside & ~move[1]] = position
                     current, inside = move
             value, viable_count = _candidate_statistics(current, inside, viable, measure)
             excluded_count = int(np.count_nonzero(inside & requested))
             if anchor is None:
                 unanchored.append((current, inside, value, viable_count, excluded_count))
+                unanchored_boxes.append(boxes)
+                unanchored_exits.append(exits)
             if _is_better_box_trim(
                 value,
                 viable_count,

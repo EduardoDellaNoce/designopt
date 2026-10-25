@@ -8,6 +8,14 @@
   evaluation ran 356 -> 211 microseconds; point optimizers make one such call per design. A vector `weight` that
   `weight_lower_limit` and `weight_upper_limit` both override no longer sets the provisional measure width, so it no longer
   raises a spurious length error at construction. Deficits and factors do not change.
+- Performance: an anchored `trim_box` pass starts at the order position at which the unanchored pass with the same order
+  excluded its anchor. Before that position, both passes select the same cuts (see the `trim_box` Notes), so the pass
+  starts from the recorded box and the samples that were still inside. Before, only an anchored pass whose unanchored pass
+  kept the anchor to the end was skipped. Selected boxes, measures, pass counts, completeness, residual counts, and errors
+  do not change. A custom measure receives a subsequence of its former calls, with the same arguments in the same order;
+  as for the skipped duplicate passes, this requires a measure that returns the same value for the same inputs. With
+  shared sample rows, the two-variable car-crash settings ran 0.57 -> 0.35 s and the 15-variable brachistochrone settings
+  1.55 -> 1.02 s; the trimming of the `solution_space_sphere` example ran 5.4 -> 2.6 s.
 
 - New: `TrimmingTimings` reports the wall-clock seconds of the three steps of a component trimming search: the regions
   propose cuts (`propose`), the search ranks the proposals (`rank`), and it applies the selected cuts (`apply`).
