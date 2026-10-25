@@ -17,7 +17,7 @@ test outcomes. By default both files go to a new ``artifacts/YYYY-MM-DD-HH-MM-SS
 folder, so each run keeps its own evidence. Optional coverage reports measure the
 exercised source without a pass or fail threshold. ``--sample-profile`` samples the Python
 stack of the test process and writes where the time goes (see ``tooling.sampling_profile``);
-the sampling costs about one percent of the run time.
+while it samples, the requested interpreter switch interval is 0.1 ms instead of 5 ms.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

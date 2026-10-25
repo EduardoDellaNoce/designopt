@@ -161,7 +161,9 @@
 - Profiling: `run_all_tests.py --sample-profile PATH` samples the Python stack of the test process and writes a JSON
   profile with the DesignOpt functions that take the most time, their library calls, and the time of each test. It also
   works in strict runs. `python -m tooling.sampling_profile SCRIPT OUT.json` profiles one script. The sampler reads
-  the stack from a background thread, so it needs no trace hook and costs about one percent of the run time.
+  the stack from a background thread, so it needs no trace hook. While it samples, it sets the interpreter switch
+  interval to 0.1 ms; with the default 5 ms, calls that release the GIL, such as file-status calls, absorbed the time
+  of the Python code before them. The shorter interval applies to every thread of the process.
 - Headless tests: the root `conftest.py` now sets `MPLBACKEND=Agg` before any import, for every pytest run.
   It replaces an ambient value: before, plain `pytest` used the interactive `tkagg` backend of the environment, and
   2 of 4 rerun figure tests failed nondeterministically. The `MPLBACKEND` settings of `run_all_tests.py` and

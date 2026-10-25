@@ -187,7 +187,9 @@ The durations describe cost; they set no limit.
 To find where the time goes inside the tests, add `--sample-profile <path>`.
 A background thread then samples the Python stack of the test process about every 5 ms and writes a JSON profile:
 the DesignOpt functions with the most time, the library calls that they make, and the time of each test.
-The run prints the ten DesignOpt functions with the most time. The sampling costs about one percent of the run time.
+The run prints the ten DesignOpt functions with the most time. While it samples, the interpreter switches threads
+every 0.1 ms instead of 5 ms (the requested switch interval), so a waiting sample is usually taken much sooner;
+this applies to every thread of the test process. The overhead depends on the workload.
 `uv run python -m tooling.sampling_profile <script> <profile.json>` profiles one script, such as an example.
 `tooling/sampling_profile.py` describes the method and its limits.
 With `--fail-on-skips`, the runner removes ambient test-selection and import-redirection settings.

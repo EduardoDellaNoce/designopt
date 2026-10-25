@@ -4,7 +4,7 @@
 thread wakes about every 5 ms, reads the main-thread stack with ``sys._current_frames``, and
 charges the wall time since its previous sample to that stack. This method is statistical
 (sampling) profiling. It needs no trace hook, so it keeps working when a library replaces the
-profile hook, and its overhead stays near one percent. At the end of the session the plugin
+profile hook; its overhead depends on the workload. At the end of the session the plugin
 writes a JSON (JavaScript Object Notation) report to ``PATH`` and prints the DesignOpt
 functions with the most time. ``python -m tooling.sampling_profile SCRIPT OUT.json`` profiles
 one script, such as an example, in the same way.
@@ -19,11 +19,23 @@ The report keeps four totals per function and one per test:
 - library-owner pairs: the innermost frame together with the DesignOpt function that owns it;
 - test time: the sampled time while each test runs.
 
-Limits: the sampler needs the global interpreter lock (GIL). A long C call that holds the GIL
-delays the next sample, and the delayed sample charges the whole gap to the stack that it
-sees, usually the caller of that C call. Recursion counts a function once per sample. Other
-threads and child processes are not sampled. The totals describe cost; they set no pass or
-fail limit.
+Limits: the sampler needs the global interpreter lock (GIL). The main thread gives the GIL to
+a waiting thread at its next switch point, usually after the requested interpreter switch
+interval (5 ms by default), or earlier when it calls code that releases the GIL, such as a
+file-system call. A sample is therefore taken late, and the time since the previous sample
+counts for the stack at that point. With the default interval, calls that release the GIL
+absorb the time of the Python code before them; in one run, a file-status call absorbed the
+time of a convex-hull loop. While it samples, the sampler therefore sets the switch interval
+to ``SWITCH_INTERVAL_SECONDS`` (0.1 ms), so a waiting sample usually needs about 0.1 ms
+instead of up to 5 ms. This reduces the bias; it sets no deadline, because the operating
+system can still delay the sampling thread. The interval applies to every Python thread of
+the process, so threads of the profiled code also switch more often, which can change their
+contention and timing. The sampler restores the former interval when the last running
+sampler stops. A long C call that holds the GIL still delays the next sample, and that sample
+charges the whole gap to the stack that it sees, usually the caller of that C call. Recursion
+counts a function once per sample. Other threads and child processes are not sampled. The
+totals describe cost; they set no pass or fail limit. For exact call counts, use a
+deterministic profiler such as ``cProfile``, which adds a fixed cost to every call.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -45,7 +57,14 @@ from typing import TypedDict
 import pytest
 
 INTERVAL_SECONDS = 0.005
+SWITCH_INTERVAL_SECONDS = 0.0001
 OWNED_FUNCTIONS_SHOWN = 10
+
+# The switch interval is one setting of the interpreter. The first running sampler saves it,
+# and the last one to stop restores it, also when samplers stop in another order.
+_SWITCH_LOCK = threading.Lock()
+_running_samplers = 0
+_former_switch_interval = 0.0
 
 type FunctionKey = tuple[str, int, str]
 type ReportRow = dict[str, str | int | float]
@@ -98,15 +117,37 @@ class StackSampler:
         # A started thread has an identifier, and the main thread is always started.
         self._main = threading.main_thread().ident or 0
         self._thread = threading.Thread(target=self._run, name="stack-sampler", daemon=True)
+        self._running = False
 
     def start(self) -> None:
-        """Start the sampling thread."""
-        self._thread.start()
+        """Shorten the interpreter switch interval and start the sampling thread.
+
+        Raises
+        ------
+        RuntimeError
+            If this sampler was started before; a sampler runs once.
+        """
+        if self._thread.ident is not None:
+            raise RuntimeError("a StackSampler can be started only once")
+        _shorten_switch_interval()
+        try:
+            self._thread.start()
+        except BaseException:
+            _restore_switch_interval()
+            raise
+        self._running = True
 
     def stop(self) -> None:
-        """Stop the sampling thread and wait until it ends."""
+        """Stop the sampling thread, wait until it ends, and release the switch interval.
+
+        A sampler that is not running is left unchanged, so a second call does nothing.
+        """
+        if not self._running:
+            return
+        self._running = False
         self._stop.set()
         self._thread.join()
+        _restore_switch_interval()
 
     def _run(self) -> None:
         """Take one sample per interval until :meth:`stop` is called."""
@@ -181,6 +222,27 @@ class StackSampler:
                 for label, seconds in _ranked(self.by_label, len(self.by_label))
             ],
         }
+
+
+def _shorten_switch_interval() -> None:
+    """Set the short switch interval for one more running sampler; save the first former value."""
+    global _running_samplers, _former_switch_interval
+    with _SWITCH_LOCK:
+        if _running_samplers == 0:
+            _former_switch_interval = sys.getswitchinterval()
+            sys.setswitchinterval(SWITCH_INTERVAL_SECONDS)
+        _running_samplers += 1
+
+
+def _restore_switch_interval() -> None:
+    """Release one running sampler; the last one restores the saved switch interval."""
+    global _running_samplers
+    with _SWITCH_LOCK:
+        _running_samplers -= 1
+        if _running_samplers == 0:
+            # setswitchinterval truncates to whole microseconds, and a value read back from
+            # getswitchinterval can lie just below one. Half a microsecond more restores it.
+            sys.setswitchinterval(_former_switch_interval + 5e-7)
 
 
 def _stack_keys(frame: FrameType) -> Iterator[FunctionKey]:
@@ -284,7 +346,11 @@ def pytest_configure(config: pytest.Config) -> None:
     """Sample the session when the profile option is given."""
     output = config.getoption("--designopt-sample-profile")
     if output is not None:
-        config.pluginmanager.register(SessionProfile(output))
+        profile = SessionProfile(output)
+        config.pluginmanager.register(profile)
+        # pytest skips pytest_sessionfinish when a later session-start hook fails; the cleanup
+        # of the configuration still runs and stops a running sampler.
+        config.add_cleanup(profile.sampler.stop)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
