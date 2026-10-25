@@ -2,7 +2,8 @@
 
 The module evaluates every design row with a 13-variable model.
 Five Python-local catalogue convex hulls determine component feasibility scores.
-Each evaluation reads the catalogue files, and an alternate data folder can replace them.
+Each evaluation checks the catalogue files and reads a file only when it is new or changed.
+An alternate data folder can replace them.
 Importing the module reads no catalogue files.
 Catalogue redistribution rights remain unresolved. The adjacent provenance record preserves the
 source and release restrictions independently of this code's license.
@@ -18,7 +19,9 @@ from __future__ import annotations
 
 import csv
 import math
+import stat
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -38,6 +41,10 @@ _COMPONENT_FILES: dict[ComponentName, tuple[str, tuple[str, ...]]] = {
     "battery": ("battery_facets.csv", ("capacity_mah", "maximum_discharge_current_a", "mass_g")),
     "propeller": ("propeller_facets.csv", ("diameter_in", "pitch_in", "mass_g")),
 }
+
+# Catalogue-data directory beside this example. Resolving it once at import makes catalogue
+# loading independent of the working directory and removes one path resolution per call.
+_DEFAULT_DATA_FOLDER = Path(__file__).resolve().parent / "data" / "quadrotor_catalogues"
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -346,7 +353,7 @@ def component_physical_feasibility(
         "propeller": 3,
     }
     samples = _component_samples(designs, widths[component], f"{component} designs")
-    folder = _default_data_folder() if data_folder is None else Path(data_folder)
+    folder = _DEFAULT_DATA_FOLDER if data_folder is None else Path(data_folder)
     points, normals = _load_hull(component, folder)
     _, score = is_in_convex_hull_with_facet_normal(points, normals, samples)
     return score
@@ -670,22 +677,11 @@ def run() -> QuadrotorResult:
     return quadrotor_uav_model(reference_design(), 200.0)
 
 
-def _default_data_folder() -> Path:
-    """Return the catalogue-data directory beside this Python example.
-
-    Resolve the module path so catalogue loading is independent of the working directory.
-
-    Returns
-    -------
-    pathlib.Path
-        Absolute Python-local catalogue directory. This function does not read catalogue files.
-    """
-
-    return Path(__file__).resolve().parent / "data" / "quadrotor_catalogues"
-
-
 def _load_hull(component: ComponentName, folder: Path) -> tuple[FloatArray, FloatArray]:
-    """Read the facet points and normals of one component catalogue.
+    """Return the facet points and normals of one component catalogue.
+
+    Check the catalogue file, then return its facets from :func:`_read_hull`. That function
+    reads a file only when its identity, size, or modification time is new.
 
     Parameters
     ----------
@@ -697,30 +693,91 @@ def _load_hull(component: ComponentName, folder: Path) -> tuple[FloatArray, Floa
     Returns
     -------
     points, normals : tuple of ndarray
-        Facet-point and inward-normal matrices from the catalogue file, one facet per row.
+        Read-only facet-point and inward-normal matrices, one facet per row and one
+        component property per column.
 
     Raises
     ------
     FileNotFoundError
-        If the component's catalogue file does not exist.
+        If the component's catalogue file or its folder does not exist, or the path is not a
+        regular file.
+    OSError
+        If the file status cannot be read for another reason, for example a denied permission.
+    ValueError
+        If the file content does not follow the catalogue format (see :func:`_read_hull`).
+
+    Notes
+    -----
+    A facet is a flat hull boundary face, and its normal is a perpendicular vector.
+    One model call needs five small files. Reading them for every call took most of the time
+    of long studies, for example of ``uav_seed_search``. Each call therefore asks the file
+    system for the file status only, and the cache key holds the absolute path, the file
+    identity (device and file index), the size, and the modification time in nanoseconds. An
+    edited or replaced file changes that key, so the next call reads the new contents. This
+    rule is cache validation by file metadata. An edit that keeps the identity, the size, and
+    the modification time is not detected; ordinary editors and copies change at least one.
+    """
+
+    filename, properties = _COMPONENT_FILES[component]
+    path = (folder / filename).absolute()
+    try:
+        status = path.stat()
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        # A missing file or folder is a missing catalogue. Other errors, such as a denied
+        # permission, propagate unchanged.
+        status = None
+    if status is None or not stat.S_ISREG(status.st_mode):
+        raise FileNotFoundError(
+            f"physical-feasibility catalogue for {component!r} was not found at {path}"
+        )
+    return _read_hull(
+        path, properties, (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
+    )
+
+
+@lru_cache(maxsize=32)
+def _read_hull(
+    path: Path, properties: tuple[str, ...], file_key: tuple[int, int, int, int]
+) -> tuple[FloatArray, FloatArray]:
+    """Read the facet points and normals of one catalogue file and keep them read-only.
+
+    The file is comma-separated text in UTF-8. The first row holds the headers
+    ``point_<property>`` for each property, then ``normal_<property>`` for each property,
+    in the order of ``properties``. Each later row holds one hull facet: a point on the
+    facet and the inward unit normal of the facet.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        Absolute path of a ``<component>_facets.csv`` file.
+    properties : tuple of str
+        Component property names in model column order.
+    file_key : tuple of int
+        Device, file index, size, and modification time of the file. The function does not
+        use these values; they are part of the cache key, so a changed file is read again.
+
+    Returns
+    -------
+    points, normals : tuple of ndarray
+        Read-only facet-point and inward-normal matrices of shape
+        ``(n_facets, len(properties))``.
+
+    Raises
+    ------
     ValueError
         If the headers differ from the expected names, a row has another column count, a
         value is not a finite number, or the file has no facet rows.
 
     Notes
     -----
-    A facet is a flat hull boundary face, and its normal is a perpendicular vector.
-    Every call reads the file again, so a result always uses the current file contents.
-    One model call reads five small files. This costs some time in long studies, but it
-    keeps the example free of cache state that a file edit could make stale.
+    The files store each value as the shortest decimal text that reads back to the same
+    double-precision number (the Python ``repr`` of a float). :class:`float` reads that text
+    back exactly, so the facets keep their stored values bit for bit. The least recently
+    used (LRU) cache keeps the 32 latest files, six folders of five catalogues. Read-only
+    arrays prevent a caller from changing the cached facets.
     """
 
-    filename, properties = _COMPONENT_FILES[component]
-    path = folder / filename
-    if not path.is_file():
-        raise FileNotFoundError(
-            f"physical-feasibility catalogue for {component!r} was not found at {path}"
-        )
+    del file_key
     expected = [f"point_{name}" for name in properties] + [f"normal_{name}" for name in properties]
     with path.open(newline="", encoding="utf-8-sig") as handle:
         rows = list(csv.reader(handle))
@@ -744,8 +801,10 @@ def _load_hull(component: ComponentName, folder: Path) -> tuple[FloatArray, Floa
         raise ValueError(f"catalogue {path} has no facet rows")
     table = np.array(values, dtype=np.float64)
     width = len(properties)
-    points = as_samples(np.ascontiguousarray(table[:, :width]), name="catalogue facet points")
-    normals = as_samples(np.ascontiguousarray(table[:, width:]), name="catalogue facet normals")
+    points = np.ascontiguousarray(table[:, :width])
+    normals = np.ascontiguousarray(table[:, width:])
+    points.flags.writeable = False
+    normals.flags.writeable = False
     return points, normals
 
 
