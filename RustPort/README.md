@@ -6,6 +6,10 @@ Python, C++, and Julia interfaces expose native workflows to other languages.
 The C++ interface requires C++17 or later.
 The C++ and Julia interfaces use a shared C application binary interface (ABI), without Python.
 
+Python keeps its separate PyO3 conversion path. The adapters share native policy names,
+constrained callback applicability, and named counter evidence without a universal conversion layer.
+Language-specific array, object, metadata, and exception behavior stays in each host adapter.
+
 The port is under active development. Feature parity is not yet established.
 The baseline alignment uses Python commit `fe61e1b8669cb93d2516c9e2b9a7859c1d39e2c2`.
 Its split reference is `6ff130540d7e6ae49444d41c0bc13cf409e350ca`.

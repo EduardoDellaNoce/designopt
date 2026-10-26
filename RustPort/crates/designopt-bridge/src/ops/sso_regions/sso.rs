@@ -25,18 +25,12 @@ pub(super) fn scoring_from_value(dictionary: &Value) -> BridgeResult<DeficitScor
         let choice: String = read(value)?;
         match name.as_str() {
             "good" => {
-                policy.good = match choice.as_str() {
-                    "geometric_mean" => GoodScorePolicy::GeometricMean,
-                    "worst_case" => GoodScorePolicy::WorstCase,
-                    other => return Err(invalid_choice("good score policy", other)),
-                }
+                policy.good = GoodScorePolicy::from_name(&choice)
+                    .ok_or_else(|| invalid_choice("good score policy", &choice))?;
             }
             "bad" => {
-                policy.bad = match choice.as_str() {
-                    "euclidean_norm" => BadScorePolicy::EuclideanNorm,
-                    "worst_case" => BadScorePolicy::WorstCase,
-                    other => return Err(invalid_choice("bad score policy", other)),
-                }
+                policy.bad = BadScorePolicy::from_name(&choice)
+                    .ok_or_else(|| invalid_choice("bad score policy", &choice))?;
             }
             _ => {
                 return Err(BridgeError::invalid(format!(
@@ -58,12 +52,9 @@ fn trim_options(dictionary: Option<&Value>) -> BridgeResult<TrimOptions> {
                 "slack" => options.slack = read(value)?,
                 "maximum_passes" => options.maximum_passes = read(value)?,
                 "passes" => {
-                    options.passes = match value.as_text()? {
-                        "full" => TrimmingPasses::Full,
-                        "single" => TrimmingPasses::Single,
-                        "reduced" => TrimmingPasses::Reduced,
-                        other => return Err(invalid_choice("passes", other)),
-                    }
+                    let choice = value.as_text()?;
+                    options.passes = TrimmingPasses::from_name(choice)
+                        .ok_or_else(|| invalid_choice("passes", choice))?;
                 }
                 _ => {
                     return Err(BridgeError::invalid(format!(
@@ -84,13 +75,9 @@ pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<BoxSsoOpti
             let name = key.clone();
             match name.as_str() {
                 "requirement_space" => {
-                    options.requirement_space = match value.as_text()? {
-                        "omega0" => RequirementSpace::Omega0,
-                        "omega1" => RequirementSpace::Omega1,
-                        "omega2" => RequirementSpace::Omega2,
-                        "omega3" => RequirementSpace::Omega3,
-                        other => return Err(invalid_choice("requirement_space", other)),
-                    }
+                    let choice = value.as_text()?;
+                    options.requirement_space = RequirementSpace::from_name(choice)
+                        .ok_or_else(|| invalid_choice("requirement_space", choice))?;
                 }
                 "number_samples" => options.number_samples = read(value)?,
                 "performance_scoring" => options.performance_scoring = scoring_from_value(value)?,
@@ -143,12 +130,9 @@ pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<BoxSsoOpti
                 "target_accepted_fraction" => options.target_accepted_fraction = read(value)?,
                 "minimum_purity_reset" => options.minimum_purity_reset = read(value)?,
                 "growth_adaptation" => {
-                    options.growth_adaptation = match value.as_text()? {
-                        "linear" => GrowthAdaptation::Linear,
-                        "volume" => GrowthAdaptation::Volume,
-                        "volume_conservative" => GrowthAdaptation::VolumeConservative,
-                        other => return Err(invalid_choice("growth_adaptation", other)),
-                    }
+                    let choice = value.as_text()?;
+                    options.growth_adaptation = GrowthAdaptation::from_name(choice)
+                        .ok_or_else(|| invalid_choice("growth_adaptation", choice))?;
                 }
                 "exploration_geometry_tolerance" => {
                     options.exploration_geometry_tolerance = read(value)?
@@ -162,22 +146,15 @@ pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<BoxSsoOpti
                     options.fixed_consolidation_iterations = read(value)?
                 }
                 "trimming_order" => {
-                    options.trimming_order = match value.as_text()? {
-                        "both" => TrimmingOrderMode::Both,
-                        "low_to_high" => TrimmingOrderMode::LowToHigh,
-                        "high_to_low" => TrimmingOrderMode::HighToLow,
-                        "random" => TrimmingOrderMode::Random,
-                        other => return Err(invalid_choice("trimming_order", other)),
-                    }
+                    let choice = value.as_text()?;
+                    options.trimming_order = TrimmingOrderMode::from_name(choice)
+                        .ok_or_else(|| invalid_choice("trimming_order", choice))?;
                 }
                 "trimming" => options.trimming = trim_options(Some(value))?,
                 "apply_leanness" => {
-                    options.apply_leanness = match value.as_text()? {
-                        "always" => LeannessPolicy::Always,
-                        "end_only" => LeannessPolicy::EndOnly,
-                        "never" => LeannessPolicy::Never,
-                        other => return Err(invalid_choice("apply_leanness", other)),
-                    }
+                    let choice = value.as_text()?;
+                    options.apply_leanness = LeannessPolicy::from_name(choice)
+                        .ok_or_else(|| invalid_choice("apply_leanness", choice))?;
                 }
                 "retain_history" => options.retain_history = read(value)?,
                 "save_evaluated_samples" => options.save_evaluated_samples = read(value)?,

@@ -481,32 +481,9 @@ pub(super) fn validate_method_callbacks(
             continue;
         }
         let name: String = key.extract()?;
-        let supported = match name.as_str() {
-            "gradient" | "jacobian" | "convergence" | "convergence_tolerance" => {
-                method != "feasible_start"
-            }
-            "hessian" | "hessian_model" | "quadratic_solver" => {
-                method == "sequential_quadratic_programming"
-            }
-            "linear_solver" => method == "sequential_linear_programming",
-            "line_search" => matches!(method, "sequential_quadratic_programming"),
-            "move_limits" => matches!(method, "sequential_linear_programming"),
-            "inner_optimizer" => matches!(
-                method,
-                "penalty"
-                    | "log_barrier"
-                    | "inverse_barrier"
-                    | "augmented_lagrangian"
-                    | "feasible_start"
-            ),
-            "penalty_update" => matches!(method, "penalty" | "log_barrier" | "inverse_barrier"),
-            "mma_solver" => method == "moving_asymptotes",
-            _ => {
-                return Err(PyValueError::new_err(format!(
-                    "unknown constrained callback control: {name}"
-                )));
-            }
-        };
+        let supported = ConstrainedCallbacks::supports_control(method, &name).ok_or_else(|| {
+            PyValueError::new_err(format!("unknown constrained callback control: {name}"))
+        })?;
         if !supported {
             return Err(PyValueError::new_err(format!(
                 "callback {name} is not used by method {method}"

@@ -422,6 +422,34 @@ pub struct ConstrainedCallbacks<'a> {
 }
 
 impl ConstrainedCallbacks<'_> {
+    /// Report whether a named control is used by a constrained method, or None for an unknown control.
+    /// Method names are `penalty`, `log_barrier`, `inverse_barrier`, `augmented_lagrangian`,
+    /// `feasible_start`, `sequential_linear_programming`, `sequential_quadratic_programming`, and `moving_asymptotes`.
+    /// Callers select the method separately and ignore absent controls before querying this rule.
+    /// This query performs no model work and leaves host type checks and error types to each adapter.
+    pub fn supports_control(method: &str, control: &str) -> Option<bool> {
+        Some(match control {
+            "gradient" | "jacobian" | "convergence" | "convergence_tolerance" => {
+                method != "feasible_start"
+            }
+            "hessian" | "hessian_model" | "quadratic_solver" | "line_search" => {
+                method == "sequential_quadratic_programming"
+            }
+            "linear_solver" | "move_limits" => method == "sequential_linear_programming",
+            "inner_optimizer" => matches!(
+                method,
+                "penalty"
+                    | "log_barrier"
+                    | "inverse_barrier"
+                    | "augmented_lagrangian"
+                    | "feasible_start"
+            ),
+            "penalty_update" => matches!(method, "penalty" | "log_barrier" | "inverse_barrier"),
+            "mma_solver" => method == "moving_asymptotes",
+            _ => return None,
+        })
+    }
+
     /// Reject an invalid optional convergence-hook tolerance before any physical model work.
     pub fn validate(&self) -> Result<()> {
         if let Some(tolerance) = self.convergence_tolerance {

@@ -75,6 +75,120 @@ pub enum GrowthAdaptation {
     VolumeConservative,
 }
 
+impl RequirementSpace {
+    /// Return the exact lowercase workflow name without changing archive serialization.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Omega0 => "omega0",
+            Self::Omega1 => "omega1",
+            Self::Omega2 => "omega2",
+            Self::Omega3 => "omega3",
+        }
+    }
+
+    /// Parse an exact workflow name, or return None for an unsupported name.
+    /// Accept `omega0`, `omega1`, `omega2`, `omega3`. Do not fold case or add aliases.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "omega0" => Some(Self::Omega0),
+            "omega1" => Some(Self::Omega1),
+            "omega2" => Some(Self::Omega2),
+            "omega3" => Some(Self::Omega3),
+            _ => None,
+        }
+    }
+}
+
+impl TrimmingPasses {
+    /// Return the exact lowercase workflow name without changing archive serialization.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Single => "single",
+            Self::Full => "full",
+            Self::Reduced => "reduced",
+        }
+    }
+
+    /// Parse an exact workflow name, or return None for an unsupported name.
+    /// Accept `single`, `full`, `reduced`. Do not fold case or add aliases.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "single" => Some(Self::Single),
+            "full" => Some(Self::Full),
+            "reduced" => Some(Self::Reduced),
+            _ => None,
+        }
+    }
+}
+
+impl TrimmingOrderMode {
+    /// Return the exact lowercase workflow name without changing archive serialization.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LowToHigh => "low_to_high",
+            Self::HighToLow => "high_to_low",
+            Self::Both => "both",
+            Self::Random => "random",
+        }
+    }
+
+    /// Parse an exact workflow name, or return None for an unsupported name.
+    /// Accept `low_to_high`, `high_to_low`, `both`, `random`. Do not fold case or add aliases.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "low_to_high" => Some(Self::LowToHigh),
+            "high_to_low" => Some(Self::HighToLow),
+            "both" => Some(Self::Both),
+            "random" => Some(Self::Random),
+            _ => None,
+        }
+    }
+}
+
+impl LeannessPolicy {
+    /// Return the exact lowercase workflow name without changing archive serialization.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::EndOnly => "end_only",
+            Self::Never => "never",
+        }
+    }
+
+    /// Parse an exact workflow name, or return None for an unsupported name.
+    /// Accept `always`, `end_only`, `never`. Do not fold case or add aliases.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "always" => Some(Self::Always),
+            "end_only" => Some(Self::EndOnly),
+            "never" => Some(Self::Never),
+            _ => None,
+        }
+    }
+}
+
+impl GrowthAdaptation {
+    /// Return the exact lowercase workflow name without changing archive serialization.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::Volume => "volume",
+            Self::VolumeConservative => "volume_conservative",
+        }
+    }
+
+    /// Parse an exact workflow name, or return None for an unsupported name.
+    /// Accept `linear`, `volume`, `volume_conservative`. Do not fold case or add aliases.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "linear" => Some(Self::Linear),
+            "volume" => Some(Self::Volume),
+            "volume_conservative" => Some(Self::VolumeConservative),
+            _ => None,
+        }
+    }
+}
+
 /// Name the exploration or consolidation part of a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OptimizationPhase {

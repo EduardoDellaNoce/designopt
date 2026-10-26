@@ -142,31 +142,16 @@ pub(super) fn trimming_options(
                     }
                 }
                 "passes" => {
-                    options.passes = match value.as_text()? {
-                        "single" => TrimmingPasses::Single,
-                        "full" => TrimmingPasses::Full,
-                        "reduced" => TrimmingPasses::Reduced,
-                        _ => {
-                            return Err(BridgeError::invalid(format!(
-                                "invalid passes: {}",
-                                value.as_text()?
-                            )));
-                        }
-                    }
+                    let choice = value.as_text()?;
+                    options.passes = TrimmingPasses::from_name(choice).ok_or_else(|| {
+                        BridgeError::invalid(format!("invalid passes: {}", choice))
+                    })?;
                 }
                 "order" => {
-                    options.order = match value.as_text()? {
-                        "low_to_high" => TrimmingOrderMode::LowToHigh,
-                        "high_to_low" => TrimmingOrderMode::HighToLow,
-                        "both" => TrimmingOrderMode::Both,
-                        "random" => TrimmingOrderMode::Random,
-                        _ => {
-                            return Err(BridgeError::invalid(format!(
-                                "invalid order: {}",
-                                value.as_text()?
-                            )));
-                        }
-                    }
+                    let choice = value.as_text()?;
+                    options.order = TrimmingOrderMode::from_name(choice).ok_or_else(|| {
+                        BridgeError::invalid(format!("invalid order: {}", choice))
+                    })?;
                 }
                 "maximum_passes" => options.maximum_passes = read(value)?,
                 "maximum_candidates" => options.maximum_candidates = read(value)?,
@@ -254,30 +239,18 @@ pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<ComponentS
                 "minimum_growth_factor" => options.minimum_growth_factor = read(value)?,
                 "maximum_growth_factor" => options.maximum_growth_factor = read(value)?,
                 "growth_adaptation" => {
-                    options.growth_adaptation = match value.as_text()? {
-                        "linear" => GrowthAdaptation::Linear,
-                        "volume" => GrowthAdaptation::Volume,
-                        "volume_conservative" => GrowthAdaptation::VolumeConservative,
-                        _ => {
-                            return Err(BridgeError::invalid(format!(
-                                "invalid growth_adaptation: {}",
-                                value.as_text()?
-                            )));
-                        }
-                    }
+                    let choice = value.as_text()?;
+                    options.growth_adaptation =
+                        GrowthAdaptation::from_name(choice).ok_or_else(|| {
+                            BridgeError::invalid(format!("invalid growth_adaptation: {}", choice))
+                        })?;
                 }
                 "apply_leanness" => {
-                    options.apply_leanness = match value.as_text()? {
-                        "always" => LeannessPolicy::Always,
-                        "end_only" => LeannessPolicy::EndOnly,
-                        "never" => LeannessPolicy::Never,
-                        _ => {
-                            return Err(BridgeError::invalid(format!(
-                                "invalid apply_leanness: {}",
-                                value.as_text()?
-                            )));
-                        }
-                    }
+                    let choice = value.as_text()?;
+                    options.apply_leanness =
+                        LeannessPolicy::from_name(choice).ok_or_else(|| {
+                            BridgeError::invalid(format!("invalid apply_leanness: {}", choice))
+                        })?;
                 }
                 "use_padding" => options.use_padding = read(value)?,
                 "minimum_padding" => options.minimum_padding = read(value)?,
@@ -325,18 +298,11 @@ pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<ComponentS
                 "retain_shape_samples" => options.retain_shape_samples = read(value)?,
                 "retain_trimming_samples" => options.retain_trimming_samples = read(value)?,
                 "requirement_space" => {
-                    options.requirement_space = match value.as_text()? {
-                        "omega0" => RequirementSpace::Omega0,
-                        "omega1" => RequirementSpace::Omega1,
-                        "omega2" => RequirementSpace::Omega2,
-                        "omega3" => RequirementSpace::Omega3,
-                        _ => {
-                            return Err(BridgeError::invalid(format!(
-                                "invalid requirement_space: {}",
-                                value.as_text()?
-                            )));
-                        }
-                    }
+                    let choice = value.as_text()?;
+                    options.requirement_space =
+                        RequirementSpace::from_name(choice).ok_or_else(|| {
+                            BridgeError::invalid(format!("invalid requirement_space: {}", choice))
+                        })?;
                 }
                 "number_samples" => options.number_samples = read(value)?,
                 "maximum_iterations" => options.maximum_iterations = read(value)?,

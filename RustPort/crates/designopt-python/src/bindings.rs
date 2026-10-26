@@ -176,20 +176,9 @@ fn counts_to_python<'py>(
     counts: &designopt_point::EvaluationCounts,
 ) -> PyResult<Bound<'py, PyDict>> {
     let dictionary = PyDict::new(py);
-    dictionary.set_item("objective", counts.objective)?;
-    dictionary.set_item("objective_batches", counts.objective_batches)?;
-    dictionary.set_item("gradient", counts.gradient)?;
-    dictionary.set_item("constraints", counts.constraints)?;
-    dictionary.set_item("constraint_batches", counts.constraint_batches)?;
-    dictionary.set_item("hessian", counts.hessian)?;
-    dictionary.set_item("subproblems", counts.subproblems)?;
-    dictionary.set_item("analytic_gradient", counts.analytic_gradient)?;
-    dictionary.set_item("analytic_hessian", counts.analytic_hessian)?;
-    dictionary.set_item(
-        "analytic_constraint_jacobian",
-        counts.analytic_constraint_jacobian,
-    )?;
-    dictionary.set_item("total", counts.total())?;
+    for (name, count) in counts.named_counts() {
+        dictionary.set_item(name, count)?;
+    }
     Ok(dictionary)
 }
 
@@ -417,23 +406,17 @@ fn py_score_deficits<'py>(
     let weights = scalar_or_vector(weights, "weights")?;
     let weight_view = weights.as_ref().map(|array| array.view());
     let policy = DeficitScoringPolicy {
-        good: match good_policy {
-            "geometric_mean" => GoodScorePolicy::GeometricMean,
-            "worst_case" => GoodScorePolicy::WorstCase,
-            _ => {
-                return Err(PyValueError::new_err(
-                    "good_policy must be geometric_mean or worst_case",
-                ));
-            }
+        good: {
+            let choice = good_policy;
+            GoodScorePolicy::from_name(choice).ok_or_else(|| {
+                PyValueError::new_err("good_policy must be geometric_mean or worst_case")
+            })?
         },
-        bad: match bad_policy {
-            "euclidean_norm" => BadScorePolicy::EuclideanNorm,
-            "worst_case" => BadScorePolicy::WorstCase,
-            _ => {
-                return Err(PyValueError::new_err(
-                    "bad_policy must be euclidean_norm or worst_case",
-                ));
-            }
+        bad: {
+            let choice = bad_policy;
+            BadScorePolicy::from_name(choice).ok_or_else(|| {
+                PyValueError::new_err("bad_policy must be euclidean_norm or worst_case")
+            })?
         },
     };
     let (labels, scores) = score_deficits_with_policy(deficits.as_array(), weight_view, &policy)

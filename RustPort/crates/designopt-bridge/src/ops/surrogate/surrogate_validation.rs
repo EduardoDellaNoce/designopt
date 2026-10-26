@@ -13,26 +13,16 @@ fn scoring(value: Option<&Value>) -> BridgeResult<DeficitScoringPolicy> {
         for (name, value) in Args::options(value, "scoring", &["good", "bad"])? {
             match name.as_str() {
                 "good" => {
-                    result.good = match value.as_text()? {
-                        "geometric_mean" => GoodScorePolicy::GeometricMean,
-                        "worst_case" => GoodScorePolicy::WorstCase,
-                        other => {
-                            return Err(BridgeError::invalid(format!(
-                                "invalid good score policy: {other}"
-                            )));
-                        }
-                    }
+                    let choice = value.as_text()?;
+                    result.good = GoodScorePolicy::from_name(choice).ok_or_else(|| {
+                        BridgeError::invalid(format!("invalid good score policy: {choice}"))
+                    })?;
                 }
                 "bad" => {
-                    result.bad = match value.as_text()? {
-                        "euclidean_norm" => BadScorePolicy::EuclideanNorm,
-                        "worst_case" => BadScorePolicy::WorstCase,
-                        other => {
-                            return Err(BridgeError::invalid(format!(
-                                "invalid bad score policy: {other}"
-                            )));
-                        }
-                    }
+                    let choice = value.as_text()?;
+                    result.bad = BadScorePolicy::from_name(choice).ok_or_else(|| {
+                        BridgeError::invalid(format!("invalid bad score policy: {choice}"))
+                    })?;
                 }
                 _ => unreachable!(),
             }

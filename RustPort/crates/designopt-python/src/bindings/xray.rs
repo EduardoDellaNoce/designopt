@@ -149,16 +149,11 @@ impl PyXRayDomain {
         config.samples_per_pair = samples_per_pair;
         config.evaluator_version = evaluator_version.into();
         config.batch_size = batch_size;
-        config.requirement_space = match requirement_space {
-            "omega0" => RequirementSpace::Omega0,
-            "omega1" => RequirementSpace::Omega1,
-            "omega2" => RequirementSpace::Omega2,
-            "omega3" => RequirementSpace::Omega3,
-            _ => {
-                return Err(PyValueError::new_err(
-                    "requirement_space must be omega0, omega1, omega2, or omega3",
-                ));
-            }
+        config.requirement_space = {
+            let choice = requirement_space;
+            RequirementSpace::from_name(choice).ok_or_else(|| {
+                PyValueError::new_err("requirement_space must be omega0, omega1, omega2, or omega3")
+            })?
         };
         Ok(Self {
             inner: XRayDomain::new(config).map_err(xray_error)?,

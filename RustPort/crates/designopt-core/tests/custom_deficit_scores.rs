@@ -6,6 +6,31 @@ use designopt_core::{
 };
 use ndarray::{Array1, ArrayView1, ArrayView2, array};
 
+/// Workflow names select native policies exactly, without accepting archive spellings or aliases.
+#[test]
+fn workflow_policy_names_preserve_selection_and_reject_unsupported_names() {
+    for (policy, name) in [
+        (GoodScorePolicy::GeometricMean, "geometric_mean"),
+        (GoodScorePolicy::WorstCase, "worst_case"),
+    ] {
+        assert_eq!(policy.as_str(), name);
+        assert_eq!(GoodScorePolicy::from_name(name), Some(policy));
+    }
+    for (policy, name) in [
+        (BadScorePolicy::EuclideanNorm, "euclidean_norm"),
+        (BadScorePolicy::WorstCase, "worst_case"),
+    ] {
+        assert_eq!(policy.as_str(), name);
+        assert_eq!(BadScorePolicy::from_name(name), Some(policy));
+    }
+    assert_eq!(GoodScorePolicy::default().as_str(), "geometric_mean");
+    assert_eq!(BadScorePolicy::default().as_str(), "euclidean_norm");
+    for name in ["", "WorstCase", "worst-case", " euclidean_norm", "unknown"] {
+        assert_eq!(GoodScorePolicy::from_name(name), None);
+        assert_eq!(BadScorePolicy::from_name(name), None);
+    }
+}
+
 /// Custom score signs do not redefine labels, and explicit rejection bypasses callbacks.
 #[test]
 fn custom_scores_preserve_labels_and_receive_the_documented_row_groups() {

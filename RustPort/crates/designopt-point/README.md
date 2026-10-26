@@ -6,6 +6,12 @@ The method uses recent design displacements and gradient changes to estimate inv
 It is a local smooth method. It does not certify a global minimum.
 This method is not L-BFGS-B. It does not implement generalized Cauchy-point or bounded subspace minimization.
 
+Native types also own shared workflow evidence and method rules.
+`EvaluationCounts::named_counts` yields named optional counts, followed by the existing total callback rows.
+It preserves unavailable analytic providers as `None` and available unused providers as `Some(0)`.
+`constrained::ConstrainedCallbacks::supports_control` reports whether a named control applies to the selected method.
+Unknown controls return `None`. Adapters keep host-specific types, absent-value handling, and error messages.
+
 See [GRADIENT_METHODS.md](GRADIENT_METHODS.md) for steepest descent, nonlinear conjugate gradients,
 dense quasi-Newton, modified Newton, bounded derivatives, and native or custom line searches.
 See [TRUST_REGION.md](TRUST_REGION.md) for truncated-Newton trust-region models and acceptance evidence.

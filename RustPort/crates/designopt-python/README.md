@@ -5,6 +5,11 @@ It contains no replacement numerical algorithms.
 Enable its `python` feature to compile PyO3 0.30 and rust-numpy 0.30 bindings.
 Without that feature, the crate has no Python or NumPy dependency.
 
+Python retains its PyO3 conversion path. Shared native types own scoring and SSO policy names,
+constrained callback applicability, and named evaluation counters.
+Python keeps NumPy coercion, generator probes, opaque metadata identity, and original callback exceptions.
+No generic bridge value tree is inserted into this path.
+
 The package configuration is `../../pyproject.toml`.
 The public package, documentation, type stubs, and tests are in `../../python`.
 See `../../python/README.md` for build steps and numerical contracts.

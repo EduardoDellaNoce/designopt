@@ -104,6 +104,29 @@ pub struct EvaluationCounts {
 }
 
 impl EvaluationCounts {
+    /// Iterate named counters in workflow output order, followed by the total callback rows.
+    /// Actual counters and the total are Some, including zero. Unavailable analytic counters remain None.
+    /// This allocation-free projection shares field names without choosing a host value representation.
+    pub fn named_counts(&self) -> impl Iterator<Item = (&'static str, Option<usize>)> {
+        [
+            ("objective", Some(self.objective)),
+            ("objective_batches", Some(self.objective_batches)),
+            ("gradient", Some(self.gradient)),
+            ("constraints", Some(self.constraints)),
+            ("constraint_batches", Some(self.constraint_batches)),
+            ("hessian", Some(self.hessian)),
+            ("subproblems", Some(self.subproblems)),
+            ("analytic_gradient", self.analytic_gradient),
+            ("analytic_hessian", self.analytic_hessian),
+            (
+                "analytic_constraint_jacobian",
+                self.analytic_constraint_jacobian,
+            ),
+            ("total", Some(self.total())),
+        ]
+        .into_iter()
+    }
+
     /// Return objective plus nonlinear constraint callback rows, excluding derivative attempt counts.
     /// Saturate only when callers manually construct counts exceeding the counter's integer domain.
     pub fn total(&self) -> usize {

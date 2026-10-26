@@ -4,6 +4,10 @@
 The first workflow grows and trims an axis-aligned box.
 One design occupies one matrix row. Coordinates and deficits use double precision.
 
+`RequirementSpace`, `TrimmingPasses`, `TrimmingOrderMode`, `LeannessPolicy`, and `GrowthAdaptation`
+own their exact workflow names through `as_str` and `from_name`. Unknown names return `None`.
+The language adapters use these native rules. Search defaults and archive serialization stay unchanged.
+
 ## Run the box workflow
 
 ```rust

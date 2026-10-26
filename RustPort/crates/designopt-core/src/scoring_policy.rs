@@ -28,6 +28,48 @@ pub enum BadScorePolicy {
     WorstCase,
 }
 
+impl GoodScorePolicy {
+    /// Return the exact lowercase name used by numerical workflow interfaces.
+    /// Archive serialization keeps its independent serde representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GeometricMean => "geometric_mean",
+            Self::WorstCase => "worst_case",
+        }
+    }
+
+    /// Parse an exact workflow name, or return None for an unsupported name.
+    /// Accept `geometric_mean` and `worst_case` without aliases or case folding.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "geometric_mean" => Some(Self::GeometricMean),
+            "worst_case" => Some(Self::WorstCase),
+            _ => None,
+        }
+    }
+}
+
+impl BadScorePolicy {
+    /// Return the exact lowercase name used by numerical workflow interfaces.
+    /// Archive serialization keeps its independent serde representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::EuclideanNorm => "euclidean_norm",
+            Self::WorstCase => "worst_case",
+        }
+    }
+
+    /// Parse an exact workflow name, or return None for an unsupported name.
+    /// Accept `euclidean_norm` and `worst_case` without aliases or case folding.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "euclidean_norm" => Some(Self::EuclideanNorm),
+            "worst_case" => Some(Self::WorstCase),
+            _ => None,
+        }
+    }
+}
+
 /// Independent good-design and bad-design score policies.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeficitScoringPolicy {

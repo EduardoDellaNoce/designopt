@@ -42,18 +42,12 @@ pub(super) fn scoring_from_python(
         let choice: String = super::scalars::checked_extract(&value)?;
         match name.as_str() {
             "good" => {
-                policy.good = match choice.as_str() {
-                    "geometric_mean" => GoodScorePolicy::GeometricMean,
-                    "worst_case" => GoodScorePolicy::WorstCase,
-                    other => return Err(invalid_choice("good score policy", other)),
-                }
+                policy.good = GoodScorePolicy::from_name(&choice)
+                    .ok_or_else(|| invalid_choice("good score policy", &choice))?;
             }
             "bad" => {
-                policy.bad = match choice.as_str() {
-                    "euclidean_norm" => BadScorePolicy::EuclideanNorm,
-                    "worst_case" => BadScorePolicy::WorstCase,
-                    other => return Err(invalid_choice("bad score policy", other)),
-                }
+                policy.bad = BadScorePolicy::from_name(&choice)
+                    .ok_or_else(|| invalid_choice("bad score policy", &choice))?;
             }
             _ => {
                 return Err(PyValueError::new_err(format!(
@@ -71,20 +65,8 @@ fn scoring_to_python<'py>(
     policy: &DeficitScoringPolicy,
 ) -> PyResult<Bound<'py, PyDict>> {
     let item = PyDict::new(py);
-    item.set_item(
-        "good",
-        match policy.good {
-            GoodScorePolicy::GeometricMean => "geometric_mean",
-            GoodScorePolicy::WorstCase => "worst_case",
-        },
-    )?;
-    item.set_item(
-        "bad",
-        match policy.bad {
-            BadScorePolicy::EuclideanNorm => "euclidean_norm",
-            BadScorePolicy::WorstCase => "worst_case",
-        },
-    )?;
+    item.set_item("good", policy.good.as_str())?;
+    item.set_item("bad", policy.bad.as_str())?;
     Ok(item)
 }
 
@@ -100,12 +82,9 @@ fn trim_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<TrimOptions>
                     options.maximum_passes = super::scalars::checked_extract(&value)?
                 }
                 "passes" => {
-                    options.passes = match value.extract::<String>()?.as_str() {
-                        "full" => TrimmingPasses::Full,
-                        "single" => TrimmingPasses::Single,
-                        "reduced" => TrimmingPasses::Reduced,
-                        other => return Err(invalid_choice("passes", other)),
-                    }
+                    let choice = value.extract::<String>()?;
+                    options.passes = TrimmingPasses::from_name(&choice)
+                        .ok_or_else(|| invalid_choice("passes", &choice))?;
                 }
                 _ => {
                     return Err(PyValueError::new_err(format!(
@@ -126,13 +105,9 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Bo
             let name: String = key.extract()?;
             match name.as_str() {
                 "requirement_space" => {
-                    options.requirement_space = match value.extract::<String>()?.as_str() {
-                        "omega0" => RequirementSpace::Omega0,
-                        "omega1" => RequirementSpace::Omega1,
-                        "omega2" => RequirementSpace::Omega2,
-                        "omega3" => RequirementSpace::Omega3,
-                        other => return Err(invalid_choice("requirement_space", other)),
-                    }
+                    let choice = value.extract::<String>()?;
+                    options.requirement_space = RequirementSpace::from_name(&choice)
+                        .ok_or_else(|| invalid_choice("requirement_space", &choice))?;
                 }
                 "number_samples" => {
                     options.number_samples = super::scalars::checked_extract(&value)?
@@ -217,12 +192,9 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Bo
                     options.minimum_purity_reset = super::scalars::checked_extract(&value)?
                 }
                 "growth_adaptation" => {
-                    options.growth_adaptation = match value.extract::<String>()?.as_str() {
-                        "linear" => GrowthAdaptation::Linear,
-                        "volume" => GrowthAdaptation::Volume,
-                        "volume_conservative" => GrowthAdaptation::VolumeConservative,
-                        other => return Err(invalid_choice("growth_adaptation", other)),
-                    }
+                    let choice = value.extract::<String>()?;
+                    options.growth_adaptation = GrowthAdaptation::from_name(&choice)
+                        .ok_or_else(|| invalid_choice("growth_adaptation", &choice))?;
                 }
                 "exploration_geometry_tolerance" => {
                     options.exploration_geometry_tolerance =
@@ -242,22 +214,15 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Bo
                         super::scalars::checked_extract(&value)?
                 }
                 "trimming_order" => {
-                    options.trimming_order = match value.extract::<String>()?.as_str() {
-                        "both" => TrimmingOrderMode::Both,
-                        "low_to_high" => TrimmingOrderMode::LowToHigh,
-                        "high_to_low" => TrimmingOrderMode::HighToLow,
-                        "random" => TrimmingOrderMode::Random,
-                        other => return Err(invalid_choice("trimming_order", other)),
-                    }
+                    let choice = value.extract::<String>()?;
+                    options.trimming_order = TrimmingOrderMode::from_name(&choice)
+                        .ok_or_else(|| invalid_choice("trimming_order", &choice))?;
                 }
                 "trimming" => options.trimming = trim_options(Some(value.cast::<PyDict>()?))?,
                 "apply_leanness" => {
-                    options.apply_leanness = match value.extract::<String>()?.as_str() {
-                        "always" => LeannessPolicy::Always,
-                        "end_only" => LeannessPolicy::EndOnly,
-                        "never" => LeannessPolicy::Never,
-                        other => return Err(invalid_choice("apply_leanness", other)),
-                    }
+                    let choice = value.extract::<String>()?;
+                    options.apply_leanness = LeannessPolicy::from_name(&choice)
+                        .ok_or_else(|| invalid_choice("apply_leanness", &choice))?;
                 }
                 "retain_history" => {
                     options.retain_history = super::scalars::checked_extract(&value)?
@@ -292,15 +257,7 @@ pub(super) fn options_to_python<'py>(
     options: &BoxSsoOptions,
 ) -> PyResult<Bound<'py, PyDict>> {
     let item = PyDict::new(py);
-    item.set_item(
-        "requirement_space",
-        match options.requirement_space {
-            RequirementSpace::Omega0 => "omega0",
-            RequirementSpace::Omega1 => "omega1",
-            RequirementSpace::Omega2 => "omega2",
-            RequirementSpace::Omega3 => "omega3",
-        },
-    )?;
+    item.set_item("requirement_space", options.requirement_space.as_str())?;
     item.set_item("number_samples", options.number_samples)?;
     item.set_item(
         "performance_scoring",
@@ -368,14 +325,7 @@ pub(super) fn options_to_python<'py>(
     item.set_item("maximum_growth_factor", options.maximum_growth_factor)?;
     item.set_item("target_accepted_fraction", options.target_accepted_fraction)?;
     item.set_item("minimum_purity_reset", options.minimum_purity_reset)?;
-    item.set_item(
-        "growth_adaptation",
-        match options.growth_adaptation {
-            GrowthAdaptation::Linear => "linear",
-            GrowthAdaptation::Volume => "volume",
-            GrowthAdaptation::VolumeConservative => "volume_conservative",
-        },
-    )?;
+    item.set_item("growth_adaptation", options.growth_adaptation.as_str())?;
     item.set_item(
         "exploration_geometry_tolerance",
         options.exploration_geometry_tolerance,
@@ -390,35 +340,13 @@ pub(super) fn options_to_python<'py>(
         "fixed_consolidation_iterations",
         options.fixed_consolidation_iterations,
     )?;
-    item.set_item(
-        "trimming_order",
-        match options.trimming_order {
-            TrimmingOrderMode::Both => "both",
-            TrimmingOrderMode::LowToHigh => "low_to_high",
-            TrimmingOrderMode::HighToLow => "high_to_low",
-            TrimmingOrderMode::Random => "random",
-        },
-    )?;
+    item.set_item("trimming_order", options.trimming_order.as_str())?;
     let trimming = PyDict::new(py);
     trimming.set_item("slack", options.trimming.slack)?;
     trimming.set_item("maximum_passes", options.trimming.maximum_passes)?;
-    trimming.set_item(
-        "passes",
-        match options.trimming.passes {
-            TrimmingPasses::Full => "full",
-            TrimmingPasses::Single => "single",
-            TrimmingPasses::Reduced => "reduced",
-        },
-    )?;
+    trimming.set_item("passes", options.trimming.passes.as_str())?;
     item.set_item("trimming", trimming)?;
-    item.set_item(
-        "apply_leanness",
-        match options.apply_leanness {
-            LeannessPolicy::Always => "always",
-            LeannessPolicy::EndOnly => "end_only",
-            LeannessPolicy::Never => "never",
-        },
-    )?;
+    item.set_item("apply_leanness", options.apply_leanness.as_str())?;
     item.set_item("retain_history", options.retain_history)?;
     item.set_item("save_evaluated_samples", options.save_evaluated_samples)?;
     item.set_item("save_evaluation", options.save_evaluation)?;

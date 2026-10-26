@@ -11,6 +11,9 @@
 
 ## Unreleased
 
+- Add exact workflow names on good/bad score policies through `as_str` and `from_name`.
+  Share these names across adapters while retaining numerical defaults and archive serialization.
+
 - Add localized Rust Basics Teaching (`RBT`) comments and an ordered source-reading roadmap.
   Keep language explanations separate from mathematical documentation and preserve all algorithm tokens.
 - Add row-wise `box_volumes` with checked scalar or per-row factors, including empty-batch validation.

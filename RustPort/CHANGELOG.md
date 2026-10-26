@@ -11,6 +11,12 @@
 
 ## Unreleased
 
+### Shared native workflow contracts
+
+- Own scoring and SSO policy names, constrained callback applicability, and named evaluation counters in native types.
+  Use them from both binding paths. Preserve Python-specific behavior and the shared C++/Julia bridge.
+  Keep numerical algorithms, search defaults, result fields, archive formats, and the C ABI unchanged.
+
 ### Learn Rust through the core crate
 
 - Add separate Rust Basics Teaching (`RBT`) comments at selected core language mechanisms.

@@ -35,30 +35,9 @@ pub(super) fn validate(method: &str, value: Option<&Value>) -> BridgeResult<()> 
         if matches!(value, Value::None) {
             continue;
         }
-        let used = match name.as_str() {
-            "gradient" | "jacobian" | "convergence" | "convergence_tolerance" => {
-                method != "feasible_start"
-            }
-            "hessian" | "hessian_model" | "quadratic_solver" | "line_search" => {
-                method == "sequential_quadratic_programming"
-            }
-            "linear_solver" | "move_limits" => method == "sequential_linear_programming",
-            "inner_optimizer" => matches!(
-                method,
-                "penalty"
-                    | "log_barrier"
-                    | "inverse_barrier"
-                    | "augmented_lagrangian"
-                    | "feasible_start"
-            ),
-            "penalty_update" => matches!(method, "penalty" | "log_barrier" | "inverse_barrier"),
-            "mma_solver" => method == "moving_asymptotes",
-            _ => {
-                return Err(BridgeError::invalid(format!(
-                    "unknown constrained callback control: {name}"
-                )));
-            }
-        };
+        let used = ConstrainedCallbacks::supports_control(method, name).ok_or_else(|| {
+            BridgeError::invalid(format!("unknown constrained callback control: {name}"))
+        })?;
         if !used {
             return Err(BridgeError::invalid(format!(
                 "callback {name} is not used by method {method}"

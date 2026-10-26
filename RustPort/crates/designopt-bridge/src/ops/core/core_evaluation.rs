@@ -211,23 +211,17 @@ pub(super) fn register(registry: &mut Registry) {
         |a, _| {
             let weights = scalar_vector(a.optional("weights"), "weights")?;
             let policy = designopt_core::DeficitScoringPolicy {
-                good: match text_or(a, "good_policy", "geometric_mean")? {
-                    "geometric_mean" => designopt_core::GoodScorePolicy::GeometricMean,
-                    "worst_case" => designopt_core::GoodScorePolicy::WorstCase,
-                    _ => {
-                        return Err(BridgeError::invalid(
-                            "good_policy must be geometric_mean or worst_case",
-                        ));
-                    }
+                good: {
+                    let choice = text_or(a, "good_policy", "geometric_mean")?;
+                    designopt_core::GoodScorePolicy::from_name(choice).ok_or_else(|| {
+                        BridgeError::invalid("good_policy must be geometric_mean or worst_case")
+                    })?
                 },
-                bad: match text_or(a, "bad_policy", "euclidean_norm")? {
-                    "euclidean_norm" => designopt_core::BadScorePolicy::EuclideanNorm,
-                    "worst_case" => designopt_core::BadScorePolicy::WorstCase,
-                    _ => {
-                        return Err(BridgeError::invalid(
-                            "bad_policy must be euclidean_norm or worst_case",
-                        ));
-                    }
+                bad: {
+                    let choice = text_or(a, "bad_policy", "euclidean_norm")?;
+                    designopt_core::BadScorePolicy::from_name(choice).ok_or_else(|| {
+                        BridgeError::invalid("bad_policy must be euclidean_norm or worst_case")
+                    })?
                 },
             };
             let (labels, scores) = designopt_core::score_deficits_with_policy(

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `EvaluationCounts::named_counts` for a shared allocation-free projection of actual and unavailable counters.
+- Own constrained callback applicability in `ConstrainedCallbacks::supports_control`.
+  Keep host error messages, callback admission, and numerical behavior unchanged.
+
 - Record supplied analytic gradient and Hessian providers as available before initial objective admission.
   Count attempts before invocation, including errors and budget interruption. Keep completed derivatives and physical work counts separate.
 

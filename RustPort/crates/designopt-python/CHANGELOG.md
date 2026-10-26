@@ -6,6 +6,9 @@
 
 ## Unreleased
 
+- Use native scoring/SSO policy names, constrained callback applicability, and named evaluation counters.
+  Preserve Python array coercion, metadata identity, generator probes, callback exceptions, and result fields.
+
 ### Numerical interfaces and evidence
 
 - Expose fitted per-sample stencil layouts, independent surrogate trusted ranges, and complete membership metrics.

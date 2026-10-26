@@ -4,9 +4,7 @@ use super::callback_surrogate::ModelTemplate;
 use super::conversion::policy_from_python;
 use super::scalars::checked_extract;
 use super::{PyDesignBox, RealArray2, callback_failure};
-use designopt_core::{
-    BadScorePolicy, DeficitConversionPolicy, DeficitScoringPolicy, GoodScorePolicy,
-};
+use designopt_core::{DeficitConversionPolicy, DeficitScoringPolicy};
 use designopt_surrogate::{UncertaintyScoreSearchOptions, UncertaintyValidationStatus};
 use numpy::IntoPyArray;
 use pyo3::exceptions::PyValueError;
@@ -81,20 +79,8 @@ fn scoring_result<'py>(
     policy: &DeficitScoringPolicy,
 ) -> PyResult<Bound<'py, PyDict>> {
     let result = PyDict::new(py);
-    result.set_item(
-        "good",
-        match policy.good {
-            GoodScorePolicy::GeometricMean => "geometric_mean",
-            GoodScorePolicy::WorstCase => "worst_case",
-        },
-    )?;
-    result.set_item(
-        "bad",
-        match policy.bad {
-            BadScorePolicy::EuclideanNorm => "euclidean_norm",
-            BadScorePolicy::WorstCase => "worst_case",
-        },
-    )?;
+    result.set_item("good", policy.good.as_str())?;
+    result.set_item("bad", policy.bad.as_str())?;
     Ok(result)
 }
 

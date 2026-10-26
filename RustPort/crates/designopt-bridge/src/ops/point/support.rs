@@ -409,22 +409,11 @@ macro_rules! value_name {
 impl ToValue for EvaluationCounts {
     /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
-        let mut entries = vec![];
-        macro_rules! field { ($($field:ident),*) => {$(entries.push((stringify!($field).into(), self.$field.value()));)*}; }
-        field!(
-            objective,
-            objective_batches,
-            gradient,
-            constraints,
-            constraint_batches,
-            hessian,
-            subproblems,
-            analytic_gradient,
-            analytic_hessian,
-            analytic_constraint_jacobian
-        );
-        entries.push(("total".into(), self.total().value()));
-        Value::Record(entries)
+        Value::Record(
+            self.named_counts()
+                .map(|(name, count)| (name.into(), count.value()))
+                .collect(),
+        )
     }
 }
 value_name!(

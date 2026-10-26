@@ -244,21 +244,14 @@ pub(super) fn trimming_options(
                     }
                 }
                 "passes" => {
-                    options.passes = match value.extract::<String>()?.as_str() {
-                        "single" => TrimmingPasses::Single,
-                        "full" => TrimmingPasses::Full,
-                        "reduced" => TrimmingPasses::Reduced,
-                        _ => return Err(PyValueError::new_err(format!("invalid passes: {value}"))),
-                    }
+                    let choice = value.extract::<String>()?;
+                    options.passes = TrimmingPasses::from_name(&choice)
+                        .ok_or_else(|| PyValueError::new_err(format!("invalid passes: {value}")))?;
                 }
                 "order" => {
-                    options.order = match value.extract::<String>()?.as_str() {
-                        "low_to_high" => TrimmingOrderMode::LowToHigh,
-                        "high_to_low" => TrimmingOrderMode::HighToLow,
-                        "both" => TrimmingOrderMode::Both,
-                        "random" => TrimmingOrderMode::Random,
-                        _ => return Err(PyValueError::new_err(format!("invalid order: {value}"))),
-                    }
+                    let choice = value.extract::<String>()?;
+                    options.order = TrimmingOrderMode::from_name(&choice)
+                        .ok_or_else(|| PyValueError::new_err(format!("invalid order: {value}")))?;
                 }
                 "maximum_passes" => options.maximum_passes = checked_extract(&value)?,
                 "maximum_candidates" => options.maximum_candidates = checked_extract(&value)?,
@@ -348,28 +341,18 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
                 "minimum_growth_factor" => options.minimum_growth_factor = checked_extract(&value)?,
                 "maximum_growth_factor" => options.maximum_growth_factor = checked_extract(&value)?,
                 "growth_adaptation" => {
-                    options.growth_adaptation = match value.extract::<String>()?.as_str() {
-                        "linear" => GrowthAdaptation::Linear,
-                        "volume" => GrowthAdaptation::Volume,
-                        "volume_conservative" => GrowthAdaptation::VolumeConservative,
-                        _ => {
-                            return Err(PyValueError::new_err(format!(
-                                "invalid growth_adaptation: {value}"
-                            )));
-                        }
-                    }
+                    let choice = value.extract::<String>()?;
+                    options.growth_adaptation =
+                        GrowthAdaptation::from_name(&choice).ok_or_else(|| {
+                            PyValueError::new_err(format!("invalid growth_adaptation: {value}"))
+                        })?;
                 }
                 "apply_leanness" => {
-                    options.apply_leanness = match value.extract::<String>()?.as_str() {
-                        "always" => LeannessPolicy::Always,
-                        "end_only" => LeannessPolicy::EndOnly,
-                        "never" => LeannessPolicy::Never,
-                        _ => {
-                            return Err(PyValueError::new_err(format!(
-                                "invalid apply_leanness: {value}"
-                            )));
-                        }
-                    }
+                    let choice = value.extract::<String>()?;
+                    options.apply_leanness =
+                        LeannessPolicy::from_name(&choice).ok_or_else(|| {
+                            PyValueError::new_err(format!("invalid apply_leanness: {value}"))
+                        })?;
                 }
                 "use_padding" => options.use_padding = checked_extract(&value)?,
                 "minimum_padding" => options.minimum_padding = checked_extract(&value)?,
@@ -421,17 +404,11 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
                     options.retain_trimming_samples = checked_extract(&value)?
                 }
                 "requirement_space" => {
-                    options.requirement_space = match value.extract::<String>()?.as_str() {
-                        "omega0" => RequirementSpace::Omega0,
-                        "omega1" => RequirementSpace::Omega1,
-                        "omega2" => RequirementSpace::Omega2,
-                        "omega3" => RequirementSpace::Omega3,
-                        _ => {
-                            return Err(PyValueError::new_err(format!(
-                                "invalid requirement_space: {value}"
-                            )));
-                        }
-                    }
+                    let choice = value.extract::<String>()?;
+                    options.requirement_space =
+                        RequirementSpace::from_name(&choice).ok_or_else(|| {
+                            PyValueError::new_err(format!("invalid requirement_space: {value}"))
+                        })?;
                 }
                 "number_samples" => options.number_samples = checked_extract(&value)?,
                 "maximum_iterations" => options.maximum_iterations = checked_extract(&value)?,

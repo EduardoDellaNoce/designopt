@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add exact `as_str` and `from_name` workflow names for requirement spaces, trimming passes/order, leanness, and growth adaptation.
+  Share their mappings across adapters without changing search defaults or archive formats.
+
 - Resume anchored box passes at their first divergence from the unanchored search.
   Retain full search, first-tie order, logical pass caps, completeness, and residual evidence.
   Deterministic custom measures receive an ordered subsequence of previous calls.

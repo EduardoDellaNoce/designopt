@@ -1,8 +1,6 @@
 //! Exact finite-sample uncertainty validation records.
 use super::*;
-use designopt_core::{
-    BadScorePolicy, DeficitConversionPolicy, DeficitScoringPolicy, GoodScorePolicy,
-};
+use designopt_core::{DeficitConversionPolicy, DeficitScoringPolicy};
 
 /// Copy conversion_result without changing unavailable evidence or policy names.
 pub(super) fn conversion_result(policy: &DeficitConversionPolicy) -> BridgeResult<Record> {
@@ -55,20 +53,8 @@ pub(super) fn conversion_result(policy: &DeficitConversionPolicy) -> BridgeResul
 /// Copy scoring_result without changing unavailable evidence or policy names.
 pub(super) fn scoring_result(policy: &DeficitScoringPolicy) -> BridgeResult<Record> {
     let mut result = Record::new();
-    result.set_item(
-        "good",
-        match policy.good {
-            GoodScorePolicy::GeometricMean => "geometric_mean",
-            GoodScorePolicy::WorstCase => "worst_case",
-        },
-    )?;
-    result.set_item(
-        "bad",
-        match policy.bad {
-            BadScorePolicy::EuclideanNorm => "euclidean_norm",
-            BadScorePolicy::WorstCase => "worst_case",
-        },
-    )?;
+    result.set_item("good", policy.good.as_str())?;
+    result.set_item("bad", policy.bad.as_str())?;
     Ok(result)
 }
 /// Copy validation_status without changing unavailable evidence or policy names.

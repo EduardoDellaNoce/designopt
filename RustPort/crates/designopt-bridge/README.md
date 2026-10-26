@@ -4,6 +4,9 @@ This safe Rust crate exposes native workflows through typed values and named ope
 The C++ and Julia interfaces use this crate through [designopt-capi](../designopt-capi/README.md).
 Neither interface needs Python.
 The numerical engines remain in their existing crates. This bridge implements no replacement numerical method.
+The Python PyO3 adapter remains separate. Both paths use native scoring and SSO policy names,
+constrained callback applicability, and named evaluation counters.
+Host array conversion, object ownership, and exception transport remain in their respective adapters.
 The C application programming interface (API) uses a stable application binary interface (ABI).
 
 ## Operations and objects

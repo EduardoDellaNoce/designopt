@@ -3,6 +3,9 @@
 This crate supplies Rust-native numerical contracts. It has no Python or sibling-crate dependency.
 All numerical matrices use `ndarray` 0.17 and `f64`. Each sample occupies one row.
 
+`GoodScorePolicy` and `BadScorePolicy` own their exact workflow names through `as_str` and `from_name`.
+Unknown names return `None`. These methods do not change scoring arithmetic, defaults, or archive serialization.
+
 ## Rust Basics Teaching path
 
 Read this path to learn Rust through the existing numerical code.
