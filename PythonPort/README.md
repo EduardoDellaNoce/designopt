@@ -204,6 +204,20 @@ These are executable rules in `pyproject.toml`, checked by import-linter in
 the local static quality checks. Users can install one component or use the umbrella for
 the complete family.
 
+## Executable inputs and untrusted files
+
+Optimization, sampling, mapping, and X-Ray evaluator callbacks run ordinary Python code with the permissions of the current process.
+A callback is a supplied function that an operation calls.
+The X-Ray option `--evaluator MODULE:ATTRIBUTE` imports and runs that module.
+Use callbacks, evaluator modules, and saved model files only from sources that you trust.
+
+The safe input contract covers data that the readers parse without running supplied code:
+workbooks, comma-separated values (CSV) tables, and spreadsheet literals.
+Pickle and joblib files can run code while they load. Loading them, arbitrary Python modules,
+or untrusted model files is outside this contract.
+The [core README](packages/designopt-core/README.md#records-files-and-plots) states the limits that the readers apply to untrusted files.
+These limits do not sandbox code. A sandbox restricts the access of code to the computer.
+
 ## Development and releases
 
 Run all quality assurance (QA) checks locally. The workspace uses no hosted continuous integration (CI) service.
@@ -215,8 +229,7 @@ uv run python run_all_tests.py --fail-on-skips
 ```
 
 Each run keeps its reports in a new `.artifacts/YYYY-MM-DD-HH-MM-SS_<lane>/` folder.
-[CONTRIBUTING.md](CONTRIBUTING.md) explains component ownership, test rules, local checks, and the release process.
-[SECURITY.md](SECURITY.md) explains vulnerability reporting and trust boundaries.
+[CONTRIBUTING.md](CONTRIBUTING.md) explains component ownership, test rules, local checks, security checks, and the release process.
 
 The library, the application, and the examples are licensed under MIT OR
 Apache-2.0. Each component carries its own `LICENSE-MIT`, `LICENSE-APACHE`,

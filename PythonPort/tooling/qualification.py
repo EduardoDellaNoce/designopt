@@ -99,7 +99,6 @@ REQUIRED_METADATA_FILES: tuple[str, ...] = (
     "CHANGELOG.md",
     "CITATION.cff",
     "CONTRIBUTING.md",
-    "SECURITY.md",
 )
 
 

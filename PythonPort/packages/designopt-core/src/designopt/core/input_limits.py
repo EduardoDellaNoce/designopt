@@ -62,6 +62,8 @@ class InputLimits:
     metadata, before decompression. Row, column, cell, and text limits bound the data that a
     reader keeps. Literal limits bound the recursion and the values that one parsed cell makes.
     These limits do not bound memory that a third-party parser uses inside one admitted value.
+    They are input validation of untrusted files, not caps on the work of a method, and they do
+    not sandbox code. Treat a larger limit as a decision to trust that workload.
     """
 
     maximum_file_bytes: int = 50 * 1024 * 1024

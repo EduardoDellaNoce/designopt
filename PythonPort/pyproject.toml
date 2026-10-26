@@ -50,7 +50,6 @@ include = [
     "/CHANGELOG.md",
     "/CITATION.cff",
     "/CONTRIBUTING.md",
-    "/SECURITY.md",
     "/pyproject.toml",
 ]
 exclude = ["**/.mpl-cache", "**/__pycache__", "**/*.pyc"]

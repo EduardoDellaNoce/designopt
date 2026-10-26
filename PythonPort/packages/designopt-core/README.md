@@ -478,9 +478,18 @@ Each reader applies the given limits as they are, including limits raised above 
 A reader rejects input that exceeds a limit before it creates the related data.
 These limits are input-security validation of untrusted files, not resource caps on the work.
 The readers keep `InputLimits` deliberately, because they parse untrusted files with OpenPyXL and `defusedxml`.
-The spreadsheet literal parser reads data values only; it never executes input expressions.
+The spreadsheet literal parser reads data values only, with its documented grammar.
+It never calls `eval`, so it runs no code from the input. Do not replace it with `eval`.
 Numerical and plotting functions take no input limits.
 Their method options, such as sample counts, iteration budgets, and grid sizes, set their work.
+
+An Excel workbook is a ZIP archive of Extensible Markup Language (XML) files.
+The `io` extra, an optional dependency group, installs OpenPyXL and `defusedxml`.
+A workbook reader first checks the file size and the ZIP member metadata.
+It then parses the workbook, shared-string, and worksheet XML with `defusedxml` to check text lengths and cell extents.
+Only then does OpenPyXL load the workbook, in read-only mode.
+The limits reduce accidental or hostile resource exhaustion; they do not sandbox code.
+Treat a larger limit as a trusted-workload decision. Understand the data and the expected work before you raise one.
 
 `designopt.core.io.staged_output_files` writes outputs to temporary sibling files.
 A normal exit from its `with` block replaces every destination; an exception leaves the prior files untouched.
@@ -501,6 +510,11 @@ These are renderer, content type, page layout, paper-position mode, EPS language
 `RunArchive` creates a unique results folder below `root/RESULTS`, copies selected input files, and can capture console output.
 `RESULTS` and its category folder must be ordinary directories below the resolved root. A symbolic link or Windows junction at either level raises `ValueError` before anything is written through it.
 Archive requests are relative paths resolved inside the search roots; links that leave a root are rejected.
+An archive update also rejects destination collisions and any link or Windows reparse point inside the archived `Files` tree.
+A reparse point is a Windows filesystem redirection; a junction is one kind, which redirects a folder path.
+A file lock in the run folder lets only one process at a time replace the archived files of one run.
+Console capture replaces the standard output and standard error of the whole process, so captures run one at a time.
+Create archives below a trusted directory with access controls.
 An active instance cannot be entered again. After exit, the instance can be reused.
 
 `designopt.core.plotting.marching_tetrahedra(first, second, third, scores, level)` returns the triangles of a level set of a three-dimensional grid score, and `crosses_level(scores, level)` tests whether the grid scores reach the level.

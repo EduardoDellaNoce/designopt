@@ -221,6 +221,30 @@ The `quality`, `tests`, and `slow` sessions call the runners above, so each chec
 The `isolated` and `examples` sessions add only the `test` dependency group, which holds pytest, to the declared dependencies.
 A session whose Python interpreter is missing fails; it is not skipped.
 
+### Security checks
+
+`run_security_checks.py` is the one security entry point.
+Run `uv run python run_security_checks.py`, or run `uv run nox -s security`, which calls it in a locked environment.
+It runs three checks and fails when any of them fails:
+
+- Bandit scans the source of every workspace project, `tooling`, and the root scripts.
+  It reports common security problems, such as `eval`, `exec`, unsafe deserialization with `pickle`, `marshal`,
+  or `yaml.load`, `subprocess` calls with `shell=True`, and hard-coded passwords.
+  The reviewed exclusions are `B101` (`assert` statements), `B404` (importing `subprocess`),
+  and `B603` (`subprocess` without a shell). They live in `run_security_checks.py`. Changing them requires security review.
+- A credential-name check rejects a nonempty string literal assigned to `api_key`, `apikey`, or `private_key`
+  in any letter case. Bandit's hard-coded password rules (`B105`, `B106`, and `B107`) match names that contain
+  `password`, `pass`, `pwd`, `token`, or `secret`, so they miss these three names.
+- pip-audit checks the exact hashed third-party requirements exported from `uv.lock` against published vulnerability advisories.
+  This check needs network access.
+
+With file or folder arguments, the command scans only those paths and skips the dependency audit,
+because the lock belongs to the whole workspace.
+The scan excludes the example scripts.
+`run_pre_release_checks.py --release-support` runs the `security` session and keeps its log.
+A pass shows that these rules and the advisory data available at run time found nothing.
+It does not prove that the code or its dependencies have no vulnerabilities.
+
 ## Dependencies and supported environments
 
 `pyproject.toml` is authored source. For a distribution, it declares the name, version, supported Python versions,

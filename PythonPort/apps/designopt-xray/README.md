@@ -174,6 +174,8 @@ A redraw therefore never recolors samples. With `marker_colors_criterion=None`, 
 - `projections.png`, the combined projection figure.
 - One Portable Network Graphics (PNG) image per projection axes, at 300 dots per inch (dpi) by default.
 - `results.csv`, a comma-separated values (CSV) table with one row per sample and a Good/Bad classification column.
+  A heading that starts with a formula character, such as `=`, `+`, `-`, or `@`, receives an apostrophe prefix.
+  Spreadsheet programs then show it as text and do not run it as a formula.
 - `data.npz`, a NumPy archive with bounds, projection samples, labels, deficits, and any retained box-optimization result.
 
 Use `designopt.sso.xray.XRaySession.export_npz` and `export_results_table` for numeric exports without the graphical user interface (GUI).
@@ -201,7 +203,10 @@ The bound hit test uses the domain's `patch_relative_width`.
 This application saves PNG images, a CSV table, and an NPZ archive.
 It has no workbook writer, so the table is a CSV file.
 The workbook reader keeps limits on untrusted input files: `XRayResourceLimits.maximum_sheets` (16) and `maximum_theme_bytes` (1 MiB), and the shared `designopt.core.InputLimits`.
+It applies them before it reads worksheet data.
 These limits are input-security validation of the OpenPyXL and `defusedxml` parsing, not resource caps on the work.
+To accept a larger workbook or a longer job, pass a larger `XRayResourceLimits` or `InputLimits` value directly. No confirmation text or trusted destination is required.
+The [engine resource limits](../../packages/designopt-sso/README.md#resource-limits-and-trust) list every limit and its default.
 
 ## Engine results and recorded evidence
 
