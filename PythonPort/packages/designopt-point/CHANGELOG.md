@@ -6,6 +6,12 @@
   as plain dictionaries. Before, the read-only snapshot of a nested option such as `pil_kwargs` made the PNG writer
   raise `AttributeError` on `pil_kwargs.copy()`. The stored option snapshots do not change.
 
+- Behavior change: `optimize_quantities_of_interest` and `optimize_quantities_of_interest_pareto` default to
+  `constraint_tolerance=None`. The noisy final observation then uses the tolerance of the solver's own feasibility
+  verdict: the `constraint_tolerance` that a Bayesian result records, else the constraint-source tolerance `1e-6`.
+  Before, the fixed `1e-6` could reject a residual that a Bayesian `constraint_tolerance` override accepted. Other
+  solvers keep `1e-6`. An explicit value applies to the final observation only. (archived decision PBO-2)
+
 - Fix: option records store a NumPy integer in an `int` or `int | None` field as the equal built-in `int`
   (`_normalize_real_fields`, `FeasibleStartOptions`, `LPBackendOptions`, `EvaluationBudget`, and the SciPy adapter
   options). Before, `max_iterations=np.int8(127)` overflowed in `max_iterations + 1`, so differential evolution ran no

@@ -1937,6 +1937,56 @@ def test_noisy_mode_qualifies_the_returned_design_with_one_fresh_observation(lim
     )
 
 
+@pytest.mark.parametrize(("tolerance", "passes"), [(None, True), (1e-6, False)])
+def test_noisy_final_check_defaults_to_the_solver_tolerance(
+    tolerance: float | None, passes: bool
+) -> None:
+    """The final noisy check uses the solver's tolerance unless the caller gives another one.
+
+    Regression: The noisy final observation must not reject, with a stricter default tolerance,
+    a residual that the solver's own tolerance accepts.
+
+    Parameters
+    ----------
+    tolerance : float | None
+        Workflow ``constraint_tolerance``. Cases: ``None`` uses the Bayesian tolerance 1e-3;
+        ``1e-6`` replaces it for the final observation.
+    passes : bool
+        Expected final verdict for the residual 5e-4.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The mapping returns one for every design, so the mapped residual ``1 - 0.9995`` is 5e-4 at
+    every observation. It lies between 1e-6 and the Bayesian ``constraint_tolerance`` 1e-3.
+    The Bayesian verdict accepts it. The default final check then agrees, while the explicit
+    tolerance 1e-6 fails the fresh observation with FINAL_FEASIBILITY_FAILED.
+    """
+    result = optimize_quantities_of_interest(
+        CallableMapping(lambda points: np.ones((len(points), 1))),
+        [0.5],
+        [0.0],
+        [1.0],
+        lambda performance, physical: performance[:, 0],
+        inequality=lambda performance, physical: performance - (1.0 - 5e-4),
+        solver="bayesian",
+        options=BayesianOptions(
+            initial_evaluations=1, max_iterations=0, constraint_tolerance=1e-3, rng=0
+        ),
+        noisy_repeat_evaluations=True,
+        constraint_tolerance=tolerance,
+    )
+    assert result.optimization.feasible is passes
+    if passes:
+        assert result.optimization.status is result.optimization.solver_status
+    else:
+        assert result.optimization.status is OptimizationStatus.FINAL_FEASIBILITY_FAILED
+
+
 @pytest.mark.parametrize("noisy", [False, True])
 def test_denied_initial_batch_leaves_qualification_unavailable(noisy: bool) -> None:
     """A budget that denies the initial population adds no qualification model row.

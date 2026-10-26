@@ -521,7 +521,9 @@ Such runs can therefore need extra model rows; the returned design does not chan
 `noisy_repeat_evaluations=True` (default False) requests independent observations. Every solver request then evaluates the mapping again.
 Every solver request then evaluates the mapping again.
 After the solve, one fresh final observation of the returned design gives the returned objective and the final constraint check, and `final_evaluation` keeps it.
-For `optimize_quantities_of_interest`, the final check allows mapped residuals up to `constraint_tolerance` (default `1e-6`).
+For `optimize_quantities_of_interest`, the final check allows mapped residuals up to `constraint_tolerance`.
+Its default `None` uses the tolerance of the solver's own feasibility verdict: a Bayesian `constraint_tolerance` override, else the constraint-source tolerance `1e-6`.
+Both checks then judge residuals alike; an explicit value applies to the final observation only.
 For `optimize_performance_score`, it requires every raw physical deficit to be at most zero.
 `feasible` is False when the final check fails, the solver verdict when it passes, and None when the solver gave no verdict.
 The returned objective is on the solver's objective scale: the scalarization and merit terms of the solver's evaluation policy applied to the fresh mapped values.
