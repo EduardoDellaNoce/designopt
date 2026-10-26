@@ -122,6 +122,11 @@ def _validate_region_fields(bounds: Box, definition: RegionDefinition | None) ->
     definition : RegionDefinition | None
         Retained evidence, or ``None``.
 
+    Returns
+    -------
+    None
+        No return value.
+
     Raises
     ------
     ValueError
@@ -148,6 +153,11 @@ def _validate_contained_box(bounds: Box, box: object, name: str) -> None:
         Candidate box.
     name : str
         Argument name used in error messages.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------
@@ -738,6 +748,8 @@ class RegionQuery(Protocol):
     def bounds(self) -> Box:
         """Return the read-only declared design domain.
 
+        No call-time inputs.
+
         Returns
         -------
         Box
@@ -748,6 +760,8 @@ class RegionQuery(Protocol):
     @property
     def membership_box(self) -> Box | None:
         """Return a box outside which :meth:`classify` accepts no point.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -852,6 +866,8 @@ class CandidateRegion(RegionQuery, Protocol):
     def bounds(self) -> Box:
         """Return the read-only outer design-space box.
 
+        No call-time inputs.
+
         Returns
         -------
         Box
@@ -863,6 +879,8 @@ class CandidateRegion(RegionQuery, Protocol):
     def sampling_box(self) -> Box:
         """Return the box from which new candidate points should be sampled.
 
+        No call-time inputs.
+
         Returns
         -------
         Box
@@ -873,6 +891,8 @@ class CandidateRegion(RegionQuery, Protocol):
     @property
     def plot_envelope(self) -> Box:
         """Return the box that the candidate-space plotters cover with their grid.
+
+        No call-time inputs.
 
         :func:`designopt.sso.plotting.plot_candidate_space_1d`, ``_2d``, and ``_3d`` classify
         a regular grid over this box at the displayed coordinates. They can draw only the
@@ -897,6 +917,8 @@ class CandidateRegion(RegionQuery, Protocol):
     def measure(self) -> float | None:
         """Return the region's geometric measure when available.
 
+        No call-time inputs.
+
         Returns
         -------
         float | None
@@ -907,6 +929,8 @@ class CandidateRegion(RegionQuery, Protocol):
     @property
     def definition(self) -> RegionDefinition | None:
         """Return retained candidate-region evidence when available.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -1083,7 +1107,20 @@ class RegionDefinition(ImmutableArrayRecord):
     is_shape: BoolArray | None = None
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        Read ``samples``, ``is_inside``, and optional ``is_shape`` from the definition.
+        Samples are a finite real matrix with one row per point. Binary label vectors
+        have one entry per row. Missing shape labels use the inside labels. Read-only
+        copies preserve the association between coordinates and classification evidence.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         samples = as_samples(self.samples, name="definition samples")
         inside = _binary_labels(self.is_inside, samples.shape[0])
         shape = (

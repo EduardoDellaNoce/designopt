@@ -51,26 +51,105 @@ class _FrozenMapping(Mapping[object, object]):
     __slots__ = ("_data",)
 
     def __init__(self, value: Mapping[object, object]) -> None:
+        """Copy a mapping's values into this read-only container.
+
+        Parameters
+        ----------
+        value : collections.abc.Mapping
+            Source keys and values. Keys retain their identity and must remain hashable.
+            Supported nested values are copied by :func:`snapshot_value`.
+
+        Returns
+        -------
+        None
+            Initialize this instance. Unsupported values retain their identity; cyclic
+            containers are unsupported, as in :func:`snapshot_value`.
+        """
         self._data = {key: snapshot_value(item) for key, item in value.items()}
 
     def __getitem__(self, key: object) -> object:
+        """Read the stored snapshot associated with one key.
+
+        Parameters
+        ----------
+        key : object
+            Hashable key to look up in the copied mapping.
+
+        Returns
+        -------
+        object
+            Stored value without another copy. Missing keys raise ``KeyError``.
+        """
         return self._data[key]
 
     def __iter__(self) -> Iterator[object]:
+        """Iterate over stored keys in their insertion order.
+
+        No input arguments.
+
+        Returns
+        -------
+        collections.abc.Iterator
+            Iterator over keys. Values are not visited or copied.
+        """
         return iter(self._data)
 
     def __len__(self) -> int:
+        """Count the stored key/value pairs.
+
+        No input arguments.
+
+        Returns
+        -------
+        int
+            Nonnegative number of keys, including zero for an empty mapping.
+        """
         return len(self._data)
 
     def __repr__(self) -> str:
+        """Describe the copied mapping using its dictionary representation.
+
+        No input arguments.
+
+        Returns
+        -------
+        str
+            Diagnostic representation of stored keys and values. It is not a serialization
+            format and does not necessarily reconstruct the snapshots.
+        """
         return repr(self._data)
 
     def __eq__(self, other: object) -> bool:
+        """Compare keys and recursive snapshot values with another mapping.
+
+        Parameters
+        ----------
+        other : object
+            Candidate mapping. Other object types compare unequal.
+
+        Returns
+        -------
+        bool
+            True when keys match and all values match under :func:`_immutable_values_equal`.
+            Arrays require identical shapes and values. Matching NaN markers compare equal;
+            supplied functions compare by identity. No numerical tolerance is used.
+        """
         if not isinstance(other, Mapping) or self.keys() != other.keys():
             return False
         return all(_immutable_values_equal(self[key], other[key]) for key in self)
 
     def __reduce__(self) -> tuple[object, tuple[dict[object, object]]]:
+        """Describe reconstruction of this mapping for Python pickle.
+
+        No input arguments.
+
+        Returns
+        -------
+        tuple
+            ``(mapping_type, (copied_dictionary,))``. Pickle calls the constructor with
+            that dictionary, which reapplies recursive snapshot copying after loading.
+            Keys and opaque values retain the objects that pickle restores.
+        """
         return type(self), (dict(self._data),)
 
 
@@ -254,8 +333,20 @@ class ImmutableArrayRecord:
     def __post_init__(self) -> None:
         """After validation, copy each declared record field and its nested supported values.
 
-        A dataclass field is a named value declared in a Python record class. Independent,
-        read-only copies prevent later input changes from changing the record.
+        No input arguments. Read the fields of this dataclass instance after its initializer
+        or subclass validation finishes. A dataclass field is a named value in a record class.
+
+        Returns
+        -------
+        None
+            Replace supported field values with independent, read-only snapshots in place.
+            Fields with metadata ``{"immutable": "opaque"}`` retain their original objects.
+
+        Notes
+        -----
+        A frozen dataclass prevents reassignment but does not freeze an array's contents.
+        Recursive copying prevents later input changes from changing this record. Unsupported
+        values remain borrowed, and cyclic containers are unsupported.
         """
 
         for record_field in fields(cast(Any, self)):

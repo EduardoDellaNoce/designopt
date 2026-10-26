@@ -374,6 +374,11 @@ def _validate_xlsx_archive(
     resource_limits : XRayResourceLimits
         Theme-size and sheet-count limits.
 
+    Returns
+    -------
+    None
+        No return value.
+
     Raises
     ------
     ValueError
@@ -420,6 +425,11 @@ def _validate_workbook_sheet_count(archive: ZipFile, maximum_sheets: int) -> Non
         Open workbook archive that contains ``xl/workbook.xml``.
     maximum_sheets : int
         Positive sheet limit.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------
@@ -468,7 +478,14 @@ def _validate_workbook_sheet_count(archive: ZipFile, maximum_sheets: int) -> Non
         def __init__(self) -> None:
             """Initialize a sheet parser handler with a zero count.
 
+            No call-time inputs.
+
             Initialize the parent handler before setting the count.
+
+            Returns
+            -------
+            None
+                No return value.
 
             Notes
             -----
@@ -490,6 +507,11 @@ def _validate_workbook_sheet_count(archive: ZipFile, maximum_sheets: int) -> Non
             attributes : object
                 Parser attribute collection for the element. Workbook sheet
                 counting does not inspect attributes.
+
+            Returns
+            -------
+            None
+                No return value.
 
             Notes
             -----
@@ -712,6 +734,17 @@ def _canonical_header(value: object) -> str:
 
     Convert the cell to text, then remove every other character.
 
+    Parameters
+    ----------
+    value : object
+        Worksheet header cell; None converts to empty text.
+
+    Returns
+    -------
+    str
+        Case-folded text containing only ASCII lowercase letters and digits.
+        Equivalent punctuation and capitalization give the same lookup key.
+
     Notes
     -----
     Normalized names match workbook columns regardless of spaces, punctuation, or
@@ -737,6 +770,11 @@ def _require_headers(
         Normalized required header names.
     sheet : str
         Worksheet name used in the error message.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------
@@ -1080,6 +1118,12 @@ def _is_empty(value: object) -> bool:
     """Return whether a workbook value is absent or blank text.
 
     Only None and strings containing no non-whitespace characters are empty.
+
+    Returns
+    -------
+    bool
+        True for None or a string containing only whitespace. False for every
+        numeric value, including zero, and for other objects.
 
     Notes
     -----

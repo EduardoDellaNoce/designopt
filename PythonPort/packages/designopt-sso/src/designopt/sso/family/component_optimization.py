@@ -441,7 +441,20 @@ def optimize_component_product_family_metaheuristic(
     upper = np.arange(1, len(regions), dtype=np.int64)
 
     def objective(values: NDArray[np.int64]) -> float:
-        """Return the verified subproblem cost of one reduced or full label vector."""
+        """Return the verified subproblem cost of one reduced or full label vector.
+
+        Parameters
+        ----------
+        values : ndarray of int64
+            Reduced or full group-label vector within the enclosing label bounds.
+
+        Returns
+        -------
+        float
+            Cost of the verified subproblem for the decoded assignment. Reuse the
+            assignment problem's evaluation/cache contract; this callback does not
+            turn a failed subproblem into a feasible design.
+        """
         return problem.optimize(_assignment_from_labels(values, len(regions), lower, upper)).cost
 
     if metaheuristic is None:
@@ -822,7 +835,19 @@ class _ComponentFamilyProblem:
         dimension = self.dimension
 
         def inside(design: FloatArray) -> bool:
-            """Return whether every member region accepts its group block."""
+            """Return whether every member region accepts its group block.
+
+            Parameters
+            ----------
+            design : ndarray of shape (n_groups * dimension,)
+                Packed group coordinates in assignment label order.
+
+            Returns
+            -------
+            bool
+                True when each group block is accepted by every region of that group.
+                The check uses region membership without an additional solver tolerance.
+            """
             return all(
                 bool(
                     _memberships_and_scores(
@@ -861,7 +886,19 @@ def _family_equality(
     family_kwargs = dict(family_constraint_options or {})
 
     def evaluate(design: FloatArray) -> FloatArray:
-        """Return the raw family equality residuals of one packed design."""
+        """Return the raw family equality residuals of one packed design.
+
+        Parameters
+        ----------
+        design : ndarray
+            Packed complete-family group coordinates.
+
+        Returns
+        -------
+        ndarray
+            Flat raw equality residuals from the family callback. Exact feasibility
+            means zero; the numerical solver owns any tolerance.
+        """
         values = np.asarray(design, dtype=np.float64).reshape(-1)
         return _family_constraint_values(
             family_constraint_function(values, assignment, **family_kwargs)

@@ -87,6 +87,11 @@ def _require_feature_byte_budget(
     maximum_feature_bytes : int
         Validated positive byte budget.
 
+    Returns
+    -------
+    None
+        No return value.
+
     Raises
     ------
     ValueError
@@ -380,6 +385,20 @@ class PolynomialSurrogate:
     coefficients: FloatArray | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
+        """Validate polynomial degree and feature-expansion budgets.
+
+        No call-time inputs.
+
+        Read ``degree``, ``maximum_terms``, and ``maximum_feature_bytes``.
+        Degree is a nonnegative integer; term and byte budgets are positive integers.
+        Normalize through the shared integer validator. Actual expansion size depends
+        on the training dimension and is checked when the polynomial basis is built.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         self.degree = validate_integer(self.degree, "degree", minimum=0)
         self.maximum_terms = validate_integer(self.maximum_terms, "maximum_terms", minimum=1)
         self.maximum_feature_bytes = validate_integer(

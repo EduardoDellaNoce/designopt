@@ -82,7 +82,16 @@ class BoxTrimResult:
     residual_exclusions: int | None = None
 
     def __iter__(self) -> Iterator[Box | float]:
-        """Yield the selected geometric result and its measured objective."""
+        """Yield the selected geometric result and its measured objective.
+
+        No call-time inputs.
+
+        Yields
+        ------
+        Box or float
+            First yield the selected candidate_box, then its measured objective.
+            This two-item order supports unpacking the trimming result.
+        """
         yield self.candidate_box
         yield self.measure
 
@@ -112,7 +121,19 @@ class BoxTrimmingControls:
     maximum_passes: int | None = None
 
     def __post_init__(self) -> None:
-        """Require a positive integer pass cap or None."""
+        """Require a positive integer pass cap or None.
+
+        No call-time inputs.
+
+        Read ``maximum_passes`` from the trimming controls. A supplied cap must be a
+        positive non-Boolean integer. None leaves repeated passes uncapped. The check does
+        not run trimming or assert that any pass improves the box.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if self.maximum_passes is not None and (
             isinstance(self.maximum_passes, bool)
             or not isinstance(self.maximum_passes, int)

@@ -42,7 +42,21 @@ class ComponentLayout(ImmutableArrayRecord):
     require_complete: bool = True
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        Read ``indices``, ``dimension``, and ``require_complete`` from the layout.
+        Dimension is a positive integer scalar; each component has nonempty integer indices.
+        The validator checks index range, uniqueness, and complete coverage when requested.
+        Normalize to integer arrays and a Boolean coverage flag. This gives component
+        assembly an unambiguous mapping to complete-design columns.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         dimension = np.asarray(self.dimension)
         if (
             dimension.ndim != 0

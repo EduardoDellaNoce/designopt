@@ -154,8 +154,10 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
         problem : OptimizationProblem
             Caller's problem. The solver receives a copy with counted callbacks and a projected
             initial design.
-        *args, **kwargs
-            Remaining solver arguments, passed unchanged. The ``options`` keyword supplies the
+        *args : P.args
+            Remaining positional solver arguments, passed unchanged.
+        **kwargs : P.kwargs
+            Remaining keyword arguments, passed unchanged. The ``options`` keyword supplies the
             saved evaluation policy when it has an ``evaluation`` field.
 
         Returns
@@ -194,6 +196,15 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             objective gives one raw scalar per row, without making another callback request.
             The finiteness filter applies only to this incumbent selection: a NaN cannot be
             ranked, and an infinite value is not a useful best design.
+
+            No explicit inputs. Read objective and constraint evidence retained by the enclosing
+            accounting boundary.
+
+            Returns
+            -------
+            None
+                Update matched feasibility evidence and, when possible, the best finite feasible
+                scalar-objective design. Do not request model rows.
             """
             nonlocal incumbent
             if last_objective is None:

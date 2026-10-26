@@ -169,6 +169,13 @@ class TrustRegionOptions(ImmutableArrayRecord):
         Acceptance and residual controls qualify the local model. The per-coordinate controls
         hold one scalar or one value per variable; the derivative functions check their length.
 
+        No explicit inputs. Use the initialized fields documented on :class:`TrustRegionOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this TrustRegionOptions instance in place. Return no value.
+
         Raises
         ------
         TypeError

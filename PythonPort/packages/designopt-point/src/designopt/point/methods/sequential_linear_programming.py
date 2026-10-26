@@ -229,6 +229,13 @@ class SlpOptions(ImmutableArrayRecord):
         Require positive finite move limits, a move factor in (0, 1), a positive finite penalty
         weight and slope tolerance, and the documented policy types.
 
+        No explicit inputs. Use the initialized fields documented on :class:`SlpOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this SlpOptions instance in place. Return no value.
+
         Raises
         ------
         TypeError
@@ -460,7 +467,20 @@ def sequential_linear_programming(
     subproblem_failure: OptimizationResult | None = None
 
     def solve_elastic(program: LinearProgram) -> OptimizationResult:
-        """Count and solve one elastic LP with the configured solver."""
+        """Count and solve one elastic LP with the configured solver.
+
+        Parameters
+        ----------
+        program : LinearProgram
+            Elastic linear program including artificial variables that measure constraint
+            relaxation.
+
+        Returns
+        -------
+        OptimizationResult
+            Result from the injected solver or simplex solver. Increment the subproblem count once;
+            preserve the solver's termination status.
+        """
         evaluator.subproblem_evaluations += 1
         if linear_solver is not None:
             return linear_solver(program)
@@ -733,12 +753,40 @@ class _MeritStep:
 
 
 def _violation(inequality: FloatArray, equality: FloatArray) -> float:
-    """Return the l1 violation ``sum(max(0, c)) + sum(abs(h))``; empty families give zero."""
+    """Return the l1 violation ``sum(max(0, c)) + sum(abs(h))``; empty families give zero.
+
+    Parameters
+    ----------
+    inequality : FloatArray
+        Real inequality residual vector. Nonpositive entries are satisfied.
+    equality : FloatArray
+        Real equality residual vector. Zero entries are satisfied.
+
+    Returns
+    -------
+    float
+        Nonnegative sum of positive inequality residuals and equality magnitudes. Empty residual
+        families contribute zero.
+    """
     return float(np.sum(np.maximum(inequality, 0.0)) + np.sum(np.abs(equality)))
 
 
 def _linearized_violation(model: _LinearModel, step: FloatArray) -> float:
-    """Return the l1 violation of the linearized constraints ``c + Jc @ d`` and ``h + Jh @ d``."""
+    """Return the l1 violation of the linearized constraints ``c + Jc @ d`` and ``h + Jh @ d``.
+
+    Parameters
+    ----------
+    model : _LinearModel
+        Current residual vectors and Jacobians, one Jacobian row per constraint.
+    step : FloatArray
+        Design displacement vector with shape (n_variables,).
+
+    Returns
+    -------
+    float
+        Nonnegative sum of linearized residual violations. This local approximation does not certify
+        nonlinear feasibility.
+    """
     return _violation(
         model.inequality + model.inequality_jacobian @ step,
         model.equality + model.equality_jacobian @ step,

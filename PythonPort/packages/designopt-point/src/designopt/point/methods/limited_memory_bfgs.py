@@ -172,6 +172,15 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
         The per-coordinate controls hold one scalar or one value per variable; the derivative
         functions check their length against the problem dimension.
 
+        No explicit inputs. Use the initialized fields documented on
+        :class:`LimitedMemoryBFGSOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this LimitedMemoryBFGSOptions instance in place. Return no
+            value.
+
         Raises
         ------
         TypeError

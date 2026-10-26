@@ -76,7 +76,21 @@ class InputLimits:
     maximum_literal_elements: int = 100_000
 
     def __post_init__(self) -> None:
-        """Require positive integer limits and a positive, finite compression ratio."""
+        """Require positive integer limits and a positive, finite compression ratio.
+
+        No input arguments. Read the limit fields supplied to :class:`InputLimits`.
+
+        Returns
+        -------
+        None
+            Keep validated scalar fields unchanged. Boolean limits and non-integer count
+            limits raise ``TypeError``. Nonpositive or nonfinite limits raise ``ValueError``.
+
+        Notes
+        -----
+        Count limits bound discrete resources, so fractional counts are not meaningful.
+        A real compression ratio permits a fractional bound on expanded archive size.
+        """
 
         for item in fields(self):
             value = getattr(self, item.name)
@@ -93,7 +107,7 @@ class InputLimits:
     def as_mapping(self) -> Mapping[str, int | float]:
         """Return the limits as a read-only mapping of field names to values.
 
-        Run records and logs use this mapping.
+        No input arguments. Run records and logs use this mapping.
 
         Returns
         -------

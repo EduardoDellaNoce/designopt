@@ -75,6 +75,13 @@ class GoldenSectionOptions:
 
         Require positive finite step scales and an expansion factor greater than one.
         These controls bracket and refine a line interval without changing its admissible endpoint.
+
+        No explicit inputs. Use the initialized fields documented on :class:`GoldenSectionOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this GoldenSectionOptions instance in place. Return no value.
         """
         _normalize_real_fields(self)
         if isinstance(self.max_iterations, bool) or not isinstance(
@@ -135,6 +142,13 @@ class BacktrackingOptions:
 
         Require both fractions strictly between zero and one and a positive finite first trial.
         Contraction shortens rejected steps, while the decrease fraction sets Armijo acceptance.
+
+        No explicit inputs. Use the initialized fields documented on :class:`BacktrackingOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this BacktrackingOptions instance in place. Return no value.
         """
         _normalize_real_fields(self)
         if not 0.0 < self.sufficient_decrease_fraction < 1.0:
@@ -256,7 +270,19 @@ def golden_section_search(
         starting_value = _as_real_scalar(starting_value, name="starting_value")
 
     def trial_point(step: float) -> FloatArray:
-        """Return the design at ``step``; clipping removes a last-bit rounding past a bound."""
+        """Return the design at ``step``; clipping removes a last-bit rounding past a bound.
+
+        Parameters
+        ----------
+        step : float
+            Nonnegative line multiplier selected within the current search interval.
+
+        Returns
+        -------
+        FloatArray
+            Design vector start + step * search_direction, with shape (n_variables,). Apply bounds
+            when supplied.
+        """
         trial = start + step * search_direction
         return trial if bounds is None else bounds.clip(trial)[0]
 
@@ -472,6 +498,28 @@ def _line_search_record(
     Independent storage prevents later changes from altering previous search evidence.
     ``point`` is the evaluated design at ``step``, clipped to the bounds when the search has
     them.
+
+    Parameters
+    ----------
+    iteration : int
+        Nonnegative trial identifier in the current line search.
+    search_type : str
+        Trace label identifying the search phase or stopping condition.
+    step : float
+        Line multiplier used at this recorded design.
+    point : FloatArray
+        Evaluated real design vector with shape (n_variables,).
+    objective : float | None
+        Evaluated scalar merit, including a positive-infinity barrier rejection, or None when
+        unavailable.
+    left, right : float
+        Endpoints of the working multiplier interval recorded for this trial.
+
+    Returns
+    -------
+    LineSearchIteration
+        Trace record containing an independent design copy and the supplied objective and interval
+        evidence.
     """
 
     return LineSearchIteration(

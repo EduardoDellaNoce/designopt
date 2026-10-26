@@ -109,6 +109,11 @@ def _require_representable(values: FloatArray, quantity: str) -> None:
     quantity : str
         Name of the quantity in the error message.
 
+    Returns
+    -------
+    None
+        No return value.
+
     Raises
     ------
     ValueError
@@ -166,6 +171,8 @@ class RegressionMetrics(ImmutableArrayRecord):
     @property
     def mean_error(self) -> FloatArray:
         """Mean residual, identical to ``mean_bias_error`` by definition.
+
+        No call-time inputs.
 
         Returns
         -------

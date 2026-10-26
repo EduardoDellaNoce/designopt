@@ -174,6 +174,8 @@ def test_multifidelity_substitution() -> None:
     low = CircleEvaluator()
 
     class High:
+        """Return a satisfied -2 deficit to identify rows replaced by high-fidelity evaluation."""
+
         def evaluate(self, samples: FloatArray) -> DesignEvaluation:
             """Return a satisfied deficit of -2 for each selected high-fidelity row.
 
@@ -226,6 +228,8 @@ def test_multifidelity_calls_every_decision_with_sample_and_evaluation() -> None
     """
 
     class Fixed:
+        """Shift the first coordinate into opposite performance and physical deficit signs."""
+
         def __init__(self, offset: float) -> None:
             """Store the controlled offset used by both requirement channels.
 

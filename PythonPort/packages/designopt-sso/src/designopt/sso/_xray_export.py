@@ -538,6 +538,11 @@ def _require_new_destination(path: Path) -> None:
     path : Path
         Validated export destination.
 
+    Returns
+    -------
+    None
+        No return value.
+
     Raises
     ------
     FileExistsError
@@ -553,7 +558,19 @@ def _require_new_destination(path: Path) -> None:
 
 
 def _projection_row_count(session: XRaySession) -> int:
-    """Return the number of retained projection sample rows."""
+    """Return the number of retained projection sample rows.
+
+    Parameters
+    ----------
+    session : XRaySession
+        Session with zero or more retained pair projections.
+
+    Returns
+    -------
+    int
+        Sum of projection sample-row counts. Rows repeated across pairs count once
+        for each retained projection; an empty session contributes zero.
+    """
     return sum(int(projection.samples.shape[0]) for projection in session.projections)
 
 
@@ -569,6 +586,11 @@ def _validate_export_freshness(session: XRaySession, *, include_optimization: bo
         Session to export.
     include_optimization : bool, default=True
         True for a combined archive.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------

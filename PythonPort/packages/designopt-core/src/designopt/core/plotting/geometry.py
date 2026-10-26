@@ -10,6 +10,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, cast
 
 import numpy as np
@@ -334,7 +335,7 @@ def plot_ellipsoid_3d(
     *,
     number_points: int = 100,
     **surface_options: object,
-) -> object:
+) -> Poly3DCollection:
     """Plot a rotated ellipsoid using an ``N``-by-``N`` angular grid.
 
     Scale spherical coordinates by the semi-axes, then apply the rotation and center
@@ -360,7 +361,7 @@ def plot_ellipsoid_3d(
 
     Returns
     -------
-    matplotlib.collections.Collection
+    mpl_toolkits.mplot3d.art3d.Poly3DCollection
         Surface graphics object returned by Matplotlib.
 
     Raises
@@ -397,20 +398,20 @@ def plot_ellipsoid_3d(
 
 
 def plot_sphere_3d(
-    axes: Axes,
+    axes: Axes3D,
     center: ArrayLike,
     radius: float,
     *,
     number_points: int = 100,
     **surface_options: object,
-) -> object:
+) -> Poly3DCollection:
     """Plot a sphere as a Matplotlib three-dimensional surface.
 
     Equal ellipsoid semi-axes produce a spherical angular grid.
 
     Parameters
     ----------
-    axes : matplotlib.axes.Axes
+    axes : mpl_toolkits.mplot3d.axes3d.Axes3D
         Three-dimensional destination axes modified in place.
     center : array_like
         Finite three-value sphere center.
@@ -423,7 +424,7 @@ def plot_sphere_3d(
 
     Returns
     -------
-    object
+    mpl_toolkits.mplot3d.art3d.Poly3DCollection
         Matplotlib surface graphics object.
 
     Raises
@@ -498,8 +499,8 @@ def plot_line_with_shaded_region(
     upper_difference: ArrayLike,
     lower_difference: ArrayLike | None = None,
     *,
-    line_options: dict[str, Any] | None = None,
-    region_options: dict[str, Any] | None = None,
+    line_options: Mapping[str, object] | None = None,
+    region_options: Mapping[str, object] | None = None,
 ) -> tuple[Line2D, PolyCollection]:
     """Plot a line and shade its upper and lower difference bounds.
 
@@ -512,8 +513,8 @@ def plot_line_with_shaded_region(
     x, line, upper_difference, lower_difference : array_like
         Equal-length finite vectors: coordinates, center line, and difference bands.
         ``lower_difference`` defaults to ``upper_difference``.
-    line_options, region_options : dict, optional
-        Properties for the line and filled collection.
+    line_options, region_options : mapping of str to object, optional
+        Properties for the line and filled collection. None uses the default properties.
 
     Returns
     -------
@@ -547,6 +548,9 @@ def plot_line_with_shaded_region(
     region_defaults.update(region_options or {})
     region = PolyCollection([polygon], **region_defaults)
     axes.add_collection(region)
-    (line_artist,) = axes.plot(x_values, y_values, **(line_options or {}))
+    # Matplotlib combines typed plot keywords with open-ended artist properties.
+    # Keep its heterogeneous keyword boundary separate from the public mapping type.
+    line_properties: dict[str, Any] = dict(line_options or {})
+    (line_artist,) = axes.plot(x_values, y_values, **line_properties)
     axes.autoscale_view()
     return line_artist, region

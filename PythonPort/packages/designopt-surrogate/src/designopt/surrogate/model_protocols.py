@@ -262,6 +262,21 @@ class Prediction(ImmutableArrayRecord):
 
     def __post_init__(self) -> None:
         # Check finiteness first, so an overflow names its cause and not the array format.
+        """Validate prediction matrices and retain independent read-only arrays.
+
+        No call-time inputs.
+
+        Read ``mean``, optional ``standard_deviation``, and ``uncertainty_kind``.
+        Normalize finite real predictions to sample-major matrices. Supplied deviations
+        are finite, nonnegative, and the same shape as the mean. The uncertainty kind is
+        response, latent, or None. Store independent read-only arrays. None means that
+        the model did not report uncertainty; it does not mean zero uncertainty.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         raw_mean = _real_numeric_array(self.mean, "mean")
         if not np.all(np.isfinite(raw_mean)):
             raise ValueError(
@@ -577,6 +592,8 @@ class RetainedPredictionModel(PredictionModel, Protocol):
     def design_samples(self) -> FloatArray | None:
         """Return the accepted input designs, or None before fitting.
 
+        No call-time inputs.
+
         Returns
         -------
         ndarray of shape (n_samples, n_dimensions) or None
@@ -588,6 +605,8 @@ class RetainedPredictionModel(PredictionModel, Protocol):
     @property
     def measures(self) -> FloatArray | None:
         """Return the paired responses, or None before fitting.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -639,6 +658,8 @@ class SurrogateModel(UpdatingModel, Protocol):
     def design_samples(self) -> FloatArray | None:
         """Return the fitted input designs, or ``None`` before fitting.
 
+        No call-time inputs.
+
         Returns
         -------
         ndarray of shape (n_training_samples, n_dimensions) or None
@@ -650,6 +671,8 @@ class SurrogateModel(UpdatingModel, Protocol):
     @property
     def measures(self) -> FloatArray | None:
         """Return fitted output measures, or ``None`` before fitting.
+
+        No call-time inputs.
 
         Returns
         -------

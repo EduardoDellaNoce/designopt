@@ -160,23 +160,52 @@ class CutDiagnostics(ImmutableArrayRecord):
 
     @property
     def component_measure(self) -> float:
-        """Return the geometric measure of the proposed component region."""
+        """Return the geometric measure of the proposed component region.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        float
+            Finite nonnegative component measure from the lazy measuring callback.
+            The first access can construct geometry and can raise when it is unavailable.
+        """
         return self._measured()[0]
 
     @property
     def total_measure(self) -> float:
-        """Return the product of the component-region measures after the cut."""
+        """Return the product of the component-region measures after the cut.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        float
+            Product of component measures after this proposal. The unchecked product
+            can overflow to positive infinity or NaN.
+        """
         return self._measured()[1]
 
     @property
     def viable_volume(self) -> float | None:
-        """Return the viable-volume estimate; replace an estimating function by its value."""
+        """Return the viable-volume estimate; replace an estimating function by its value.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        float or None
+            Estimated full-design viable volume, or None when unavailable. A supplied
+            zero-argument estimator runs once; later accesses reuse its scalar result.
+        """
         if callable(self.viable_volume_source):
             object.__setattr__(self, "viable_volume_source", float(self.viable_volume_source()))
         return cast(float | None, self.viable_volume_source)
 
     def _measured(self) -> tuple[float, float]:
         """Return the two measures; replace a measuring function by its values.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -295,7 +324,19 @@ class ComponentTrimmingControls:
     retain_diagnostics: bool = True
 
     def __post_init__(self) -> None:
-        """Require each control to have its documented type and range."""
+        """Require each control to have its documented type and range.
+
+        No call-time inputs.
+
+        Read ``maximum_passes`` and ``retain_diagnostics`` from this record.
+        The pass cap is a positive non-Boolean integer or None. The retention flag is Boolean.
+        None leaves the pass count uncapped; it does not change the pass chooser.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if self.maximum_passes is not None and (
             isinstance(self.maximum_passes, bool)
             or not isinstance(self.maximum_passes, int)
@@ -385,7 +426,16 @@ def _diagnostic_ranking(
     """
 
     def viable_volume() -> float:
-        """Return the viable-volume estimate, or raise when it is unavailable."""
+        """Return the viable-volume estimate, or raise when it is unavailable.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        float
+            The enclosing diagnostic's viable-volume estimate. Raise ValueError if it
+            is None, because this ranking rule requires a volume estimate.
+        """
         value = diagnostic.viable_volume
         if value is None:
             raise ValueError("VolumeInsideViable requires the viable-volume estimate")
@@ -821,7 +871,16 @@ class _TrialRegion:
     result: CandidateRegion | None = None
 
     def __call__(self) -> CandidateRegion | None:
-        """Return the trial region of the proposal, building it on the first call."""
+        """Return the trial region of the proposal, building it on the first call.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        CandidateRegion or None
+            Cached proposed region, or None when trial reconstruction is unavailable.
+            The first call applies the cut; later calls reuse that result.
+        """
         if not self.built:
             self.result = _apply_region_trimming(
                 self.region, self.local, self.labels, (self.cut,), work=self.work, trial=True
@@ -844,7 +903,15 @@ class _TrimWork:
     apply_seconds: float = 0.0
 
     def timings(self) -> TrimmingTimings:
-        """Return the accumulated propose, rank, and apply seconds."""
+        """Return the accumulated propose, rank, and apply seconds.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        TrimmingTimings
+            Accumulated elapsed seconds for proposal construction, ranking, and application.
+        """
         return TrimmingTimings(self.propose_seconds, self.rank_seconds, self.apply_seconds)
 
 
@@ -971,7 +1038,17 @@ def _measure_on_demand(
     """
 
     def measures() -> tuple[float, float]:
-        """Build the trial region on first use and return its product measures."""
+        """Build the trial region on first use and return its product measures.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        tuple[float, float]
+            Finite nonnegative component measure and unchecked full-region product.
+            Build trial geometry lazily. Raise TrimmingGeometryUnavailableError when
+            reconstruction returns None.
+        """
         region = trial()
         if region is None:
             raise TrimmingGeometryUnavailableError("trial geometry of a proposal is unavailable")
@@ -1427,7 +1504,21 @@ def trim_components(
     chooser = optimal_choice or choose_component_trim_result
 
     def prefers(incumbent: ComponentTrimResult | None, candidate: ComponentTrimResult) -> bool:
-        """Apply the pass chooser and require a Boolean answer."""
+        """Apply the pass chooser and require a Boolean answer.
+
+        Parameters
+        ----------
+        incumbent : ComponentTrimResult or None
+            Current pass choice, or None before the first choice.
+        candidate : ComponentTrimResult
+            Proposed alternative from the current pass.
+
+        Returns
+        -------
+        bool
+            True when the configured chooser prefers candidate. Accept Python or NumPy
+            Boolean answers; raise TypeError for other types.
+        """
         answer = chooser(incumbent, candidate)
         if not isinstance(answer, (bool, np.bool_)):
             raise TypeError("optimal_choice must return bool")

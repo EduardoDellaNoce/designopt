@@ -137,7 +137,24 @@ class MappingResult(ImmutableArrayRecord):
     )
 
     def __post_init__(self) -> None:
-        """Validate measure matrices and require a common sample count."""
+        """Validate optional measure matrices and store independent snapshots.
+
+        No input arguments. Read ``performance``, ``physical_feasibility``, and opaque
+        ``metadata`` from this record.
+
+        Returns
+        -------
+        None
+            Keep absent groups as ``None``. Store supplied groups as read-only real matrices
+            with a shared sample count. Invalid ranks, NaN, or unequal row counts raise
+            ``ValueError``. Metadata remains the original object.
+
+        Notes
+        -----
+        A zero-column matrix still declares its row count. Signed infinities remain explicit
+        response signals, so finiteness is not required. Copies isolate stored measures from
+        later input writes.
+        """
         row_count: int | None = None
         for name in ("performance", "physical_feasibility"):
             value = getattr(self, name)
@@ -258,7 +275,23 @@ class CallableMapping:
     feasibility_parameter_mode: str | None = None
 
     def __post_init__(self) -> None:
-        """Validate supplied functions, then store the parameter modes in lower case."""
+        """Validate callbacks and normalize parameter-mode names.
+
+        No input arguments. Read ``system_function``, optional ``feasibility_function``,
+        ``parameter_mode``, and optional ``feasibility_parameter_mode`` from this mapping.
+
+        Returns
+        -------
+        None
+            Store accepted modes in lower case. Noncallable functions or nontext modes raise
+            ``TypeError``. Unknown modes raise ``ValueError``.
+
+        Notes
+        -----
+        Modes select omitted, single-object, or expanded parameter passing. ``None`` keeps the
+        feasibility mode inherited from the system mode. Parameters and callbacks remain
+        borrowed. This method does not evaluate a model or validate its returned measures.
+        """
 
         if not callable(self.system_function):
             raise TypeError("system_function must be callable")
@@ -278,6 +311,8 @@ class CallableMapping:
 
     def configuration_snapshot(self) -> tuple[Mapping[str, object], bool]:
         """Declare callback inputs separately from evaluation runtime state.
+
+        No input arguments.
 
         Returns
         -------
@@ -302,6 +337,8 @@ class CallableMapping:
 
     def clone_configuration(self) -> CallableMapping:
         """Copy base adapter inputs or preserve an undeclared subclass reference.
+
+        No input arguments.
 
         Returns
         -------
@@ -778,7 +815,23 @@ class SurrogateMapping:
     feasibility_trusted_range: FloatArray | None = None
 
     def __post_init__(self) -> None:
-        """Validate each trusted range and store it as a read-only ``(2, n)`` array."""
+        """Validate trusted ranges and store independent, read-only range arrays.
+
+        No input arguments. Read optional ``performance_trusted_range`` and
+        ``feasibility_trusted_range`` from this mapping.
+
+        Returns
+        -------
+        None
+            Store each supplied range as a real ``(2, n_dimensions)`` matrix without NaN.
+            Invalid shapes or complex values raise ``ValueError``. Keep absent ranges as None.
+
+        Notes
+        -----
+        Rows contain lower and upper bounds. Infinite bounds are allowed. Reversed bounds
+        define an empty range. Response-time range checks select which designs reach each
+        model; this method does not certify prediction accuracy.
+        """
         for name in ("performance_trusted_range", "feasibility_trusted_range"):
             value = getattr(self, name)
             if value is not None:
@@ -1021,7 +1074,23 @@ class FixedVariableMapping:
     fixed_values: object
 
     def __post_init__(self) -> None:
-        """Validate the full design width and the fixed-variable indices and values."""
+        """Validate the full design width and the fixed-variable indices and values.
+
+        No input arguments. Read ``n_dimension``, ``fixed_indices``, and ``fixed_values``
+        from this mapping. The underlying ``mapping`` remains borrowed.
+
+        Returns
+        -------
+        None
+            Store integer index and real value vectors of equal length. Invalid widths,
+            repeated or out-of-range indices, and nonfinite values raise ``ValueError``.
+
+        Notes
+        -----
+        ``n_dimension`` must be a positive non-Boolean integer. Distinct indices start at zero.
+        Each fixed value restores one full-design column before evaluation. Validators can
+        reuse input storage; this method does not make immutable snapshots.
+        """
         if (
             isinstance(self.n_dimension, (bool, np.bool_))
             or not isinstance(self.n_dimension, (int, np.integer))
@@ -1040,6 +1109,8 @@ class FixedVariableMapping:
     @property
     def free_indices(self) -> IntArray:
         """Return the sorted indices starting at zero of the free design variables.
+
+        No input arguments.
 
         Returns
         -------
@@ -1362,7 +1433,25 @@ class ContinuousVariableMapping:
     )
 
     def __post_init__(self) -> None:
-        """Validate interpolation grids, fixed support points, and interpolation options."""
+        """Prepare free interpolation locations and consistent fixed support points.
+
+        No input arguments. Read ``parameter_points``, optional ``fixed_points``, and
+        ``interpolation_options`` from this mapping.
+
+        Returns
+        -------
+        None
+            Store finite real location vectors, fixed location/value pairs, and a copied
+            option dictionary. Invalid grids, missing support, or conflicting fixed values
+            raise ``ValueError``. No system response or interpolator is evaluated here.
+
+        Notes
+        -----
+        Free locations must increase strictly. Sort and merge equal fixed locations only when
+        their values agree exactly. Remove free locations covered by a fixed point, so one
+        location cannot expose two independent design values. Each variable must retain at
+        least one free or fixed point. An interpolator can impose further requirements.
+        """
         points = tuple(as_vector(value, name="parameter_points") for value in self.parameter_points)
         if not points or any(np.any(np.diff(value) <= 0.0) for value in points):
             raise ValueError("each continuous variable needs increasing parameter points")
@@ -1396,6 +1485,8 @@ class ContinuousVariableMapping:
     @property
     def n_discrete_values(self) -> int:
         """Count the free nodal values exposed to callers.
+
+        No input arguments.
 
         Returns
         -------

@@ -42,6 +42,11 @@ def validate_geometry_comparable(region: CandidateRegion) -> None:
     region : CandidateRegion
         Candidate produced by a component factory.
 
+    Returns
+    -------
+    None
+        No return value.
+
     Raises
     ------
     TypeError
@@ -532,6 +537,11 @@ def _preflight_convex_distance(
         Optional linear-program count budget.
     symmetric : bool
         Count both directions when calculating a symmetric set change.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------

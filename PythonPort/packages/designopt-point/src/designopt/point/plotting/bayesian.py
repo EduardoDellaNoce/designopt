@@ -106,6 +106,16 @@ def _tol_color(name: str) -> tuple[float, float, float]:
     """Return a named Paul Tol bright color as three red, green, and blue component values.
 
     Convert the palette's three components into a red, green, blue (RGB) tuple.
+
+    Parameters
+    ----------
+    name : str
+        Named color accepted by color_palette_tol in the Paul Tol palette.
+
+    Returns
+    -------
+    tuple[float, float, float]
+        Red, green, and blue components in the interval [0, 1].
     """
     channels = np.asarray(color_palette_tol(name), dtype=np.float64).reshape(-1)
     return float(channels[0]), float(channels[1]), float(channels[2])
@@ -318,7 +328,24 @@ def plot_bayesian_progress_1d(
     plots: list[PlotResult] = []
 
     def finish(figure: Figure, axis: Axes, filename: str) -> None:
-        """Add the legend, then save, retain, or release one completed frame."""
+        """Add the legend, then save, retain, or release one completed frame.
+
+        Parameters
+        ----------
+        figure : Figure
+            Completed frame figure to save, retain, or close under the enclosing plot options.
+        axis : Axes
+            Frame axes receiving an optional lower-left legend.
+        filename : str
+            Frame filename relative to the configured output folder; unused when no folder is
+            configured.
+
+        Returns
+        -------
+        None
+            Optionally save the frame through a temporary sibling file. Append retained figure
+            handles or close the figure according to the configured policy.
+        """
         if include_legend:
             axis.legend(loc="lower left")
         if folder is not None:

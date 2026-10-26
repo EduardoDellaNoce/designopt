@@ -167,6 +167,7 @@ Caller-supplied objects can therefore name that parameter freely.
 `evaluate_samples(function, samples, vectorized=..., output_shape=...)` calls a function once with all rows or once per row.
 An empty per-row batch requires an explicit `output_shape`; without one it raises `ValueError`, because no output layout has been observed.
 The declared trailing dimensions are preserved. `output_shape=()` declares a scalar result stored as one column.
+A response vector becomes one output column for multiple samples, or one output row for a single sample.
 
 ### Mapping adapters
 

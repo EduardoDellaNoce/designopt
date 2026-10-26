@@ -99,7 +99,20 @@ class BatchCase(ImmutableArrayRecord):
     options: Mapping[str, object]
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        Read ``id``, ``reference_id``, and ``options`` from this case.
+        The case identifier is nonempty text. The reference identifier is text and may be
+        empty. Options form a mapping with string keys. Independent read-only copies keep
+        caller changes from changing the recorded case.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if not isinstance(self.id, str) or not self.id.strip():
             raise ValueError("batch case ID must not be empty")
         if not isinstance(self.reference_id, str):
@@ -274,7 +287,20 @@ class BatchCaseLimits:
     maximum_function_evaluations: int | None = None
 
     def __post_init__(self) -> None:
-        """Require integer limits in their documented ranges."""
+        """Require integer limits in their documented ranges.
+
+        No call-time inputs.
+
+        Read ``sample_count``, ``maximum_iterations``, and ``maximum_function_evaluations``.
+        Each limit may be None. Otherwise sample count is a positive non-Boolean integer;
+        iteration and function-evaluation caps are nonnegative non-Boolean integers.
+        None leaves the corresponding case-table limit unspecified.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         for name, minimum in (
             ("sample_count", 1),
             ("maximum_iterations", 0),

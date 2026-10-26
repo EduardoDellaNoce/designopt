@@ -74,7 +74,21 @@ class PlanarTrimmingOptions:
     maximum_candidates: int | None = None
 
     def __post_init__(self) -> None:
-        """Normalize the reference selector and reject invalid proposal settings."""
+        """Normalize the reference selector and reject invalid proposal settings.
+
+        No call-time inputs.
+
+        Read ``reference_designs``, ``trimming_slack``, ``maximum_candidates``, Boolean
+        proposal flags, and optional tolerance. Normalize the selector to a documented
+        reference mode. Slack lies in [0, 1], a supplied candidate cap is positive, and
+        a supplied tolerance is finite and nonnegative. These settings select proposals;
+        construction does not evaluate their retained-region measures.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if not isinstance(self.reference_designs, str):
             raise TypeError("reference_designs must be str")
         mode = self.reference_designs.casefold().replace("_", "-")
@@ -143,7 +157,20 @@ class CornerTrimmingOptions:
     maximum_candidates: int | None = None
 
     def __post_init__(self) -> None:
-        """Normalize the corner selector and reject invalid proposal settings."""
+        """Normalize the corner selector and reject invalid proposal settings.
+
+        No call-time inputs.
+
+        Read ``corners_to_test``, ``trimming_slack``, optional ``maximum_candidates``, and
+        Boolean proposal flags. Normalize the selector to all or away. Slack lies in
+        [0, 1] and a supplied candidate cap is positive. The controls define which
+        corner cuts to consider without changing membership evidence.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if not isinstance(self.corners_to_test, str):
             raise TypeError("corners_to_test must be str")
         mode = self.corners_to_test.casefold().replace("_", "-")
@@ -174,6 +201,11 @@ def _validate_slack(value: float) -> None:
     value : float
         Trimming slack. Zero moves the cut fully toward the nearest allowed kept-side limit,
         and one leaves the cut at the removed target; see ``trimming_slack`` in the options.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------

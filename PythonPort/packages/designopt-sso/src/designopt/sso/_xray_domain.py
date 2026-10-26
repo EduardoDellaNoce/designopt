@@ -244,6 +244,13 @@ class XRayDomain:
     def __post_init__(self) -> None:
         """Validate and normalize the initial configuration.
 
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
         Notes
         -----
         Each assignment below passes through ``__setattr__``, so construction counts as
@@ -280,6 +287,11 @@ class XRayDomain:
         value : object
             Proposed field value.
 
+        Returns
+        -------
+        None
+            No return value.
+
         Raises
         ------
         TypeError, ValueError
@@ -311,16 +323,36 @@ class XRayDomain:
 
     @property
     def identity(self) -> str:
-        """Return the identifier of this domain; a snapshot keeps it, a new domain differs."""
+        """Return the identifier of this domain; a snapshot keeps it, a new domain differs.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        str
+            Domain identifier. A computation snapshot retains this identifier; a newly
+            constructed domain receives its own identifier.
+        """
         return self._identity
 
     @property
     def revision(self) -> int:
-        """Return the number of accepted assignments to computation inputs."""
+        """Return the number of accepted assignments to computation inputs.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        int
+            Nonnegative revision count incremented by accepted assignments to computation
+            inputs. Result freshness compares this count with the saved revision.
+        """
         return self._revision
 
     def configuration_snapshot(self) -> tuple[Mapping[str, object], bool]:
         """Declare the computation inputs for result freshness checks.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -359,6 +391,8 @@ class XRayDomain:
     def snapshot(self) -> XRayDomain:
         """Return a copy with the same identity and revision for isolated computation.
 
+        No call-time inputs.
+
         A projection or optimization computes on the copy, for example in a GUI worker thread,
         so later edits of this domain do not change a running computation. The shared identity
         and revision let the caller check whether the result still describes the current
@@ -386,7 +420,16 @@ class XRayDomain:
 
     @property
     def design_space(self) -> Box:
-        """Return the outer design-space box in variable order."""
+        """Return the outer design-space box in variable order.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        Box
+            Outer finite bounds, one coordinate per variable in declaration order.
+            Raise RuntimeError if the domain has no variables.
+        """
         self._require_variables()
         return Box(
             np.asarray([item.lower for item in self.variables]),
@@ -395,7 +438,16 @@ class XRayDomain:
 
     @property
     def solution_box(self) -> Box:
-        """Return the current solution box in variable order."""
+        """Return the current solution box in variable order.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        Box
+            Current finite solution bounds in variable order, contained in the design
+            space. Raise RuntimeError if the domain has no variables.
+        """
         self._require_variables()
         return Box(
             np.asarray([item.box_lower for item in self.variables]),
@@ -404,6 +456,8 @@ class XRayDomain:
 
     def _active_mask(self) -> np.ndarray:
         """Return the activation of each quantity of interest as a Boolean vector.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -427,6 +481,11 @@ class XRayDomain:
             Option values keyed by option field names, such as ``number_samples_per_plot``.
         **kwargs : object
             Further option values. They replace entries of ``options`` with the same field.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Raises
         ------
@@ -468,6 +527,11 @@ class XRayDomain:
         variables : Sequence[DesignVariable | Mapping[str, object]]
             Variables in model column order. A mapping accepts field or workbook names.
 
+        Returns
+        -------
+        None
+            No return value.
+
         Notes
         -----
         Pairs that stay valid are kept; otherwise every two-variable combination is
@@ -492,6 +556,11 @@ class XRayDomain:
         ----------
         quantities : Sequence[QuantityOfInterest | Mapping[str, object]]
             Quantities in evaluator output column order.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         normalized = _records(
             quantities, QuantityOfInterest, _quantity_from_mapping, "quantity-of-interest"
@@ -508,6 +577,11 @@ class XRayDomain:
         ----------
         parameters : Sequence[DesignParameter | Mapping[str, object]]
             Parameters in the order of the vector that a function evaluator receives.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         self.parameters = _records(
             parameters, DesignParameter, _parameter_from_mapping, "design-parameter"
@@ -521,6 +595,11 @@ class XRayDomain:
         pairs : object | None
             Ordered pairs. ``None`` or an empty sequence selects every two-variable
             combination.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Notes
         -----
@@ -537,6 +616,11 @@ class XRayDomain:
         ----------
         box : Box | array_like
             A ``Box`` or a two-row array with the lower bounds first.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         self.variables = self._solution_variables(box)
 
@@ -607,6 +691,8 @@ class XRayDomain:
     def effective_evaluator(self) -> Evaluator:
         """Return the optimizer evaluator: declared limits with inactive quantities disabled.
 
+        No call-time inputs.
+
         Returns
         -------
         Evaluator
@@ -628,6 +714,8 @@ class XRayDomain:
 
     def limit_evaluator(self) -> Evaluator:
         """Return the evaluator that applies the declared limits of every quantity.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -808,7 +896,15 @@ class XRayDomain:
         return value
 
     def _require_variables(self) -> None:
-        """Raise RuntimeError for a domain without design variables."""
+        """Raise RuntimeError for a domain without design variables.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if not self.variables:
             raise RuntimeError("Box X-Ray domain does not define design variables")
 
@@ -822,6 +918,11 @@ class XRayDomain:
         ----------
         other : XRayDomain
             Validated domain whose constructor fields are copied.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         for item in fields(self):
             if item.init:
@@ -831,7 +932,19 @@ class XRayDomain:
 def _requirement_key(
     quantities: Sequence[QuantityOfInterest],
 ) -> tuple[tuple[str, float, float, bool], ...]:
-    """Return the quantity values that change deficits: name, limits, and activation."""
+    """Return the quantity values that change deficits: name, limits, and activation.
+
+    Parameters
+    ----------
+    quantities : Sequence[QuantityOfInterest]
+        Ordered quantity definitions whose limits determine deficits.
+
+    Returns
+    -------
+    tuple of tuple[str, float, float, bool]
+        Name, lower limit, upper limit, and activation of each quantity, in input
+        order. Display labels and colors do not affect this requirement key.
+    """
     return tuple((item.name, item.lower, item.upper, item.active) for item in quantities)
 
 
@@ -844,6 +957,11 @@ def _validate_physical_limits(lower: object, upper: object) -> None:
     ----------
     lower, upper : object
         Scalar or per-quantity physical limits; infinities mean unbounded sides.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------
@@ -983,6 +1101,22 @@ def _mapping_value(mapping: Mapping[str, object], *names: str, default: object =
     """Return the value of the first matching field name, compared without case or punctuation.
 
     Return ``default`` when no name matches.
+
+    Parameters
+    ----------
+    mapping : Mapping[str, object]
+        Record fields with text keys.
+    *names : str
+        Candidate names in precedence order. Match after case folding and removal
+        of characters other than lowercase ASCII letters and digits.
+    default : object, default=""
+        Value returned when no normalized candidate name matches.
+
+    Returns
+    -------
+    object
+        Value of the first matching requested name, or default. If source keys
+        normalize equally, the last source entry wins.
     """
     normalized = {re.sub(r"[^a-z0-9]", "", key.casefold()): value for key, value in mapping.items()}
     for name in names:
@@ -1209,12 +1343,35 @@ def _real_float(value: object, name: str) -> float:
 
 
 def _text(value: object) -> str:
-    """Return ``str(value)``, or empty text for None; the text is not trimmed."""
+    """Return ``str(value)``, or empty text for None; the text is not trimmed.
+
+    Parameters
+    ----------
+    value : object
+        Cell or record value. None represents absent text.
+
+    Returns
+    -------
+    str
+        Untrimmed string representation, or the empty string for None.
+    """
     return "" if value is None else str(value)
 
 
 def _optional_text(value: object) -> str | None:
-    """Return the text, or None for empty text so that a record applies its default label."""
+    """Return the text, or None for empty text so that a record applies its default label.
+
+    Parameters
+    ----------
+    value : object
+        Optional cell or record text value.
+
+    Returns
+    -------
+    str or None
+        Untrimmed text, or None when conversion produces an empty string. Whitespace
+        remains text, so only absent or empty values request the record's default label.
+    """
     text = _text(value)
     return text if text else None
 
@@ -1267,6 +1424,17 @@ def _python_keyword(name: str) -> str:
     """Convert an option name to lowercase words joined by underscores.
 
     A capital letter starts a new word; spaces and hyphens become underscores.
+
+    Parameters
+    ----------
+    name : str
+        Option name in mixed case, with optional spaces or hyphens.
+
+    Returns
+    -------
+    str
+        Case-folded name with word boundaries represented by single underscores.
+        Each noninitial capital starts a word; adjacent separators collapse.
     """
     text = re.sub(r"(?<!^)(?=[A-Z])", "_", name).replace("-", "_").replace(" ", "_")
     return re.sub(r"_+", "_", text).casefold()

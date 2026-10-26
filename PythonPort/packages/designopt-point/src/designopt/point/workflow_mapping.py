@@ -646,30 +646,46 @@ def _optimize_mapped_quantities(
 
     Parameters
     ----------
-    response, initial_design, lower, upper, objective
-        Function returning the response parts of full designs, the full initial design, bounds,
-        and the response-to-objective mapper.
-    inequality, equality
-        Optional response-to-constraint mappers using one usable sample per row.
-    fixed_variables
-        Boolean mask selecting coordinates held at their initial values.
-    solver, options
-        Selected optimizer and its native typed controls.
-    response_retention, maximum_response_records
-        Raw response retention policy and optional retained-record limit.
-    evaluation_budget
-        Optional total cap on the solver callback rows, objective and constraint rows together.
-    objective_width
-        Known output columns or None when the quantity mapper must declare its width.
-    noisy_repeat_evaluations
-        True disables response reuse during the solve and qualifies the returned design with one
-        fresh final observation.
-    constraint_tolerance
-        Finite nonnegative residual allowance of the final noisy-observation check, or None for
-        the tolerance of the solver's own feasibility verdict.
-    physical_feasibility_check
-        True (performance score) also requires every raw physical deficit of the qualifying
-        observation to be at most zero.
+    response : Callable[[FloatArray], _ResponseParts]
+        Full-design response callback returning performance, physical-feasibility, and auxiliary
+        response channels for the same sample rows.
+    initial_design : object
+        One finite full-design vector or row with shape (1, n_variables), inside the bounds.
+        An empty start has shape (0, n_variables); compatible solvers generate their own starts.
+    lower, upper : object
+        Real ordered bounds for all variables or only free variables. An empty start requires
+        full bounds. Outward infinite endpoints require support from the selected solver.
+    objective : Callable[[FloatArray, FloatArray], FloatArray | float]
+        Mapper from performance and physical-feasibility rows to objective columns. A scalar
+        result represents one design and one objective.
+    inequality, equality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
+        Optional response-to-residual mappers, with one usable sample per row. Inequality
+        residuals must be nonpositive; equality residuals must be zero, within their tolerance.
+    fixed_variables : object | None
+        Boolean vector with shape (n_variables,). True holds a coordinate at its initial value.
+        None leaves every coordinate free. At least one coordinate must remain free.
+    solver : str | SolverFunction
+        Selected scalar optimizer name or callable. The default selects scipy-minimize.
+    options : SolverOptions | None
+        Selected optimizer's native controls, or None for its defaults.
+    response_retention : {'none', 'metrics', 'all'}
+        Retain no response history, mapped metrics only, or all response channels. The default
+        retains metrics; deterministic latest-response reuse works under every policy.
+    maximum_response_records : int | None
+        Optional positive cap on retained response records. None retains every selected record.
+    evaluation_budget : EvaluationBudget | None
+        Optional total cap on solver callback rows, objective and constraint rows together.
+    objective_width : int | None
+        Known objective-column count, or None to learn the width from the objective mapper.
+    noisy_repeat_evaluations : bool
+        True disables response reuse and qualifies the design with a fresh final observation.
+        The default false reuses deterministic response evidence.
+    constraint_tolerance : float | None
+        Finite nonnegative residual allowance for the final noisy-observation check, or None for
+        the tolerance associated with the solver's own feasibility verdict.
+    physical_feasibility_check : bool
+        True also requires every raw physical deficit in the qualifying observation to be
+        nonpositive. The performance-score entry point enables this final check.
 
     Returns
     -------
@@ -1031,6 +1047,31 @@ class _ResponseCache:
         An empty start (zero initial rows) has no fixed coordinate, so its reference row is a
         placeholder that :meth:`expand` always overwrites. Retained records and callback row
         totals remain separate from the reusable latest response. ``noisy`` True disables reuse.
+
+        Parameters
+        ----------
+        response : Callable[[FloatArray], _ResponseParts]
+            Full-design response callback returning mapped metric groups for the same sample rows.
+        initial : FloatArray
+            Initial design matrix with shape (n_starts, n_variables). Its first row supplies
+            fixed-coordinate values.
+        fixed : np.ndarray
+            Boolean mask with shape (n_variables,). True identifies fixed coordinates.
+        retention : {'none', 'metrics', 'all'}
+            Response-history policy. Latest-response reuse remains available for deterministic
+            callbacks under every policy.
+        maximum_records : int | None
+            Positive retained-record cap, or None for no cap.
+        objective_width : int | None
+            Optional known objective-column count. None learns the width from a response.
+        noisy : bool
+            Disable identical-request reuse when true because repeated observations can differ.
+
+        Returns
+        -------
+        None
+            Initialize the reference design, optional objective width, empty history, and zero
+            evaluated-row count.
         """
         if retention not in ("none", "metrics", "all"):
             raise ValueError("response_retention must be none, metrics, or all")

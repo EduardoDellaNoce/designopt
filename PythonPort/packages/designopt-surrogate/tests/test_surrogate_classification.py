@@ -616,6 +616,8 @@ def test_svm_logging_level_controls_records_on_an_injected_logger(
     records: list[logging.LogRecord] = []
 
     class Handler(logging.Handler):
+        """Collect emitted logging records to verify classifier-learning progress messages."""
+
         def emit(self, record: logging.LogRecord) -> None:
             """Append each emitted logging record to the test's captured record list.
 
@@ -709,6 +711,10 @@ def test_resumed_multioutput_svm_broadcasts_scalar_limits_without_copying_model(
     fitted = train_svm_classifier(np.array([[0.0], [1.0]]), np.array([True, False]))
 
     class LiveClassifier:
+        """Forward fitted classifier predictions but reject copying to model live external
+        resources.
+        """
+
         design_samples = fitted.design_samples
         labels = fitted.labels
 
@@ -788,6 +794,10 @@ def test_classifier_query_boundary_precedes_expensive_evaluation(retry: bool) ->
     """
 
     class MalformedClassifier(BoundaryClassifier):
+        """Return a truncated prediction batch until the controlled small-batch retry is
+        permitted.
+        """
+
         def predict(self, designs: np.ndarray) -> ClassificationPrediction:
             """Violate the selected query batch while keeping the other valid.
 

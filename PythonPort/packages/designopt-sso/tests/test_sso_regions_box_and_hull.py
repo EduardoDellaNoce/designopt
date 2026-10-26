@@ -144,6 +144,8 @@ def test_region_rejects_a_stored_box_outside_its_domain(
 def test_bounding_box_fit_and_growth() -> None:
     """Fit only inside rows, then expand the box within its unit domain.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -173,6 +175,8 @@ def test_bounding_box_fit_and_growth() -> None:
 
 def test_bounding_box_generation_slack_update_and_growth() -> None:
     """Generation encloses the two kept points; slack expands only the sampling proposal.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -219,6 +223,8 @@ def test_bounding_box_generation_slack_update_and_growth() -> None:
 
 def test_expanded_fitted_box_samples_new_envelope() -> None:
     """A fitted box's proposal envelope follows its expanded geometry.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -296,6 +302,8 @@ def test_fitting_rejects_corrupt_raw_labels(
 def test_box_fit_rejects_inside_evidence_outside_declared_domain() -> None:
     """An outer-domain row cannot survive as an active inside design.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -315,6 +323,8 @@ def test_box_fit_rejects_inside_evidence_outside_declared_domain() -> None:
 
 def test_box_apply_restricts_old_evidence_and_new_labels_override_duplicates() -> None:
     """Removed history cannot stretch a freshly trimmed sample-backed box.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -344,6 +354,8 @@ def test_box_apply_restricts_old_evidence_and_new_labels_override_duplicates() -
 
 def test_box_trial_copy_ranks_like_the_full_refit_without_evidence() -> None:
     """A box trial copy has the full refit's box, membership, and measure, but no evidence.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -379,6 +391,8 @@ def test_box_trial_copy_ranks_like_the_full_refit_without_evidence() -> None:
 def test_box_outside_only_update_retains_other_history() -> None:
     """An outside-only label update removes its duplicate while preserving other rows.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -402,6 +416,8 @@ def test_box_outside_only_update_retains_other_history() -> None:
 def test_convex_hull_membership() -> None:
     """Distinguish a triangle's interior from a point inside only its bounding box.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -423,6 +439,8 @@ def test_convex_hull_membership() -> None:
 
 def test_convex_hull_shape_marks_only_vertices_and_uses_physical_units() -> None:
     """Retain interior active designs without calling them shape vertices.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -526,6 +544,8 @@ def test_convex_hull_classification_is_translation_and_scale_invariant(
 def test_normalized_anisotropic_hull_is_immutable_and_has_analytic_measure() -> None:
     """Normalization supports a rectangle with widely different units.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -555,6 +575,8 @@ def test_normalized_anisotropic_hull_is_immutable_and_has_analytic_measure() -> 
 def test_balanced_simplex_has_analytic_normalized_measure() -> None:
     """A four-dimensional unit simplex has fraction 1/24 in a unit-volume box.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -581,6 +603,8 @@ def test_balanced_simplex_has_analytic_normalized_measure() -> None:
 def test_subnormal_normalized_hull_reports_unrepresentable_physical_facets() -> None:
     """The finite length cannot justify infinite inverse-width facet coefficients.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -601,6 +625,8 @@ def test_subnormal_normalized_hull_reports_unrepresentable_physical_facets() -> 
 
 def test_thin_normalized_hull_reports_facets_that_disagree_with_its_evidence() -> None:
     """The unit coordinate (y + 1.5) / 3 of this triangle lies near 0.5.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -675,6 +701,8 @@ def test_square_hull_growth_preserves_direction_after_unit_change(
 def test_hull_membership_tolerance_is_retained_and_outer_bounds_stay_hard() -> None:
     """A chosen facet tolerance accepts nearby hull points inside the outer domain.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -703,6 +731,8 @@ def test_hull_pickle_retains_independent_read_only_geometry() -> None:
     """Hull vertices and facets remain independent copies after saving and restoring the
     region.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -727,6 +757,8 @@ def test_hull_pickle_retains_independent_read_only_geometry() -> None:
 
 def test_hull_apply_restricts_history_using_new_inside_evidence() -> None:
     """A new triangle removes old corner evidence while retaining interior history.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -766,6 +798,8 @@ def test_hull_apply_restricts_history_using_new_inside_evidence() -> None:
 def test_hull_inside_only_update_can_use_full_dimensional_history() -> None:
     """A sparse all-inside update merges history without requiring a separate fresh hull.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -793,6 +827,8 @@ def test_hull_inside_only_update_can_use_full_dimensional_history() -> None:
 def test_normalized_hull_apply_preserves_a_full_dimensional_tiny_span() -> None:
     """Normalization keeps a thin physical triangle representable during trimming.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -819,6 +855,8 @@ def test_normalized_hull_apply_preserves_a_full_dimensional_tiny_span() -> None:
 
 def test_pending_hull_is_its_box_and_a_consistent_refresh_keeps_the_box() -> None:
     """A hull initialized from [0.3, 0.7]^2 is that box until evidence removes volume.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -851,6 +889,8 @@ def test_pending_hull_is_its_box_and_a_consistent_refresh_keeps_the_box() -> Non
 def test_flat_pending_hull_has_flat_box_membership_and_zero_measure() -> None:
     """A point seed is the point: it accepts only itself and has measure zero.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -874,6 +914,8 @@ def test_flat_pending_hull_has_flat_box_membership_and_zero_measure() -> None:
 def test_pending_hull_fit_beyond_the_corner_limit_reports_work_limit() -> None:
     """A 17-variable box has 2**17 = 131,072 corners, more than the limit of 100,000.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -894,6 +936,8 @@ def test_pending_hull_fit_beyond_the_corner_limit_reports_work_limit() -> None:
 
 def test_hull_variant_score_policy_changes_the_score_but_not_the_labels() -> None:
     """The point (1.2, 0.5) violates only the facet x <= 1 of the unit square, by 0.2.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -955,6 +999,8 @@ def test_analytical_scores_that_are_not_real_numbers_raise(
 def test_analytical_infinite_scores_keep_their_labels() -> None:
     """Negative infinity is inside and positive infinity is outside.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -974,6 +1020,8 @@ def test_analytical_infinite_scores_keep_their_labels() -> None:
 
 def test_analytical_region_supports_queries_but_rejects_mutation() -> None:
     """Expose the minimal required interface while keeping test-only limits explicit.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1024,6 +1072,8 @@ def test_analytical_region_supports_queries_but_rejects_mutation() -> None:
 
 def test_definition_rejects_nonfinite_evidence() -> None:
     """Public evidence records reject a NaN coordinate at construction.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1089,6 +1139,8 @@ def test_region_update_rejects_nonfinite_design_coordinates(value: float) -> Non
 def test_region_equality_uses_exact_sample_shape_and_content() -> None:
     """Ordinary snapshot equality remains exact rather than numerically approximate.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1107,6 +1159,8 @@ def test_region_equality_uses_exact_sample_shape_and_content() -> None:
 
 def test_component_layout_rejects_lossy_or_incomplete_inputs() -> None:
     """Indices and dimensions are validated before integer conversion.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1132,6 +1186,8 @@ def test_component_layout_rejects_lossy_or_incomplete_inputs() -> None:
 
 def test_component_layout_stores_read_only_snapshots() -> None:
     """Caller aliases and returned arrays cannot change a read-only layout.
+
+    No call-time inputs.
 
     No parameters.
 

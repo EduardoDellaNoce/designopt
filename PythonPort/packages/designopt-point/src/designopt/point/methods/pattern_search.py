@@ -133,6 +133,13 @@ class PatternSearchOptions(ImmutableArrayRecord):
         These factors enlarge successful polls and reduce complete unsuccessful polls.
         Freeze the validated configuration so later caller changes cannot alter it.
 
+        No explicit inputs. Use the initialized fields documented on :class:`PatternSearchOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this PatternSearchOptions instance in place. Return no value.
+
         Raises
         ------
         TypeError, ValueError

@@ -164,6 +164,22 @@ class CascadeForwardSurrogate:
     optimizer_options: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        """Validate cascade-network architecture and optimizer controls.
+
+        No call-time inputs.
+
+        Read optimizer options, nonconvergence policy, hidden-layer sizes, activation,
+        iteration cap, regularization, tolerance, initial weight scale, and random source.
+        Layer sizes and the iteration cap are positive integers. Regularization is
+        nonnegative finite; tolerance and initial scale are positive finite. A random
+        source is a Generator, a nonnegative integer seed, or None. These checks preserve
+        the configured training policy without claiming the later optimizer will converge.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if not isinstance(self.optimizer_options, Mapping):
             raise TypeError("optimizer_options must be a mapping")
         if self.nonconvergence not in ("use_result", "error"):

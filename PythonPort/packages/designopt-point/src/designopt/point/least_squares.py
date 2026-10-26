@@ -91,6 +91,13 @@ class LeastSquaresProblem(ImmutableArrayRecord):
         Require exactly one nonempty design and callable residual and optional Jacobian providers.
         Require bounds with one interval per design variable that contain the starting design.
         Residual methods build one local linear model at this starting design.
+
+        No explicit inputs. Use the initialized fields documented on :class:`LeastSquaresProblem`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this LeastSquaresProblem instance in place. Return no value.
         """
         _normalize_real_fields(self)
         if not callable(self.residual):
@@ -117,6 +124,9 @@ class LeastSquaresProblem(ImmutableArrayRecord):
     @property
     def design_bounds(self) -> Bounds:
         """Design box of the solvers: ``bounds``, or infinite limits when ``bounds`` is None.
+
+        No explicit inputs. Read ``bounds``, ``initial_design`` from this LeastSquaresProblem
+        instance.
 
         Returns
         -------
@@ -197,6 +207,9 @@ class LeastSquaresProblem(ImmutableArrayRecord):
         adapter. It supports common result inspection while residual solvers retain the original
         residual structure.
 
+        No explicit inputs. Read ``design_bounds``, ``evaluation_budget``, ``initial_design``,
+        ``name``, ``objective`` from this LeastSquaresProblem instance.
+
         Returns
         -------
         OptimizationProblem
@@ -261,6 +274,13 @@ class LeastSquaresOptions(ImmutableArrayRecord):
 
         Require discrete counts, finite nonnegative thresholds, and a positive Jacobian step.
         Gradient tolerance certifies stationarity; step tolerance only identifies stalled movement.
+
+        No explicit inputs. Use the initialized fields documented on :class:`LeastSquaresOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this LeastSquaresOptions instance in place. Return no value.
         """
         _normalize_real_fields(self)
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
@@ -306,6 +326,21 @@ class _LeastSquaresEvaluator:
     """
 
     def __init__(self, problem: LeastSquaresProblem, relative_step: float) -> None:
+        """Initialize residual work accounting and the optional hard row cap.
+
+        Parameters
+        ----------
+        problem : LeastSquaresProblem
+            Validated residual problem with an optional total callback-row budget.
+        relative_step : float
+            Positive finite relative step used for finite-difference Jacobian probes.
+
+        Returns
+        -------
+        None
+            Initialize residual and Jacobian counters. Leave the residual dimension unknown until
+            the first evaluation.
+        """
         self.problem = problem
         self.relative_step = relative_step
         budget = problem.evaluation_budget
@@ -395,6 +430,9 @@ class _LeastSquaresEvaluator:
 
         Report residual design evaluations as objective rows and batches, with Jacobian calls as
         gradient work. One-point residual probes make row and batch counts equal.
+
+        No explicit inputs. Read ``jacobian_evaluations``, ``residual_evaluations`` from this
+        _LeastSquaresEvaluator instance.
 
         Returns
         -------

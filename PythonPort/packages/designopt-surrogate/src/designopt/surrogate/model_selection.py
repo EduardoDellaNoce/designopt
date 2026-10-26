@@ -87,6 +87,20 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
     sample_weight: FloatArray | None = None
 
     def __post_init__(self) -> None:
+        """Validate model-selection routing and freeze its metadata.
+
+        No call-time inputs.
+
+        Read optional ``partition``, ``splitter``, ``scorer``, and ``scoring_options``.
+        A fixed partition and a splitter are mutually exclusive. Scoring options require
+        a scorer. Copy retained data into read-only storage. This check prevents ambiguous
+        validation routing; it does not execute a split or estimate generalization error.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if self.partition is not None and self.splitter is not None:
             raise ValueError("model_selection partition and splitter are mutually exclusive")
         if self.scorer is None and self.scoring_options:

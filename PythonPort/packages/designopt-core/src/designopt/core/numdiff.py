@@ -938,26 +938,63 @@ class _CoordinateStencil:
 
     @property
     def perturbed_nodes(self) -> FloatArray:
-        """Return the nodes that differ from the base coordinate, in stencil order."""
+        """Select stencil nodes other than the base coordinate.
+
+        No input arguments. Read stored ``nodes`` and ``has_base``.
+
+        Returns
+        -------
+        numpy.ndarray
+            One-dimensional node vector in stencil order. It can be empty and shares storage
+            with ``nodes``. Skip the base only when it occupies the first position.
+        """
         return self.nodes[int(self.has_base) :]
 
     @property
     def mixed_indices(self) -> NDArray[np.intp]:
-        """Return the indices of the nodes with a nonzero first-derivative weight.
+        """Select nodes with a nonzero first-derivative weight.
 
+        No input arguments. Read the stored first-derivative weights.
+
+        Returns
+        -------
+        numpy.ndarray
+            Integer vector of selected node indices in increasing order, including the base
+            index when its weight is nonzero.
+
+        Notes
+        -----
         Only these nodes enter a mixed Hessian product, because a zero factor makes the product
-        weight zero.
+        weight zero. Exact comparison uses the computed weights without a numerical threshold.
         """
         return np.flatnonzero(self.first != 0.0)
 
     @property
     def mixed_uses_base(self) -> bool:
-        """Return whether the base node has a nonzero first-derivative weight."""
+        """Check whether the base node contributes to mixed derivatives.
+
+        No input arguments. Read stored ``has_base`` and ``first``.
+
+        Returns
+        -------
+        bool
+            True only when the base is present and its first-derivative weight is nonzero.
+            A zero factor cannot contribute to a mixed Hessian product.
+        """
         return self.has_base and bool(self.first[0] != 0.0)
 
     @property
     def mixed_perturbed_nodes(self) -> FloatArray:
-        """Return the perturbed nodes with a nonzero first-derivative weight."""
+        """Select nonbase nodes with a nonzero first-derivative weight.
+
+        No input arguments. Read stored nodes and the selected mixed-derivative indices.
+
+        Returns
+        -------
+        numpy.ndarray
+            Copied one-dimensional node vector in stencil order. It can be empty. Excluding
+            the base avoids scheduling it again among perturbed function evaluations.
+        """
         return self.nodes[self.mixed_indices[int(self.mixed_uses_base) :]]
 
 
@@ -1169,6 +1206,12 @@ def _validate_nodes(
     location : str
         Sample and dimension text used in error messages.
 
+    Returns
+    -------
+    None
+        Return when every physical node is distinct, finite, and represents its intended offset
+        within the stated tolerance. No stencil value is changed.
+
     Raises
     ------
     ValueError
@@ -1361,6 +1404,11 @@ def _require_finite_derivatives(values: FloatArray) -> None:
         Derivatives with the axes (sample, output, dimension) for first derivatives, or
         (sample, output, dimension, dimension) for second derivatives.
 
+    Returns
+    -------
+    None
+        Return when every derivative is finite. Empty arrays also pass. No value is changed.
+
     Raises
     ------
     ValueError
@@ -1520,6 +1568,11 @@ def _validate_controls(use_relative: bool, retain_trace: bool) -> None:
     ----------
     use_relative, retain_trace : bool
         Step-scaling and retained-trace switches.
+
+    Returns
+    -------
+    None
+        Return when both switches are Python Booleans. No control is changed.
 
     Raises
     ------

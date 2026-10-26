@@ -32,7 +32,21 @@ from designopt.core.io import RunArchive, WorkbookModelData
 
 @dataclass(frozen=True, slots=True)
 class _NestedRecord(ImmutableArrayRecord):
-    """Store nested snapshot containers and one payload that retains caller ownership."""
+    """Store owned array and container snapshots beside one borrowed payload.
+
+    Parameters
+    ----------
+    samples : FloatArray
+        Real sample matrix copied into read-only storage.
+    payload : object
+        Controlled acyclic container copied recursively by ``ImmutableArrayRecord``.
+    opaque : object
+        Caller-owned object retained by identity, including any nested mutable values.
+
+    Notes
+    -----
+    The ownership regression contrasts recursive copying with explicitly borrowed metadata.
+    """
 
     samples: FloatArray
     payload: object

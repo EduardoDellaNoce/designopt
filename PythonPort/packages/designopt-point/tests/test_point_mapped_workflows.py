@@ -130,6 +130,12 @@ def test_response_method_may_return_a_bare_performance_array() -> None:
     """
 
     class ArrayMapping:
+        """Supply raw shifted-square performance without a response wrapper.
+
+        No constructor inputs. The response method accepts real design rows and returns
+        one performance column. This fixture protects bare-array response support.
+        """
+
         def response(self, samples: FloatArray) -> FloatArray:
             """Return a single shifted-square performance column with no wrapper record.
 
@@ -239,6 +245,12 @@ def test_quantity_workflow_rejects_a_deficit_response() -> None:
     """
 
     class DeficitMapping:
+        """Supply a deficit record where the quantity workflow requires raw measures.
+
+        No constructor inputs. The response method returns a DesignEvaluation record
+        for the supplied design rows. This fixture protects rejection of the wrong response type.
+        """
+
         def response(self, samples: FloatArray) -> DesignEvaluation:
             """Return a deficit record to exercise the raw-measure consumer's type boundary.
 
@@ -291,6 +303,12 @@ def test_quantities_of_interest_restores_fixed_variables_in_batch_mapping() -> N
     """
 
     class Mapping:
+        """Record full design batches to check fixed-coordinate reconstruction.
+
+        No constructor inputs. Retain copied batches in samples. The response method
+        returns the second design coordinate and an empty physical channel.
+        """
+
         def __init__(self) -> None:
             """Create an empty local log of full model design batches.
 
@@ -1123,6 +1141,12 @@ def test_performance_score_uses_physical_deficits_as_constraints() -> None:
     """
 
     class Evaluator:
+        """Provide competing score and physical-deficit columns for one variable.
+
+        No constructor inputs. The evaluate method returns score -x - 1 and physical
+        deficit x - 0.75. This fixture protects physical-deficit constraint enforcement.
+        """
+
         def evaluate(self, samples: FloatArray) -> tuple[FloatArray, FloatArray, None]:
             """Return performance deficit -x - 1 and physical deficit x - 0.75.
 
@@ -1334,6 +1358,12 @@ def test_performance_score_forwards_score_options_to_deficit_to_label_score() ->
     """
 
     class Evaluator:
+        """Provide positive performance deficits that require the bad-score callback.
+
+        No constructor inputs. The evaluate method returns (x - 0.5)**2 + 0.1 and
+        physical deficit x - 0.75. This fixture protects score-option forwarding.
+        """
+
         def evaluate(self, samples: FloatArray) -> tuple[FloatArray, FloatArray, None]:
             """Return positive shifted-square performance deficits and the physical limit x <= 0.75.
 
@@ -1536,6 +1566,12 @@ def test_performance_score_rejects_an_evaluator_that_returns_measures() -> None:
     """
 
     class MeasureEvaluator:
+        """Return raw measures where the score workflow requires signed deficits.
+
+        No constructor inputs. The evaluate method returns a MappingResult record
+        for up to two design rows. This fixture protects response-type rejection.
+        """
+
         def evaluate(self, samples: FloatArray) -> MappingResult:
             """Return raw measure rows five and six where signed deficits are required.
 
@@ -1694,6 +1730,12 @@ def test_performance_workflow_keeps_inactive_physical_evidence(inactive_only: bo
     """
 
     class Evaluator:
+        """Provide inactive physical requirements and an optional finite constraint.
+
+        No constructor inputs. Read inactive_only from the enclosing test. The evaluate
+        method returns score -x, an inactive negative-infinity column, and optionally x - 0.5.
+        """
+
         def evaluate(self, points: FloatArray) -> tuple[FloatArray, FloatArray]:
             """Return score deficit -x and inactive physical evidence with an optional active limit.
 
@@ -1758,6 +1800,12 @@ def test_small_positive_physical_deficit_fails_final_qualification() -> None:
     """
 
     class Evaluator:
+        """Provide a physical deficit below solver tolerance but above the physical limit.
+
+        No constructor inputs. The evaluate method returns performance -1 and physical
+        deficit 5e-7 per design row. This fixture protects the final physical qualification rule.
+        """
+
         def evaluate(self, points: FloatArray) -> tuple[FloatArray, FloatArray, None]:
             """Return satisfied performance and a physical deficit of 5e-7 for every design.
 

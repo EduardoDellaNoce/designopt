@@ -132,6 +132,13 @@ class LinearProgram(ImmutableArrayRecord):
 
         Normalize absent constraint families to zero-row matrices and matching right-hand sides.
         Common dimensions let every solver evaluate the same affine residual model.
+
+        No explicit inputs. Use the initialized fields documented on :class:`LinearProgram`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this LinearProgram instance in place. Return no value.
         """
         _normalize_real_fields(self)
         linear = as_float_array(self.linear, name="linear").reshape(-1)
@@ -264,6 +271,13 @@ class QuadraticProgram(ImmutableArrayRecord):
         Eigenvalues describe the scaled symmetric matrix's curvature along its principal directions.
         Antisymmetric terms contribute zero to the quadratic form.
         Reject lost symmetric coefficients so storage preserves the represented objective.
+
+        No explicit inputs. Use the initialized fields documented on :class:`QuadraticProgram`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this QuadraticProgram instance in place. Return no value.
         """
         _normalize_real_fields(self)
         quadratic = as_float_array(self.quadratic, name="quadratic")
@@ -340,6 +354,17 @@ def _constraints(
 
     Return the validated inequality and equality arrays for a coefficient program.
     Construction has already normalized missing groups to their empty array representations.
+
+    Parameters
+    ----------
+    program : LinearProgram | QuadraticProgram
+        Constructed coefficient program with n design variables and normalized constraint families.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray, FloatArray, FloatArray]
+        Inequality matrix (m, n), inequality right-hand side (m,), equality matrix (k, n), and
+        equality right-hand side (k,). Return the stored arrays; absent families have zero rows.
     """
 
     inequality_matrix = program.inequality_matrix

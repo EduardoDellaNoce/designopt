@@ -115,6 +115,13 @@ class NelderMeadOptions(ImmutableArrayRecord):
         These ranges preserve the stated outward and inward simplex movements.
         Freeze the validated configuration for use throughout the search.
 
+        No explicit inputs. Use the initialized fields documented on :class:`NelderMeadOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this NelderMeadOptions instance in place. Return no value.
+
         Raises
         ------
         TypeError, ValueError
@@ -260,6 +267,9 @@ def _bounded_nelder_mead(
 
     def remaining_designs() -> int:
         """Return how many more designs fit in ``max_evaluations``.
+
+        No explicit inputs. Read the enclosing evaluation counters, total row limit, and rows
+        required per design.
 
         Returns
         -------

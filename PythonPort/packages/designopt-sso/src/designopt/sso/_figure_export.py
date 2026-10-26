@@ -59,6 +59,11 @@ def _retain_figure(
     save_options : PlotOptions
         Keywords for :meth:`Figure.savefig`, plus the optional ``"formats"`` entry.
 
+    Returns
+    -------
+    None
+        No return value.
+
     Raises
     ------
     ValueError

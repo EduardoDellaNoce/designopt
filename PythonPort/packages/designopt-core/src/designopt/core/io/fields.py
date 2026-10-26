@@ -187,6 +187,11 @@ def _put(output: dict[str, object], name: str, value: object, policy: str) -> No
     policy : {"error", "warning", "overwrite"}
         Collision response: reject the collision, warn and replace, or replace silently.
 
+    Returns
+    -------
+    None
+        Update ``output`` in place with the selected value. No independent value copy is made.
+
     Raises
     ------
     ValueError
@@ -219,6 +224,11 @@ def _missing(name: str, policy: str) -> None:
         Name of the absent field.
     policy : {"error", "warning", "ignore"}
         Missing-field response: raise, warn, or retain no field silently.
+
+    Returns
+    -------
+    None
+        Leave the result without the missing field, unless the selected policy raises.
 
     Raises
     ------

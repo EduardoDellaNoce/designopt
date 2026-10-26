@@ -199,6 +199,20 @@ def plot_objective_value_progress_nd(
         """Draw the recorded step that ends at path row ``end`` in one projection.
 
         The head width scales with the larger of the current x and y display spans.
+
+        Parameters
+        ----------
+        axis : Axes
+            Projection axes receiving the arrow.
+        first, second : int
+            Zero-based path-coordinate indices for the displayed x and y directions.
+        end : int
+            Path-row index with 1 <= end < len(path). Draw from row end - 1 to row end.
+
+        Returns
+        -------
+        Artist
+            Arrow in path-coordinate units. Scale its head width from the current display span.
         """
         delta = path[end, [first, second]] - path[end - 1, [first, second]]
         return axis.arrow(

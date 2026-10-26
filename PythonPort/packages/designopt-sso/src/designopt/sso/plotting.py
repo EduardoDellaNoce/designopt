@@ -565,7 +565,23 @@ def plot_candidate_space_1d(
     usable = consistent & np.isfinite(score)
 
     def crossing(outside: int, inside_node: int) -> float:
-        """Return the zero of the score line from an outside node to an inside node."""
+        """Return the zero of the score line from an outside node to an inside node.
+
+        Parameters
+        ----------
+        outside : int
+            Index of an outside grid node with positive signed score.
+        inside_node : int
+            Adjacent inside grid node with nonpositive signed score.
+
+        Returns
+        -------
+        float
+            Coordinate of the linearly interpolated zero score between the two nodes.
+            Scaling both endpoint scores by their maximum magnitude preserves the
+            crossing fraction while reducing overflow risk. This is a linear boundary
+            approximation within one sampled interval.
+        """
         scale = max(abs(score[outside]), abs(score[inside_node]))
         outside_score, inside_score = score[outside] / scale, score[inside_node] / scale
         fraction = outside_score / (outside_score - inside_score)
@@ -1484,8 +1500,22 @@ def plot_projection(
     bad_defaults = {"s": 24, "marker": "x"}
     artists: list[PathCollection] = []
 
-    def scatter(mask: np.ndarray, style: Mapping[str, Any]) -> None:
-        """Draw the rows selected by ``mask`` as one scatter collection."""
+    def scatter(mask: BoolArray, style: Mapping[str, object]) -> None:
+        """Draw the rows selected by ``mask`` as one scatter collection.
+
+        Parameters
+        ----------
+        mask : ndarray of bool, shape (n_projection_rows,)
+            Projection rows to draw in this collection.
+        style : Mapping[str, object]
+            Matplotlib scatter keywords for the selected classification.
+
+        Returns
+        -------
+        None
+            No return value. Append the created collection to the enclosing artists
+            list. Coordinates use the selected sample_x and sample_y columns.
+        """
         artists.append(
             cast(Any, axes).scatter(
                 projection.samples[mask, sample_x], projection.samples[mask, sample_y], **style
@@ -2135,6 +2165,11 @@ def _metric_views(
             Axes that received the plotted series.
         phase_marker : bool, optional
             Draw the exploration/consolidation transition marker when available.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         if phase_marker and exploration_end is not None:
             axis.axvline(float(exploration_end), color="black", linestyle="-.")

@@ -193,6 +193,22 @@ class NonlinearSurrogate:
     optimizer: Callable[..., Any] | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
+        """Validate a nonlinear model and its least-squares configuration.
+
+        No call-time inputs.
+
+        Read ``model_function``, optional ``initial_parameters``, ``fit_failure_action``,
+        and ``least_squares_options``. Require a callable model and explicit initial
+        parameters for a custom model. The failure action is fallback or error. Options
+        have supported string keys; supplied ftol, xtol, gtol, and f_scale are positive
+        finite. Copy the option mapping. SciPy validates remaining solver choices at fit
+        time, so construction does not establish that a nonlinear fit will succeed.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if not callable(self.model_function):
             raise TypeError("model_function must be callable")
         # The automatic seed describes only the default quadratic model.

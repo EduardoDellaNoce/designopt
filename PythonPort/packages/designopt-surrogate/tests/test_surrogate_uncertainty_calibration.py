@@ -640,6 +640,8 @@ def test_uncertainty_search_query_boundary_precedes_expensive_evaluation() -> No
     """
 
     class MalformedPredictor(CoordinatePrediction):
+        """Return one fixed scalar prediction to test calibration batch-row validation."""
+
         def predict(self, designs: np.ndarray) -> Prediction:
             """Return a deliberately undersized finite prediction matrix.
 

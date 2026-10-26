@@ -76,7 +76,21 @@ class AnalyticalRegion(ImmutableArrayRecord):
     consider_sampling_box: bool = True
 
     def __post_init__(self) -> None:
-        """Validate dimensions, options, and retained definition evidence."""
+        """Validate dimensions, options, and retained definition evidence.
+
+        No call-time inputs.
+
+        Read bounds, definition evidence, score parameters, and optional sampling bounds.
+        Require matching component dimensions and a Boolean sampling-box flag. Clip an
+        overlapping sampling box to the domain; reject a disjoint one. Store score
+        parameters and retained arrays independently. Membership remains the score callback
+        contract; construction does not sample or prove the analytical region nonempty.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
 
         _validate_region_fields(self.bounds, self.definition)
         parameters = tuple(self.score_parameters)
@@ -100,6 +114,8 @@ class AnalyticalRegion(ImmutableArrayRecord):
     def sampling_box(self) -> Box:
         """Return the clipped sampling bounds or the full design space.
 
+        No call-time inputs.
+
         Returns
         -------
         Box
@@ -111,6 +127,8 @@ class AnalyticalRegion(ImmutableArrayRecord):
     @property
     def membership_box(self) -> Box | None:
         """Return the box outside which :meth:`classify` accepts no point, if one exists.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -124,6 +142,8 @@ class AnalyticalRegion(ImmutableArrayRecord):
     @property
     def plot_envelope(self) -> Box:
         """Return the box that the candidate-space plotters cover with their grid.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -143,6 +163,8 @@ class AnalyticalRegion(ImmutableArrayRecord):
     @property
     def measure(self) -> None:
         """Return ``None`` because analytical test-region measure is unavailable.
+
+        No call-time inputs.
 
         Returns
         -------

@@ -70,7 +70,22 @@ class Box(ImmutableArrayRecord):
     upper: FloatArray
 
     def __post_init__(self) -> None:
-        """Validate bound vectors and store independent, read-only copies."""
+        """Validate bound vectors and store independent, read-only copies.
+
+        No input arguments. Read ``lower`` and ``upper`` supplied to this box.
+
+        Returns
+        -------
+        None
+            Store finite real ``float64`` vectors of equal length. Invalid vectors or any
+            ``lower > upper`` pair raise ``ValueError``.
+
+        Notes
+        -----
+        Each pair bounds one coordinate. Equal bounds fix that coordinate, and empty vectors
+        define a zero-dimensional box. Independent copies prevent later input writes from
+        changing the geometry.
+        """
         lower = as_vector(self.lower, name="lower")
         upper = as_vector(self.upper, name="upper", size=lower.size)
         if np.any(lower > upper):
@@ -83,10 +98,12 @@ class Box(ImmutableArrayRecord):
     def dimension(self) -> int:
         """Count the entries in the bound vectors.
 
+        No input arguments.
+
         Returns
         -------
         int
-            Number of entries in each bound vector.
+            Nonnegative number of entries in each bound vector. Empty vectors give zero.
         """
 
         return int(self.lower.size)
@@ -94,6 +111,8 @@ class Box(ImmutableArrayRecord):
     @property
     def lengths(self) -> FloatArray:
         """Return nonnegative side lengths calculated as ``upper - lower``.
+
+        No input arguments.
 
         Returns
         -------
@@ -110,6 +129,8 @@ class Box(ImmutableArrayRecord):
     @property
     def measure(self) -> float:
         """Return the box hypervolume, the product of its side lengths in any dimension.
+
+        No input arguments.
 
         A fixed dimension has zero side length, so its box has zero measure. A box without
         dimensions has the empty product one.
@@ -335,10 +356,13 @@ class Box(ImmutableArrayRecord):
     def as_array(self) -> FloatArray:
         """Return a writable matrix with the lower bounds first and upper bounds second.
 
+        No input arguments.
+
         Returns
         -------
         numpy.ndarray
-            Newly allocated matrix whose first row is ``lower`` and second row is ``upper``.
+            Newly allocated ``(2, dimension)`` matrix whose first row is ``lower`` and
+            second row is ``upper``. Values remain finite, including fixed coordinates.
         """
 
         return np.vstack((self.lower, self.upper))

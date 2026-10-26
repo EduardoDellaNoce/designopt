@@ -53,8 +53,8 @@ def evaluate_samples(
     -------
     numpy.ndarray
         Finite floating-point values with shape ``(n_samples, n_outputs)`` (or additional
-        trailing output dimensions returned by a vectorized function). A one-dimensional
-        result is promoted to a single column.
+        trailing output dimensions returned by the function). For multiple samples, a
+        one-dimensional result becomes one column. For one sample, it becomes one row.
 
     Raises
     ------
@@ -68,6 +68,8 @@ def evaluate_samples(
     Notes
     -----
     A scalar result is accepted only when exactly one sample is evaluated.
+    Output reshaping preserves the sample axis. For one sample, a response vector contains
+    that sample's outputs; for multiple samples, each vector entry belongs to one sample.
     """
 
     if not callable(function):

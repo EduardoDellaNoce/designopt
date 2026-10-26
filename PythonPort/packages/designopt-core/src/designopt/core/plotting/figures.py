@@ -176,6 +176,12 @@ def format_figure_text(
         size : float
             Category font size. When ``use_minimum_font_size`` is true, an existing larger
             size is retained.
+
+        Returns
+        -------
+        None
+            Modify ``text`` in place. Read the selected interpreter and minimum-size policy
+            from the enclosing formatting call.
         """
         text.set_fontsize(max(float(text.get_fontsize()), size) if use_minimum_font_size else size)
         text.set_parse_math(normalized_interpreter != "none")
@@ -324,6 +330,11 @@ def _set_figure_position(
         Two finite window coordinates in the requested units.
     units : str
         Inches, centimetres, millimetres, or pixels.
+
+    Returns
+    -------
+    None
+        Move a supported GUI window in place. A noninteractive canvas remains unchanged.
 
     Raises
     ------

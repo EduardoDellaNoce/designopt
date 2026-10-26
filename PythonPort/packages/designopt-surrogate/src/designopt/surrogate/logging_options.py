@@ -80,6 +80,11 @@ class ProgressLog:
         *arguments : object
             Values substituted into ``message`` by the logger, only when the record is
             displayed.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         if self.level is not None:
             self.logger.log(self.level, message, *arguments)
@@ -94,6 +99,11 @@ class ProgressLog:
         *arguments : object
             Values substituted into ``message`` by the logger, only when the record is
             displayed.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Notes
         -----

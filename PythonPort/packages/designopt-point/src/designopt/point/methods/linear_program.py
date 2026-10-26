@@ -121,6 +121,13 @@ class LPBackendOptions(ImmutableArrayRecord):
         Require a supported HiGHS method and a mapping of recognized HiGHS options. Check boolean
         flags, positive numerical controls, and accepted edge-weight strategies. This validation
         keeps solver configuration errors separate from optimization termination.
+
+        No explicit inputs. Use the initialized fields documented on :class:`LPBackendOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this LPBackendOptions instance in place. Return no value.
         """
         if self.max_iterations is not None:
             object.__setattr__(
@@ -164,6 +171,9 @@ class LPBackendOptions(ImmutableArrayRecord):
         If max_iterations is supplied, add it as maxiter.
         Otherwise, omit this control so HiGHS uses its own iteration limit.
         Do not modify the stored option mapping.
+
+        No explicit inputs. Read ``backend_options``, ``max_iterations`` from this LPBackendOptions
+        instance.
 
         Returns
         -------

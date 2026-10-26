@@ -679,7 +679,7 @@ def train_active(
     allow_repeated_evaluations: bool = False,
     max_evaluations: int | None = None,
     retain_trace: bool = True,
-    trace_sink: Callable[[Any], None] | None = None,
+    trace_sink: Callable[[ActiveLearningIteration], None] | None = None,
 ) -> ActiveLearningResult:
     """Train by selecting, evaluating, and refitting the largest acquisition score.
 
@@ -944,6 +944,21 @@ class BayesianUncertaintyOptions:
     )
 
     def __post_init__(self) -> None:
+        """Validate active-learning budgets and normalize snapshot retention.
+
+        No call-time inputs.
+
+        Read ``iterations``, ``number_initial_evaluations``, ``batch_size``,
+        ``initial_region_growth``, ``snapshot_policy``, and ``measure_choice``. Iterations
+        are nonnegative; initial and batch counts are positive non-Boolean integers.
+        Growth is finite and nonnegative. Normalize snapshot retention and validate the
+        response channel. Configuration checks do not fit or evaluate a model.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         for name, value, allow_zero in (
             ("iterations", self.iterations, True),
             ("number_initial_evaluations", self.number_initial_evaluations, False),
@@ -1155,7 +1170,7 @@ def train_bayesian_uncertainty(
     allow_repeated_evaluations: bool = False,
     max_evaluations: int | None = None,
     retain_trace: bool = True,
-    trace_sink: Callable[[Any], None] | None = None,
+    trace_sink: Callable[[BayesianUncertaintyIteration], None] | None = None,
     nonconvergence: Literal["use_candidate", "error"] = "use_candidate",
 ) -> BayesianUncertaintyResult:
     """Train one uncertainty-seeking Gaussian-process model for all measures.

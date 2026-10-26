@@ -123,7 +123,20 @@ class ClassificationPrediction(ImmutableArrayRecord):
     boundary_distance: FloatArray
 
     def __post_init__(self) -> None:
-        """Normalize aligned label/score vectors and reject NaN or infinite scores."""
+        """Normalize aligned label/score vectors and reject NaN or infinite scores.
+
+        No call-time inputs.
+
+        Read ``labels`` and ``boundary_distance`` from this result. Binary labels and
+        finite real signed distances form aligned one-dimensional vectors. Copy arrays
+        into read-only storage. A finite distance is classification evidence; it does
+        not independently certify the accuracy of the classifier.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         labels = _binary_labels(self.labels)
         distance = _real_numeric_array(self.boundary_distance, "boundary_distance").reshape(-1)
         if distance.shape != labels.shape or np.any(~np.isfinite(distance)):
@@ -175,6 +188,8 @@ class ClassificationModel(Protocol):
     def design_samples(self) -> FloatArray:
         """Return fitted finite designs with shape ``(n_sample, n_design)``.
 
+        No call-time inputs.
+
         Returns
         -------
         numpy.ndarray
@@ -185,6 +200,8 @@ class ClassificationModel(Protocol):
     @property
     def labels(self) -> BoolArray:
         """Return one stored Boolean class label per training design.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -308,7 +325,21 @@ class SklearnSvmClassifier:
     search_score: float | None = None
 
     def __post_init__(self) -> None:
-        """Validate/copy aligned training data, standardization, and one-class labels."""
+        """Validate/copy aligned training data, standardization, and one-class labels.
+
+        No call-time inputs.
+
+        Read sample-major training designs, binary labels, optional one-class label,
+        and optional center/scale vectors. Training rows must be nonempty and finite.
+        Center and scale are supplied together, have one value per design column, and
+        scale is positive finite. Copy training and standardization arrays. A one-class
+        label must match every stored label; no separating boundary is fitted here.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         samples = _real_numeric_array(self.design_samples, "design_samples")
         labels = _binary_labels(self.labels)
         if (
@@ -341,6 +372,8 @@ class SklearnSvmClassifier:
     @property
     def is_one_class(self) -> bool:
         """Whether this adapter uses a one-class decision-function convention.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -390,6 +423,8 @@ class SklearnSvmClassifier:
     @property
     def support_vectors_(self) -> FloatArray:
         """Return support vectors in original training-design coordinates.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -969,7 +1004,20 @@ class SvmActiveLearningOptions:
     number_new_samples_per_iteration: int = 1
 
     def __post_init__(self) -> None:
-        """Validate integer budgets, finite region growth, and measure selection."""
+        """Validate integer budgets, finite region growth, and measure selection.
+
+        No call-time inputs.
+
+        Read iteration, initial-evaluation, candidate, and new-sample counts, region
+        growth, and response-channel selection. Iterations may be zero; the other
+        counts are positive non-Boolean integers. Growth is nonnegative finite. The
+        checks establish a valid sampling configuration without training a classifier.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         for name, value, allow_zero in (
             ("iterations", self.iterations, True),
             ("number_initial_evaluations", self.number_initial_evaluations, False),
@@ -1081,7 +1129,21 @@ class ClassificationPredicate(ImmutableArrayRecord):
     upper_limits: FloatArray
 
     def __post_init__(self) -> None:
-        """Validate the channel and store normalized one-dimensional limit vectors."""
+        """Validate the channel and store normalized one-dimensional limit vectors.
+
+        No call-time inputs.
+
+        Read ``measure_choice``, ``lower_limits``, and ``upper_limits``. Normalize limit
+        arrays to vectors and require broadcast-compatible nonempty widths. Replace NaN
+        lower limits by negative infinity and NaN upper limits by positive infinity.
+        Ordered inclusive limits define the admissible response interval; missing limits
+        leave the corresponding side unbounded. Store independent read-only arrays.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         _use_performance(self.measure_choice)
         lower = _real_numeric_array(self.lower_limits, "lower_limits").reshape(-1).copy()
         upper = _real_numeric_array(self.upper_limits, "upper_limits").reshape(-1).copy()

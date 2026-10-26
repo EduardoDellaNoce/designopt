@@ -141,6 +141,13 @@ class SimplexOptions(ImmutableArrayRecord):
         Permit zero pivots and require a positive finite tolerance.
         The budget covers both phases; the tolerance qualifies rounded primal and dual evidence.
 
+        No explicit inputs. Use the initialized fields documented on :class:`SimplexOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this SimplexOptions instance in place. Return no value.
+
         Raises
         ------
         TypeError

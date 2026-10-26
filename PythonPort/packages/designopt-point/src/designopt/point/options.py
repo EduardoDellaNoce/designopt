@@ -74,6 +74,12 @@ def _validate_rng(value: object, name: str = "rng") -> None:
     name : str
         Field name used in the error messages.
 
+    Returns
+    -------
+    None
+        Return normally for an accepted random-generator control without advancing or creating a
+        generator.
+
     Raises
     ------
     TypeError
@@ -145,6 +151,13 @@ class FeasibleStartOptions(ImmutableArrayRecord):
         Validate the random generator control; None remains allowed for it and for the callback
         budget. Recovery uses its own settings while the enclosing workflow can impose a total
         row cap.
+
+        No explicit inputs. Use the initialized fields documented on :class:`FeasibleStartOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this FeasibleStartOptions instance in place. Return no value.
         """
         # Store built-in integers: later arithmetic on a narrow NumPy integer can overflow.
         for name, minimum in (
@@ -279,6 +292,13 @@ class LocalOptions(ImmutableArrayRecord):
         Discrete retention controls change stored evidence rather than completed solver work.
         The per-coordinate controls must hold one scalar or one value per variable; the solver
         checks their length against the problem dimension.
+
+        No explicit inputs. Use the initialized fields documented on :class:`LocalOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this LocalOptions instance in place. Return no value.
         """
         _normalize_real_fields(self)
         if self.history_limit is not None:
@@ -364,6 +384,13 @@ class PopulationOptions(ImmutableArrayRecord):
         Require discrete counts and a finite nonnegative convergence tolerance.
         The random generator control owns its random state instead of changing NumPy's global
         state.
+
+        No explicit inputs. Use the initialized fields documented on :class:`PopulationOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this PopulationOptions instance in place. Return no value.
         """
         _normalize_real_fields(self)
         if self.history_limit is not None:

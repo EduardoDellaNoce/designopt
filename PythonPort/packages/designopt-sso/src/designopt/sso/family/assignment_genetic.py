@@ -44,7 +44,20 @@ class AssignmentMetaheuristicResult(ImmutableArrayRecord):
     output: object | None = field(default=None, metadata={"immutable": "opaque"})
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        Read ``assignment_values`` from this result. Require a one-dimensional finite
+        real non-Boolean vector whose values are exact integers in the int64 range.
+        Copy it to a read-only int64 array. This validates stored integer labels;
+        the assignment problem owns label bounds, decoding, and feasibility.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         raw = np.asarray(self.assignment_values)
         if raw.ndim != 1:
             raise ValueError("assignment_values must be one-dimensional")
@@ -143,7 +156,22 @@ class AssignmentGeneticOptions:
     function_tolerance: float = 0.0
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        Read population, generation, tournament, crossover, mutation, elite, stall, and
+        function-tolerance controls. Population and tournament sizes are at least two;
+        generations are positive. Tournament size cannot exceed population size. Elite
+        count is nonnegative and below population size. Probabilities lie in [0, 1];
+        mutation may be None. A supplied stall cap is positive; function tolerance is
+        finite and nonnegative. Valid settings do not certify a globally optimal assignment.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         for name, value, minimum in (
             ("population_size", self.population_size, 2),
             ("generations", self.generations, 1),
@@ -332,6 +360,8 @@ def genetic_assignment_metaheuristic(
 
     def tournament() -> IntArray:
         """Select a parent chromosome by tournament from the current population.
+
+        No call-time inputs.
 
         Sample competitor indices and return the lowest-cost competitor's chromosome. Sampling can
         select an index more than once; selection favors lower cost without requiring a full

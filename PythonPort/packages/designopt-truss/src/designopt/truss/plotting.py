@@ -284,6 +284,11 @@ def _validate_axes_dimension(axes: Axes, dimension: int) -> None:
 
     ``axes`` is the destination and ``dimension`` is the number of coordinate columns, two or
     three. Raise ValueError when the axes type does not match the dimension.
+
+    Returns
+    -------
+    None
+        No return value.
     """
     if dimension == 3 and not isinstance(axes, Axes3D):
         raise ValueError("three-dimensional node_positions require three-dimensional axes")
@@ -359,6 +364,17 @@ def _merge_options(*option_groups: ArtistOptions | None) -> dict[str, object]:
 
     Later mappings override earlier ones; None entries are skipped. Return a new dictionary
     keyed by canonical option names, such as ``linewidths`` for ``lw``.
+
+    Parameters
+    ----------
+    *option_groups : Mapping[str, object] or None
+        Artist keywords in increasing precedence. None contributes no keywords.
+
+    Returns
+    -------
+    dict[str, object]
+        New dictionary with canonical option names. Later mappings override earlier
+        aliases and canonical names consistently; inputs remain unchanged.
     """
     merged: dict[str, object] = {}
     for options in option_groups:
@@ -496,6 +512,11 @@ def _draw_layer(
 
     ``segments`` are the element coordinates of the collection, and ``markers`` is the plan
     from :func:`_build_layer`. A None plan draws no markers.
+
+    Returns
+    -------
+    None
+        No return value.
     """
     if isinstance(collection, Line3DCollection):
         cast(Axes3D, axes).add_collection3d(collection)
@@ -512,6 +533,11 @@ def _add_bar_numbers(axes: Axes, segments: FloatArray, options: ArtistOptions | 
 
     ``segments`` has shape ``(n_elements, 2, dimension)``. ``options`` holds keyword arguments
     for ``axes.text`` and overrides the centered alignment.
+
+    Returns
+    -------
+    None
+        No return value.
     """
     text_options = cast(dict[str, Any], {"horizontalalignment": "center", **(options or {})})
     for element_number, midpoint in enumerate(np.mean(segments, axis=1), start=1):
@@ -522,6 +548,11 @@ def _autoscale(axes: Axes, positions: FloatArray) -> None:
     """Extend 2-D or 3-D axes limits to include every supplied position.
 
     ``positions`` has shape ``(n_points, 2 or 3)`` and matches the axes dimension.
+
+    Returns
+    -------
+    None
+        No return value.
     """
     if positions.shape[1] == 2:
         axes.update_datalim(positions)

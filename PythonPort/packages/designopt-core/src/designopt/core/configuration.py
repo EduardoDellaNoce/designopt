@@ -469,6 +469,12 @@ def _type_identity(value: object) -> tuple[str, str]:
             reference : weakref.ReferenceType
                 The expired weak reference. The entry is removed only when it still stores
                 this reference, so a new class at a reused address keeps its token.
+
+            Returns
+            -------
+            None
+                Remove the matching expired entry from the process-local class-token registry.
+                A replacement entry at the same address remains unchanged.
             """
             with _CLASS_TOKEN_LOCK:
                 entry = _CLASS_TOKENS.get(address)

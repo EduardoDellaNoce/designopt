@@ -118,6 +118,15 @@ class LevenbergMarquardtOptions(LeastSquaresOptions):
         Require contraction between zero and one.
         These ranges let rejected trials increase stabilization and well-predicted trials reduce it.
 
+        No explicit inputs. Use the initialized fields documented on
+        :class:`LevenbergMarquardtOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this LevenbergMarquardtOptions instance in place. Return no
+            value.
+
         Raises
         ------
         TypeError

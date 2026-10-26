@@ -127,7 +127,21 @@ class CliqueSearchOptions:
     cancellation: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
-        """Validate the budget, the method, and the ordered automatic thresholds."""
+        """Validate the budget, the method, and the ordered automatic thresholds.
+
+        No call-time inputs.
+
+        Read ``evaluation_budget``, optional ``cancellation``, ``method``, and the two
+        automatic search thresholds. Budget is a nonnegative integer or None; a
+        cancellation predicate is callable when supplied. Normalize the method enum.
+        Thresholds are positive integers, with repeat-search threshold no larger than
+        the depth-level threshold. The limits bound search work without proving completeness.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         object.__setattr__(
             self,
             "evaluation_budget",
@@ -202,7 +216,20 @@ class RandomGroupingOptions:
     cancellation: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
-        """Validate the cancellation predicate and the positive counts."""
+        """Validate the cancellation predicate and the positive counts.
+
+        No call-time inputs.
+
+        Read optional ``cancellation``, ``number_samples``, and
+        ``maximum_sampling_attempts``. A supplied cancellation predicate is callable.
+        Both counts are positive non-Boolean integers. Valid controls permit sampling;
+        they do not prove a nonempty shared region or guarantee successful sampling.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if self.cancellation is not None and not callable(self.cancellation):
             raise TypeError("cancellation must be callable or None")
         for name, value in (
@@ -953,11 +980,35 @@ def validate_component_commonality(
     complete = next_pattern.shape[0] == 0
 
     def rows(values: list[NDArray[np.bool_]]) -> NDArray[np.bool_]:
-        """Stack pattern rows, or return an empty matrix with one column per variant."""
+        """Stack pattern rows, or return an empty matrix with one column per variant.
+
+        Parameters
+        ----------
+        values : list of Boolean ndarray
+            Pattern row arrays with the enclosing variant width.
+
+        Returns
+        -------
+        ndarray of bool, shape (n_patterns, n_variants)
+            Vertically stacked rows. An empty list gives zero rows and the known
+            variant width, preserving the pattern-matrix shape.
+        """
         return np.vstack(values) if values else np.empty((0, width), dtype=np.bool_)
 
     def vectors(values: list[FloatArray]) -> FloatArray:
-        """Stack design rows, or return an empty matrix with one column per variable."""
+        """Stack design rows, or return an empty matrix with one column per variable.
+
+        Parameters
+        ----------
+        values : list of ndarray
+            Design row arrays with the enclosing design dimension.
+
+        Returns
+        -------
+        ndarray, shape (n_rows, n_dimensions)
+            Vertically stacked rows, or an empty float64 matrix with the known design
+            width. Empty evidence remains an empty sample-major matrix.
+        """
         return np.vstack(values) if values else np.empty((0, dimension), dtype=np.float64)
 
     return CommonalityValidationResult(

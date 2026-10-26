@@ -205,6 +205,11 @@ def _consume_elements(state: list[int], count: int, maximum_elements: int) -> No
     maximum_elements : int
         Largest accepted total for the whole literal.
 
+    Returns
+    -------
+    None
+        Update ``state[0]`` in place. Raise after the update if the total exceeds the limit.
+
     Raises
     ------
     ValueError

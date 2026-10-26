@@ -155,6 +155,13 @@ class ParetoSearchOptions(ImmutableArrayRecord):
         These values define mutation spread, significant dominance, and archive-change stopping.
         Freeze the validated configuration before the solver generates candidates.
 
+        No explicit inputs. Use the initialized fields documented on :class:`ParetoSearchOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this ParetoSearchOptions instance in place. Return no value.
+
         Raises
         ------
         TypeError, ValueError

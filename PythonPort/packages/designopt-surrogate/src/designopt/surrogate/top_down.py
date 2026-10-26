@@ -184,6 +184,8 @@ class AcquisitionModel:
     def design_samples(self) -> FloatArray | None:
         """Return the accepted training designs of the wrapped model, or None.
 
+        No call-time inputs.
+
         Returns
         -------
         ndarray of shape (n_samples, n_dimensions) or None
@@ -194,6 +196,8 @@ class AcquisitionModel:
     @property
     def measures(self) -> FloatArray | None:
         """Return the accepted training responses of the wrapped model, or None.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -377,8 +381,15 @@ class CandidateRequest(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate repetition context and keep known coordinates immutable.
 
+        No call-time inputs.
+
         Exact finite rows identify already evaluated designs. The ledger contains
         coordinates without responses; it cannot replace the model's fitting data.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         if not isinstance(self.allow_repeated_evaluations, bool):
             raise ValueError("allow_repeated_evaluations must be bool")
@@ -634,6 +645,20 @@ class DirectionalLineOptimizer:
     direction_sampler: DirectionSampler = normal_direction_sampler
 
     def __post_init__(self) -> None:
+        """Validate direction-search budgets and vector norm order.
+
+        No call-time inputs.
+
+        Read ``number_directions``, ``maximum_iterations``, and ``vector_norm``.
+        Direction and iteration counts are positive non-Boolean integers. The vector
+        norm order is finite and at least one. These settings bound line-search work;
+        they do not certify that a response boundary occurs on any sampled direction.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         for name, value in (
             ("number_directions", self.number_directions),
             ("maximum_iterations", self.maximum_iterations),
@@ -922,6 +947,11 @@ def _validate_strategy_options(
     nonconvergence : str
         ``"use_candidate"`` or ``"error"``.
 
+    Returns
+    -------
+    None
+        No return value.
+
     Raises
     ------
     ValueError
@@ -994,6 +1024,21 @@ class LimitCandidateStrategy:
     exploration_factor: float = 0.0
 
     def __post_init__(self) -> None:
+        """Validate acquisition sampling and nonconvergence controls.
+
+        No call-time inputs.
+
+        Read ``number_candidates``, ``number_selected``, ``exploration_factor``, and
+        ``nonconvergence``. Counts are positive non-Boolean integers. Exploration is
+        nonnegative or positive infinity; NaN is invalid. Nonconvergence uses the
+        use_candidate or error policy. Validation preserves that explicit policy without
+        claiming later local acquisition optimization converges.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         _validate_strategy_options(
             self.number_candidates,
             self.number_selected,
@@ -1134,6 +1179,20 @@ class ExplorationCandidateStrategy:
     nonconvergence: Literal["use_candidate", "error"] = "use_candidate"
 
     def __post_init__(self) -> None:
+        """Validate regional candidate counts and nonconvergence controls.
+
+        No call-time inputs.
+
+        Read ``number_candidates``, ``number_selected``, and ``nonconvergence``.
+        Counts are positive non-Boolean integers. Nonconvergence uses the use_candidate
+        or error policy. The shared validator uses zero exploration for this strategy;
+        construction does not run the candidate optimizer.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         _validate_strategy_options(
             self.number_candidates, self.number_selected, 0.0, self.nonconvergence
         )

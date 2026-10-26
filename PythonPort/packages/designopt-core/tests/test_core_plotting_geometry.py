@@ -49,6 +49,9 @@ def figure() -> Iterator[Figure]:
     Notes
     -----
     A directly constructed figure has no pyplot manager or displayed window.
+
+    Regression: Geometry tests must render without displaying windows and clear their
+    directly owned figure after success or failure.
     """
     owned = Figure()
     FigureCanvasAgg(owned)
@@ -60,7 +63,19 @@ def figure() -> Iterator[Figure]:
 
 @dataclass
 class _SurfaceAxes:
-    """Record the coordinate arrays and options passed to ``plot_surface``."""
+    """Record surface coordinates and drawing options without a graphics backend.
+
+    Parameters
+    ----------
+    values : tuple of numpy.ndarray or None, optional
+        Recorded equal-shaped x, y, and z coordinate grids. None means no surface call yet.
+    options : dict of str to object, optional
+        Recorded keyword arguments, initially empty. ``plot_surface`` replaces this mapping.
+
+    Notes
+    -----
+    The recorder exposes the generated surface equation through public method arguments.
+    """
 
     values: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
     options: dict[str, object] = field(default_factory=dict)

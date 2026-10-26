@@ -744,6 +744,8 @@ def test_classifier_two_dimensional_contour_lies_on_the_affine_level() -> None:
 
     @dataclass
     class FirstCoordinateScore:
+        """Use the first coordinate as the score over stored sample-major design_samples."""
+
         design_samples: FloatArray
 
         def decision_function(self, designs: FloatArray) -> FloatArray:
@@ -924,6 +926,8 @@ def test_bad_score_shape_is_rejected() -> None:
     """
 
     class BadClassifier:
+        """Return one fewer score row than requested to test classifier-grid validation."""
+
         def decision_function(self, design_samples: np.ndarray) -> np.ndarray:
             """Return one score row fewer than requested to simulate malformed classifier output.
 
@@ -1174,6 +1178,8 @@ def test_failed_section_predictions_do_not_leak_figures() -> None:
     model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([0.0, 1.0]))
 
     class Broken:
+        """Expose stored training arrays but fail every prediction to test error propagation."""
+
         design_samples = model.design_samples
         measures = model.measures
 

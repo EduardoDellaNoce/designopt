@@ -82,6 +82,13 @@ class SolverSpec:
 
         Validate dotted import paths, problem family, and integer support representation.
         Reject invalid specifications before importing or dispatching solver code.
+
+        No explicit inputs. Use the initialized fields documented on :class:`SolverSpec`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this SolverSpec instance in place. Return no value.
         """
         for name in ("function", "options_type"):
             path = getattr(self, name)
@@ -100,6 +107,8 @@ class SolverSpec:
 
         A dotted path names a module followed by an attribute, with periods separating the parts.
         A callable is a function or object that supports a function call.
+
+        No explicit inputs. Read ``function``, ``options_type`` from this SolverSpec instance.
 
         Returns
         -------

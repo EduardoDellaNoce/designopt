@@ -394,6 +394,8 @@ def test_fixed_mapping_validates_underlying_response_rows() -> None:
     """
 
     class WrongRows:
+        """Return an undersized response to exercise fixed-variable wrapper row checks."""
+
         def response(self, points: FloatArray, /) -> MappingResult:
             """Return one performance row regardless of the requested design count.
 
@@ -757,6 +759,14 @@ def test_surrogate_mapping_unwraps_prediction_data_field() -> None:
 
     @dataclass
     class Prediction:
+        """Expose predicted means through an attribute rather than an array return.
+
+        Parameters
+        ----------
+        mean : numpy.ndarray
+            Finite response matrix whose rows must match the requested design batch.
+        """
+
         mean: np.ndarray
 
     result = SurrogateMapping(performance_model=lambda _: Prediction(np.array([[4.0]]))).response(

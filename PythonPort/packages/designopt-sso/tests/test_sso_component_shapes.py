@@ -36,6 +36,8 @@ from designopt.sso.regions import SamplingLimitError
 def _regions_with_excluded_shapes() -> tuple[PlanarRegion, PlanarRegion]:
     """Supply inside and excluded boundary evidence in noncontiguous coordinates.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -139,6 +141,8 @@ def test_excluded_shapes_outside_the_box_add_no_shape_rows(shape_type: ShapeType
 def test_custom_advanced_complements_outside_current_box_are_rejected() -> None:
     """Complement coordinates must satisfy the current box before boundary assembly.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -167,6 +171,8 @@ def test_custom_advanced_complements_outside_current_box_are_rejected() -> None:
 
 def test_simple_shapes_keep_inside_and_outside_groups_separate() -> None:
     """Simple shapes keep distinct membership groups.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -214,6 +220,8 @@ def test_simple_shapes_keep_inside_and_outside_groups_separate() -> None:
 
 def test_advanced_shape_complements_use_the_configured_candidate_sampler() -> None:
     """Each component's boundary is combined with the configured feasible complement.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -397,6 +405,8 @@ def shape_regions(*, second_has_definition: bool = True) -> tuple[PlanarRegion, 
 def test_simple_shape_completion_counts_local_rows() -> None:
     """Two missing component coordinates require two local completion proposals.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -428,6 +438,8 @@ def test_simple_shape_completion_counts_local_rows() -> None:
 
 def test_advanced_shapes_report_complement_sampler_work() -> None:
     """Two boundaries per component require eight local complement proposals.
+
+    No call-time inputs.
 
     No parameters.
 

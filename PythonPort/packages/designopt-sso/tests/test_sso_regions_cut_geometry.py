@@ -61,6 +61,8 @@ def _defined(box: Box, cuts: tuple[PlanarCut, ...] = ()) -> PlanarRegion:
 def test_planar_cut_rejects_degenerate_geometry_and_is_immutable() -> None:
     """Planar cuts require finite vectors and a nonzero inward normal.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -96,6 +98,8 @@ def test_planar_cut_rejects_degenerate_geometry_and_is_immutable() -> None:
 def test_corner_cut_requires_boolean_directions_and_is_immutable() -> None:
     """Numeric truthiness cannot silently choose a corner orientation.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -127,6 +131,8 @@ def test_corner_cut_requires_boolean_directions_and_is_immutable() -> None:
 def test_cut_direction_outside_the_float_range_is_rejected() -> None:
     """The ratio 1 / 1e-309 = 1e309 exceeds the float64 maximum of 1.8e308.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -144,6 +150,8 @@ def test_cut_direction_outside_the_float_range_is_rejected() -> None:
 
 def test_planar_and_corner_regions() -> None:
     """Check the retained sides of a planar cut and an open upper-right corner removal.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -175,6 +183,8 @@ def test_planar_and_corner_regions() -> None:
 
 def test_candidate_cut_redundancy_pruning() -> None:
     """Keep the strongest parallel plane and nondominated corner orientations.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -214,6 +224,8 @@ def test_candidate_cut_redundancy_pruning() -> None:
 
 def test_planar_generation_growth_update_measure_and_shape() -> None:
     """Track a planar half-interval through growth and an added lower cut.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -270,6 +282,8 @@ def test_planar_generation_growth_update_measure_and_shape() -> None:
 def test_planar_controls_normalize_validate_and_prune() -> None:
     """Exercise logical coercion, the equal-normal pruning pass, and update cadence.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -314,6 +328,8 @@ def test_planar_controls_normalize_validate_and_prune() -> None:
 
 def test_planar_variant_score_and_convex_hull_slice() -> None:
     """Match multi-plane scoring and full/fixed-variable hull reconstruction.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -368,6 +384,8 @@ def test_planar_variant_score_and_convex_hull_slice() -> None:
 def test_planar_convex_hull_with_many_cuts_matches_cut_cube_corner() -> None:
     """Reconstruct the cube corner x + y + z >= 2 among many weaker parallel cuts.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -399,6 +417,8 @@ def test_planar_convex_hull_with_many_cuts_matches_cut_cube_corner() -> None:
 def test_planar_hull_and_fixed_slice_have_literal_measure() -> None:
     """A generated square and one fixed-coordinate slice have exact geometry.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -424,6 +444,8 @@ def test_planar_hull_and_fixed_slice_have_literal_measure() -> None:
 
 def test_explicit_measure_estimates_preserve_cached_meaning() -> None:
     """Refinement records work, inputs, and source; it preserves stored scalar meaning.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -452,6 +474,8 @@ def test_explicit_measure_estimates_preserve_cached_meaning() -> None:
 
 def test_zero_and_full_hits_keep_a_positive_width_wilson_interval() -> None:
     """Twenty samples with no hit and with only hits keep the Wilson bound z**2 / (n + z**2).
+
+    No call-time inputs.
 
     No parameters.
 
@@ -520,6 +544,8 @@ def test_uncut_region_measure_is_the_exact_envelope_measure(
 def test_measure_of_a_region_with_many_evidence_rows_stays_available() -> None:
     """20,000 evidence rows ask for 200,000 samples, and the property uses all of them.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -543,6 +569,8 @@ def test_measure_of_a_region_with_many_evidence_rows_stays_available() -> None:
 
 def test_redundancy_pruning_preserves_lower_dimensional_geometry() -> None:
     """Mutually redundant lower bounds cannot both disappear.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -573,6 +601,8 @@ def test_redundancy_pruning_preserves_lower_dimensional_geometry() -> None:
 
 def test_zero_planar_growth_retains_boundary_diagonal() -> None:
     """A cut anchored at an outer corner still excludes interior points.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -648,6 +678,8 @@ def test_pending_region_can_ignore_its_envelope(
 def test_planar_query_tolerance_is_not_limited_by_the_proposal_box() -> None:
     """The cut x >= 0.5 with query tolerance 0.1 accepts x = 0.45 inside the envelope [0, 1].
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -704,6 +736,8 @@ def test_halfspace_membership_scales_with_its_coordinates(width: float) -> None:
 def test_translated_membership_and_query_rows_keep_local_tolerances() -> None:
     """Translation and an unrelated distant row do not relax a plane test.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -733,6 +767,8 @@ def test_translated_membership_and_query_rows_keep_local_tolerances() -> None:
 def test_each_cut_anchor_is_inside_its_own_half_space() -> None:
     """An anchor lies on its plane, so the region of that one cut contains it.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -757,6 +793,8 @@ def test_each_cut_anchor_is_inside_its_own_half_space() -> None:
 
 def test_projection_outside_the_float_range_is_unavailable() -> None:
     """The difference 1e308 - (-1e308) = 2e308 exceeds the float64 maximum of 1.8e308.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -805,6 +843,8 @@ def test_redundant_cut_preserves_analytic_interval(width: float) -> None:
 def test_fixed_slice_keeps_small_free_interval_and_plane_tolerance() -> None:
     """A fixed coordinate near its plane uses plane tolerance, with physical bounds retained.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -829,6 +869,8 @@ def test_fixed_slice_keeps_small_free_interval_and_plane_tolerance() -> None:
 def test_box_redundancy_is_removed_before_intersection_budget() -> None:
     """Twenty-four redundant cuts leave the six-dimensional unit box volume one.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -851,6 +893,8 @@ def test_box_redundancy_is_removed_before_intersection_budget() -> None:
 
 def test_unavailable_hull_does_not_mean_empty_geometry() -> None:
     """A hard work cap gives None geometry while membership remains usable.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -884,6 +928,8 @@ def test_unavailable_hull_does_not_mean_empty_geometry() -> None:
 
 def test_empty_completed_hull_keeps_zero_measure() -> None:
     """An infeasible half-space is completed empty geometry rather than unavailable work.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -934,6 +980,8 @@ def test_growth_uses_the_same_fraction_in_every_physical_unit(width: float) -> N
 
 def test_unit_directions_keep_small_and_large_finite_vectors() -> None:
     """Largest-magnitude scaling keeps each nonzero direction without an absolute cutoff.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1037,6 +1085,8 @@ def test_applied_proposal_removes_exactly_the_rows_of_its_mask(
 def test_planar_update_prunes_with_the_exact_half_space_proof() -> None:
     """Of x >= 0.4 and x >= 0.2, the proof keeps x >= 0.4, not a finite-evidence choice.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1058,6 +1108,8 @@ def test_planar_update_prunes_with_the_exact_half_space_proof() -> None:
 
 def _cut_square() -> tuple[Box, tuple[PlanarCut, ...], PlanarCut]:
     """Return [0, 1]^2, the square [0.2, 0.8]^2 without its corner x + y > 1.4, and a new cut.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1107,6 +1159,8 @@ def _grid(bounds: Box, count: int) -> np.ndarray:
 def test_stored_redundancy_witnesses_keep_the_cuts_of_a_full_check() -> None:
     """An update that reuses witnesses removes only y <= 0.8, as a check without them does.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1143,6 +1197,8 @@ def test_stored_redundancy_witnesses_keep_the_cuts_of_a_full_check() -> None:
 
 def test_pruning_witnesses_prove_each_kept_cut_necessary() -> None:
     """Each witness lies on the kept side of the other cuts and outside its own cut.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1200,6 +1256,8 @@ def test_supplied_witness_cannot_keep_a_redundant_cut(point: list[float]) -> Non
 
 def test_planar_trial_copy_skips_the_redundancy_proof_but_keeps_membership() -> None:
     """A trial copy keeps the redundant y <= 0.8; the full update removes it.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1314,6 +1372,8 @@ def test_update_rejects_corrupt_labels_even_when_geometry_owns_membership(
 def test_region_updates_keep_prior_coordinate_extrema_and_all_new_evidence() -> None:
     """Without cuts, every row is inside, so all-row and inside-row extrema coincide.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1343,6 +1403,8 @@ def test_region_updates_keep_prior_coordinate_extrema_and_all_new_evidence() -> 
 
 def test_corner_generation_vectorization_variant_update_and_growth() -> None:
     """Scalar and vectorized calculations remove the same lower-left corner geometry.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1407,6 +1469,8 @@ def test_corner_generation_vectorization_variant_update_and_growth() -> None:
 def test_corner_growth_keeps_prior_coordinate_extrema_and_moved_copies() -> None:
     """Growth by 0.1 moves each row 0.1 away from and toward the centroid (0.5, 0.5).
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1437,6 +1501,8 @@ def test_corner_growth_keeps_prior_coordinate_extrema_and_moved_copies() -> None
 
 def test_corner_shape_flag_and_measure_do_not_touch_global_rng() -> None:
     """Honor anchor-shape policy and isolate stochastic measure estimation.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1478,6 +1544,8 @@ def test_corner_shape_flag_and_measure_do_not_touch_global_rng() -> None:
 
 def test_default_corner_cadence_preserves_empty_geometry() -> None:
     """Opposing open orthants covering the interval remain excluded after pruning.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1543,6 +1611,8 @@ def test_corner_proof_preserves_opposing_cuts_and_budgeted_boundary(maximum_cell
 def test_corner_proof_keeps_a_necessary_open_boundary_cut() -> None:
     """The proof keeps x > 0, which leaves only the point 0, and removes the empty x < 0.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1570,6 +1640,8 @@ def test_corner_proof_keeps_a_necessary_open_boundary_cut() -> None:
 
 def test_corner_partition_proof_runs_only_at_updates_that_add_cuts() -> None:
     """The orthant x > 0.5, y > 0.5 is covered by x > 0.5, y < 0.8 and x > 0.4, y > 0.7.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1610,6 +1682,8 @@ def test_corner_partition_proof_runs_only_at_updates_that_add_cuts() -> None:
 
 def test_candidate_region_constructor_options_are_behavioral() -> None:
     """Candidate-space numerical, growth, scoring, and pruning options are retained.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1812,6 +1886,8 @@ def test_planar_growth_moves_each_plane_by_the_growth_rate_in_unit_coordinates()
     """The cut x + y >= 5.5 in [0, 10] x [0, 1] moves outward by exactly 0.1 in unit
     coordinates.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1858,6 +1934,8 @@ def test_planar_growth_moves_each_plane_by_the_growth_rate_in_unit_coordinates()
 def test_nearly_parallel_cuts_that_bound_a_narrow_strip_are_both_kept() -> None:
     """The cuts x >= 0.5 and x + 4e-11 y >= 0.5 + 4e-11 differ only near y = 0.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1885,6 +1963,8 @@ def test_nearly_parallel_cuts_that_bound_a_narrow_strip_are_both_kept() -> None:
 
 def test_corner_update_detaches_anchors_with_the_spans_of_the_prior_region() -> None:
     """A detach tolerance of 0.02 of the prior unit spans aligns the anchor 0.95 with 0.96.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1915,6 +1995,8 @@ def test_corner_update_detaches_anchors_with_the_spans_of_the_prior_region() -> 
 
 def test_planar_variant_score_policy_changes_the_score_but_not_the_labels() -> None:
     """At (0.8, 0.8) both cuts x <= 0.6 and y <= 0.6 have deficit 0.2.
+
+    No call-time inputs.
 
     No parameters.
 

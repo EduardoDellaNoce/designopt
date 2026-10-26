@@ -131,7 +131,33 @@ class SamplingLimitError(RuntimeError):
         limit: str,
         component: int | None = None,
     ) -> None:
-        """Keep the message and the completed-work counts listed in the class parameters."""
+        """Keep the message and the completed-work counts listed in the class parameters.
+
+        Parameters
+        ----------
+        message : str
+            Description of the exhausted sampling budget.
+        attempted_count : int
+            Completed component-region membership tests before stopping.
+        batches : int
+            Completed proposal batches.
+        accepted_count : int
+            Accepted complete-design rows, or local rows for the stopped component.
+        requested_count : int
+            Number of rows requested from the sampler.
+        limit : str
+            Exhausted control: maximum_evaluations, maximum_evaluations_per_component,
+            or maximum_batches.
+        component : int or None, default=None
+            Zero-based stopped component for independent sampling, or None for
+            complete-design sampling.
+
+        Returns
+        -------
+        None
+            No return value. Store the supplied counts and reason unchanged. The
+            sampler owns their consistency; constructing this error does not run sampling.
+        """
         super().__init__(message)
         self.attempted_count = attempted_count
         self.batches = batches
@@ -215,7 +241,20 @@ class SamplingControls:
     maximum_padding: int | None = None
 
     def __post_init__(self) -> None:
-        """Require each cap to be an integer in its documented range or None."""
+        """Require each cap to be an integer in its documented range or None.
+
+        No call-time inputs.
+
+        Read ``maximum_evaluations`` and ``maximum_padding`` from this record.
+        A supplied evaluation cap is a positive integer; a supplied padding cap is a
+        nonnegative integer. None leaves that cap disabled. Normalize valid values to
+        integers; construction neither generates proposals nor consumes these budgets.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         for name, minimum in (("maximum_evaluations", 1), ("maximum_padding", 0)):
             value = getattr(self, name)
             if value is not None:

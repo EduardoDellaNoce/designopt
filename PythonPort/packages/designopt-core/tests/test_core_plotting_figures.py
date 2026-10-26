@@ -53,6 +53,9 @@ def figure() -> Iterator[Figure]:
     Notes
     -----
     A directly constructed figure has no pyplot manager or displayed window.
+
+    Regression: Graphics tests must render without displaying windows and clear their
+    directly owned figure after success or failure.
     """
     owned = Figure()
     FigureCanvasAgg(owned)
@@ -805,6 +808,8 @@ def test_hidden_rotation_capture_preserves_borrowed_figure_selection(tmp_path: P
     """
 
     class HiddenCanvas(FigureCanvasAgg):
+        """Render through Agg while detecting accidental activation of a hidden figure."""
+
         def draw(self) -> None:
             """Draw a hidden figure and fail if capture makes it visible.
 

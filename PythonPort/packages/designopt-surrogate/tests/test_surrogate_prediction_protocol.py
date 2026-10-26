@@ -591,6 +591,8 @@ def test_prediction_batch_validation_rejects_misaligned_rows_and_outputs() -> No
     """
 
     class UndersizedPredictor:
+        """Return one fixed two-output prediction row to test requested-batch row validation."""
+
         def predict(self, designs: np.ndarray) -> Prediction:
             """Return one row regardless of the query size.
 

@@ -128,7 +128,20 @@ class PlanarCut(ImmutableArrayRecord):
     normalization: FloatArray
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        Read ``anchor``, ``inward_normal``, and ``normalization`` from the cut.
+        All are equal-width nonempty finite vectors and the normal is nonzero. Replace
+        zero normalization entries by one. The scaled normal must remain finite and
+        nonzero, so the half-space direction remains representable in double precision.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         anchor = as_vector(self.anchor, name="anchor")
         normal = as_vector(self.inward_normal, name="inward_normal")
         normalization = as_vector(self.normalization, name="normalization")
@@ -182,6 +195,8 @@ class PlanarCut(ImmutableArrayRecord):
     def direction(self) -> FloatArray:
         """Return the scaled inward direction used by the half-space test.
 
+        No call-time inputs.
+
         Returns
         -------
         FloatArray
@@ -194,6 +209,8 @@ class PlanarCut(ImmutableArrayRecord):
     @property
     def threshold(self) -> float:
         """Return the threshold in ``point @ direction >= threshold`` form.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -502,7 +519,21 @@ class PlanarRegion(ImmutableArrayRecord):
     )
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        Read region bounds, definition, planar cuts, growth flags, and work controls.
+        Require matching cut dimensions, optional finite nonnegative tolerance, positive
+        work counts, and nonnegative redundancy-check count. Normalize binary flags and
+        the growth selector. A sampling box must lie inside the domain. Read-only copies
+        keep cut geometry stable; validation does not prove a positive-volume intersection.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         _validate_region_fields(self.bounds, self.definition)
         if not isinstance(self.trimming_options, PlanarTrimmingOptions):
             raise TypeError("trimming_options must be PlanarTrimmingOptions")
@@ -548,6 +579,8 @@ class PlanarRegion(ImmutableArrayRecord):
     def _envelope_box(self) -> Box:
         """Return the envelope box that the default membership requires.
 
+        No call-time inputs.
+
         Returns
         -------
         Box
@@ -570,6 +603,8 @@ class PlanarRegion(ImmutableArrayRecord):
     @property
     def sampling_box(self) -> Box:
         """Return the envelope tightened by available cut bounds.
+
+        No call-time inputs.
 
         The envelope is ``sampling_bounds`` when set. Otherwise it is the tight box of the
         in-domain inside evidence, or ``bounds`` without a definition.
@@ -669,6 +704,8 @@ class PlanarRegion(ImmutableArrayRecord):
     def membership_box(self) -> Box:
         """Return the box outside which the default :meth:`classify` accepts no point.
 
+        No call-time inputs.
+
         Returns
         -------
         Box
@@ -694,6 +731,8 @@ class PlanarRegion(ImmutableArrayRecord):
     def plot_envelope(self) -> Box:
         """Return the box that the candidate-space plotters cover with their grid.
 
+        No call-time inputs.
+
         Returns
         -------
         Box
@@ -716,6 +755,8 @@ class PlanarRegion(ImmutableArrayRecord):
     def active_design(self) -> FloatArray:
         """Return retained definition points currently classified inside.
 
+        No call-time inputs.
+
         Returns
         -------
         FloatArray
@@ -728,6 +769,8 @@ class PlanarRegion(ImmutableArrayRecord):
     @property
     def measure(self) -> float | None:
         """Return the region volume: exact without cuts, otherwise a Monte Carlo estimate.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -1113,6 +1156,8 @@ class PlanarRegion(ImmutableArrayRecord):
     def exact_proposal_masks(self) -> bool:
         """Return true: applying a planar proposal removes the rows of its mask.
 
+        No call-time inputs.
+
         A planar trial adds one half-space to the current cuts. Current members already pass
         the earlier cuts, and the mask marks the rows on the removed side of the new plane.
         :meth:`propose_trimming` computes each mask with :func:`planar_deficits` and this
@@ -1123,6 +1168,12 @@ class PlanarRegion(ImmutableArrayRecord):
         pruning removes only cuts that the other cuts imply. A current member therefore leaves
         the applied region exactly when its mask entry is true.
         ``has_exact_proposal_masks``.
+
+        Returns
+        -------
+        bool
+            Always True. A proposed half-space uses the same deficit and tolerance
+            test as region membership, so its mask identifies exactly the removed rows.
         """
         return True
 

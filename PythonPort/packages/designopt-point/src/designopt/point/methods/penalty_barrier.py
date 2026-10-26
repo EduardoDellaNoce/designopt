@@ -215,6 +215,13 @@ class PenaltyOptions(ImmutableArrayRecord):
         The divisor controls violation strength.
         Final verification separately checks feasibility and stationarity.
 
+        No explicit inputs. Use the initialized fields documented on :class:`PenaltyOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this PenaltyOptions instance in place. Return no value.
+
         Raises
         ------
         TypeError

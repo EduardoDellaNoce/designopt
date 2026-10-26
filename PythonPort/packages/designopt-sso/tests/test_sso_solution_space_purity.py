@@ -52,6 +52,8 @@ def _all_accepted(samples: FloatArray) -> DesignEvaluation:
 def test_box_estimate_keeps_in_region_draws_and_reports_the_wilson_interval() -> None:
     """Every in-region draw passes, so the interval is [n / (n + z**2), 1].
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -81,6 +83,8 @@ def test_box_estimate_keeps_in_region_draws_and_reports_the_wilson_interval() ->
 
 def test_unavailable_deficits_reject_and_inactive_limits_accept() -> None:
     """A deficit of positive infinity rejects its design; negative infinity accepts it.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -131,6 +135,8 @@ def test_unavailable_deficits_reject_and_inactive_limits_accept() -> None:
 def test_component_estimate_keeps_draws_inside_every_component_region() -> None:
     """A draw counts only when every component region contains its coordinates.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -161,6 +167,8 @@ def test_component_estimate_keeps_draws_inside_every_component_region() -> None:
 
 def test_no_draw_and_no_in_region_draw_report_unavailable_purity() -> None:
     """Zero draws return None; draws outside the region leave the purity unavailable.
+
+    No call-time inputs.
 
     No parameters.
 

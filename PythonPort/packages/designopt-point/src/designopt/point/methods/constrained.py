@@ -157,6 +157,13 @@ class StationarityOptions(ImmutableArrayRecord):
         radius, and SimplexOptions. Normalize numeric fields and freeze array-record state after
         validation.
 
+        No explicit inputs. Use the initialized fields documented on :class:`StationarityOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this StationarityOptions instance in place. Return no value.
+
         Raises
         ------
         TypeError
@@ -221,7 +228,19 @@ def _constraint_jacobians(
         return np.empty((0, point.size)), np.empty((0, point.size))
 
     def stacked(residuals: ConstraintValues) -> FloatArray:
-        """Return the inequality residuals followed by the equality residuals of one design."""
+        """Return the inequality residuals followed by the equality residuals of one design.
+
+        Parameters
+        ----------
+        residuals : ConstraintValues
+            One design's real inequality and equality residual rows. Preserve their column order.
+
+        Returns
+        -------
+        FloatArray
+            One-dimensional real residual vector containing inequality entries followed by equality
+            entries. Empty families add no entries.
+        """
         return np.concatenate((residuals.inequality.reshape(-1), residuals.equality.reshape(-1)))
 
     jacobian = finite_difference_jacobian(

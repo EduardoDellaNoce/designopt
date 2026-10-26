@@ -65,7 +65,23 @@ class FilterState:
     time_constant: float
 
     def __post_init__(self) -> None:
-        """Validate the four fields and store them as built-in floats."""
+        """Validate scalar fields needed to continue a filter recurrence.
+
+        No input arguments. Read ``value``, ``signal_value``, ``time``, and ``time_constant``
+        from this state record.
+
+        Returns
+        -------
+        None
+            Store built-in finite real floats. Invalid scalars or a nonpositive time
+            constant raise ``ValueError``.
+
+        Notes
+        -----
+        The prior filtered value, raw signal, and time define the next recurrence step.
+        A positive effective time constant keeps its decay factor defined. This method
+        validates the state alone. A continuing call checks compatibility with its samples.
+        """
 
         for name in ("value", "signal_value", "time", "time_constant"):
             object.__setattr__(self, name, _finite_scalar(getattr(self, name), name))
@@ -83,7 +99,40 @@ def low_pass_filter_first_order(
     initial_value: float | None = None,
     continuation: FilterState | None = None,
     return_state: Literal[False] = False,
-) -> FloatArray: ...
+) -> FloatArray:
+    """Smooth a signal with a first-order filter without returning state.
+
+    Parameters
+    ----------
+    signal_values, time_values : array_like
+        Equal-length finite real vectors with at least two samples and strictly increasing
+        times. A continuation receives new samples strictly after its saved time.
+    filter_time_constant : float, default=0.01
+        Positive finite time constant. A continuation keeps its saved constant after this
+        supplied value passes validation.
+    time_constant_policy : {"clamp", "error"}, default="clamp"
+        Raise a new run's time constant to the largest interval, or reject that adjustment.
+        A continued run rejects intervals larger than its saved constant.
+    initial_value : float or None, optional
+        Finite initial filtered value. None uses the first signal sample.
+        A continuation overrides this value after validation.
+    continuation : FilterState or None, optional
+        Prior state from this same filter. None starts a new recurrence.
+    return_state : Literal[False], default=False
+        Select this overload's array-only return.
+
+    Returns
+    -------
+    numpy.ndarray
+        One filtered signal value per supplied sample.
+
+    Notes
+    -----
+    Implicit trapezoidal integration supports unequal time intervals. The time-constant clamp
+    keeps the recurrence's previous-output weight nonnegative. The implementation documents
+    startup, continuation, rounding limits, and rejected nonfinite results.
+    """
+    ...
 
 
 @overload
@@ -96,7 +145,40 @@ def low_pass_filter_first_order(
     initial_value: float | None = None,
     continuation: FilterState | None = None,
     return_state: Literal[True],
-) -> tuple[FloatArray, FilterState]: ...
+) -> tuple[FloatArray, FilterState]:
+    """Smooth a signal with a first-order filter and return continuation state.
+
+    Parameters
+    ----------
+    signal_values, time_values : array_like
+        Equal-length finite real vectors with at least two samples and strictly increasing
+        times. A continuation receives new samples strictly after its saved time.
+    filter_time_constant : float, default=0.01
+        Positive finite time constant. A continuation keeps its saved constant after this
+        supplied value passes validation.
+    time_constant_policy : {"clamp", "error"}, default="clamp"
+        Raise a new run's time constant to the largest interval, or reject that adjustment.
+        A continued run rejects intervals larger than its saved constant.
+    initial_value : float or None, optional
+        Finite initial filtered value. None uses the first signal sample.
+        A continuation overrides this value after validation.
+    continuation : FilterState or None, optional
+        Prior state from this same filter. None starts a new recurrence.
+    return_state : Literal[True]
+        Select this overload's array-and-state tuple.
+
+    Returns
+    -------
+    tuple of numpy.ndarray and FilterState
+        The filtered signal vector and its final continuation state.
+
+    Notes
+    -----
+    Implicit trapezoidal integration supports unequal time intervals. The time-constant clamp
+    keeps the recurrence's previous-output weight nonnegative. The implementation documents
+    startup, continuation, rounding limits, and rejected nonfinite results.
+    """
+    ...
 
 
 def low_pass_filter_first_order(
@@ -126,12 +208,14 @@ def low_pass_filter_first_order(
     filter_time_constant : float, default=0.01
         Positive filter time constant in the same units as ``time_values``. Under the
         ``"clamp"`` policy, a value below the largest sample interval has the same effect as
-        that interval. A continuation ignores it and keeps the saved constant.
+        that interval. A continuation keeps its saved constant after this value passes
+        positive-finite validation.
     time_constant_policy : {"clamp", "error"}, default="clamp"
         Response to a requested constant below the largest sample interval: ``"clamp"``
         raises it to that interval, and ``"error"`` raises ValueError.
     initial_value : float, optional
-        Finite initial filtered value. None starts from the first signal value.
+        Finite initial filtered value. None starts from the first signal value. A supplied
+        value must pass validation even when a continuation overrides it.
     continuation : FilterState, optional
         State returned by a previous call of this function. It sets the initial value and the
         time constant, and it overrides ``initial_value`` and ``filter_time_constant``.
@@ -228,7 +312,42 @@ def derivative_with_low_pass_filter(
     initial_derivative: float | None = None,
     continuation: FilterState | None = None,
     return_state: Literal[False] = False,
-) -> FloatArray: ...
+) -> FloatArray:
+    """Differentiate a sampled signal with a first-order filter without returning state.
+
+    Parameters
+    ----------
+    function_values, time_values : array_like
+        Equal-length finite real vectors with at least two samples and strictly increasing
+        times. A continuation receives new samples strictly after its saved time.
+    filter_time_constant : float, default=0.01
+        Positive finite time constant. A continuation keeps its saved constant after this
+        supplied value passes validation.
+    first_value_approximation_order : int, default=3
+        Positive startup finite-difference order, limited by the available sample count.
+    time_constant_policy : {"clamp", "error"}, default="clamp"
+        Raise a new run's time constant to the largest interval, or reject that adjustment.
+        A continued run rejects intervals larger than its saved constant.
+    initial_derivative : float or None, optional
+        Finite initial derivative. None uses the startup interpolation derivative.
+        A continuation overrides this value after validation.
+    continuation : FilterState or None, optional
+        Prior state from this same filter. None starts a new recurrence.
+    return_state : Literal[False], default=False
+        Select this overload's array-only return.
+
+    Returns
+    -------
+    numpy.ndarray
+        One filtered derivative value per supplied sample.
+
+    Notes
+    -----
+    Implicit trapezoidal integration supports unequal time intervals. The time-constant clamp
+    keeps the recurrence's previous-output weight nonnegative. The implementation documents
+    startup, continuation, rounding limits, and rejected nonfinite results.
+    """
+    ...
 
 
 @overload
@@ -242,7 +361,42 @@ def derivative_with_low_pass_filter(
     initial_derivative: float | None = None,
     continuation: FilterState | None = None,
     return_state: Literal[True],
-) -> tuple[FloatArray, FilterState]: ...
+) -> tuple[FloatArray, FilterState]:
+    """Differentiate a sampled signal with a first-order filter and return continuation state.
+
+    Parameters
+    ----------
+    function_values, time_values : array_like
+        Equal-length finite real vectors with at least two samples and strictly increasing
+        times. A continuation receives new samples strictly after its saved time.
+    filter_time_constant : float, default=0.01
+        Positive finite time constant. A continuation keeps its saved constant after this
+        supplied value passes validation.
+    first_value_approximation_order : int, default=3
+        Positive startup finite-difference order, limited by the available sample count.
+    time_constant_policy : {"clamp", "error"}, default="clamp"
+        Raise a new run's time constant to the largest interval, or reject that adjustment.
+        A continued run rejects intervals larger than its saved constant.
+    initial_derivative : float or None, optional
+        Finite initial derivative. None uses the startup interpolation derivative.
+        A continuation overrides this value after validation.
+    continuation : FilterState or None, optional
+        Prior state from this same filter. None starts a new recurrence.
+    return_state : Literal[True]
+        Select this overload's array-and-state tuple.
+
+    Returns
+    -------
+    tuple of numpy.ndarray and FilterState
+        The filtered derivative vector and its final continuation state.
+
+    Notes
+    -----
+    Implicit trapezoidal integration supports unequal time intervals. The time-constant clamp
+    keeps the recurrence's previous-output weight nonnegative. The implementation documents
+    startup, continuation, rounding limits, and rejected nonfinite results.
+    """
+    ...
 
 
 def derivative_with_low_pass_filter(
@@ -274,7 +428,8 @@ def derivative_with_low_pass_filter(
         With ``continuation``, supply only the new samples, after the saved time.
     filter_time_constant : float, default=0.01
         Positive time constant. Under the ``"clamp"`` policy, it is raised to at least the
-        largest time step. A continuation ignores it and keeps the saved constant.
+        largest time step. A continuation keeps its saved constant after this value passes
+        positive-finite validation.
     first_value_approximation_order : int, default=3
         Positive forward-difference order for the initial derivative, limited automatically
         by the available sample count.
@@ -283,7 +438,8 @@ def derivative_with_low_pass_filter(
         raises it to that interval, and ``"error"`` raises ValueError.
     initial_derivative : float, optional
         Finite initial derivative. None uses the derivative of the interpolating polynomial
-        through the first samples.
+        through the first samples. A supplied value must pass validation even when a
+        continuation overrides it.
     continuation : FilterState, optional
         State returned by a previous call of this function. It sets the initial derivative and
         the time constant, and it overrides ``initial_derivative`` and
@@ -596,6 +752,11 @@ def _require_finite_output(values: FloatArray, quantity: str) -> None:
         Filter output with one value per returned sample.
     quantity : str
         Output description used in the message.
+
+    Returns
+    -------
+    None
+        Return when all output entries are finite. Empty arrays also pass. No value is changed.
 
     Raises
     ------

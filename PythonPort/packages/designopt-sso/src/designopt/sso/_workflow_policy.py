@@ -308,6 +308,11 @@ def _validate_trimming_work(result: object, maximum_passes: int | None) -> None:
     maximum_passes : int | None
         Positive pass cap, or ``None`` when the trimmer received no cap.
 
+    Returns
+    -------
+    None
+        No return value.
+
     Raises
     ------
     ValueError

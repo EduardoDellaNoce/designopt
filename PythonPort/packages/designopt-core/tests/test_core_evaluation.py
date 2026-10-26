@@ -1263,6 +1263,8 @@ def test_design_evaluator_protocol_is_checked_at_run_time() -> None:
     """
 
     class Evaluator:
+        """Expose the method required by the runtime-checkable evaluator protocol."""
+
         def evaluate(self, samples: FloatArray) -> DesignEvaluation:
             """Expose the evaluate method required by the runtime evaluator protocol.
 

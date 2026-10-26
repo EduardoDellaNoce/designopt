@@ -53,6 +53,13 @@ class _NumberedIteration(Protocol):
 
         Return the completed iteration identifier.
         Sparse history uses the identifier to distinguish retained records from skipped work.
+
+        No explicit inputs. The implementing record supplies its completed iteration number.
+
+        Returns
+        -------
+        int
+            Completed iteration identifier, independent of history retention stride.
         """
         ...
 
@@ -75,6 +82,12 @@ def _retain_history[T: _NumberedIteration](
     limit : int | None
         Optional nonnegative cap retaining the latest selected records. Zero
         clears retained history; callers separately track completed work.
+
+    Returns
+    -------
+    None
+        Append the supplied iteration in place when selected by the retention policy. Apply the
+        latest-record cap without changing iteration identifiers.
     """
     if len(history) > 1 and history[-2].iteration != 1 and history[-2].iteration % stride:
         del history[-2]
@@ -178,7 +191,26 @@ class EvaluationBudgetExceededError(RuntimeError):
         batches: dict[str, int],
         incumbent: tuple[FloatArray, float] | None = None,
     ) -> None:
-        """Capture nonconverged run evidence without invoking another model row."""
+        """Capture nonconverged run evidence without invoking another model row.
+
+        Parameters
+        ----------
+        channel : str
+            Callback channel whose next batch would exceed the row cap.
+        requested_rows : int
+            Nonnegative number of rows in the denied batch.
+        rows, batches : dict[str, int]
+            Completed row and batch counts by channel. Copy both dictionaries.
+        incumbent : tuple[FloatArray, float] | None
+            Best captured feasible scalar-objective design and value, or None when unavailable. The
+            design has shape (n_variables,).
+
+        Returns
+        -------
+        None
+            Store MAX_EVALUATIONS and success=False with copied counts and an optional copied
+            incumbent design.
+        """
         self.channel = channel
         self.requested_rows = requested_rows
         self.rows = rows.copy()
@@ -343,6 +375,14 @@ class LineSearchResult(ImmutableArrayRecord):
         that no-motion result. A rejected trial with ``step_size == 0`` shows that no evaluated
         step lowered the objective. A positive rejected trial shows
         only that this search failed.
+
+        No explicit inputs. Read ``converged``, ``iterations`` from this LineSearchResult instance.
+
+        Returns
+        -------
+        LineSearchIteration | None
+            Last rejected evaluated trial, or None under the conditions described above. This
+            evidence does not represent an accepted step.
         """
         if self.converged:
             return None
@@ -399,6 +439,17 @@ class StopCallback(Protocol):
 
         Return True to request termination at the supplied iteration.
         The solver records the triggering work according to its history retention settings.
+
+        Parameters
+        ----------
+        iteration : IterationRecord
+            Completed iteration and its retained diagnostic fields.
+
+        Returns
+        -------
+        bool
+            True requests termination; false permits the next iteration. A requested stop does not
+            certify convergence.
         """
 
         ...
@@ -615,6 +666,13 @@ class OptimizationResult(ImmutableArrayRecord):
 
         Without best-feasible selection the returned design is the solver design, so the two
         statuses agree. A policy that replaces the design passes both statuses explicitly.
+
+        No explicit inputs. Use the initialized fields documented on :class:`OptimizationResult`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this OptimizationResult instance in place. Return no value.
         """
         if self.solver_status is None:
             object.__setattr__(self, "solver_status", self.status)
@@ -677,6 +735,14 @@ class OptimizationResult(ImmutableArrayRecord):
 
         Return True for CONVERGED or OPTIMAL termination states.
         Budget and requested-stop states do not establish this convergence property.
+
+        No explicit inputs. Read ``status`` from this OptimizationResult instance.
+
+        Returns
+        -------
+        bool
+            Whether the stored termination status certifies this result type's convergence
+            criterion.
         """
         return self.status in (OptimizationStatus.CONVERGED, OptimizationStatus.OPTIMAL)
 
@@ -686,6 +752,13 @@ class OptimizationResult(ImmutableArrayRecord):
 
         Return True when termination reached an iteration or callback evaluation cap.
         Budget termination remains separate from mathematical convergence.
+
+        No explicit inputs. Read ``status`` from this OptimizationResult instance.
+
+        Returns
+        -------
+        bool
+            True when the stored termination status records an iteration or callback-row cap.
         """
         return self.status in (
             OptimizationStatus.MAX_ITERATIONS,
@@ -699,6 +772,9 @@ class OptimizationResult(ImmutableArrayRecord):
         Stack the initial design with each retained iteration design in record order.
         Sparse retention can omit intermediate movement even when completed work counts remain
         larger.
+
+        No explicit inputs. Read ``history``, ``initial_point`` from this OptimizationResult
+        instance.
 
         Returns
         -------
@@ -716,6 +792,9 @@ class OptimizationResult(ImmutableArrayRecord):
 
         Return the initial scalar objective followed by retained iteration objective values.
         Each value uses the method evaluation policy for its corresponding recorded design.
+
+        No explicit inputs. Read ``history``, ``initial_objective_value`` from this
+        OptimizationResult instance.
 
         Returns
         -------
@@ -937,6 +1016,15 @@ class BayesianOptimizationResult(OptimizationResult):
         placeholder objective is adapter data and not an objective value of the design. Without a
         selected observation, require empty observation arrays and a NaN objective.
 
+        No explicit inputs. Use the initialized fields documented on
+        :class:`BayesianOptimizationResult`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this BayesianOptimizationResult instance in place. Return no
+            value.
+
         Raises
         ------
         TypeError
@@ -977,6 +1065,9 @@ class BayesianOptimizationResult(OptimizationResult):
         Preserve one-row sample-major inequality and equality groups. Reading
         retained evidence avoids fresh noisy measurements and coordinate matching.
 
+        No explicit inputs. Read ``evaluated_constraints``, ``selected_observation_index`` from this
+        BayesianOptimizationResult instance.
+
         Returns
         -------
         ConstraintValues
@@ -991,6 +1082,9 @@ class BayesianOptimizationResult(OptimizationResult):
 
         Require success and OBJECTIVE_THRESHOLD status together.
         Budget completion with a useful candidate remains separate from convergence.
+
+        No explicit inputs. Read ``status``, ``success`` from this BayesianOptimizationResult
+        instance.
 
         Returns
         -------
@@ -1045,6 +1139,13 @@ class SamplingResult(OptimizationResult):
         does. Then require an index of an existing evaluated row, or None with empty evaluated
         arrays.
 
+        No explicit inputs. Use the initialized fields documented on :class:`SamplingResult`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this SamplingResult instance in place. Return no value.
+
         Raises
         ------
         TypeError
@@ -1070,6 +1171,9 @@ class SamplingResult(OptimizationResult):
     @property
     def selected_constraints(self) -> ConstraintValues:
         """Return the constraint residuals of the selected sampling observation.
+
+        No explicit inputs. Read ``evaluated_constraints``, ``selected_observation_index`` from this
+        SamplingResult instance.
 
         Returns
         -------
@@ -1162,6 +1266,17 @@ class ParetoStopCallback(Protocol):
         Return True to request termination after the supplied generation.
         History retention controls whether that generation remains stored, not whether the callback
         receives it.
+
+        Parameters
+        ----------
+        iteration : ParetoIteration
+            Completed multiobjective generation and its current archive evidence.
+
+        Returns
+        -------
+        bool
+            True requests termination after this generation; false permits the next generation. A
+            stop request does not certify archive convergence.
         """
 
         ...
@@ -1276,6 +1391,15 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
 
         Without a denied final archive check, the loop status is the result status. The base
         initializer is called by name, as in :class:`OptimizationResult`.
+
+        No explicit inputs. Use the initialized fields documented on
+        :class:`MultiobjectiveOptimizationResult`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this MultiobjectiveOptimizationResult instance in place. Return
+            no value.
         """
         if self.solver_status is None:
             object.__setattr__(self, "solver_status", self.status)
@@ -1288,6 +1412,14 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
         Return True only for CONVERGED termination.
         An archive can contain useful feasible designs after a budget stop without archive
         convergence.
+
+        No explicit inputs. Read ``status`` from this MultiobjectiveOptimizationResult instance.
+
+        Returns
+        -------
+        bool
+            Whether the stored termination status certifies this result type's convergence
+            criterion.
         """
         return self.status is OptimizationStatus.CONVERGED
 
@@ -1306,6 +1438,15 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
         row fails its final check. That observation is model evidence about a returned design,
         so it overrides the solver's archive check and an unavailable verdict. The scalar mapped
         workflow sets ``feasible`` False for the same statuses.
+
+        No explicit inputs. Read ``pareto_designs``, ``qualification_available``, ``status`` from
+        this MultiobjectiveOptimizationResult instance.
+
+        Returns
+        -------
+        bool | None
+            True for a nonempty qualified archive, false for an empty or rejected archive, and None
+            when qualification is unavailable.
         """
         if self.status in (
             OptimizationStatus.REJECTED_DESIGN,

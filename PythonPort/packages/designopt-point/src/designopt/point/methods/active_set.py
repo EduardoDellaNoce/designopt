@@ -135,6 +135,13 @@ class ActiveSetOptions(ImmutableArrayRecord):
         tolerances. Separate tolerances distinguish infeasibility and stationarity from a
         constraint that must leave the working set.
 
+        No explicit inputs. Use the initialized fields documented on :class:`ActiveSetOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this ActiveSetOptions instance in place. Return no value.
+
         Raises
         ------
         TypeError
@@ -203,6 +210,24 @@ class _FeasibilityError(Exception):
         iterations: int,
         result: LinearProgrammingResult,
     ) -> None:
+        """Capture the termination evidence of a failed feasibility repair.
+
+        Parameters
+        ----------
+        status : OptimizationStatus
+            Repair termination status, which does not certify a solved quadratic program.
+        message : str
+            Explanation passed to the base exception.
+        iterations : int
+            Nonnegative number of completed repair pivots.
+        result : LinearProgrammingResult
+            Linear feasibility-repair result containing the available solver evidence.
+
+        Returns
+        -------
+        None
+            Store the repair evidence on this exception without performing additional solver work.
+        """
         self.status = status
         self.iterations = iterations
         self.result = result

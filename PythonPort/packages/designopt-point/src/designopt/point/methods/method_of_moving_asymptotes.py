@@ -306,6 +306,13 @@ class MmaOptions(ImmutableArrayRecord):
         The update is defined at both ends of its domains: a shrink factor of 1 keeps the
         asymptote distances fixed, and an exponent of 0 disables relaxation.
 
+        No explicit inputs. Use the initialized fields documented on :class:`MmaOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this MmaOptions instance in place. Return no value.
+
         Raises
         ------
         TypeError
@@ -922,7 +929,22 @@ def _mma_model(
 
 
 def _approximation(model: _MmaModel, point: FloatArray) -> FloatArray:
-    """Return ``R + P @ (1 / (U - x)) + Q @ (1 / (x - L)) + A @ x`` for every constraint row."""
+    """Return ``R + P @ (1 / (U - x)) + Q @ (1 / (x - L)) + A @ x`` for every constraint row.
+
+    Parameters
+    ----------
+    model : _MmaModel
+        Method of moving asymptotes model with one coefficient row per constraint.
+    point : FloatArray
+        Finite vector with shape (n_variables,), strictly between the model's lower and upper
+        asymptotes.
+
+    Returns
+    -------
+    FloatArray
+        Constraint approximation vector with shape (n_constraints,). Reciprocal terms are singular
+        at either asymptote.
+    """
     return (
         model.constant
         + model.positive @ (1.0 / (model.upper_asymptote - point))
@@ -932,7 +954,21 @@ def _approximation(model: _MmaModel, point: FloatArray) -> FloatArray:
 
 
 def _objective_approximation(model: _MmaModel, point: FloatArray) -> float:
-    """Return the objective approximation ``r0 + p0 @ (1 / (U - x)) + q0 @ (1 / (x - L))``."""
+    """Return the objective approximation ``r0 + p0 @ (1 / (U - x)) + q0 @ (1 / (x - L))``.
+
+    Parameters
+    ----------
+    model : _MmaModel
+        Method of moving asymptotes model containing objective reciprocal coefficients.
+    point : FloatArray
+        Finite vector with shape (n_variables,), strictly between the model's lower and upper
+        asymptotes.
+
+    Returns
+    -------
+    float
+        Scalar objective approximation. Reciprocal terms are singular at either asymptote.
+    """
     return float(
         model.objective_constant
         + model.objective_positive @ (1.0 / (model.upper_asymptote - point))
@@ -1217,7 +1253,20 @@ def _callback_subproblem(
     start_artificial = np.maximum(0.0, _approximation(model, start_design))
 
     def objective(points: FloatArray) -> FloatArray:
-        """Return ``f0_approx(x) + sum(c * y + d * y**2 / 2)`` for each row of w."""
+        """Return ``f0_approx(x) + sum(c * y + d * y**2 / 2)`` for each row of w.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Rows w = [x, y], shape (n_samples, n_variables + n_constraints), or one vector. Design x
+            lies strictly between asymptotes; artificial slack y is nonnegative in the subproblem.
+
+        Returns
+        -------
+        FloatArray
+            Subproblem objective per row, shape (n_samples,). Linear and quadratic slack costs
+            discourage constraint relaxation.
+        """
         variables = np.atleast_2d(as_float_array(points, name="w"))
         x = variables[:, :dimension]
         y = variables[:, dimension:]
@@ -1230,7 +1279,20 @@ def _callback_subproblem(
         )
 
     def constraint(points: FloatArray) -> FloatArray:
-        """Return ``fi_approx(x) - y`` for each row of w, one column per constraint."""
+        """Return ``fi_approx(x) - y`` for each row of w, one column per constraint.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Rows w = [x, y], shape (n_samples, n_variables + n_constraints), or one vector. Design x
+            lies strictly between asymptotes; slack y relaxes each matching constraint.
+
+        Returns
+        -------
+        FloatArray
+            Residual matrix with shape (n_samples, n_constraints). Nonpositive entries satisfy the
+            relaxed approximation.
+        """
         variables = np.atleast_2d(as_float_array(points, name="w"))
         x = variables[:, :dimension]
         y = variables[:, dimension:]

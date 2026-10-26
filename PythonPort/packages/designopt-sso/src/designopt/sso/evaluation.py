@@ -363,6 +363,8 @@ class MappingEvaluator(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Check and prepare the conversion settings of both response groups, then freeze.
 
+        No call-time inputs.
+
         A configuration error must fail before model work: a mapping batch can be an expensive
         simulation. Build one checked conversion per response group (see
         :func:`_deficit_conversion`). The core conversion checks the settings, so the
@@ -393,6 +395,8 @@ class MappingEvaluator(ImmutableArrayRecord):
     def configuration_snapshot(self) -> tuple[Mapping[str, object], bool]:
         """Declare mapped evaluator requirements separately from runtime evidence.
 
+        No call-time inputs.
+
         Returns
         -------
         tuple[Mapping[str, object], bool]
@@ -416,6 +420,8 @@ class MappingEvaluator(ImmutableArrayRecord):
 
     def clone_configuration(self) -> MappingEvaluator:
         """Copy base requirements while preserving custom evaluator subclasses.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -640,10 +646,17 @@ class FastForwardEvaluator(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data.
 
+        No call-time inputs.
+
         Check the trusted ranges, then build the base :class:`MappingEvaluator` of the
         surrogate mapping once. Its construction checks the limits and deficit options of both
         response groups, so an invalid setting fails here, before any prediction. The record is
         frozen, so every evaluation uses the same base evaluator.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Raises
         ------
@@ -866,7 +879,19 @@ class MultiFidelityEvaluator:
     model_work_is_composite: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
-        """Validate operation settings separately from supplied functions and objects."""
+        """Validate operation settings separately from supplied functions and objects.
+
+        No call-time inputs.
+
+        Read ``model_work`` from this evaluator and require ModelWorkPolicy.
+        The policy controls optional accounting. This check neither calls the supplied models
+        nor validates their future numerical responses.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if not isinstance(self.model_work, ModelWorkPolicy):
             raise TypeError("model_work must be ModelWorkPolicy")
 
@@ -1161,6 +1186,11 @@ def _validate_deficit_weight(weight: object, width: int, name: str) -> None:
     name : str
         Response group name used in the error message.
 
+    Returns
+    -------
+    None
+        No return value.
+
     Raises
     ------
     ValueError
@@ -1388,6 +1418,8 @@ class CompensationEvaluationOutput(ImmutableArrayRecord):
     @property
     def samples(self) -> tuple[CompensationSampleResult, ...]:
         """Return the retained data grouped by sample for Python callers.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -2067,7 +2099,29 @@ class CompensationEvaluator:
     )
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        Read compensation masks, bounds, starts, caching and optimization controls,
+        scoring, work policy, and retention flags. The binary full-space mask must
+        select at least one fixed A variable and one optimized B variable. Finite
+        ordered bounds cover either full space or B space. Optional initial designs
+        are finite full-space or B-space vectors; additional starts are B-space rows,
+        and cached starts are full-space rows. Check every B start against its bounds.
+        Component indices are unique nonempty groups of valid full-space indices.
+        Optional requirement widths contain two nonnegative integers. Work/cache caps
+        are nonnegative integers or None; A-path start count and supplied ordering
+        pass count are positive. Flags are Boolean. Copy option dictionaries and
+        reject optimizer options that duplicate scoring or noisy-repeat controls.
+        These checks keep start reuse and variable splitting consistent without
+        evaluating or certifying a compensating design.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if not isinstance(self.model_work, ModelWorkPolicy):
             raise TypeError("model_work must be ModelWorkPolicy")
         if self.requirement_widths is not None and (
@@ -2213,6 +2267,8 @@ class CompensationEvaluator:
     def a_space_lower_bound(self) -> FloatArray | None:
         """Return lower bounds for variables selected into A space.
 
+        No call-time inputs.
+
         Returns
         -------
         FloatArray | None
@@ -2227,6 +2283,8 @@ class CompensationEvaluator:
     @property
     def a_space_upper_bound(self) -> FloatArray | None:
         """Return upper bounds for variables selected into A space.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -2243,6 +2301,8 @@ class CompensationEvaluator:
     def a_space_initial_design(self) -> FloatArray | None:
         """Return the A-space part of a full-design initial design.
 
+        No call-time inputs.
+
         Returns
         -------
         FloatArray | None
@@ -2254,6 +2314,8 @@ class CompensationEvaluator:
     @property
     def a_space_component_index(self) -> tuple[tuple[int, ...], ...]:
         """Return the configured component partition expressed in A-space columns.
+
+        No call-time inputs.
 
         Full-design variable indices are converted to their position among the
         A-space variables; indices that belong to the optimized B space are
@@ -2279,6 +2341,8 @@ class CompensationEvaluator:
     def b_space_lower_bound(self) -> FloatArray:
         """Return lower bounds for variables optimized in B space.
 
+        No call-time inputs.
+
         Returns
         -------
         FloatArray
@@ -2294,6 +2358,8 @@ class CompensationEvaluator:
     @property
     def b_space_upper_bound(self) -> FloatArray:
         """Return upper bounds for variables optimized in B space.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -2366,6 +2432,11 @@ class CompensationEvaluator:
         ----------
         design : FloatArray, shape (n_b,)
             Compensation design returned by an optimizer or a start source.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Raises
         ------

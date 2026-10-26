@@ -30,6 +30,7 @@ from designopt.core.arrays import FloatArray, IntArray
 
 if TYPE_CHECKING:
     from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
+    from sklearn.utils import Tags
 from designopt.surrogate.fitting import (
     FitMetadataPolicy,
     _weighted_standardization,
@@ -208,12 +209,21 @@ class _DeferredRegressor:
         predicted = cast(Any, self).predict(design_samples)
         return float(r2_score(measures, predicted, sample_weight=sample_weight))
 
-    def __sklearn_tags__(self) -> object:
+    def __sklearn_tags__(self) -> Tags | dict[str, bool]:
         """Expose estimator tags without importing scikit-learn eagerly.
+
+        No call-time inputs.
 
         Estimator tags describe requirements and supported capabilities for scikit-learn
         checks.
         The scikit-learn import occurs only when this method is called.
+
+        Returns
+        -------
+        sklearn.utils.Tags or dict[str, bool]
+            Regressor capability tags with a required target. Older scikit-learn tag
+            interfaces receive the requires_y dictionary. Import scikit-learn only
+            when tags are requested.
         """
 
         from sklearn.base import BaseEstimator
@@ -221,7 +231,7 @@ class _DeferredRegressor:
         base_tags = getattr(BaseEstimator, "__sklearn_tags__", None)
         if base_tags is None:  # pragma: no cover - scikit-learn before 1.6
             return {"requires_y": True}
-        tags: Any = base_tags(self)
+        tags: Tags = base_tags(self)
         from sklearn.utils import RegressorTags
 
         tags.estimator_type = "regressor"
@@ -231,6 +241,8 @@ class _DeferredRegressor:
 
     def _more_tags(self) -> dict[str, bool]:
         """Declare the target-array requirement through the scikit-learn tag interface.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -255,6 +267,11 @@ def _validate_stepwise_options(p_enter: float, p_remove: float, upper: str) -> N
         Entry and removal p-value thresholds.
     upper : str
         Largest candidate model name.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------
@@ -353,6 +370,23 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
         p_remove: float = 0.10,
         upper: Literal["linear", "interactions"] = "interactions",
     ) -> None:
+        """Configure stepwise term selection without fitting an estimator.
+
+        Parameters
+        ----------
+        p_enter : float, default=0.05
+            Term-entry p-value threshold. Fit requires 0 < p_enter < p_remove < 1.
+        p_remove : float, default=0.10
+            Term-removal p-value threshold.
+        upper : {"linear", "interactions"}, default="interactions"
+            Largest candidate basis. Interactions adds pairwise products.
+
+        Returns
+        -------
+        None
+            No return value. Store constructor settings unchanged for scikit-learn
+            cloning. Numerical validation and term selection occur during fit.
+        """
         self.p_enter = p_enter
         self.p_remove = p_remove
         self.upper = upper
@@ -491,6 +525,11 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
                 Changed term.
             probability : float
                 p-value of the step.
+
+            Returns
+            -------
+            None
+                No return value.
 
             Raises
             ------
@@ -690,6 +729,29 @@ class _RandomFeatureKernelRegressor(_DeferredRegressor):
         max_iter: int = 1000,
         random_state: int = 0,
     ) -> None:
+        """Configure the random-feature kernel regressor without fitting it.
+
+        Parameters
+        ----------
+        kernel_scale : float, default=1.0
+            Positive Gaussian-kernel length scale; validated during fit.
+        n_components : int or None, default=None
+            Positive random-feature count, or the fit's data-dependent default.
+        regularization : float or None, default=None
+            Positive penalty strength, or 1 / n retained rows during fit.
+        epsilon : float or None, default=None
+            Nonnegative insensitive-loss width, or response interquartile range / 13.49.
+        max_iter : int, default=1000
+            Iteration cap forwarded to the linear support-vector regressor.
+        random_state : int, default=0
+            Seed for random features and the linear solver.
+
+        Returns
+        -------
+        None
+            No return value. Store settings unchanged for cloning. Random features and
+            fitted coefficients are created only by fit.
+        """
         self.kernel_scale = kernel_scale
         self.n_components = n_components
         self.regularization = regularization
@@ -836,6 +898,19 @@ class _IntegerLogUniform:
     """
 
     def __init__(self, low: int, high: int) -> None:
+        """Configure the inclusive integer log-uniform sampling bounds.
+
+        Parameters
+        ----------
+        low, high : int
+            Inclusive positive integer bounds with low <= high.
+
+        Returns
+        -------
+        None
+            No return value. Store bounds unchanged. Sampling later draws a continuous
+            log-uniform value on [low, high + 1), then floors it to an integer.
+        """
         self.low = low
         self.high = high
 
@@ -883,6 +958,21 @@ class _LayerSizesDistribution:
     """
 
     def __init__(self, maximum_layers: int = 3, maximum_size: int = 300) -> None:
+        """Configure the distribution of hidden-layer count and sizes.
+
+        Parameters
+        ----------
+        maximum_layers : int, default=3
+            Positive upper bound on the uniformly sampled hidden-layer count.
+        maximum_size : int, default=300
+            Positive upper bound on each log-uniformly sampled layer size.
+
+        Returns
+        -------
+        None
+            No return value. Store distribution bounds without drawing samples or
+            changing a random source.
+        """
         self.maximum_layers = maximum_layers
         self.maximum_size = maximum_size
 
@@ -1047,6 +1137,24 @@ class _AutoSearchRegressor(_DeferredRegressor):
         family: _LearnerFamily,
         search_options: Mapping[str, object] | None = None,
     ) -> None:
+        """Configure a data-dependent hyperparameter search without running it.
+
+        Parameters
+        ----------
+        estimator : object
+            Unfitted scikit-learn-compatible regressor or pipeline to clone during fit.
+        family : {"tree", "ensemble", "kernel", "network", "svm"}
+            Family whose automatic parameter ranges depend on the training data.
+        search_options : Mapping[str, object] or None, default=None
+            Optional RandomizedSearchCV overrides. None selects the documented search
+            defaults; the score defaults to negative mean squared error.
+
+        Returns
+        -------
+        None
+            No return value. Store constructor settings unchanged for cloning. Search
+            and refitting run only when fit receives training data.
+        """
         self.estimator = estimator
         self.family = family
         self.search_options = search_options
@@ -1161,6 +1269,8 @@ class SklearnRegressorSurrogate:
     @property
     def fitted_models(self) -> tuple[Any, ...]:
         """Return fitted per-output estimators, including search diagnostics.
+
+        No call-time inputs.
 
         Returns
         -------

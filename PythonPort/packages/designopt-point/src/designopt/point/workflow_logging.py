@@ -54,6 +54,8 @@ class ObjectiveLog(ImmutableArrayRecord):
     def samples(self) -> FloatArray:
         """All logged inputs concatenated with samples in rows.
 
+        No explicit inputs. Read ``inputs`` from this ObjectiveLog instance.
+
         Returns
         -------
         ndarray of shape (n_logged_samples, n_dimensions)
@@ -65,6 +67,8 @@ class ObjectiveLog(ImmutableArrayRecord):
     @property
     def objectives(self) -> FloatArray:
         """All logged objective outputs concatenated with samples in rows.
+
+        No explicit inputs. Read ``inputs``, ``values`` from this ObjectiveLog instance.
 
         Returns
         -------
@@ -110,6 +114,19 @@ class ObjectiveLogger:
 
         ``history_limit`` keeps the most recent calls; ``None`` retains all.
         Actual evaluated-row counts remain available after records are dropped.
+
+        Parameters
+        ----------
+        objective : ObjectiveFunction
+            Callback accepting a real design vector or sample-major design matrix and returning real
+            objective values.
+        history_limit : int | None
+            Optional nonnegative retained-call cap. None retains all calls; zero retains none.
+
+        Returns
+        -------
+        None
+            Initialize an empty logger with zero evaluated rows. Do not invoke the objective.
         """
         if not callable(objective):
             raise TypeError("objective must be callable.")
@@ -128,6 +145,18 @@ class ObjectiveLogger:
         Invoke the callback with the original input layout, validate real output, and copy both
         arrays into history. Increment evaluated row counts and discard the oldest retained call
         when the cap is exceeded.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite design vector (n_variables,) or matrix (n_samples, n_variables). Forward the
+            original layout to the callback.
+
+        Returns
+        -------
+        FloatArray | float
+            Real callback values in their original layout, converted to float64. A scalar remains
+            scalar. Retain independent copies for history.
         """
 
         sample_count = as_points(points).shape[0]
@@ -153,6 +182,9 @@ class ObjectiveLogger:
         Independent array copies also protect numeric values from later changes to the logger.
         These retained arrays and fixed tuple entries form an immutable snapshot.
 
+        No explicit inputs. Read ``_inputs``, ``_number_of_evaluations``, ``_truncated``,
+        ``_values`` from this ObjectiveLogger instance.
+
         Returns
         -------
         ObjectiveLog
@@ -169,6 +201,13 @@ class ObjectiveLogger:
 
         Remove retained input and output arrays and reset counts and truncation state.
         Keep the callback and retention setting so the same logger can start a new history.
+
+        No explicit inputs. Read ``_inputs``, ``_values`` from this ObjectiveLogger instance.
+
+        Returns
+        -------
+        None
+            Clear retained calls and reset counts and truncation state in place.
         """
 
         self._inputs.clear()
@@ -217,6 +256,8 @@ class ConstraintLog(ImmutableArrayRecord):
     def samples(self) -> FloatArray:
         """All logged design rows of every call, concatenated in call order.
 
+        No explicit inputs. Read ``inputs`` from this ConstraintLog instance.
+
         Returns
         -------
         ndarray of shape (n_logged_samples, n_dimensions)
@@ -229,6 +270,8 @@ class ConstraintLog(ImmutableArrayRecord):
     def inequality_samples(self) -> FloatArray:
         """Design rows of the calls that returned the inequality group, in call order.
 
+        No explicit inputs. Read ``inputs``, ``values`` from this ConstraintLog instance.
+
         Returns
         -------
         ndarray of shape (n_inequality_samples, n_dimensions)
@@ -240,6 +283,8 @@ class ConstraintLog(ImmutableArrayRecord):
     @property
     def inequality(self) -> FloatArray:
         """Inequality residuals of the calls that returned this group, in call order.
+
+        No explicit inputs. Read ``inputs``, ``values`` from this ConstraintLog instance.
 
         Returns
         -------
@@ -254,6 +299,8 @@ class ConstraintLog(ImmutableArrayRecord):
     def equality_samples(self) -> FloatArray:
         """Design rows of the calls that returned the equality group, in call order.
 
+        No explicit inputs. Read ``inputs``, ``values`` from this ConstraintLog instance.
+
         Returns
         -------
         ndarray of shape (n_equality_samples, n_dimensions)
@@ -265,6 +312,8 @@ class ConstraintLog(ImmutableArrayRecord):
     @property
     def equality(self) -> FloatArray:
         """Equality residuals of the calls that returned this group, in call order.
+
+        No explicit inputs. Read ``inputs``, ``values`` from this ConstraintLog instance.
 
         Returns
         -------
@@ -320,6 +369,12 @@ class ConstraintLogger:
             User constraint callbacks to log.
         history_limit : int | None
             Nonnegative cap on the retained calls; None, the default, retains every call.
+
+        Returns
+        -------
+        None
+            Initialize wrapped constraint callbacks, empty history, and zero evaluated-row counts.
+            Do not invoke any callback.
 
         Raises
         ------
@@ -436,6 +491,12 @@ class ConstraintLogger:
         values : ConstraintCallValues
             ``(inequality, equality)`` residuals of the call, with None for a group that the call
             did not evaluate. The caller passes arrays that no other code changes.
+
+        Returns
+        -------
+        None
+            Append retained call evidence, update evaluated-row counts, and discard oldest records
+            when required.
         """
 
         samples = as_points(points)
@@ -458,6 +519,9 @@ class ConstraintLogger:
         Independent residual copies protect numeric evidence from later changes to the logger.
         These retained arrays and fixed tuple entries form an immutable snapshot.
 
+        No explicit inputs. Read ``_inputs``, ``_number_of_evaluations``, ``_truncated``,
+        ``_values`` from this ConstraintLogger instance.
+
         Returns
         -------
         ConstraintLog
@@ -474,6 +538,13 @@ class ConstraintLogger:
 
         Remove retained calls and reset counts and truncation state while keeping the constraint
         provider. The cleared state starts a new independent history with the same configuration.
+
+        No explicit inputs. Read ``_inputs``, ``_values`` from this ConstraintLogger instance.
+
+        Returns
+        -------
+        None
+            Clear retained calls and reset counts and truncation state in place.
         """
 
         self._inputs.clear()

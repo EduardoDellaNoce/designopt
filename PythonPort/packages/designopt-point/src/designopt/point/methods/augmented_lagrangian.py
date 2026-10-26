@@ -191,6 +191,15 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
         These ranges permit stronger penalties when residual reduction is insufficient.
         The optimality checks still apply their separate tolerances.
 
+        No explicit inputs. Use the initialized fields documented on
+        :class:`AugmentedLagrangianOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this AugmentedLagrangianOptions instance in place. Return no
+            value.
+
         Raises
         ------
         TypeError

@@ -163,6 +163,21 @@ class ActiveLearningSnapshotPolicy:
     )
 
     def __post_init__(self) -> None:
+        """Validate snapshot cadence and mode-specific retention requirements.
+
+        No call-time inputs.
+
+        Read ``mode``, ``cadence``, ``retain_final``, and ``parameter_snapshotter``.
+        Require SnapshotMode, a positive non-Boolean cadence, and a Boolean final flag.
+        Parameter mode requires its snapshot callback; other modes forbid it. Full-model
+        mode retains every iteration and the final state. These combinations keep the
+        reported retention policy consistent with the snapshots that training can produce.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if not isinstance(self.mode, SnapshotMode):
             raise TypeError("mode must be SnapshotMode")
         if isinstance(self.cadence, bool) or not isinstance(self.cadence, int):
@@ -455,6 +470,11 @@ class _RoundHistory[R: DataclassInstance]:
             round increases ``completed_rounds`` and can become ``final_checkpoint``.
         has_snapshot : bool, default=False
             The record carries pre-update parameters or a model copy.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         if evaluated:
             self.completed_rounds += 1

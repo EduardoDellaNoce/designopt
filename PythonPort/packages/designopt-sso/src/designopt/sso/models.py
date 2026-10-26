@@ -717,6 +717,8 @@ class DesignLabels(ImmutableArrayRecord):
     def is_acceptable_and_useful(self) -> BoolArray:
         """Return the elementwise intersection of acceptable and useful masks.
 
+        No call-time inputs.
+
         Returns
         -------
         BoolArray
@@ -1484,7 +1486,23 @@ class CommonSsoOptions:
     logging_level: int | str | None = "info"
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        Read shared solution-space optimization controls from this record. Scoring
+        and model-work values have their policy types. Growth rates and factors are
+        finite and nonnegative; ordered minima cannot exceed maxima. Purity and
+        accepted-fraction thresholds lie in [0, 1], with stricter adaptive-growth
+        endpoints. Optional work caps are nonnegative integers; trimming caps are
+        positive when supplied. Validate Boolean flags, logging, and positive sample
+        schedules. Normalize enum choices and schedules before any model evaluation.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         for name in ("performance_scoring", "physical_scoring"):
             if not isinstance(getattr(self, name), DeficitScoringPolicy):
                 raise TypeError(f"{name} must be DeficitScoringPolicy")
@@ -1637,6 +1655,8 @@ class CommonSsoOptions:
     def phase_iterations(self) -> tuple[int, int]:
         """Resolve exploration and consolidation iteration limits.
 
+        No call-time inputs.
+
         Returns
         -------
         exploration, consolidation : tuple of int
@@ -1739,7 +1759,20 @@ class BoxSsoOptions(CommonSsoOptions):
     save_candidate_box_after_trim: bool = False
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        Read box-optimization controls from this record. Validate counts, schedules,
+        flags, callbacks, stopping tolerances, and the model-work policy in their class
+        domains. Normalize enum choices and immutable schedules before optimization starts.
+        These checks validate configuration, not the feasibility of an optimized box.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         super(BoxSsoOptions, self).__post_init__()
         object.__setattr__(
             self,
@@ -1889,7 +1922,20 @@ class ComponentSsoOptions(CommonSsoOptions):
     save_trimming_diagnostics: bool = False
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        Read component-optimization controls from this record. Validate padding schedules,
+        proposal caps, Boolean flags, factories, and shape modes. Normalize factory
+        collections and enum choices. These checks keep sampler controls consistent; they
+        do not certify that rejection sampling can fill a requested sample.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         super(ComponentSsoOptions, self).__post_init__()
         if not isinstance(self.geometry_work, GeometryWorkPolicy):
             raise TypeError("geometry_work must be GeometryWorkPolicy")
@@ -2003,6 +2049,11 @@ def _validate_schedule(schedule: Schedule, name: str, *, positive: bool = False)
     positive : bool, default=False
         If True, require entries of at least one; otherwise of at least zero.
 
+    Returns
+    -------
+    None
+        No return value.
+
     Raises
     ------
     ValueError
@@ -2045,17 +2096,43 @@ def _schedule_value(schedule: Schedule, iteration: int) -> int:
 
 
 def _empty_int_series() -> IntArray:
-    """Return an empty per-iteration integer series."""
+    """Return an empty per-iteration integer series.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    ndarray of int, shape (0,)
+        New empty integer series for a per-iteration dataclass field. Each call
+        allocates its own array, so records do not share mutable defaults.
+    """
     return np.empty(0, dtype=int)
 
 
 def _empty_float_series() -> FloatArray:
-    """Return an empty per-iteration floating-point series."""
+    """Return an empty per-iteration floating-point series.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    ndarray of float, shape (0,)
+        New empty floating-point per-iteration series. Empty means no stored values.
+    """
     return np.empty(0, dtype=float)
 
 
 def _empty_float_matrix() -> FloatArray:
-    """Return an empty per-iteration, per-variable floating-point matrix."""
+    """Return an empty per-iteration, per-variable floating-point matrix.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    ndarray of float, shape (0, 0)
+        New empty per-iteration, per-variable matrix. Both dimensions remain unknown
+        until measurements are stored.
+    """
     return np.empty((0, 0), dtype=float)
 
 

@@ -130,13 +130,32 @@ Each design row holds `radius, thickness, modulus` for each of the two bars.
 ```python
 import numpy as np
 
-from designopt.core.mapping import CallableMapping
+from designopt.core.arrays import FloatArray
+from designopt.core.mapping import CallableMapping, MappingResult
 from designopt.truss import evaluate_truss_bar_properties_fixed_material, two_bar_definition
 
 definition = two_bar_definition()  # 60 kN downward load at the free node
 
 
-def evaluate(designs):
+def evaluate(designs: FloatArray) -> MappingResult:
+    """Evaluate two-bar tube designs with fixed density and yield strength.
+
+    Parameters
+    ----------
+    designs : ndarray of shape (n_designs, 6)
+        Finite real rows containing radius, wall thickness, and modulus for each bar.
+
+    Returns
+    -------
+    MappingResult
+        Displacement, mass, stress-to-yield ratios, buckling demand, and physical deficits.
+        Density is 7800 kg/m**3 and yield strength is 250 MPa for both bars.
+
+    Notes
+    -----
+    The direct-stiffness model assumes small displacements and linear axial elasticity.
+    Rejected designs retain the signals described in Response signals below.
+    """
     return evaluate_truss_bar_properties_fixed_material(
         designs, definition, density=7800.0, yield_strength=250e6
     )

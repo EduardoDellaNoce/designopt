@@ -143,6 +143,14 @@ class GeneticAlgorithmOptions(PopulationOptions):
         Probability bounds define valid variation decisions.
         The age limit controls forced replacement.
 
+        No explicit inputs. Use the initialized fields documented on
+        :class:`GeneticAlgorithmOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this GeneticAlgorithmOptions instance in place. Return no value.
+
         Raises
         ------
         TypeError, ValueError
@@ -1017,6 +1025,18 @@ def _callback_arguments(value: Mapping[str, object] | None, name: str) -> dict[s
     Otherwise, require a mapping with string keys.
     Adding or replacing dictionary entries leaves the caller's mapping unchanged. Nested option
     objects remain shared. Copying entries while sharing nested objects is a shallow copy.
+
+    Parameters
+    ----------
+    value : Mapping[str, object] | None
+        Callback keyword options, or None for no options. Values can have callback-defined types.
+    name : str
+        Option-field name used in validation errors.
+
+    Returns
+    -------
+    dict[str, object]
+        New dictionary with string keys. Nested option values remain shared.
     """
     if value is None:
         return {}

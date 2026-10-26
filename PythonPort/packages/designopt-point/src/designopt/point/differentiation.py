@@ -120,7 +120,15 @@ class DerivativePolicy:
     hessian_relative_step: float = DEFAULT_HESSIAN_STEP
 
     def __post_init__(self) -> None:
-        """Validate all three relative steps before calling a supplied numerical function."""
+        """Validate all three relative steps before calling a supplied numerical function.
+
+        No explicit inputs. Use the initialized fields documented on :class:`DerivativePolicy`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this DerivativePolicy instance in place. Return no value.
+        """
 
         for name in ("gradient_relative_step", "jacobian_relative_step", "hessian_relative_step"):
             value = getattr(self, name)
@@ -658,7 +666,18 @@ def _second_order_sweep(
     }
 
     def probe(trial: FloatArray) -> float:
-        """Evaluate one distinct probe once; clipping removes a last-bit rounding past a bound."""
+        """Evaluate one distinct probe once; clipping removes a last-bit rounding past a bound.
+
+        Parameters
+        ----------
+        trial : FloatArray
+            Finite design vector with shape (n_variables,) from the current difference stencil.
+
+        Returns
+        -------
+        float
+            Finite scalar callback value. Reuse a cached value for an identical clipped design.
+        """
         design = trial if bounds is None else bounds.clip(trial)[0]
         key = np.ascontiguousarray(design + 0.0, dtype=np.float64).tobytes()
         if key not in known_values:
@@ -710,6 +729,11 @@ def _require_finite_hessian(hessian: FloatArray) -> None:
     hessian : FloatArray
         Assembled Hessian, shape ``(n, n)``.
 
+    Returns
+    -------
+    None
+        Return normally when every entry is finite; raise ValueError otherwise.
+
     Raises
     ------
     ValueError
@@ -736,6 +760,11 @@ def _validate_domain(point: FloatArray, bounds: Bounds | None) -> None:
         Design vector, shape (n_variables,).
     bounds : Bounds | None
         Design bounds, or None for no bounds.
+
+    Returns
+    -------
+    None
+        Return normally when the optional bounds contain the point and match its dimension.
 
     Raises
     ------

@@ -100,6 +100,8 @@ def test_geometry_policy_rejects_invalid_work_limits(name: str, value: int | boo
 def test_box_geometry_change_uses_the_comparison_precision() -> None:
     """A face move of 1e-13 of the domain width rounds to zero at the default twelve digits.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -124,6 +126,8 @@ def test_box_geometry_change_uses_the_comparison_precision() -> None:
 def test_geometry_change_detects_equal_volume_movement_and_cut_change() -> None:
     """Set-change checks see translations and moving cuts with unchanged bounds.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -146,6 +150,8 @@ def test_geometry_change_detects_equal_volume_movement_and_cut_change() -> None:
 
 def test_box_geometry_change_uses_region_bounds_instead_of_relaxed_proposals() -> None:
     """A slack proposal envelope cannot conceal changed accepted box geometry.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -170,6 +176,8 @@ def test_box_geometry_change_uses_region_bounds_instead_of_relaxed_proposals() -
 
 def test_component_exploration_convergence_is_origin_independent() -> None:
     """Equivalent local bound movement has the same convergence ratio after translation.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -203,6 +211,8 @@ def test_component_exploration_convergence_is_origin_independent() -> None:
 def test_geometry_change_ignores_redundant_descriptions() -> None:
     """Equivalent cut sets have zero change.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -223,6 +233,8 @@ def test_geometry_change_ignores_redundant_descriptions() -> None:
 
 def test_geometry_change_ignores_reordered_redundant_cuts() -> None:
     """Equivalent clipped half-spaces have zero change in a tiny domain.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -246,6 +258,8 @@ def test_geometry_change_ignores_reordered_redundant_cuts() -> None:
 
 def test_undefined_hull_geometry_uses_its_explicit_seed_envelope() -> None:
     """A pending hull and a bounded-box seed represent the same set, the seed box.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -272,6 +286,8 @@ def test_undefined_hull_geometry_uses_its_explicit_seed_envelope() -> None:
 
 def test_corner_change_ignores_redundant_grid_partition() -> None:
     """Dominated corner cuts do not change the exposed region boundary.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -301,6 +317,8 @@ def test_corner_change_ignores_redundant_grid_partition() -> None:
 def test_corner_change_ignores_redundant_partition_in_three_dimensions() -> None:
     """A dominated cut refines the face partition, but the merged faces are unchanged.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -322,6 +340,8 @@ def test_corner_change_ignores_redundant_partition_in_three_dimensions() -> None
 
 def test_corner_faces_merge_along_the_in_plane_coordinates_in_order() -> None:
     """The L-shaped top face of [0, 2]^3 without x > 1, y > 1, z > 0 has two canonical rows.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -352,6 +372,8 @@ def test_corner_faces_merge_along_the_in_plane_coordinates_in_order() -> None:
 def test_empty_corner_geometry_has_zero_change() -> None:
     """An empty region can participate in a geometry comparison.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -375,6 +397,8 @@ def test_empty_corner_geometry_has_zero_change() -> None:
 def test_corner_geometry_distinguishes_boundary_sets_from_empty_sets() -> None:
     """Canonical comparisons account for geometry without occupied cell interiors.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -395,6 +419,8 @@ def test_corner_geometry_distinguishes_boundary_sets_from_empty_sets() -> None:
 
 def test_empty_convex_subset_differs_from_symmetric_empty_change() -> None:
     """Empty sets are contained in matching domains, but differ from a nonempty set.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -422,6 +448,8 @@ def test_empty_convex_subset_differs_from_symmetric_empty_change() -> None:
 
 def test_geometry_subset_guard_checks_convex_and_corner_sets() -> None:
     """The containment helper distinguishes literal inner/outer sets and corner cuts.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -493,6 +521,8 @@ def test_configured_membership_tolerance_cannot_certify_nominal_geometry(kind: s
 def test_geometry_work_cap_preflights_boundary_construction() -> None:
     """A small explicit limit rejects a corner grid before construction.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -512,6 +542,8 @@ def test_geometry_work_cap_preflights_boundary_construction() -> None:
 
 def test_shared_geometry_policy_controls_distance_and_containment() -> None:
     """Every built-in comparison uses the caller's scoped proof capacity.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -544,6 +576,8 @@ def test_fitted_hull_comparison_enforces_optional_solve_limit() -> None:
     """An explicit solve limit returns unavailable evidence without substituting a cheaper
     proof.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -575,6 +609,8 @@ def test_fitted_hull_comparison_enforces_optional_solve_limit() -> None:
 
 def test_qhull_failure_on_flat_hull_vertices_reports_unavailable_arithmetic() -> None:
     """The sliver triangle passes the NumPy rank check, but Qhull rejects it.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -611,6 +647,8 @@ def test_qhull_failure_on_flat_hull_vertices_reports_unavailable_arithmetic() ->
 
 def test_custom_geometry_capability_receives_the_effective_override() -> None:
     """Typed custom proofs honor a direct cap override through the shared policy.
+
+    No call-time inputs.
 
     No parameters.
 

@@ -75,7 +75,19 @@ class AssignmentScheme:
     groups: tuple[int, ...]
 
     def __post_init__(self) -> None:
-        """Normalize integer labels and validate their restricted-growth order."""
+        """Normalize integer labels and validate their restricted-growth order.
+
+        No call-time inputs.
+
+        Read ``groups`` from this assignment and convert it to a tuple of integers.
+        Labels are nonnegative, start at zero, and can introduce only the next unused label.
+        This restricted-growth rule gives each set partition one canonical label vector.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if any(
             isinstance(group, (bool, np.bool_)) or not isinstance(group, (int, np.integer))
             for group in self.groups
@@ -90,12 +102,30 @@ class AssignmentScheme:
 
     @property
     def number_of_groups(self) -> int:
-        """Return the number of distinct groups, or zero for an empty assignment."""
+        """Return the number of distinct groups, or zero for an empty assignment.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        int
+            Maximum canonical group label plus one, or zero for an empty assignment.
+            Restricted-growth labels contain no skipped group numbers.
+        """
         return max(self.groups, default=-1) + 1
 
     @property
     def memberships(self) -> tuple[tuple[int, ...], ...]:
-        """Return one tuple of zero-based variant indices per group, in label order."""
+        """Return one tuple of zero-based variant indices per group, in label order.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        tuple[tuple[int, ...], ...]
+            One tuple of zero-based variant indices per group, in increasing group-label
+            order. Variant order follows the assignment vector.
+        """
         return tuple(
             tuple(index for index, value in enumerate(self.groups) if value == group)
             for group in range(self.number_of_groups)
@@ -146,7 +176,19 @@ class ComponentAssignmentSchemes:
     schemes_by_component: tuple[tuple[AssignmentScheme, ...], ...]
 
     def __post_init__(self) -> None:
-        """Copy component sequences to tuples and require AssignmentScheme entries."""
+        """Copy component sequences to tuples and require AssignmentScheme entries.
+
+        No call-time inputs.
+
+        Read ``schemes_by_component`` and require AssignmentScheme entries in each
+        component sequence. Store tuples to retain component and scheme order. This
+        constructor checks entry types; it does not compare variant counts across components.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         components = tuple(tuple(component) for component in self.schemes_by_component)
         if any(
             not isinstance(scheme, AssignmentScheme)
@@ -158,7 +200,15 @@ class ComponentAssignmentSchemes:
 
     @property
     def number_of_components(self) -> int:
-        """Return the number of represented component types."""
+        """Return the number of represented component types.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        int
+            Number of component assignment collections, including empty collections.
+        """
         return len(self.schemes_by_component)
 
 
@@ -223,7 +273,15 @@ class ComponentAssignmentVectorization(ImmutableArrayRecord):
 
     @property
     def assignments(self) -> ComponentAssignmentSchemes:
-        """Return the assignment schemes of every component, in component order."""
+        """Return the assignment schemes of every component, in component order.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        ComponentAssignmentSchemes
+            Assignment collections extracted in the stored component order.
+        """
         return ComponentAssignmentSchemes(
             tuple(component.assignments for component in self.components)
         )
@@ -324,6 +382,18 @@ def _is_component_pattern_sequence(value: object) -> bool:
 
     A two-dimensional numeric sequence is one matrix. Another nonstring sequence is a collection
     of component matrices.
+
+    Parameters
+    ----------
+    value : object
+        Candidate Boolean pattern matrix or collection of matrices.
+
+    Returns
+    -------
+    bool
+        False for arrays, strings, bytes, nonsequences, and rectangular 2-D numeric
+        sequences. True for other sequences, including ragged component matrices.
+        This selects dispatch; it does not validate individual pattern entries.
     """
     if isinstance(value, (np.ndarray, str, bytes)) or not isinstance(value, Sequence):
         return False
@@ -927,7 +997,17 @@ def iter_commonality_patterns(
     minimum = 1 if exclude_singletons else 0
 
     def active_indices() -> Iterator[tuple[int, ...]]:
-        """Yield the selected indices of each pattern in the requested order."""
+        """Yield the selected indices of each pattern in the requested order.
+
+        No call-time inputs.
+
+        Yields
+        ------
+        tuple[int, ...]
+            Zero-based active variant indices of each eligible pattern. Patterns have
+            more active entries than the enclosing minimum. Shared-count order enumerates
+            larger patterns first; the other mode follows Boolean product order.
+        """
         if not sort_by_shared_count:
             for values in product((False, True), repeat=n_variants):
                 if sum(values) > minimum:
@@ -997,7 +1077,31 @@ def restricted_assignment_schemes(
     *,
     order: OrderMode = "by_groups",
     evaluation_budget: int | None = None,
-) -> RestrictedAssignmentEnumeration[tuple[AssignmentScheme, ...]]: ...
+) -> RestrictedAssignmentEnumeration[tuple[AssignmentScheme, ...]]:
+    """Enumerate canonical assignments allowed by one Boolean pattern matrix.
+
+    Parameters
+    ----------
+    allowed_patterns : ndarray of bool, shape (n_patterns, n_variants)
+        Allowed group memberships. Empty and duplicate rows are discarded.
+    order : {"by_groups", "rgs"}, default="by_groups"
+        Sort by group count then labels, or retain restricted-growth generation order.
+    evaluation_budget : int or None, default=None
+        Nonnegative visited-state cap. None leaves the search uncapped; zero visits no state.
+
+    Returns
+    -------
+    RestrictedAssignmentEnumeration[tuple[AssignmentScheme, ...]]
+        Found schemes, visited-state count, and completion evidence. A budget stop
+        returns the schemes found so far with complete=False and evaluation-budget status.
+
+    Notes
+    -----
+    Pruned depth-first search extends a canonical group-label vector only while each
+    partial group can match an allowed row. A complete group must equal a row exactly.
+    An incomplete enumeration does not establish that no further schemes exist.
+    """
+    ...
 
 
 @overload
@@ -1006,7 +1110,32 @@ def restricted_assignment_schemes(
     *,
     order: OrderMode = "by_groups",
     evaluation_budget: int | None = None,
-) -> RestrictedAssignmentEnumeration[ComponentAssignmentSchemes]: ...
+) -> RestrictedAssignmentEnumeration[ComponentAssignmentSchemes]:
+    """Enumerate allowed assignments separately for several component types.
+
+    Parameters
+    ----------
+    allowed_patterns : Sequence of Boolean matrices
+        One (n_patterns, n_variants) matrix per independent component type.
+        Empty and duplicate rows of each matrix are discarded.
+    order : {"by_groups", "rgs"}, default="by_groups"
+        Sort each component by group count then labels, or retain generation order.
+    evaluation_budget : int or None, default=None
+        Nonnegative visited-state cap shared across components. None leaves it uncapped.
+
+    Returns
+    -------
+    RestrictedAssignmentEnumeration[ComponentAssignmentSchemes]
+        Schemes in component order, total visited states, and completion evidence.
+        A budget stop sets complete=False; components not searched receive empty tuples.
+
+    Notes
+    -----
+    Each component uses pruned depth-first search of canonical group labels. Its groups
+    must match allowed rows exactly. Empty results after a budget stop do not certify
+    that the corresponding component has no allowed assignment.
+    """
+    ...
 
 
 def restricted_assignment_schemes(
@@ -1323,7 +1452,31 @@ def vectors_for_assignment_scheme(
     patterns: BoolArray,
     assignment: AssignmentScheme,
     *pattern_values: object,
-) -> tuple[np.ndarray, ...]: ...
+) -> tuple[np.ndarray, ...]:
+    """Pack one component's pattern values in canonical assignment-group order.
+
+    Parameters
+    ----------
+    patterns : ndarray of bool, shape (n_patterns, n_variants)
+        Unique group-membership rows.
+    assignment : AssignmentScheme
+        Canonical labels for the n_variants variants.
+    *pattern_values : array_like
+        Zero or more value matrices, each with n_patterns rows. Values may have any
+        NumPy-compatible dtype; this operation does not interpret their numeric units.
+
+    Returns
+    -------
+    tuple of ndarray
+        One flat vector per value matrix, containing the matching row for each group
+        in group-label order. No value matrices gives an empty tuple.
+
+    Notes
+    -----
+    For each value matrix, every group must match exactly one pattern row. Concatenating
+    those rows preserves the association between shared groups and their design values.
+    """
+    ...
 
 
 @overload
@@ -1331,7 +1484,32 @@ def vectors_for_assignment_scheme(
     patterns: Sequence[object],
     assignment: Sequence[AssignmentScheme],
     *pattern_values: object,
-) -> ComponentAssignmentVectorization: ...
+) -> ComponentAssignmentVectorization:
+    """Pack one assignment per component from separate pattern-value matrices.
+
+    Parameters
+    ----------
+    patterns : Sequence of Boolean matrices
+        Unique group-membership rows for each component type.
+    assignment : Sequence[AssignmentScheme]
+        One canonical assignment per component, in the same order as patterns.
+    *pattern_values : Sequence of matrices
+        Zero or more value inputs. Each input supplies one matrix per component;
+        each matrix has one row per corresponding pattern row.
+
+    Returns
+    -------
+    ComponentAssignmentVectorization
+        One AssignmentVectorization per component, with the supplied scheme and one
+        packed vector per value input. Component and input orders remain unchanged.
+
+    Notes
+    -----
+    Each component matches its assignment groups to exact Boolean pattern rows, then
+    concatenates their value rows in group-label order. This operation packs evidence;
+    it does not optimize or validate the physical meaning of the stored values.
+    """
+    ...
 
 
 def vectors_for_assignment_scheme(
@@ -1500,7 +1678,31 @@ def vectors_for_assignment_schemes(
     patterns: BoolArray,
     *pattern_values: object,
     assignments: Sequence[AssignmentScheme] | None = None,
-) -> AssignmentVectorization: ...
+) -> AssignmentVectorization:
+    """Pack one component's pattern values for supplied or generated assignments.
+
+    Parameters
+    ----------
+    patterns : ndarray of bool, shape (n_patterns, n_variants)
+        Unique group-membership rows.
+    *pattern_values : array_like
+        Zero or more value matrices with n_patterns rows and arbitrary compatible dtype.
+    assignments : Sequence[AssignmentScheme] or None, default=None
+        Schemes to pack. None or an empty sequence generates every allowed scheme.
+
+    Returns
+    -------
+    AssignmentVectorization
+        Selected schemes and one tuple of packed value vectors per scheme.
+        Each tuple is empty when no value matrices are supplied.
+
+    Notes
+    -----
+    Generated schemes use a complete uncapped restricted search in by_groups order.
+    The partition count can grow rapidly. To bound enumeration, first call
+    restricted_assignment_schemes with evaluation_budget and pass its found schemes.
+    """
+    ...
 
 
 @overload
@@ -1510,7 +1712,32 @@ def vectors_for_assignment_schemes(
     assignments: ComponentAssignmentSchemes
     | Sequence[Sequence[AssignmentScheme] | None]
     | None = None,
-) -> ComponentAssignmentVectorization: ...
+) -> ComponentAssignmentVectorization:
+    """Pack separate component values for supplied or generated assignment collections.
+
+    Parameters
+    ----------
+    patterns : Sequence of Boolean matrices
+        Unique group-membership rows for each component type.
+    *pattern_values : Sequence of matrices
+        Zero or more value inputs, each with one matrix per component and one row
+        per corresponding pattern row.
+    assignments : ComponentAssignmentSchemes, sequence, or None, default=None
+        Component scheme collections, or one sequence or None per component.
+        None or an empty component sequence generates that component's allowed schemes.
+
+    Returns
+    -------
+    ComponentAssignmentVectorization
+        One record per component, retaining its schemes and packed vectors in input order.
+
+    Notes
+    -----
+    Missing schemes use complete uncapped restricted enumeration for that component.
+    Supply schemes from an explicitly budgeted restricted_assignment_schemes call to
+    control enumeration work. Each packed block matches one group's exact pattern row.
+    """
+    ...
 
 
 def vectors_for_assignment_schemes(

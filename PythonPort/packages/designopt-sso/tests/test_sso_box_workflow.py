@@ -239,6 +239,8 @@ class AllBadEvaluator:
 def test_box_optimizer_reproducible_and_typed() -> None:
     """Compare seeded runs and verify every saved design, deficit, and trimming label.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -308,6 +310,8 @@ def test_box_optimizer_reproducible_and_typed() -> None:
 def test_box_run_with_default_options_approaches_the_exact_solution_box() -> None:
     """The seeded default run finds the box x0**2 <= 1, x1**2 <= 0.25 within five percent.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -342,6 +346,8 @@ def test_box_run_with_default_options_approaches_the_exact_solution_box() -> Non
 
 def test_box_rejects_outside_samples_before_evaluator() -> None:
     """A caller-supplied sampler cannot send out-of-domain rows to an evaluator.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -385,6 +391,8 @@ def test_box_rejects_outside_samples_before_evaluator() -> None:
 
 def test_box_rejects_expanding_trim_result() -> None:
     """A custom trimming strategy must restrict its input candidate.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -435,6 +443,8 @@ def test_box_rejects_expanding_trim_result() -> None:
 
 def test_capped_custom_trimmer_must_report_its_completed_passes() -> None:
     """A capped trim result without pass evidence cannot be reported as complete work.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -512,6 +522,8 @@ def test_capped_custom_trimmer_must_report_its_completed_passes() -> None:
 
 def test_cap_that_refuses_the_first_batch_reports_not_run() -> None:
     """A run without an evaluated batch is not-run; the refusing cap stays in the reasons.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -745,6 +757,8 @@ def test_each_built_in_growth_policy_sets_the_second_exploration_rate(
 def test_rollback_reduces_the_next_growth_rate_also_at_full_purity() -> None:
     """Every rolled-back batch multiplies the next rate by min(0.5, minimum_growth_factor).
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -790,6 +804,8 @@ def test_rollback_reduces_the_next_growth_rate_also_at_full_purity() -> None:
 def test_custom_box_measure_does_not_change_the_growth_rate() -> None:
     """Growth adaptation compares geometric volumes, not the configured box measure.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -831,6 +847,8 @@ def test_custom_box_measure_does_not_change_the_growth_rate() -> None:
 
 def test_pure_consolidation_batch_still_applies_iteration_leanness() -> None:
     """Purity skips ordinary trimming, not leanness, under ``LeannessPolicy.ALWAYS``.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -988,6 +1006,8 @@ def test_invalid_custom_geometry_change_is_rejected(
 def test_saved_geometry_change_is_recorded_under_fixed_iterations() -> None:
     """The save_geometry_change diagnostic records the comparison without convergence.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1032,6 +1052,8 @@ def test_saved_geometry_change_is_recorded_under_fixed_iterations() -> None:
 def test_budget_does_not_evaluate_a_partial_final_batch() -> None:
     """Stop when the remaining budget cannot fund the scheduled batch.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1065,6 +1087,8 @@ def test_budget_does_not_evaluate_a_partial_final_batch() -> None:
 
 def test_end_only_leanness_uses_early_final_consolidation_sample() -> None:
     """Apply final leanness even when purity ends consolidation early.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1130,6 +1154,8 @@ def test_end_only_leanness_uses_early_final_consolidation_sample() -> None:
 
 def test_sampling_order_and_trimming_callbacks_are_used() -> None:
     """Route the box iteration through each configured strategy function.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1263,6 +1289,8 @@ def test_sampling_order_and_trimming_callbacks_are_used() -> None:
 def test_default_box_optimization_orders_both_directions() -> None:
     """Pass the two-direction mode through the default box trimming loop.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1359,6 +1387,8 @@ def test_default_box_optimization_orders_both_directions() -> None:
 def test_box_omega2_trimming_retains_useful_designs() -> None:
     """Acceptable but physically useless rows cannot displace viable anchors.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1416,6 +1446,8 @@ def test_box_omega2_trimming_retains_useful_designs() -> None:
 def test_consolidation_accepts_pure_enough_box_before_trim() -> None:
     """Meeting the configured purity preserves the current box before trimming.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1447,6 +1479,8 @@ def test_consolidation_accepts_pure_enough_box_before_trim() -> None:
 
 def test_failed_exploration_never_claims_convergence() -> None:
     """A rolled-back all-bad sample does not prove successful stabilization.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1511,6 +1545,8 @@ def test_initial_measure_rejects_invalid_callback_results(
 def test_zero_domain_normalization_and_consolidation_growth_are_unavailable() -> None:
     """Undefined normalization is NaN and consolidation records no growth rate.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1541,6 +1577,8 @@ def test_zero_domain_normalization_and_consolidation_growth_are_unavailable() ->
 
 def test_disabled_adaptation_supports_purity_endpoint_and_zero_geometry_tolerance() -> None:
     """Disabled adaptation permits useful zero-growth and purity endpoint controls.
+
+    No call-time inputs.
 
     No parameters.
 

@@ -61,6 +61,11 @@ class _SamplerCounts:
         proposals, batches : int
             Actual nonnegative proposal rows and completed batches.
 
+        Returns
+        -------
+        None
+            No return value.
+
         Raises
         ------
         ValueError
@@ -208,7 +213,19 @@ class ShapeSamplingControls:
     )
 
     def __post_init__(self) -> None:
-        """Require each control to have its documented type."""
+        """Require each control to have its documented type.
+
+        No call-time inputs.
+
+        Read ``candidate_sampler`` and ``candidate_controls`` from this record.
+        The sampler must be callable. The controls must be a SamplingControls record.
+        Validation checks collaborator types without calling the sampler.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if not callable(self.candidate_sampler):
             raise TypeError("candidate_sampler must be callable")
         if not isinstance(self.candidate_controls, SamplingControls):
@@ -482,6 +499,11 @@ def _require_trimming_capabilities(region: CandidateRegion) -> None:
     ----------
     region : CandidateRegion
         Candidate component region.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------

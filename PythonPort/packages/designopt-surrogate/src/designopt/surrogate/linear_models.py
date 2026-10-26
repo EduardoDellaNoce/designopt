@@ -236,6 +236,8 @@ class LinearSurrogate:
     def n_predictors(self) -> int | None:
         """Return the fitted linear predictor count, excluding the intercept.
 
+        No call-time inputs.
+
         Returns
         -------
         int or None

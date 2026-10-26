@@ -90,6 +90,13 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
         """Validate the method name, SciPy controls, derivatives, and retention settings.
 
         Reject invalid controls before any model evaluation, then freeze the record fields.
+
+        No explicit inputs. Use the initialized fields documented on :class:`ScipyMinimizeOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this ScipyMinimizeOptions instance in place. Return no value.
         """
         if not isinstance(self.method, str):
             raise TypeError("method must be a SciPy minimize method name.")
@@ -151,6 +158,15 @@ class ScipyDifferentialEvolutionOptions(ImmutableArrayRecord):
 
         Reject parallel or vectorized callback modes here, before any model evaluation, because
         the adapter counts rows at a serial interface with one sample per row.
+
+        No explicit inputs. Use the initialized fields documented on
+        :class:`ScipyDifferentialEvolutionOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this ScipyDifferentialEvolutionOptions instance in place. Return
+            no value.
         """
         _validate_rng(self.rng)
         _validate_scipy_options(self.scipy_options, _ADAPTER_DE_KEYWORDS)
@@ -325,6 +341,12 @@ def scipy_minimize(
         ----------
         intermediate_result : OptimizeResult | FloatArray
             Current iterate, as a rich result with ``x`` and ``fun`` or as a design vector.
+
+        Returns
+        -------
+        None
+            Count the completed iteration and retain its record when configured. Do not request
+            SciPy termination.
         """
         nonlocal iterations
         iterations += 1
@@ -445,6 +467,12 @@ def scipy_differential_evolution(
         ----------
         intermediate_result : OptimizeResult | FloatArray
             Best member after the generation, as a rich result or as a design vector.
+
+        Returns
+        -------
+        None
+            Count the completed generation and retain its record when configured. Do not request
+            SciPy termination.
         """
         nonlocal generations
         generations += 1
@@ -505,6 +533,11 @@ def _validate_scipy_options(values: object, reserved: frozenset[str]) -> None:
         Candidate SciPy controls.
     reserved : frozenset[str]
         Control names that the adapter sets itself.
+
+    Returns
+    -------
+    None
+        Return normally for valid controls; raise for a malformed mapping or a reserved key.
 
     Raises
     ------
@@ -808,6 +841,11 @@ def _limit_history(history: list[IterationRecord], limit: int | None) -> None:
         Retained records, changed in place.
     limit : int | None
         Nonnegative record cap, or None for no cap.
+
+    Returns
+    -------
+    None
+        Discard oldest records in place when the cap is exceeded.
     """
     if limit is not None and len(history) > limit:
         del history[: len(history) - limit]

@@ -121,7 +121,24 @@ class DesignEvaluation(ImmutableArrayRecord):
     metadata: Metadata | None = field(default=None, metadata={"immutable": "opaque"})
 
     def __post_init__(self) -> None:
-        """Validate both deficit matrices and store independent, read-only floating-point copies."""
+        """Validate deficit matrices and store independent, read-only copies.
+
+        No input arguments. Read ``performance_deficit``, ``physical_feasibility_deficit``,
+        and opaque ``metadata`` from this record's initializer.
+
+        Returns
+        -------
+        None
+            Store real ``float64`` matrices of shapes ``(n_samples, n_performance)`` and
+            ``(n_samples, n_physical)`` in place. Unequal row counts or NaN raise ``ValueError``.
+            Metadata remains borrowed.
+
+        Notes
+        -----
+        Each row describes one design. Nonpositive deficits satisfy requirements; ``+inf``
+        rejects a design and ``-inf`` can mark an unbounded requirement. Matching rows preserve
+        that design pairing. Snapshot copying prevents later input writes from changing results.
+        """
         performance = as_samples(
             self.performance_deficit,
             name="performance_deficit",
@@ -151,6 +168,8 @@ class DesignEvaluation(ImmutableArrayRecord):
     @property
     def model_rejected(self) -> BoolArray:
         """Identify explicitly rejected designs independently of ordinary requirement violations.
+
+        No input arguments.
 
         Returns
         -------
@@ -401,7 +420,24 @@ class DeficitConversionPolicy(ImmutableArrayRecord):
     )
 
     def __post_init__(self) -> None:
-        """Validate and prepare the settings, then recursively copy supported containers."""
+        """Validate conversion settings and prepare their reusable representation.
+
+        No input arguments. Read the limit, normalization, weight, and Boolean fields documented
+        by :class:`DeficitConversionPolicy`.
+
+        Returns
+        -------
+        None
+            Store prepared settings in ``_settings`` and snapshot supported configuration values.
+            Invalid limits, factors, weights, widths, or switches raise the constructor errors.
+
+        Notes
+        -----
+        Scalar settings apply to every measure column. Vector settings must have a common width.
+        Positive finite weights preserve deficit signs in exact arithmetic. NaN factors request
+        automatic normalization; measure-dependent factors remain pending until conversion.
+        Preparing fixed factors once keeps later conversions on the same scale.
+        """
         if not isinstance(self.normalize_with_measure, bool):
             raise TypeError("normalize_with_measure must be boolean")
         if not isinstance(self.reject_positive_infinity, bool):
@@ -499,7 +535,22 @@ class DeficitScoringPolicy(ImmutableArrayRecord):
     score_bad_options: ScoreOptions = None
 
     def __post_init__(self) -> None:
-        """Validate scorers and options before storing independent copies of option values."""
+        """Validate scorers and retain independent copies of supported option values.
+
+        No input arguments. Read ``deficit_weight``, ``score_good``, ``score_bad``, and their
+        option collections from this policy.
+
+        Returns
+        -------
+        None
+            Snapshot supported settings in place. Invalid scorer modes or nonpositive or
+            nonfinite weights raise ``ValueError``. Invalid option types raise ``TypeError``.
+
+        Notes
+        -----
+        Scorer functions remain the same objects. Positive finite weights adjust ranking while
+        preserving satisfaction signs. Requirement-width checks wait until a deficit batch is known.
+        """
         _validate_scoring_configuration(self.score_good, self.score_good_options, "score_good")
         _validate_scoring_configuration(self.score_bad, self.score_bad_options, "score_bad")
         _validate_positive_weights(self.deficit_weight, "deficit_weight")
@@ -878,6 +929,12 @@ def _validate_factors_and_weights(
         Positive factors, or NaN for automatic factors.
     weight, weight_lower_limit, weight_upper_limit : array_like or None
         Positive finite weights; ``None`` skips a direction-specific weight.
+
+    Returns
+    -------
+    None
+        Return after all supplied factors and weights pass their value checks.
+        No setting is changed or expanded to a measure-column count.
 
     Raises
     ------
@@ -1269,6 +1326,12 @@ def _validate_scoring_configuration(
     name : str
         Argument name used in errors, such as ``"score_good"``.
 
+    Returns
+    -------
+    None
+        Return after the scorer and its option container pass validation.
+        The scorer is not called and the supplied objects are not changed.
+
     Raises
     ------
     ValueError
@@ -1304,6 +1367,11 @@ def _validate_positive_weights(value: object, name: str) -> None:
     name : str
         Argument name used in errors.
 
+    Returns
+    -------
+    None
+        Return after every supplied weight is positive and finite. No values are changed.
+
     Raises
     ------
     ValueError
@@ -1327,6 +1395,11 @@ def _validate_normalization_factor(value: object) -> None:
     ----------
     value : array_like
         Normalization factor scalar or vector of any shape.
+
+    Returns
+    -------
+    None
+        Return after each factor is positive and finite or NaN. No values are changed.
 
     Raises
     ------

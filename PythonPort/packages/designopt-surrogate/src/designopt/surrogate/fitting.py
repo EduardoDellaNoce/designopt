@@ -64,6 +64,20 @@ class FitMetadataPolicy(ImmutableArrayRecord):
     sample_weight_parameter: str | None = None
 
     def __post_init__(self) -> None:
+        """Validate metadata routing and retain independent immutable options.
+
+        No call-time inputs.
+
+        Read ``static_options``, ``row_metadata``, and ``sample_weight_parameter``.
+        Static and row-aligned option names must be disjoint. A supplied weight-routing
+        name is nonempty text. Store independent read-only metadata. Keeping the two
+        option groups separate prevents filtering sample rows from corrupting static settings.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if set(self.static_options) & set(self.row_metadata):
             raise ValueError("fit_metadata keys must identify either static or row options")
         if self.sample_weight_parameter is not None and (

@@ -77,6 +77,21 @@ class AcquisitionOptimizationResult(ImmutableArrayRecord):
     status_codes: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
+        """Validate optimizer coordinates and retain immutable completion evidence.
+
+        No call-time inputs.
+
+        Read ``designs``, optional ``objective``, convergence state, work counts, and status codes.
+        Designs are a finite real matrix. A supplied objective has one finite value per row.
+        Convergence is Boolean or None; optional counts are nonnegative non-Boolean integers.
+        Status codes are integers. Copy arrays into read-only storage. Boundedness remains
+        the caller's check, and finite coordinates alone do not establish convergence.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         designs = _real_numeric_array(self.designs, "optimizer designs")
         if designs.ndim != 2 or np.any(~np.isfinite(designs)):
             raise ValueError("optimizer designs must be a finite sample-major matrix")
@@ -134,7 +149,7 @@ class CandidateSelection(ImmutableArrayRecord):
     Raises
     ------
     ValueError
-        If designs or acquisition values are not finite, or if acquisition values,
+        If selected designs or selected acquisition values are not finite, or if acquisition values,
         membership labels, or the saved pool do not match their designs.
     TypeError
         If ``used_region_fallback`` is neither bool nor None.
@@ -147,6 +162,9 @@ class CandidateSelection(ImmutableArrayRecord):
     predictions, which a new evaluation can contradict. A fallback keeps a useful
     proposal when the region holds no candidate. The record states it, because such a
     design is not a member of the requested region.
+
+    Saved pool designs and scores are checked for real numeric values and matching
+    shapes. This constructor does not check their finiteness or domain bounds.
     """
 
     designs: FloatArray
@@ -158,7 +176,22 @@ class CandidateSelection(ImmutableArrayRecord):
     optimizer_result: AcquisitionOptimizationResult | None = None
 
     def __post_init__(self) -> None:
-        """Validate shapes, finiteness, and evidence types, then store read-only copies."""
+        """Validate shapes, finiteness, and evidence types, then store read-only copies.
+
+        No call-time inputs.
+
+        Read selected designs and optional acquisition, pool, membership, and fallback evidence.
+        Selected designs are a finite real matrix. Acquisition values align with rows;
+        membership is a Boolean row vector, and fallback is Boolean or None. Pool designs
+        and pool scores must be supplied together with matching row counts. Copy retained
+        arrays into read-only storage. This validates reported evidence without predicting
+        responses or establishing that a selected design satisfies true requirements.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         designs = _real_numeric_array(self.designs, "designs")
         if designs.ndim != 2 or np.any(~np.isfinite(designs)):
             raise ValueError("selected designs must be a finite sample-major matrix")

@@ -146,6 +146,13 @@ class ScalarizationOptions(ImmutableArrayRecord):
 
         Require finite weights, positive divisors, and correctly signed target infinities.
         Check ordered finite paired targets before evaluation chooses active objective terms.
+
+        No explicit inputs. Use the initialized fields documented on :class:`ScalarizationOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this ScalarizationOptions instance in place. Return no value.
         """
         _normalize_real_fields(self)
         for name in ("weights", "normalization", "nominal", "lower", "upper"):
@@ -269,6 +276,13 @@ class EvaluationOptions(ImmutableArrayRecord):
         Require a nonnegative penalty constant, callable custom terms, and nonnegative merit
         weights.
         Policy validation keeps malformed coefficients out of row-wise merit arithmetic.
+
+        No explicit inputs. Use the initialized fields documented on :class:`EvaluationOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this EvaluationOptions instance in place. Return no value.
         """
         _normalize_real_fields(self)
         if not np.isfinite(self.penalty_constant) or self.penalty_constant < 0.0:
@@ -680,6 +694,20 @@ class ObjectiveEvaluator:
     def __init__(
         self, problem: OptimizationProblem, options: EvaluationOptions | None = None
     ) -> None:
+        """Initialize merit evaluation and independent work counters.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Validated problem providing the objective, constraints, and design dimension.
+        options : EvaluationOptions | None
+            Merit and retention policy. None creates the default evaluation policy.
+
+        Returns
+        -------
+        None
+            Initialize the evaluator and zero all work counters. Do not evaluate any callback.
+        """
         self.problem = problem
         self.options = EvaluationOptions() if options is None else options
         self.objective_evaluations = 0

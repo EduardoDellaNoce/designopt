@@ -108,7 +108,21 @@ class SubproblemCheck(ImmutableArrayRecord):
     equality: FloatArray | None = None
 
     def __post_init__(self) -> None:
-        """Check that acceptance, reason, and cost agree; then store read-only arrays."""
+        """Check that acceptance, reason, and cost agree; then store read-only arrays.
+
+        No call-time inputs.
+
+        Read ``accepted``, ``rejection_reason``, ``cost``, and optional ``design``,
+        ``inequality``, and ``equality`` arrays. An accepted check needs finite cost and
+        no rejection reason; a rejected check needs a documented reason. Flatten
+        provided arrays and store independent read-only copies. This checks report
+        consistency without reevaluating the candidate's constraints.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         accepted = bool(self.accepted)
         if accepted and (
             self.rejection_reason is not None or self.cost is None or not np.isfinite(self.cost)
@@ -156,7 +170,20 @@ class SubproblemEvidence:
     reason: str | None = None
 
     def __post_init__(self) -> None:
-        """Require a known source that names an accepted check."""
+        """Require a known source that names an accepted check.
+
+        No call-time inputs.
+
+        Read ``source`` and optional ``candidate`` and ``incumbent`` checks.
+        Source is candidate, incumbent, or none. A selected source requires its
+        corresponding accepted check. This prevents selection evidence from naming
+        a rejected or absent candidate; it does not rerun feasibility verification.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if self.source not in {"candidate", "incumbent", "none"}:
             raise ValueError("source must be 'candidate', 'incumbent', or 'none'")
         if self.source == "candidate" and (self.candidate is None or not self.candidate.accepted):
@@ -219,7 +246,22 @@ class CommonDesignResult(ImmutableArrayRecord):
     evidence: SubproblemEvidence | None = None
 
     def __post_init__(self) -> None:
-        """Check outcome consistency, then store read-only copies of the design and bounds."""
+        """Check outcome consistency, then store read-only copies of the design and bounds.
+
+        No call-time inputs.
+
+        Read ``evaluations``, ``feasible``, ``outcome``, optional ``design``, and optional
+        paired bounds. Evaluations are nonnegative. Infer an absent outcome from feasibility;
+        a supplied outcome must agree with it. Feasibility requires a finite design. Bounds
+        are ordered equal-width finite vectors and match a retained design. Store independent
+        read-only evidence. This validates representation; it does not establish the truth
+        of a caller-supplied infeasibility certificate.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if self.evaluations < 0:
             raise ValueError("evaluations must be nonnegative")
         outcome = self.outcome
@@ -255,12 +297,30 @@ class CommonDesignResult(ImmutableArrayRecord):
 
     @property
     def certified_infeasible(self) -> bool:
-        """Return whether this result carries an infeasibility proof."""
+        """Return whether this result carries an infeasibility proof.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        bool
+            True only for CERTIFIED_INFEASIBLE. An ordinary failed or bounded search
+            does not satisfy this predicate.
+        """
         return self.outcome is SearchOutcome.CERTIFIED_INFEASIBLE
 
     @property
     def search_miss(self) -> bool:
-        """Return whether the bounded search ended without a conclusive result."""
+        """Return whether the bounded search ended without a conclusive result.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        bool
+            True only for SEARCH_MISS. This status retains uncertainty about existence
+            of a feasible common design.
+        """
         return self.outcome is SearchOutcome.SEARCH_MISS
 
 
@@ -302,7 +362,20 @@ class SubproblemResult(ImmutableArrayRecord):
     evidence: SubproblemEvidence | None = None
 
     def __post_init__(self) -> None:
-        """Store a read-only design copy and set the cost of a missing design to infinity."""
+        """Store a read-only design copy and set the cost of a missing design to infinity.
+
+        No call-time inputs.
+
+        Read optional ``design`` and ``cost``. A supplied design is a finite vector;
+        cost cannot be NaN. Set cost to positive infinity when no design is retained.
+        Store independent read-only arrays. A retained design with infinite cost remains
+        representable; storage alone does not verify its feasibility.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         design = None if self.design is None else as_vector(self.design, name="design")
         if np.isnan(self.cost):
             raise ValueError("optimization cost must not be NaN")
@@ -366,6 +439,19 @@ class SearchDiagnostics:
     def __setattr__(self, name: str, value: object) -> None:
         """Set a field, unless this object is a read-only snapshot.
 
+        Parameters
+        ----------
+        name : str
+            Slot or attribute name to assign.
+        value : object
+            New field value on a mutable diagnostics object.
+
+        Returns
+        -------
+        None
+            No return value. Raise FrozenInstanceError before assignment when this
+            object is a read-only snapshot.
+
         Raises
         ------
         dataclasses.FrozenInstanceError
@@ -381,6 +467,17 @@ class SearchDiagnostics:
 
         The guard also protects the private read-only flag, so deletion cannot reopen a snapshot.
 
+        Parameters
+        ----------
+        name : str
+            Slot or attribute name to delete on a mutable diagnostics object.
+
+        Returns
+        -------
+        None
+            No return value. Raise FrozenInstanceError before deletion when this
+            object is a read-only snapshot, including deletion of its protection flag.
+
         Raises
         ------
         dataclasses.FrozenInstanceError
@@ -392,6 +489,8 @@ class SearchDiagnostics:
 
     def snapshot(self) -> SearchDiagnostics:
         """Return an independent, read-only copy of the current counters.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -505,6 +604,11 @@ class _SearchMemo:
         result : CommonDesignResult
             Result to store under the sorted member tuple.
 
+        Returns
+        -------
+        None
+            No return value.
+
         Raises
         ------
         ValueError
@@ -579,6 +683,11 @@ class _SearchMemo:
             Canonical scheme used as the key.
         result : SubproblemResult
             Verified result, or the unavailable result of a certified-infeasible assignment.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         if assignment.groups not in self.subproblems:
             self.diagnostics.cache_entries += 1
@@ -586,6 +695,8 @@ class _SearchMemo:
 
     def subset_results(self) -> tuple[SubsetResult, ...]:
         """Return the stored common-design answers in insertion order.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -596,6 +707,8 @@ class _SearchMemo:
 
     def assignment_results(self) -> tuple[AssignmentResult, ...]:
         """Return the stored assignment answers in insertion order.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -664,6 +777,14 @@ class ExhaustiveFamilyResult:
     def best(self) -> FamilyOptimizationCandidate:
         """Return the lowest-cost candidate with a design; enumeration order breaks ties.
 
+        No call-time inputs.
+
+        Returns
+        -------
+        FamilyOptimizationCandidate
+            First candidate with the minimum finite optimization cost among candidates
+            that retain a design. Raise ValueError if no candidate meets both conditions.
+
         Raises
         ------
         ValueError
@@ -697,6 +818,15 @@ class BoxExhaustiveResult:
     @property
     def best_by_component(self) -> tuple[FamilyOptimizationCandidate, ...]:
         """Return the best candidate of each component.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        tuple[FamilyOptimizationCandidate, ...]
+            Lowest-cost finite candidate with a retained design for each component,
+            in component order. Return an empty tuple for no components. Raise
+            ValueError if any component has no eligible candidate.
 
         Raises
         ------
@@ -783,7 +913,19 @@ class CliqueGroupingResult(ImmutableArrayRecord):
     subset_results: tuple[SubsetResult, ...] = ()
 
     def __post_init__(self) -> None:
-        """Check group evidence and map a partial cover explicitly to its variants."""
+        """Check group evidence and map a partial cover explicitly to its variants.
+
+        No call-time inputs.
+
+        Read covering assignments, unresolved variants, and completion evidence.
+        Normalize index collections and retain independent read-only arrays. Completion
+        depends on verified coverage; a bounded search miss leaves its variants unresolved.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         indices = (
             tuple(range(len(self.assignment.groups)))
             if self.variant_indices is None
@@ -802,7 +944,16 @@ class CliqueGroupingResult(ImmutableArrayRecord):
 
     @property
     def complete(self) -> bool:
-        """Return whether every supplied variant has a verified witness (true for no variants)."""
+        """Return whether every supplied variant has a verified witness (true for no variants).
+
+        No call-time inputs.
+
+        Returns
+        -------
+        bool
+            True when unresolved_variants is empty. A family with no supplied variants
+            is complete by the same coverage rule.
+        """
         return not self.unresolved_variants
 
 

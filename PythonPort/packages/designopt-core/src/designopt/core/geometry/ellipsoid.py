@@ -65,7 +65,24 @@ class Ellipsoid(ImmutableArrayRecord):
     rotation: FloatArray
 
     def __post_init__(self) -> None:
-        """Validate the ellipsoid geometry and store read-only array copies."""
+        """Validate ellipsoid geometry and store independent, read-only array copies.
+
+        No input arguments. Read ``center``, ``semi_axes``, and ``rotation`` from this record.
+
+        Returns
+        -------
+        None
+            Store finite real center and semi-axis vectors of length ``dimension``, plus a
+            finite ``(dimension, dimension)`` rotation matrix. Invalid geometry raises
+            ``ValueError``.
+
+        Notes
+        -----
+        Every semi-axis must be positive. The check ``rotation.T @ rotation == I`` uses
+        absolute tolerance ``1e-12`` and zero relative tolerance. Orthonormal columns preserve
+        lengths before axis scaling; rotations and reflections both satisfy this condition.
+        Copies prevent later input writes from changing the geometry.
+        """
         center = as_vector(self.center, name="center")
         axes = as_vector(self.semi_axes, name="semi_axes", size=center.size)
         rotation = as_float_array(self.rotation, name="rotation")
@@ -84,6 +101,8 @@ class Ellipsoid(ImmutableArrayRecord):
     def dimension(self) -> int:
         """Count the coordinates in the ellipsoid center.
 
+        No input arguments.
+
         Returns
         -------
         int
@@ -95,6 +114,8 @@ class Ellipsoid(ImmutableArrayRecord):
     @property
     def quadratic_form(self) -> FloatArray:
         """Return the matrix ``Q`` for the normalized squared radius ``offset.T @ Q @ offset``.
+
+        No input arguments.
 
         It is positive definite: every nonzero offset gives a positive squared radius.
         Membership does not use this matrix; it uses local coordinates instead.

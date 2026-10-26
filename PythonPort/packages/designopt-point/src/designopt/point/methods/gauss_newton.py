@@ -127,6 +127,13 @@ class GaussNewtonOptions(LeastSquaresOptions):
         Contraction shortens rejected steps.
         The decrease fraction compares actual and predicted improvement.
 
+        No explicit inputs. Use the initialized fields documented on :class:`GaussNewtonOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this GaussNewtonOptions instance in place. Return no value.
+
         Raises
         ------
         TypeError
@@ -182,6 +189,18 @@ class _ResidualTrials:
     __slots__ = ("_evaluator", "_last")
 
     def __init__(self, evaluator: _LeastSquaresEvaluator) -> None:
+        """Initialize reusable residual evidence for the latest line-search trial.
+
+        Parameters
+        ----------
+        evaluator : _LeastSquaresEvaluator
+            Residual evaluator that validates residual widths and owns callback-row counts.
+
+        Returns
+        -------
+        None
+            Initialize an empty last-trial cache. Do not evaluate the residual callback.
+        """
         self._evaluator = evaluator
         self._last: tuple[FloatArray, FloatArray] | None = None
 

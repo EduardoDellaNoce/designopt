@@ -640,6 +640,11 @@ def _validate_components(components: tuple[tuple[int, ...], ...], dimension: int
     dimension : int
         Number of design coordinates.
 
+    Returns
+    -------
+    None
+        No return value.
+
     Raises
     ------
     ValueError
@@ -856,14 +861,39 @@ def _box_constraints(
     family_kwargs = dict(family_constraint_options or {})
 
     def packed(design: FloatArray) -> FloatArray:
-        """Return the design as a flat vector after its width check."""
+        """Return the design as a flat vector after its width check.
+
+        Parameters
+        ----------
+        design : ndarray
+            Packed group designs, with dimension * assignment.number_of_groups values.
+
+        Returns
+        -------
+        ndarray of shape (dimension * n_groups,)
+            Float64 flattened coordinates in group order. Raise ValueError for a wrong
+            width. This helper checks width; it does not check finite values or feasibility.
+        """
         values = np.asarray(design, dtype=np.float64).reshape(-1)
         if values.size != dimension * assignment.number_of_groups:
             raise ValueError("design width does not match assignment component variants")
         return values
 
     def inequality(design: FloatArray) -> FloatArray:
-        """Concatenate the raw residuals of every group block and the family inequalities."""
+        """Concatenate the raw residuals of every group block and the family inequalities.
+
+        Parameters
+        ----------
+        design : ndarray
+            Packed group coordinates accepted by the enclosing packed helper.
+
+        Returns
+        -------
+        ndarray
+            Flat raw inequality residuals: each group's physical constraints, followed
+            by complete-family inequalities. Nonpositive values satisfy constraints.
+            Return an empty vector when neither callback supplies inequalities.
+        """
         values = packed(design)
         parts: list[FloatArray] = []
         if constraint_function is not None:
@@ -888,7 +918,19 @@ def _box_constraints(
         return inequality, None
 
     def equality(design: FloatArray) -> FloatArray:
-        """Return the raw complete-family equality residuals."""
+        """Return the raw complete-family equality residuals.
+
+        Parameters
+        ----------
+        design : ndarray
+            Packed group coordinates accepted by the enclosing packed helper.
+
+        Returns
+        -------
+        ndarray
+            Flat complete-family equality residuals. Zero is exact satisfaction; the
+            solver applies its feasibility tolerance separately.
+        """
         return _family_constraint_values(
             family_constraint_function(packed(design), assignment, **family_kwargs)
         )[1]

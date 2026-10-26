@@ -22,7 +22,7 @@ from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from designopt.core.arrays import FloatArray, as_samples
 from designopt.core.plotting.level_sets import crosses_level, marching_tetrahedra
@@ -36,7 +36,7 @@ class DecisionClassifier(Protocol):
     this class. Matching that method by its interface is structural typing.
     """
 
-    def decision_function(self, design_samples: FloatArray) -> object:
+    def decision_function(self, design_samples: FloatArray) -> ArrayLike:
         """Return one signed score, or a score matrix, per design sample.
 
         Parameters

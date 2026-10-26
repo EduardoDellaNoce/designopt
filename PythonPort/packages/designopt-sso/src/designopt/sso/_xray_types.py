@@ -101,6 +101,13 @@ class XRayWorkPlan:
     def __post_init__(self) -> None:
         """Require nonnegative counts that agree with the pairs and samples per pair.
 
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
         Notes
         -----
         Total sample and evaluator rows must equal the pair count times the samples per
@@ -141,6 +148,8 @@ class XRayWorkPlan:
 
     def validate(self) -> XRayWorkPlan:
         """Return this plan when its total sample count is at most 2,000,000.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -205,7 +214,20 @@ class XRayOptimizationWorkPlan:
     hard_deadline_enforced: bool = False
 
     def __post_init__(self) -> None:
-        """Require nonnegative integer counts, a Boolean flag, and a batch for nonzero work."""
+        """Require nonnegative integer counts, a Boolean flag, and a batch for nonzero work.
+
+        No call-time inputs.
+
+        Read the optimization work counts and ``hard_deadline_enforced`` from this record.
+        Counts are nonnegative non-Boolean integers; the deadline flag is Boolean.
+        Positive ``evaluation_count`` requires positive ``largest_batch_size``. These are planning
+        limits, not evidence of completed optimization work.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         for item in fields(self):
             value = getattr(self, item.name)
             if item.name == "hard_deadline_enforced":
@@ -218,7 +240,16 @@ class XRayOptimizationWorkPlan:
 
     @property
     def iterations(self) -> int:
-        """Return the maximum total iteration count of both phases."""
+        """Return the maximum total iteration count of both phases.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        int
+            Sum of the nonnegative exploration and consolidation iteration budgets.
+            This is a maximum requested count, not the number of completed iterations.
+        """
         return self.exploration_iterations + self.consolidation_iterations
 
 
@@ -310,7 +341,20 @@ class DesignVariable:
     unit: str = ""
 
     def __post_init__(self) -> None:
-        """Store the four bounds as floats and reject unordered or non-finite bounds."""
+        """Store the four bounds as floats and reject unordered or non-finite bounds.
+
+        No call-time inputs.
+
+        Read ``name``, ``lower``, ``upper``, ``box_lower``, ``box_upper``, and ``display_name``.
+        The name must be nonempty. All four bounds must be finite real scalars. The outer
+        interval has positive width and contains the closed solution interval, which may have
+        zero width. An empty display name uses the variable name.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         _nonempty_name(self.name, "design-variable")
         for name in ("lower", "upper", "box_lower", "box_upper"):
             value = np.asarray(getattr(self, name))
@@ -371,7 +415,21 @@ class QuantityOfInterest:
     violation_text: str = "violated"
 
     def __post_init__(self) -> None:
-        """Store float limits and a color tuple; reject NaN, reversed limits, and bad colors."""
+        """Store float limits and a color tuple; reject NaN, reversed limits, and bad colors.
+
+        No call-time inputs.
+
+        Read ``name``, ``lower``, ``upper``, ``active``, ``violation_color``, and ``display_name``.
+        The nonempty name identifies the output. Limits are ordered real scalars; infinities
+        allow one-sided requirements, but NaN is invalid. The active flag is Boolean. The
+        red, green, and blue color values form a finite length-three vector in [0, 1]. An empty
+        display name uses the quantity name.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         _nonempty_name(self.name, "quantity-of-interest")
         for name in ("lower", "upper"):
             value = np.asarray(getattr(self, name))
@@ -419,7 +477,19 @@ class DesignParameter:
     unit: str = ""
 
     def __post_init__(self) -> None:
-        """Store the value as a float and reject NaN and infinity."""
+        """Store the value as a float and reject NaN and infinity.
+
+        No call-time inputs.
+
+        Read ``name``, ``value``, and ``display_name`` from this record.
+        The name must be nonempty and the parameter value must be finite. An empty display
+        name uses the parameter name. Converting to float gives the mapping one numeric form.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         _nonempty_name(self.name, "design-parameter")
         if not np.isfinite(self.value):
             raise ValueError("design-parameter value must be finite")
@@ -475,6 +545,13 @@ class XRayResourceLimits:
 
     def __post_init__(self) -> None:
         """Reject a limit that is Boolean, of the wrong type, not positive, or not finite.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Notes
         -----

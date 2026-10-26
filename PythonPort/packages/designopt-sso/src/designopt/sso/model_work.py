@@ -45,7 +45,19 @@ class ModelWorkPolicy:
     maximum_rows: int | None = None
 
     def __post_init__(self) -> None:
-        """Reject negative and noninteger row limits."""
+        """Reject negative and noninteger row limits.
+
+        No call-time inputs.
+
+        Read ``maximum_rows`` from the work policy. A supplied cap is a nonnegative
+        non-Boolean integer; None leaves the actual-row budget uncapped. This check
+        neither evaluates a model nor changes completed-work counters.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if self.maximum_rows is not None and (
             isinstance(self.maximum_rows, bool)
             or not isinstance(self.maximum_rows, int)
@@ -84,7 +96,20 @@ class ModelWorkSummary:
     base_rows: int = 0
 
     def __post_init__(self) -> None:
-        """Require consistent nonnegative integer counts in actual-row units."""
+        """Require consistent nonnegative integer counts in actual-row units.
+
+        No call-time inputs.
+
+        Read ``low_rows``, ``high_rows``, ``base_rows``, and ``total_rows``.
+        Every count is a nonnegative non-Boolean integer in actual evaluated-row units.
+        The total equals the sum of the three levels, so accounting cannot silently
+        omit a model level or count a row twice in its aggregate.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         for item in fields(self):
             value = getattr(self, item.name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
@@ -104,6 +129,11 @@ class ModelWorkLimitError(RuntimeError):
         summary : ModelWorkSummary
             Rows that the operation whose cap rejected the batch completed before the
             rejected batch.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         super().__init__("model_work maximum_rows would be exceeded")
         self.summary = summary
@@ -126,6 +156,8 @@ class _ModelWorkLedger:
 
     def summary(self) -> ModelWorkSummary:
         """Return a read-only snapshot of the rows that this operation counted.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -205,6 +237,11 @@ def _charge_model_rows(rows: int, channel: WorkChannel) -> None:
         Nonnegative number of design rows that the model will evaluate.
     channel : {"low", "high", "base"}
         Category of the rows: low fidelity, high fidelity, or an ordinary model.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------

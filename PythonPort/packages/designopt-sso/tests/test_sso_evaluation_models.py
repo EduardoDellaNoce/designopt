@@ -43,6 +43,8 @@ from designopt.sso import (
 def test_requirement_space_labels() -> None:
     """Keep acceptance and usefulness distinct for both requirement spaces.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -75,6 +77,8 @@ def test_requirement_space_labels() -> None:
 def test_measure_deficit_and_score() -> None:
     """Normalize deficits to -0.5 and 0.5 and preserve their satisfaction signs.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -102,6 +106,8 @@ def test_measure_deficit_and_score() -> None:
 def test_custom_score_reverses_ranking_without_changing_labels() -> None:
     """Worst-case ranking changes the controlled violation order while deficits own labels.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -127,6 +133,8 @@ def test_custom_score_reverses_ranking_without_changing_labels() -> None:
 
 def test_custom_score_sign_does_not_own_satisfaction_labels() -> None:
     """An arbitrary ranking sign cannot turn satisfied deficits into violations.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -170,6 +178,8 @@ def test_custom_score_sign_does_not_own_satisfaction_labels() -> None:
 def test_plain_evaluation_model_work_cap_precedes_leaf_model_call() -> None:
     """An underlying-model batch exceeding its model-row allowance is rejected without work.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -205,6 +215,8 @@ def test_plain_evaluation_model_work_cap_precedes_leaf_model_call() -> None:
 def test_mapping_object_preserves_separate_measures_and_metadata() -> None:
     """A BottomUpMapping object keeps performance, physical, and metadata separate.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -235,6 +247,8 @@ def test_mapping_object_preserves_separate_measures_and_metadata() -> None:
 def test_callable_preserves_response_tuple_and_applies_deficit_options() -> None:
     """Ordinary functions or objects that can be called use tuple outputs plus asymmetric
     normalized weights.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -277,6 +291,8 @@ def test_callable_preserves_response_tuple_and_applies_deficit_options() -> None
 def test_mapping_evaluator_deficits_do_not_depend_on_batch_membership() -> None:
     """Zero limits define no scale, so the factor is one in every batch.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -305,6 +321,8 @@ def test_mapping_evaluator_deficits_do_not_depend_on_batch_membership() -> None:
 def test_response_method_accepts_the_tuple_form_of_a_mapping_function() -> None:
     """Default limits (-inf, 0] give normalization factor one, so deficits equal measures.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -318,6 +336,8 @@ def test_response_method_accepts_the_tuple_form_of_a_mapping_function() -> None:
     """
 
     class TupleMapping:
+        """Return a raw tuple of the first measure column and the remaining measure columns."""
+
         def response(self, samples: FloatArray) -> tuple[FloatArray, FloatArray]:
             """Return the first coordinate as performance and remaining coordinates as physical
             measures.
@@ -343,6 +363,8 @@ def test_response_method_accepts_the_tuple_form_of_a_mapping_function() -> None:
 def test_response_method_that_returns_deficits_raises_type_error() -> None:
     """Reject a response method that returns a deficit record instead of mapping measures.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -359,6 +381,8 @@ def test_response_method_that_returns_deficits_raises_type_error() -> None:
     """
 
     class DeficitMapping:
+        """Return a deficit record where raw measures are required to test contract rejection."""
+
         def response(self, samples: FloatArray) -> DesignEvaluation:
             """Return an intentionally incompatible deficit record from a mapping response method.
 
@@ -386,6 +410,8 @@ def test_response_method_that_returns_deficits_raises_type_error() -> None:
 
 def test_unbounded_mapping_columns_retain_raw_rejection() -> None:
     """A fully inactive requirement cannot make a rejected mapping row acceptable.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -415,6 +441,8 @@ def test_unbounded_mapping_columns_retain_raw_rejection() -> None:
 
 def test_physical_rejection_keeps_separate_performance_score() -> None:
     """Group scoring remains separate while compensation rejects either model group.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -501,6 +529,8 @@ def test_invalid_conversion_settings_raise_before_any_mapping_work(
 def test_fast_forward_evaluator_supports_default_deficits() -> None:
     """Absent fast-forward models repeat explicitly supplied default deficits.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -523,6 +553,8 @@ def test_fast_forward_evaluator_supports_default_deficits() -> None:
 
 def test_fast_forward_numeric_config_is_snapshotted_and_pickle_remains_read_only() -> None:
     """Changes to caller arrays cannot alter the read-only evaluator's effective deficits.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -551,6 +583,8 @@ def test_fast_forward_numeric_config_is_snapshotted_and_pickle_remains_read_only
 def test_array_record_equality_compares_numeric_content_and_shape() -> None:
     """Read-only numeric evaluator options have exact, unambiguous value equality.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -575,6 +609,8 @@ def test_array_record_equality_compares_numeric_content_and_shape() -> None:
 
 def test_default_numeric_config_equality_treats_matching_unavailable_markers_consistently() -> None:
     """Independent default snapshots compare equal despite matching normalization sentinels.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -658,6 +694,8 @@ def test_out_of_range_fast_forward_row_is_rejected_with_positive_infinity(physic
 def test_out_of_range_rejection_also_covers_disabled_requirements() -> None:
     """A skipped row gets ``+inf`` even when its requirement has no active limit.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -705,6 +743,8 @@ class _RangeLimitedPredictor:
 def test_fast_forward_range_masks_mark_the_predicted_rows() -> None:
     """Only the in-range row reaches the refusing predictor; the other row is rejected.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -735,6 +775,8 @@ def test_fast_forward_range_masks_mark_the_predicted_rows() -> None:
 
 def test_empty_trusted_range_rejects_every_design_and_invalid_ranges_raise() -> None:
     """The box [inf; -inf] contains no design; NaN or a wrong width is malformed.
+
+    No call-time inputs.
 
     No parameters.
 

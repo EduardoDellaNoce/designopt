@@ -880,6 +880,8 @@ def test_limit_strategy_selected_output_preserves_named_latent_uncertainty() -> 
     """
 
     class DecreasingUncertainty(CoordinateSurrogate):
+        """Return the first coordinate as mean and one minus it as latent deviation."""
+
         def predict(self, designs: FloatArray) -> Prediction:
             """Return mean x and latent deviation 1 - x.
 
@@ -1027,6 +1029,10 @@ def test_point_model_exploration_selects_analytic_maximin_design_from_large_pool
     """
 
     class PointSurrogate(CoordinateSurrogate):
+        """Reuse coordinate means without uncertainty to test rejection of uncertainty-only
+        strategies.
+        """
+
         def predict(self, designs: FloatArray) -> Prediction:
             """Return the coordinate prediction without a standard-deviation capability.
 

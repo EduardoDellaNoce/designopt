@@ -162,6 +162,11 @@ def _require_finite_bounds(problem: OptimizationProblem) -> None:
     problem : OptimizationProblem
         Problem whose bounds the method uses.
 
+    Returns
+    -------
+    None
+        Return normally for finite bound vectors; raise ValueError if an endpoint is infinite.
+
     Raises
     ------
     ValueError
@@ -544,6 +549,21 @@ class _TrialRecorder:
     __slots__ = ("_evaluator", "_last", "_retain_record")
 
     def __init__(self, evaluator: ObjectiveEvaluator, retain_record: bool) -> None:
+        """Initialize reusable evidence for the latest scalar line-search trial.
+
+        Parameters
+        ----------
+        evaluator : ObjectiveEvaluator
+            Evaluator that owns callback work counts and scalar merit evaluation.
+        retain_record : bool
+            Keep the full objective evaluation when true. Otherwise keep only the trial design and
+            scalar merit.
+
+        Returns
+        -------
+        None
+            Initialize an empty last-trial cache without evaluating the objective.
+        """
         self._evaluator = evaluator
         self._retain_record = retain_record
         self._last: tuple[FloatArray, float, ObjectiveEvaluation | None] | None = None

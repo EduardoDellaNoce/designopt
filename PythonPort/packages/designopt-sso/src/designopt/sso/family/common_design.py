@@ -630,7 +630,22 @@ class CommonDesignOptions(ImmutableArrayRecord):
     cancellation: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
-        """Validate the search controls and store read-only copies of option data."""
+        """Validate the search controls and store read-only copies of option data.
+
+        No call-time inputs.
+
+        Read ``score_optimizer``, optional ``membership_residual_function`` and
+        ``cancellation``, ``existing_sample_ranking``, optional ``initial_design``, and
+        ``feasibility_tolerance``. Collaborators must be callable when supplied. Ranking
+        is worst-case or cumulative; an initial design is a finite vector. Normalize
+        the finite nonnegative feasibility tolerance and store independent read-only
+        option data. Valid settings alone do not prove a common design exists.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if not callable(self.score_optimizer):
             raise TypeError("score_optimizer must be callable")
         for name in ("membership_residual_function", "cancellation"):
@@ -803,7 +818,19 @@ def find_common_design(
         return _outside_signed(values, inside), region_scores
 
     def physical(design: FloatArray) -> FloatArray:
-        """Return the raw physical inequality residuals of one design (empty without them)."""
+        """Return the raw physical inequality residuals of one design (empty without them).
+
+        Parameters
+        ----------
+        design : ndarray of shape (n_dimensions,)
+            One common-design candidate in the physical callback's coordinate units.
+
+        Returns
+        -------
+        ndarray
+            Flat physical inequality residuals; nonpositive values satisfy constraints.
+            Return an empty float64 vector when no constraint callback is configured.
+        """
         if constraint_function is None:
             return np.empty(0, dtype=np.float64)
         return _inequality_values(
@@ -811,12 +838,38 @@ def find_common_design(
         )
 
     def solver_score(design: FloatArray) -> float:
-        """Return the signed score of one design with ``+inf`` as ``1`` and ``-inf`` as ``-1``."""
+        """Return the signed score of one design with ``+inf`` as ``1`` and ``-inf`` as ``-1``.
+
+        Parameters
+        ----------
+        design : ndarray of shape (n_dimensions,)
+            One common-design candidate.
+
+        Returns
+        -------
+        float
+            Signed maximum region score, with positive and negative infinity mapped to
+            +1 and -1 for the numerical solver. This finite transform keeps the sign;
+            it does not replace the exact membership check used for acceptance.
+        """
         score = float(scored_rows(np.asarray(design, dtype=np.float64)[None, :])[0][0])
         return _finite_score(score)
 
     def solver_inequality(design: FloatArray) -> FloatArray:
-        """Return the raw physical residuals, the signed score, and the guidance columns."""
+        """Return the raw physical residuals, the signed score, and the guidance columns.
+
+        Parameters
+        ----------
+        design : ndarray of shape (n_dimensions,)
+            One common-design candidate.
+
+        Returns
+        -------
+        ndarray
+            Concatenated physical residuals, region score, and optional finite guidance
+            residuals. Nonpositive entries are feasible. Guidance adds search direction;
+            final acceptance still checks exact region membership.
+        """
         values = np.asarray(design, dtype=np.float64)
         parts = [physical(values), scored_rows(values[None, :])[0]]
         if guidance_function is not None:
@@ -830,7 +883,19 @@ def find_common_design(
         return np.concatenate(parts)
 
     def membership(design: FloatArray) -> bool:
-        """Return whether every region accepts one design; this check has no tolerance."""
+        """Return whether every region accepts one design; this check has no tolerance.
+
+        Parameters
+        ----------
+        design : ndarray of shape (n_dimensions,)
+            One candidate in the shared region coordinates.
+
+        Returns
+        -------
+        bool
+            True only when every selected region accepts the candidate through its
+            membership contract. Apply no additional optimization tolerance.
+        """
         return bool(_memberships_and_scores(selected, design[None, :])[0][0])
 
     # Step 2: verify known designs and retained inside samples, then rank the verified rows.
@@ -849,7 +914,20 @@ def find_common_design(
         )
 
     def stopped(reason: str) -> CommonDesignResult:
-        """Return the retained witness after a stop, or else an unresolved search miss."""
+        """Return the retained witness after a stop, or else an unresolved search miss.
+
+        Parameters
+        ----------
+        reason : str
+            Stop-reason token, such as a work limit or cancellation.
+
+        Returns
+        -------
+        CommonDesignResult
+            A feasible result containing the retained witness, when one exists. Otherwise
+            return SEARCH_MISS with the retained diagnostic candidate and work counts.
+            Stopping the search does not certify infeasibility.
+        """
         if retained is not None:
             return CommonDesignResult(
                 True, retained, retained_score, evaluations, lower, upper, reason=reason
@@ -1144,6 +1222,11 @@ class _SubsetSearch:
         ----------
         before_search : bool
             Whether a new common-design search follows. Only a search uses the budget.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Raises
         ------

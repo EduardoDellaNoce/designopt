@@ -74,6 +74,14 @@ class CoefficientProbeOptions(ImmutableArrayRecord):
         Store the batch size as a built-in integer, so a NumPy integer such as ``np.int8(100)``
         cannot overflow in the probe slice arithmetic.
         A zero scale keeps a fixed coordinate unchanged during coefficient recovery.
+
+        No explicit inputs. Use the initialized fields documented on
+        :class:`CoefficientProbeOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this CoefficientProbeOptions instance in place. Return no value.
         """
         object.__setattr__(
             self, "batch_size", validate_integer(self.batch_size, "batch_size", minimum=1)
@@ -120,7 +128,15 @@ class FunctionEvaluation(ImmutableArrayRecord):
     metadata: object | None = field(default=None, metadata={"immutable": "opaque"})
 
     def __post_init__(self) -> None:
-        """Own numeric values while preserving tuple output-group semantics."""
+        """Own numeric values while preserving tuple output-group semantics.
+
+        No explicit inputs. Use the initialized fields documented on :class:`FunctionEvaluation`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this FunctionEvaluation instance in place. Return no value.
+        """
         values = (
             tuple(as_float_array(value, name="values") for value in self.values)
             if isinstance(self.values, tuple)
@@ -145,7 +161,15 @@ class CoefficientEvaluation(ImmutableArrayRecord):
     metadata: object | None = None
 
     def __post_init__(self) -> None:
-        """Retain real probe coordinates and normalized real callback columns."""
+        """Retain real probe coordinates and normalized real callback columns.
+
+        No explicit inputs. Use the initialized fields documented on :class:`CoefficientEvaluation`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this CoefficientEvaluation instance in place. Return no value.
+        """
         object.__setattr__(self, "points", as_float_array(self.points, name="points"))
         object.__setattr__(
             self, "outputs", tuple(as_float_array(value, name="outputs") for value in self.outputs)
@@ -180,7 +204,15 @@ class AffineCoefficients(ImmutableArrayRecord):
     )
 
     def __post_init__(self) -> None:
-        """Require real coefficient data; keep its shape and its NaN and infinity markers."""
+        """Require real coefficient data; keep its shape and its NaN and infinity markers.
+
+        No explicit inputs. Use the initialized fields documented on :class:`AffineCoefficients`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this AffineCoefficients instance in place. Return no value.
+        """
         object.__setattr__(self, "linear", as_float_array(self.linear, name="linear"))
         object.__setattr__(self, "constant", as_float_array(self.constant, name="constant"))
         ImmutableArrayRecord.__post_init__(self)
@@ -205,7 +237,15 @@ class QuadraticCoefficients(AffineCoefficients):
     quadratic: FloatArray
 
     def __post_init__(self) -> None:
-        """Require real quadratic data and real affine (linear terms plus a constant) terms."""
+        """Require real quadratic data and real affine (linear terms plus a constant) terms.
+
+        No explicit inputs. Use the initialized fields documented on :class:`QuadraticCoefficients`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this QuadraticCoefficients instance in place. Return no value.
+        """
         object.__setattr__(self, "quadratic", as_float_array(self.quadratic, name="quadratic"))
         AffineCoefficients.__post_init__(self)
 
@@ -271,6 +311,13 @@ class ProgramCoefficients(ImmutableArrayRecord):
 
         Keep absent quadratic data as None and preserve coefficient array shapes.
         Solver-specific model constructors perform the later dimension and finite-value checks.
+
+        No explicit inputs. Use the initialized fields documented on :class:`ProgramCoefficients`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this ProgramCoefficients instance in place. Return no value.
         """
         for name in (
             "quadratic",
@@ -760,6 +807,11 @@ def _warn_unresolved(
         True for each output whose recovered coefficients are all zero, shape (n_outputs,).
     stacklevel : int
         Warning stack level that points at the caller of the public extractor.
+
+    Returns
+    -------
+    None
+        Optionally issue a RuntimeWarning. Leave all coefficient arrays unchanged.
     """
     if not free:
         return
@@ -1266,6 +1318,8 @@ def _import_sympy() -> ModuleType:
     Import the module only when the symbolic route runs, so the base installation of
     designopt-point does not need SymPy.
 
+    No inputs.
+
     Returns
     -------
     ModuleType
@@ -1465,6 +1519,12 @@ def _validate_program_model(
         Positive finite relative and absolute comparison tolerance.
     probe_options : CoefficientProbeOptions
         Probe geometry and batch controls.
+
+    Returns
+    -------
+    None
+        Return normally when all sampled comparisons agree. Raise on inconsistent callback outputs
+        or model predictions.
 
     Raises
     ------

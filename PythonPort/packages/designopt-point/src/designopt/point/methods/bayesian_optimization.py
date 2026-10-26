@@ -309,6 +309,13 @@ class BayesianOptions(ImmutableArrayRecord):
         A zero history limit keeps callbacks and completed work without retained records.
         Freeze the validated arrays and configuration.
 
+        No explicit inputs. Use the initialized fields documented on :class:`BayesianOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this BayesianOptions instance in place. Return no value.
+
         Raises
         ------
         TypeError, ValueError
@@ -998,6 +1005,15 @@ class GaussianProcessPrediction(ImmutableArrayRecord):
 
         Require finite means, nonnegative finite deviations, and a response or latent uncertainty
         label. Reject inconsistent shapes before the predictions reach acquisition or plotting code.
+
+        No explicit inputs. Use the initialized fields documented on
+        :class:`GaussianProcessPrediction`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this GaussianProcessPrediction instance in place. Return no
+            value.
         """
         mean = as_float_array(self.mean, name="mean")
         deviation = as_float_array(self.standard_deviation, name="standard_deviation")
@@ -1109,6 +1125,13 @@ class GaussianProcess(ImmutableArrayRecord):
         compute the GLS constant ``beta`` and the prediction weights ``K^-1 (t - beta)``; record
         the profile log marginal likelihood.
 
+        No explicit inputs. Use the initialized fields documented on :class:`GaussianProcess`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this GaussianProcess instance in place. Return no value.
+
         Raises
         ------
         ValueError
@@ -1155,17 +1178,43 @@ class GaussianProcess(ImmutableArrayRecord):
 
     @property
     def signal_standard_deviation(self) -> float:
-        """Prior signal standard deviation in response units, ``std_y * sqrt(signal_variance)``."""
+        """Prior signal standard deviation in response units, ``std_y * sqrt(signal_variance)``.
+
+        No explicit inputs. Read ``_response_scale``, ``signal_variance`` from this GaussianProcess
+        instance.
+
+        Returns
+        -------
+        float
+            Prior signal standard deviation in original response units.
+        """
         return self._response_scale * float(np.sqrt(self.signal_variance))
 
     @property
     def noise_standard_deviation(self) -> float:
-        """Observation-noise standard deviation in response units, ``std_y * sqrt(noise)``."""
+        """Observation-noise standard deviation in response units, ``std_y * sqrt(noise)``.
+
+        No explicit inputs. Read ``_response_scale``, ``noise`` from this GaussianProcess instance.
+
+        Returns
+        -------
+        float
+            Observation-noise standard deviation in original response units.
+        """
         return self._response_scale * float(np.sqrt(self.noise))
 
     @property
     def constant_mean(self) -> float:
-        """GLS constant mean in response units, ``mean_y + std_y * beta``."""
+        """GLS constant mean in response units, ``mean_y + std_y * beta``.
+
+        No explicit inputs. Read ``_beta``, ``_response_mean``, ``_response_scale`` from this
+        GaussianProcess instance.
+
+        Returns
+        -------
+        float
+            Fitted constant mean in original response units. GLS means generalized least squares.
+        """
         return self._response_mean + self._response_scale * self._beta
 
     def predict(
@@ -1239,6 +1288,9 @@ class GaussianProcess(ImmutableArrayRecord):
         The value is reported in response units: the standardized value minus
         ``n * log(std_y)``, the change-of-variables term of the response scaling. This term does
         not depend on the covariance settings, so both forms rank models the same way.
+
+        No explicit inputs. Read ``_log_likelihood``, ``_response_scale``, ``training_values`` from
+        this GaussianProcess instance.
 
         Returns
         -------

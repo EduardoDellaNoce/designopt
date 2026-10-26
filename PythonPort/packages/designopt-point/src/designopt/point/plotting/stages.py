@@ -402,6 +402,21 @@ def _stage_marker_options(
 
     Apply base size, shared marker options, stage defaults, then caller overrides.
     Later mappings replace matching keys from earlier mappings.
+
+    Parameters
+    ----------
+    styles : ProgressStyleOptions
+        Shared stage scatter styles.
+    defaults : Mapping[str, object]
+        Defaults for the specific optimization stage.
+    override : Mapping[str, object] | None
+        Optional final caller overrides.
+
+    Returns
+    -------
+    dict[str, Any]
+        New style dictionary in the documented precedence order. Matplotlib defines the
+        heterogeneous value types.
     """
     merged: dict[str, Any] = {"s": 100.0}
     merged.update(dict(styles.stage_scatter or {}))
@@ -418,6 +433,20 @@ def _stage_derived_options(
     """Derive one stage marker style from an already resolved style.
 
     Copy the resolved style, then apply derived defaults and caller overrides.
+
+    Parameters
+    ----------
+    base : Mapping[str, Any]
+        Resolved style for the related stage.
+    defaults : Mapping[str, object]
+        Defaults specific to the derived stage.
+    override : Mapping[str, object] | None
+        Optional final caller overrides.
+
+    Returns
+    -------
+    dict[str, Any]
+        New merged dictionary. Keep nested style objects shared.
     """
     merged = dict(base)
     merged.update(dict(defaults))
@@ -430,6 +459,20 @@ def _stage_scatter(axis: Axes, label: str, options: Mapping[str, Any]) -> PathCo
 
     Create an empty Matplotlib scatter with the supplied label and style.
     Frame callbacks fill its coordinate offsets later.
+
+    Parameters
+    ----------
+    axis : Axes
+        Axes receiving the initially empty scatter.
+    label : str
+        Legend label for this optimization stage.
+    options : Mapping[str, Any]
+        Matplotlib scatter properties, excluding the separately supplied label.
+
+    Returns
+    -------
+    PathCollection
+        New scatter whose offsets can be updated by frame callbacks.
     """
     return axis.scatter([], [], label=label, **cast(dict[str, Any], dict(options)))
 
@@ -441,6 +484,20 @@ def _stage_line_collection(
 
     Add an empty collection to the axes.
     Shared connector styles override the stage defaults.
+
+    Parameters
+    ----------
+    axis : Axes
+        Axes receiving the connector collection.
+    styles : ProgressStyleOptions
+        Shared connector properties that override defaults.
+    defaults : Mapping[str, object]
+        Default connector line properties.
+
+    Returns
+    -------
+    LineCollection
+        Empty collection already added to axis. Frame callbacks later replace its segments.
     """
     collection = LineCollection([], **_artist_options(defaults, styles.stage_line))
     axis.add_collection(collection)
@@ -452,6 +509,17 @@ def _stage_markers(axis: Axes) -> list[PathCollection]:
 
     Connector lines and contours are not scatters, so the list holds only labeled stage markers.
     Differential evolution and genetic algorithm panels list these markers in their legends.
+
+    Parameters
+    ----------
+    axis : Axes
+        Stage-panel axes containing scatter and connector collections.
+
+    Returns
+    -------
+    list[PathCollection]
+        All PathCollection instances in collection order. The caller builds the legend from this
+        list.
     """
     return [item for item in axis.collections if isinstance(item, PathCollection)]
 
@@ -463,6 +531,21 @@ def _set_stage_offsets(
 
     Select the two requested coordinate columns from sample rows.
     Empty input clears the scatter by assigning an empty two-column offset matrix.
+
+    Parameters
+    ----------
+    artist : PathCollection
+        Existing scatter collection to update.
+    points : np.ndarray
+        Real design rows with shape (n_samples, n_variables), or an empty array to clear the
+        scatter.
+    first, second : int
+        Zero-based coordinate indices, each below n_variables.
+
+    Returns
+    -------
+    PathCollection
+        The same artist with two-column projected offsets. Empty input assigns shape (0, 2).
     """
     selected = np.asarray(points, dtype=np.float64)
     if selected.size == 0:

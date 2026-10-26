@@ -123,6 +123,15 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
         Validate row and generation budgets, callbacks, and the random generator control.
         These controls keep the sampling distribution and stopping comparisons defined.
 
+        No explicit inputs. Use the initialized fields documented on
+        :class:`CovarianceMatrixAdaptationOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this CovarianceMatrixAdaptationOptions instance in place. Return
+            no value.
+
         Raises
         ------
         TypeError, ValueError
@@ -274,6 +283,9 @@ def _bounded_covariance_matrix_adaptation(
 
     def remaining_designs() -> int:
         """Return how many more designs fit in ``max_evaluations``.
+
+        No explicit inputs. Read the enclosing evaluation counters, total row limit, and rows
+        required per design.
 
         Returns
         -------

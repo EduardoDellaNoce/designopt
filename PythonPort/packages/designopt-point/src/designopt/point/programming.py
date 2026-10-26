@@ -607,6 +607,12 @@ def _validate_callback_program(
     probe_options : CoefficientProbeOptions
         Probe geometry and batch controls.
 
+    Returns
+    -------
+    None
+        Return normally when the sampled callback values agree with the coefficient model. Raise
+        ValueError on disagreement.
+
     Raises
     ------
     ValueError

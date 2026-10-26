@@ -64,7 +64,21 @@ class RandomBackendOptions:
     dtype: DTypeLike = np.float64
 
     def __post_init__(self) -> None:
-        """Validate and normalize the floating-point data type used for random draws."""
+        """Normalize the floating-point data type used for random draws.
+
+        No input arguments. Read ``dtype`` supplied to this option record.
+
+        Returns
+        -------
+        None
+            Store a NumPy dtype for ``float32`` or ``float64``. Unknown dtype specifications
+            raise ``TypeError``. Other recognized dtypes raise ``ValueError``.
+
+        Notes
+        -----
+        Draw precision affects rounding and the number of random-generator values consumed.
+        This method validates the choice without drawing values or advancing a generator.
+        """
         dtype = np.dtype(self.dtype)
         if dtype not in {np.dtype(np.float32), np.dtype(np.float64)}:
             raise ValueError("random backend dtype must be float32 or float64")
@@ -121,7 +135,23 @@ class LatinHypercubeBackendOptions:
     iterations: int = 1
 
     def __post_init__(self) -> None:
-        """Validate SciPy and quality-criterion Latin-hypercube controls."""
+        """Validate SciPy and quality-criterion Latin-hypercube controls.
+
+        No input arguments. Read ``scramble``, ``strength``, ``optimization``, ``criterion``,
+        and ``iterations`` from this option record.
+
+        Returns
+        -------
+        None
+            Keep accepted controls and store ``iterations`` as a positive built-in integer.
+            Invalid types or values raise the errors in :class:`LatinHypercubeBackendOptions`.
+
+        Notes
+        -----
+        Strength is one or two. Optimization is absent, ``random-cd``, or ``lloyd``.
+        Criterion is absent, ``none``, ``maximin``, or ``correlation``. Sample-count restrictions
+        and the quality tradeoffs apply when sampling, not during this validation.
+        """
         if not isinstance(self.scramble, bool):
             raise TypeError("scramble must be bool")
         if self.strength not in {1, 2} or isinstance(self.strength, bool):
@@ -137,6 +167,8 @@ class LatinHypercubeBackendOptions:
     @property
     def resolved_optimization(self) -> Literal["random-cd", "lloyd"] | None:
         """Return the SciPy optimization selected through either supported option form.
+
+        No input arguments.
 
         Returns
         -------
@@ -736,7 +768,25 @@ class HitAndRunOptions(ImmutableArrayRecord):
     thinning_distance_options: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
-        """Validate sampling counts, probabilities, radius bounds, and search controls."""
+        """Validate hybrid-chain initialization, transition, and search controls.
+
+        No input arguments. Read the fields documented by :class:`HitAndRunOptions`.
+
+        Returns
+        -------
+        None
+            Store a finite initial-point vector when supplied and snapshot supported settings.
+            Invalid counts, intervals, modes, switches, or option mappings raise ``ValueError``.
+            Box-dependent width and transition-budget checks occur when sampling.
+
+        Notes
+        -----
+        Counts are positive integers except nonnegative ``burn_in_steps`` and optional
+        ``max_steps``. The ball-walk probability lies in ``[0, 1]``. Acceptance ratios lie in
+        ``(0, 1]``, with minimum no greater than maximum. Positive radius factors satisfy
+        ``minimum <= initial <= maximum``. The radius update factor exceeds one. These
+        controls bound or adapt work without guaranteeing independent or uniform samples.
+        """
         if self.initial_point is not None:
             object.__setattr__(
                 self, "initial_point", as_vector(self.initial_point, name="initial_point")
@@ -1225,6 +1275,11 @@ def _validate_box_dimension(design_box: Box) -> None:
     ----------
     design_box : Box
         Candidate sampling box.
+
+    Returns
+    -------
+    None
+        Return when the box has at least one coordinate. No box value is changed.
 
     Raises
     ------

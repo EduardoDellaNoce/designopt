@@ -123,6 +123,15 @@ class DifferentialEvolutionOptions(PopulationOptions):
         Bound the mutation factor to (0, 2] and the crossover constant to [0, 1], the domains of
         the canonical scheme. Freeze the inherited evaluation and retention configuration.
 
+        No explicit inputs. Use the initialized fields documented on
+        :class:`DifferentialEvolutionOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this DifferentialEvolutionOptions instance in place. Return no
+            value.
+
         Raises
         ------
         TypeError, ValueError

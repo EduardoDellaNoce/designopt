@@ -43,7 +43,32 @@ def _local_facet_projections(
     references: FloatArray,
     normals: FloatArray,
     hull_extent: None,
-) -> tuple[FloatArray, None]: ...
+) -> tuple[FloatArray, None]:
+    """Project local point differences onto facet normals for this typed result form.
+
+    Parameters
+    ----------
+    queries : numpy.ndarray
+        Finite coordinates of shape ``(n_queries, n_dimensions)``.
+    references, normals : numpy.ndarray
+        Finite facet reference points and normals of shape ``(n_facets, n_dimensions)``.
+    hull_extent : None
+        Skip rounding allowances for explicit-tolerance or plane-placement calculations.
+
+    Returns
+    -------
+    projections : numpy.ndarray
+        Finite signed dot products of shape ``(n_queries, n_facets)``.
+    tolerances : None
+        No allowance is calculated in this overload.
+
+    Notes
+    -----
+    Sum coordinate products in fixed order to keep each projection independent of batch size.
+    Nonunit normals scale projections by their lengths. Nonfinite computed values raise
+    ``ValueError``. The implementation describes the rounding scale and supported magnitudes.
+    """
+    ...
 
 
 @overload
@@ -52,7 +77,33 @@ def _local_facet_projections(
     references: FloatArray,
     normals: FloatArray,
     hull_extent: FloatArray,
-) -> tuple[FloatArray, FloatArray]: ...
+) -> tuple[FloatArray, FloatArray]:
+    """Project local point differences onto facet normals for this typed result form.
+
+    Parameters
+    ----------
+    queries : numpy.ndarray
+        Finite coordinates of shape ``(n_queries, n_dimensions)``.
+    references, normals : numpy.ndarray
+        Finite facet reference points and normals of shape ``(n_facets, n_dimensions)``.
+    hull_extent : numpy.ndarray
+        Nonnegative widths of shape ``(n_dimensions,)``. Infinite widths are accepted as
+        inputs but can produce a rejected nonfinite allowance.
+
+    Returns
+    -------
+    projections : numpy.ndarray
+        Finite signed dot products of shape ``(n_queries, n_facets)``.
+    tolerances : numpy.ndarray
+        Finite rounding allowances of shape ``(n_queries, n_facets)``.
+
+    Notes
+    -----
+    Sum coordinate products in fixed order to keep each projection independent of batch size.
+    Nonunit normals scale projections by their lengths. Nonfinite computed values raise
+    ``ValueError``. The implementation describes the rounding scale and supported magnitudes.
+    """
+    ...
 
 
 def _local_facet_projections(
@@ -186,6 +237,12 @@ def _require_finite_projections(projections: FloatArray, tolerances: FloatArray 
     tolerances : numpy.ndarray or None
         Rounding allowances of the same shape, or ``None`` when the caller forms none.
 
+    Returns
+    -------
+    None
+        Return when projections and any supplied allowances are finite.
+        No array is changed. Otherwise raise the first ordered diagnostic below.
+
     Raises
     ------
     ValueError
@@ -302,7 +359,34 @@ class ConvexPolytope(ImmutableArrayRecord):
     _plane_projections: FloatArray = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        """Validate the hull data, place the classification planes, and copy the arrays."""
+        """Validate hull data and place classification planes before copying the arrays.
+
+        No input arguments. Read ``points``, ``facets``, ``equations``, and ``measure``
+        from this hull record.
+
+        Returns
+        -------
+        None
+            Store independent, read-only points ``(n_points, dimension)``, facet indices
+            ``(n_facets, dimension)``, equations ``(n_facets, dimension + 1)``, and one
+            classification-plane projection per facet.
+
+        Raises
+        ------
+        ValueError
+            If arrays are not finite and dimensionally consistent, indices are invalid, a
+            normal is zero, or ``measure`` is not finite and nonnegative.
+        HullConsistencyError
+            If facet vertices disagree with their equations or a hull point lies outside a
+            declared plane beyond the floating-point allowance.
+
+        Notes
+        -----
+        Facet equations use outward normals. Local projections place classification planes at
+        least as far outward as every stored point. The consistency check allows arithmetic
+        rounding; classification uses local plane positions without that allowance. These
+        checks do not recompute volume or prove that a manually supplied hull is complete.
+        """
         points = as_samples(self.points)
         facets = as_integer_array(
             self.facets, name="facets", ndim=2, minimum=0, maximum=points.shape[0] - 1
@@ -354,6 +438,8 @@ class ConvexPolytope(ImmutableArrayRecord):
     def dimension(self) -> int:
         """Return the coordinate dimension, which this full-dimensional hull also spans.
 
+        No input arguments.
+
         Returns
         -------
         int
@@ -365,6 +451,8 @@ class ConvexPolytope(ImmutableArrayRecord):
     @property
     def inward_normals(self) -> FloatArray:
         """Negate the outward normals to return inward facet normals.
+
+        No input arguments.
 
         Returns
         -------

@@ -239,7 +239,20 @@ class BoundingBoxRegion(ImmutableArrayRecord):
     trimming_options: PlanarTrimmingOptions = field(default_factory=PlanarTrimmingOptions)
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        Read domain bounds, definition evidence, trimming controls, slack, and optional box.
+        Require matching dimensions, PlanarTrimmingOptions, and slack in [0, 1]. A supplied
+        box must lie inside the domain. The box may be absent before reconstruction.
+        Read-only storage protects retained coordinates without constructing new evidence.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         _validate_region_fields(self.bounds, self.definition)
         if not isinstance(self.trimming_options, PlanarTrimmingOptions):
             raise TypeError("trimming_options must be PlanarTrimmingOptions")
@@ -252,6 +265,8 @@ class BoundingBoxRegion(ImmutableArrayRecord):
     @property
     def sampling_box(self) -> Box:
         """Return the proposal box interpolated by sampling-box slack.
+
+        No call-time inputs.
 
         Zero slack uses the candidate box. One uses the relaxed evidence box,
         enlarged where needed to contain the candidate box. Without definition
@@ -294,6 +309,8 @@ class BoundingBoxRegion(ImmutableArrayRecord):
     def membership_box(self) -> Box:
         """Return the box outside which :meth:`classify` accepts no point.
 
+        No call-time inputs.
+
         Returns
         -------
         Box
@@ -305,6 +322,8 @@ class BoundingBoxRegion(ImmutableArrayRecord):
     @property
     def plot_envelope(self) -> Box:
         """Return the box that the candidate-space plotters cover with their grid.
+
+        No call-time inputs.
 
         Without definition evidence or without a fitted ``box``, return the outer ``bounds``.
         Otherwise return the relaxed evidence box of :func:`_definition_boxes`, clipped to
@@ -335,6 +354,8 @@ class BoundingBoxRegion(ImmutableArrayRecord):
     def measure(self) -> float | None:
         """Return candidate hypervolume, or ``None`` before generation.
 
+        No call-time inputs.
+
         Returns
         -------
         float | None
@@ -345,6 +366,8 @@ class BoundingBoxRegion(ImmutableArrayRecord):
     @property
     def active_design(self) -> FloatArray:
         """Return retained inside definition points.
+
+        No call-time inputs.
 
         Returns
         -------

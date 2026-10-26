@@ -79,7 +79,22 @@ class TrussApplicationDefinition(ImmutableArrayRecord):
     connectivity: IntArray
 
     def __post_init__(self) -> None:
-        """Validate physical source data even when no designs will be evaluated."""
+        """Validate physical source data even when no designs will be evaluated.
+
+        No call-time inputs.
+
+        Read node positions, forces, prescribed displacements, and connectivity.
+        Position rows are nonempty and may use NaN for movable coordinates. Force rows
+        are finite and match positions. Supports are matching Boolean masks or finite
+        values with NaN for free coordinates. Connectivity contains at least one pair
+        of distinct valid node indices. Read-only copies preserve source data before
+        any candidate design fills the movable coordinates.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         positions = as_samples(self.node_positions, name="node_positions", finite=False)
         if not positions.size or np.any(np.isinf(positions)):
             raise ValueError("node_positions must be nonempty, finite or movable NaN coordinates")
@@ -623,6 +638,12 @@ def _model(
     ``area`` and ``modulus`` hold one positive finite value per element. Return the validated
     :class:`~designopt.truss.analysis.TrussModel`; its construction raises ValueError for
     invalid values.
+
+    Returns
+    -------
+    TrussModel
+        Validated model combining definition geometry, supports, and forces with
+        the supplied positive finite per-element area and modulus vectors.
     """
     return TrussModel(
         definition.node_positions,
@@ -635,7 +656,18 @@ def _model(
 
 
 def _number_elements(definition: TrussApplicationDefinition) -> int:
-    """Return the element count: one connectivity row per bar."""
+    """Return the element count: one connectivity row per bar.
+
+    Parameters
+    ----------
+    definition : TrussApplicationDefinition
+        Validated truss geometry whose connectivity has one row per bar.
+
+    Returns
+    -------
+    int
+        Number of connectivity rows, equal to the number of truss elements.
+    """
     return int(definition.connectivity.shape[0])
 
 
@@ -686,6 +718,11 @@ def _require_positive_finite(values: FloatArray, name: str) -> None:
     name : str
         Quantity name used in the error message.
 
+    Returns
+    -------
+    None
+        No return value.
+
     Raises
     ------
     ValueError
@@ -711,6 +748,11 @@ def _require_finite_performance(row: FloatArray, names: tuple[str, ...]) -> None
         Performance measures of one evaluated design.
     names : tuple[str, ...]
         Performance column names aligned with ``row``.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------

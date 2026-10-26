@@ -78,6 +78,13 @@ class SliderOptions:
 
         Require a positive rectangle inside the figure and an integer frame index.
         Figure-relative coordinates keep slider placement independent of image resolution.
+
+        No explicit inputs. Use the initialized fields documented on :class:`SliderOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this SliderOptions instance in place. Return no value.
         """
         if not isinstance(self.enabled, bool):
             raise TypeError("enabled must be a boolean.")
@@ -168,6 +175,13 @@ class AnimationOptions(ImmutableArrayRecord):
 
         Require a positive finite rate and integer image resolution before rendering.
         Keep writer objects shared because export advances their Matplotlib state.
+
+        No explicit inputs. Use the initialized fields documented on :class:`AnimationOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this AnimationOptions instance in place. Return no value.
         """
         rate = float(self.frames_per_second)
         if not np.isfinite(rate) or rate <= 0.0:
@@ -241,6 +255,13 @@ class AnimationController:
         """Stop playback and close the figure managed by this controller.
 
         Stop the animation event source, when present, then close the associated figure.
+
+        No explicit inputs. Read ``animation``, ``figure`` from this AnimationController instance.
+
+        Returns
+        -------
+        None
+            Stop the animation event source, when present, and close the associated figure.
         """
         if self.animation.event_source is not None:
             cast(Callable[[], None], self.animation.event_source.stop)()
@@ -250,6 +271,13 @@ class AnimationController:
         """Return this controller for figure cleanup when a managed block exits.
 
         The returned controller supports a ``with`` block that closes the figure on exit.
+
+        No explicit inputs. Use this AnimationController instance.
+
+        Returns
+        -------
+        Self
+            This controller. The managed block closes its figure on exit.
         """
         return self
 
@@ -260,6 +288,18 @@ class AnimationController:
 
         Python calls this method when a with block ends.
         Cleanup also runs when the block exits with an error.
+
+        Parameters
+        ----------
+        _exception : object
+            Exception type, instance, and traceback supplied by the context manager protocol. Ignore
+            these values.
+
+        Returns
+        -------
+        None
+            Close the animation and its figure. Return no suppression flag, so an active exception
+            propagates.
         """
         self.close()
 

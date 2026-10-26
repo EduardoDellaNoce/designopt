@@ -160,7 +160,22 @@ class ConvexHullRegion(ImmutableArrayRecord):
     )
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        Read hull bounds, evidence, controls, tolerance, normalization flags, and optional
+        vertices/equations/volume. Tolerance is nonnegative finite or None; slack lies in
+        [0, 1]. Hull data must be supplied together with matching dimensions, finite
+        values, nonnegative volume, and bounded nonempty vertices. Prepare facet reference
+        indices for stable relative-coordinate membership tests. An absent hull stays
+        uninitialized; construction does not invent vertices.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         _validate_region_fields(self.bounds, self.definition)
         if self.classification_tolerance is not None and (
             isinstance(self.classification_tolerance, bool)
@@ -376,6 +391,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
     def sampling_box(self) -> Box:
         """Return a slack-relaxed box around the active hull evidence.
 
+        No call-time inputs.
+
         Zero slack uses the tight inside-evidence box. One uses the relaxed
         evidence box. Without definition evidence, interpolate the vertex box
         toward outer bounds. Before fitting, use the pending box ``sampling_bounds``
@@ -411,6 +428,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
     def membership_box(self) -> Box:
         """Return the box outside which :meth:`classify` accepts no point.
 
+        No call-time inputs.
+
         Returns
         -------
         Box
@@ -430,6 +449,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
     @property
     def plot_envelope(self) -> Box:
         """Return the box that the candidate-space plotters cover with their grid.
+
+        No call-time inputs.
 
         Before fitting, return :attr:`sampling_box`: the pending box, or the outer ``bounds``
         of an uninitialized region. A fitted hull returns the relaxed evidence box of
@@ -463,6 +484,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
     def measure(self) -> float | None:
         """Return the hull volume, the pending box measure, or ``None`` for an uninitialized region.
 
+        No call-time inputs.
+
         Returns
         -------
         float | None
@@ -481,6 +504,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
     @property
     def active_design(self) -> FloatArray:
         """Return retained inside definition points.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -528,6 +553,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
     def _with_pending_box_evidence(self) -> ConvexHullRegion:
         """Return this region with the corners of its pending box as prior inside evidence.
+
+        No call-time inputs.
 
         A pending hull, unfitted with ``sampling_bounds`` and no definition, is its box. Its first
         fit merges new evidence with the ``2**dimension`` box corners, so labels that agree with

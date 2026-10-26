@@ -74,6 +74,8 @@ class ConfusionMatrix(ImmutableArrayRecord):
     def true_positive_count(self) -> int:
         """Count entries with both expected and predicted positive labels.
 
+        No input arguments.
+
         Returns
         -------
         int
@@ -84,6 +86,8 @@ class ConfusionMatrix(ImmutableArrayRecord):
     @property
     def true_negative_count(self) -> int:
         """Count entries with both expected and predicted negative labels.
+
+        No input arguments.
 
         Returns
         -------
@@ -96,6 +100,8 @@ class ConfusionMatrix(ImmutableArrayRecord):
     def false_positive_count(self) -> int:
         """Count entries with expected negative and predicted positive labels.
 
+        No input arguments.
+
         Returns
         -------
         int
@@ -107,6 +113,8 @@ class ConfusionMatrix(ImmutableArrayRecord):
     def false_negative_count(self) -> int:
         """Count entries with expected positive and predicted negative labels.
 
+        No input arguments.
+
         Returns
         -------
         int
@@ -117,6 +125,8 @@ class ConfusionMatrix(ImmutableArrayRecord):
     @property
     def sample_count(self) -> int:
         """Count all label entries across every array dimension.
+
+        No input arguments.
 
         Returns
         -------

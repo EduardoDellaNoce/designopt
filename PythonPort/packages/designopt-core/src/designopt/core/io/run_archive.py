@@ -48,13 +48,27 @@ class _TeeTextIO:
     """Copy written text to both the active console stream and the run archive."""
 
     def __init__(self, console: TextIO, archive: TextIO) -> None:
-        """Store the console and archive streams used by this context."""
+        """Store the streams that receive each console write.
+
+        Parameters
+        ----------
+        console, archive : typing.TextIO
+            Open writable text streams. The console supplies encoding and terminal status.
+            This wrapper borrows both streams and does not close them.
+
+        Returns
+        -------
+        None
+            Initialize stream references without writing or copying their contents.
+        """
         self._console = console
         self._archive = archive
 
     @property
     def encoding(self) -> str | None:
         """Return the original console encoding if the stream provides it.
+
+        No input arguments.
 
         Returns
         -------
@@ -86,6 +100,15 @@ class _TeeTextIO:
     def flush(self) -> None:
         """Flush the console stream and archive stream.
 
+        No input arguments.
+
+        Returns
+        -------
+        None
+            Forward ``flush()`` first to the console and then to the archive.
+
+        Notes
+        -----
         Flushing sends buffered text to each stream's destination instead of retaining it in
         memory.
         """
@@ -95,6 +118,8 @@ class _TeeTextIO:
 
     def isatty(self) -> bool:
         """Return whether the original console stream is a terminal.
+
+        No input arguments.
 
         Returns
         -------
@@ -189,7 +214,21 @@ class ConsoleLoggingError(RuntimeError):
     """
 
     def __init__(self, message: str, *, diagnostic_identifier: str | None = None) -> None:
-        """Initialize the logging exception and store its optional diagnostic identifier."""
+        """Initialize a logging exception with its formatted message and diagnostic identifier.
+
+        Parameters
+        ----------
+        message : str
+            Human-readable message stored in the inherited exception arguments.
+        diagnostic_identifier : str or None, optional
+            Diagnostic identifier retained unchanged, or no identifier. This
+            constructor does not validate its colon-delimited format.
+
+        Returns
+        -------
+        None
+            Initialize this exception without raising it or emitting a log record.
+        """
         super().__init__(message)
         self.diagnostic_identifier = diagnostic_identifier
 
@@ -233,7 +272,30 @@ class ConsoleLogging:
         *,
         logger: logging.Logger | None = None,
     ) -> None:
-        """Validate the logging threshold and the supplied output streams."""
+        """Validate the logging threshold and retain the supplied output destinations.
+
+        Parameters
+        ----------
+        severity_log_level : str or int, default="INFO"
+            Case-insensitive name in :attr:`severity_level_names` or its one-based index
+            from one through seven. Unknown values raise ``ValueError``.
+        streams : iterable of typing.TextIO, default=()
+            Additional borrowed streams. Each must expose ``write`` or construction raises
+            ``TypeError``. The streams are retained as a tuple and are not closed here.
+        logger : logging.Logger or None, optional
+            Borrowed logger. None selects ``logging.getLogger("designopt.console")``.
+
+        Returns
+        -------
+        None
+            Store the threshold index, streams, and logger without emitting a message.
+
+        Notes
+        -----
+        The threshold controls which calls reach the logger and explicit streams. The
+        selected logger also applies its own filters. This constructor does not change those
+        filters, and the error method raises regardless of the threshold.
+        """
         if isinstance(severity_log_level, str):
             choices = [item.casefold() for item in self.severity_level_names]
             try:
@@ -270,6 +332,12 @@ class ConsoleLogging:
             ``message`` is written unchanged.
         diagnostic_identifier : str, optional
             Diagnostic identifier attached to the log record as ``diagnostic_identifier``.
+
+        Returns
+        -------
+        None
+            Write enabled messages to the logger and supplied streams. Disabled messages
+            produce no output. No newline is added to explicit streams.
 
         Notes
         -----
@@ -308,6 +376,11 @@ class ConsoleLogging:
             Format string written when the configured severity enables trace messages.
         *args : object
             Values interpolated into ``message`` with the percent operator.
+
+        Returns
+        -------
+        None
+            Emit an enabled trace message through :meth:`_emit`; otherwise do nothing.
         """
 
         self._emit(2, message, *args)
@@ -321,6 +394,11 @@ class ConsoleLogging:
             Format string written when the configured severity enables debug messages.
         *args : object
             Values interpolated into ``message`` with the percent operator.
+
+        Returns
+        -------
+        None
+            Emit an enabled debug message through :meth:`_emit`; otherwise do nothing.
         """
 
         self._emit(3, message, *args)
@@ -335,6 +413,11 @@ class ConsoleLogging:
             messages.
         *args : object
             Values interpolated into ``message`` with the percent operator.
+
+        Returns
+        -------
+        None
+            Emit an enabled information message through :meth:`_emit`; otherwise do nothing.
         """
 
         self._emit(4, message, *args)
@@ -350,6 +433,12 @@ class ConsoleLogging:
         *args : object
             Optional format string after an identifier and values interpolated with the
             percent operator.
+
+        Returns
+        -------
+        None
+            Emit an enabled warning message through :meth:`_emit`; otherwise do nothing.
+            This method logs a message; it does not use Python warning filters.
 
         Notes
         -----
@@ -377,6 +466,11 @@ class ConsoleLogging:
         *args : object
             Optional format string after an identifier and values interpolated with the
             percent operator.
+
+        Returns
+        -------
+        None
+            No normal return. Raise ``ConsoleLoggingError`` even when error emission is disabled.
 
         Raises
         ------
@@ -507,6 +601,8 @@ class RunArchive:
     def __enter__(self) -> RunArchive:
         """Create the run folder, copy requested inputs, and attach logging resources.
 
+        No input arguments.
+
         Returns
         -------
         RunArchive
@@ -576,6 +672,11 @@ class RunArchive:
             Exception details from the ``with`` block, or None values after a normal exit.
             They are not inspected.
 
+        Returns
+        -------
+        None
+            Restore resources and propagate any exception from the ``with`` block.
+
         Raises
         ------
         RuntimeError
@@ -598,7 +699,21 @@ class RunArchive:
             self._active = False
 
     def _close_logging_resources(self) -> None:
-        """Restore console streams and close the logging resources created by this archive."""
+        """Restore console streams and close the logging resources created by this archive.
+
+        No input arguments.
+
+        Returns
+        -------
+        None
+            Restore saved ``sys.stdout`` and ``sys.stderr`` references, detach and close the
+            owned handler, and close the owned console file. Clear each owned reference.
+
+        Notes
+        -----
+        Nested archive contexts restore their direct predecessor. A ``finally`` block closes
+        the console file even if handler cleanup fails. The stream lock is released separately.
+        """
         if self._stdout_previous is not None:
             sys.stdout = self._stdout_previous
             self._stdout_previous = None
@@ -618,7 +733,16 @@ class RunArchive:
                 console_stream.close()
 
     def _release_stream_lock(self) -> None:
-        """If this archive owns the process-wide stream lock, release it."""
+        """If this archive owns the process-wide stream lock, release it.
+
+        No input arguments.
+
+        Returns
+        -------
+        None
+            Clear this instance's ownership flag and release its lock acquisition, or do
+            nothing when it owns no acquisition. The flag prevents a second release.
+        """
         if self._owns_stream_lock:
             self._owns_stream_lock = False
             _STREAM_REDIRECTION_LOCK.release()
@@ -740,6 +864,11 @@ def _remove_failed_run_directory(path: Path) -> None:
     ----------
     path : pathlib.Path
         Run directory that the failed entry created. A missing path is ignored.
+
+    Returns
+    -------
+    None
+        Remove the guarded run directory and its contents, or do nothing if it is absent.
 
     Raises
     ------
@@ -1014,6 +1143,11 @@ def _recover_interrupted_archive_transaction(
     archive_directory : pathlib.Path
         Files destination below run_directory.
 
+    Returns
+    -------
+    None
+        Restore or remove eligible transaction trees in place. A stage is never committed.
+
     Raises
     ------
     RuntimeError
@@ -1126,6 +1260,12 @@ def _validate_archive_lock_file(path: Path, stream: BinaryIO) -> None:
     stream : BinaryIO
         Stream opened on ``path``.
 
+    Returns
+    -------
+    None
+        Return when the path and stream identify the same regular file with one hard link.
+        The file and stream remain unchanged.
+
     Raises
     ------
     ValueError
@@ -1160,6 +1300,12 @@ def _lock_one_byte(stream: BinaryIO) -> None:
     stream : BinaryIO
         Open lock-file stream with at least one byte.
 
+    Returns
+    -------
+    None
+        Keep the acquired operating-system lock on ``stream``. The caller must release it.
+        The stream position moves to byte zero.
+
     Raises
     ------
     OSError
@@ -1191,6 +1337,11 @@ def _unlock_one_byte(stream: BinaryIO) -> None:
     stream : BinaryIO
         The stream that holds the lock.
 
+    Returns
+    -------
+    None
+        Release the operating-system lock. The stream remains open at byte zero.
+
     Raises
     ------
     OSError
@@ -1217,6 +1368,12 @@ def _reject_archive_links(root: Path) -> None:
     ----------
     root : pathlib.Path
         Root of the tree to scan, included in the check.
+
+    Returns
+    -------
+    None
+        Return when the inspected tree contains no links or Windows reparse points.
+        No entry is changed. Filesystem changes during traversal are outside this check.
 
     Raises
     ------
@@ -1248,6 +1405,12 @@ def _validate_folder_name(value: str) -> None:
     ----------
     value : str
         Candidate result-folder name.
+
+    Returns
+    -------
+    None
+        Return when the candidate passes the single-component name check. No path is created.
+        Operating-system restrictions beyond this check can still reject directory creation.
 
     Raises
     ------

@@ -78,7 +78,19 @@ class CornerCut(ImmutableArrayRecord):
     corner_direction: BoolArray
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        Read ``anchor`` and ``corner_direction`` from the cut. The finite anchor is a
+        nonempty vector. The Boolean direction has the same shape. Read-only copies
+        retain one coordinate and one exclusion direction for each dimension.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         anchor = as_vector(self.anchor, name="anchor")
         direction = np.asarray(self.corner_direction)
         if direction.dtype != np.bool_:
@@ -92,6 +104,8 @@ class CornerCut(ImmutableArrayRecord):
     @property
     def signed_anchor(self) -> FloatArray:
         """Return the threshold after orienting every corner toward positive infinity.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -504,7 +518,22 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     )
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        Read region bounds, evidence, corner cuts, growth settings, and work controls.
+        Cuts must match the domain dimension. Tolerances are finite and nonnegative;
+        configured work counts are positive, except a nonnegative redundancy-check count.
+        Normalize Boolean flags, the growth mode, and the cut tuple. A sampling box must
+        lie inside the domain. These checks preserve representation consistency without
+        proving that the retained region has positive measure.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         _validate_region_fields(self.bounds, self.definition)
         if not isinstance(self.trimming_options, CornerTrimmingOptions):
             raise TypeError("trimming_options must be CornerTrimmingOptions")
@@ -556,6 +585,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     def sampling_box(self) -> Box:
         """Return the envelope: explicit sampling bounds or the tight inside-evidence box.
 
+        No call-time inputs.
+
         Returns
         -------
         Box
@@ -578,6 +609,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     def membership_box(self) -> Box:
         """Return the box outside which the default :meth:`classify` accepts no point.
 
+        No call-time inputs.
+
         Returns
         -------
         Box
@@ -589,6 +622,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     @property
     def plot_envelope(self) -> Box:
         """Return the box that the candidate-space plotters cover with their grid.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -612,6 +647,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     def active_design(self) -> FloatArray:
         """Return retained definition points currently classified inside.
 
+        No call-time inputs.
+
         Returns
         -------
         FloatArray
@@ -624,6 +661,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     @property
     def measure(self) -> float | None:
         """Return the region volume: exact without cuts, otherwise a Monte Carlo estimate.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -997,11 +1036,19 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     def exact_proposal_masks(self) -> bool:
         """Return whether applying a corner proposal removes exactly the rows of its mask.
 
+        No call-time inputs.
+
         True when ``detach_tolerance`` is zero. A corner trial adds one removed orthant to the
         current cuts, and current members already lie outside the earlier orthants. The mask
         marks the rows inside the new orthant, and the proposals use only the samples and the
         trimming options, not the cuts. A positive ``detach_tolerance`` moves the anchors of
         earlier cuts, which can change the membership of other rows.
+
+        Returns
+        -------
+        bool
+            True exactly when detach_tolerance is zero. Only then does applying a
+            proposal leave prior anchors unchanged, so its mask predicts all removed rows.
         """
         return self.detach_tolerance == 0
 

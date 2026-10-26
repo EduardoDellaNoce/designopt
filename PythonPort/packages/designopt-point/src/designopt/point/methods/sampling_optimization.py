@@ -166,6 +166,13 @@ class SamplingOptions(ImmutableArrayRecord):
         positive infinity accepts the first feasible batch.
         Domain containment depends on the problem bounds and is checked by the solver.
 
+        No explicit inputs. Use the initialized fields documented on :class:`SamplingOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this SamplingOptions instance in place. Return no value.
+
         Raises
         ------
         TypeError, ValueError

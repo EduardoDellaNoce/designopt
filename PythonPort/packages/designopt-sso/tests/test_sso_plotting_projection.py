@@ -139,6 +139,8 @@ def _analytic(samples: np.ndarray) -> DesignEvaluation:
 def test_invalid_projection_layout_fails_before_evaluation() -> None:
     """Invalid layout controls never trigger expensive model work.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -176,6 +178,8 @@ def test_invalid_projection_layout_fails_before_evaluation() -> None:
 
 def test_invalid_projection_scoring_policy_rejects_before_evaluator_work() -> None:
     """A malformed scoring supplied function or object is diagnosed at the public boundary.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -216,6 +220,8 @@ def test_invalid_projection_scoring_policy_rejects_before_evaluator_work() -> No
 def test_projection_rejects_complex_sampler_output_without_discarding_imaginary_data() -> None:
     """The public sampler boundary preserves the real design input and result rules before
     evaluation.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -280,6 +286,8 @@ def test_projection_rejects_complex_sampler_output_without_discarding_imaginary_
 
 def test_custom_sampler_and_active_status_control_projection_labels() -> None:
     """Sampler results and the performance mask control the labels; physical stays mandatory.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -350,6 +358,8 @@ def test_positive_physical_deficit_always_gives_an_infeasible_row() -> None:
     """A finite physical deficit of 0.5 is a violation even when no performance column is
     active.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -396,6 +406,8 @@ def test_positive_physical_deficit_always_gives_an_infeasible_row() -> None:
 
 def test_projection_sampler_receives_the_generator_as_third_positional_argument() -> None:
     """A custom sampler gets the projection box, the row count, and the caller's generator.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -446,6 +458,8 @@ def test_projection_sampler_receives_the_generator_as_third_positional_argument(
 def test_selective_projection_preserves_controlled_points() -> None:
     """Selective projections render independently controlled two-dimensional points.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -489,6 +503,8 @@ def test_selective_projection_preserves_controlled_points() -> None:
 
 def test_bottom_up_mapping_requires_and_applies_measure_limits() -> None:
     """Direct mapping inputs apply supplied performance and physical measure limits.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -550,6 +566,8 @@ def test_bottom_up_mapping_requires_and_applies_measure_limits() -> None:
 
 def test_projection_scores_obey_inactive_requirement_masks() -> None:
     """Inactive violations cannot contradict the returned goodness and score.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -676,6 +694,8 @@ def test_projection_masks_preserve_active_margins_and_raw_deficits(
 
 def test_projection_scoring_policy_changes_score_and_preserves_violation_identity() -> None:
     """A custom scoring policy ranks active deficits while labels remain requirement-derived.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -870,6 +890,8 @@ def test_inactive_requirements_preserve_explicit_model_rejection(
 
 def test_rejected_physical_prediction_has_no_ordinary_requirement_category() -> None:
     """A physical ``+inf`` rejection makes the row infeasible and adds no violation index.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1108,6 +1130,8 @@ def test_controlled_projection_rows_receive_the_documented_rejection_labels(rout
 def test_projection_plot_exposes_requirement_colors_intervals_and_navigation() -> None:
     """Projection rendering applies requirement-specific colors and supplied plot controls.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1165,6 +1189,8 @@ def test_projection_plot_exposes_requirement_colors_intervals_and_navigation() -
 def test_selective_projection_preserves_shared_axes_labels_from_options() -> None:
     """User labels supplied via projection_options survive the generic fallback.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1197,6 +1223,8 @@ def test_selective_projection_preserves_shared_axes_labels_from_options() -> Non
 
 def test_selective_projection_slices_per_pair_axes_labels() -> None:
     """Each variable pair receives its corresponding design-variable labels.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1233,6 +1261,8 @@ def test_selective_projection_slices_per_pair_axes_labels() -> None:
 def test_selective_projection_defaults_to_generic_labels_when_unset() -> None:
     """Without any caller-supplied labels the generic x{i} fallback still applies.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1266,6 +1296,8 @@ def test_selective_projection_defaults_to_generic_labels_when_unset() -> None:
 def test_selective_projection_reuses_axes_and_returns_provenance() -> None:
     """Caller-owned layouts and initial random number generator (RNG) state remain available
     for composition.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1341,6 +1373,8 @@ def test_affine_channels_are_chunk_invariant(batch_size: int) -> None:
 def test_canceling_raw_channel_rows_fail_before_aggregation() -> None:
     """Too few raw rows in one chunk cannot cancel extra rows in another.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1391,6 +1425,8 @@ def test_canceling_raw_channel_rows_fail_before_aggregation() -> None:
 
 def test_projection_batches_keep_every_evaluator_metadata_field() -> None:
     """Batch size 1 keeps the custom uncertainty array of each of the three rows, in order.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1505,6 +1541,8 @@ def test_projection_total_sample_cap_rejects_before_sampling(
 def test_reduced_evidence_is_honest_and_renders_nonfirst_pair() -> None:
     """Reduced samples carry only plotted coordinates and mark raw arrays unavailable.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1560,6 +1598,8 @@ def test_repeated_projection_export_preserves_existing_bytes(tmp_path: Path) -> 
 
     def save() -> None:
         """Render and save one selective projection figure into the shared folder.
+
+        No call-time inputs.
 
         No parameters.
 
@@ -1670,6 +1710,8 @@ def test_owned_projection_failure_releases_created_figure(stage: str, tmp_path: 
 
 def test_projection_formatter_failure_preserves_borrowed_figure() -> None:
     """Cleanup may release its own canvas while leaving a caller-owned canvas alive.
+
+    No call-time inputs.
 
     No parameters.
 

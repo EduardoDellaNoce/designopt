@@ -90,11 +90,18 @@ class TrussModel(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate the constructor fields and store them as read-only arrays.
 
+        No call-time inputs.
+
         The inputs are the fields listed in the class Parameters, with the domains stated
         there. Scalar areas and moduli repeat for every element. A Boolean support mask becomes
         ``0.0`` (fixed) and ``NaN`` (free), so the solver reads one numeric form. Return None.
         Raise ValueError if a shape or domain is invalid, including an infinite prescribed
         displacement.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         positions = as_samples(self.node_positions, name="node_positions")
         if positions.shape[0] == 0 or positions.shape[1] == 0:
@@ -207,7 +214,22 @@ class TrussGeometry(ImmutableArrayRecord):
     columns: IntArray = field(init=False)
 
     def __post_init__(self) -> None:
-        """Validate geometry; derive read-only lengths, directions, and assembly indices."""
+        """Validate geometry; derive read-only lengths, directions, and assembly indices.
+
+        No call-time inputs.
+
+        Read node positions, connectivity, and optional fixed-coordinate mask. Positions
+        are a nonempty finite matrix; connectivity has two distinct valid node indices
+        per bar. Compute finite lengths above the coordinate-resolution tolerance, unit
+        directions, and stiffness assembly indices. A supplied Boolean mask has one
+        entry per coordinate and triggers a free-motion rank check. Read-only geometry
+        can be reused across material changes because these quantities depend on coordinates.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         positions = as_samples(self.node_positions, name="node_positions")
         if not positions.size:
             raise ValueError("node_positions must be nonempty")
@@ -590,6 +612,11 @@ def _require_rigidity(compatibility: csr_matrix) -> None:
     ----------
     compatibility : csr_matrix of shape (n_elements, n_free_coordinates)
         Map from free displacement coordinates to first-order axial extensions.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------

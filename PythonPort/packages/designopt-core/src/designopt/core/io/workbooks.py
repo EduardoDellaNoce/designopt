@@ -56,12 +56,26 @@ class _Workbook(Protocol):
     OpenPyXL is the Python library that reads Excel workbooks. A supplied object needs the
     listed members, without inheriting from an OpenPyXL class. This capability-based
     interface uses structural typing through a Python protocol.
+
+    Attributes
+    ----------
+    worksheets : sequence of _Worksheet
+        Available worksheets in workbook order. The reader selects one or more sheets.
     """
 
     worksheets: Sequence[_Worksheet]
 
     def close(self) -> None:
-        """Close the workbook and its backing archive, if present."""
+        """Release the workbook and its backing archive, if present.
+
+        No input arguments. Read resource ownership from the implementing workbook instance.
+
+        Returns
+        -------
+        None
+            Release resources without producing table data. The reader calls this method
+            after success or failure, so injected workbooks must support cleanup too.
+        """
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -96,7 +110,23 @@ class WorkbookModelData(ImmutableArrayRecord):
     measure_names: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        """Validate sample matrices and require one name per column."""
+        """Validate sample matrices and require one name per column.
+
+        No input arguments. Read ``design_samples``, ``measure_samples``,
+        ``design_variable_names``, and ``measure_names`` from this record.
+
+        Returns
+        -------
+        None
+            Store independent, read-only real matrices of shapes ``(n_samples, n_design)``
+            and ``(n_samples, n_measure)``, with corresponding name tuples. Invalid ranks,
+            complex data, unequal row counts, or name-count mismatches raise ``ValueError``.
+
+        Notes
+        -----
+        Rows pair designs with measures, and names identify columns. NaN denotes unavailable
+        cells. This record does not reject signed infinities or validate individual name types.
+        """
         design = as_float_array(self.design_samples, name="design_samples", ndim=2)
         measure = as_float_array(self.measure_samples, name="measure_samples", ndim=2)
         if design.ndim != 2 or measure.ndim != 2:
@@ -293,17 +323,44 @@ class _ArchiveLimits(Protocol):
 
     @property
     def maximum_archive_members(self) -> int:
-        """Return the maximum permitted number of ZIP entries."""
+        """Read the permitted number of ZIP archive entries.
+
+        No input arguments.
+
+        Returns
+        -------
+        int
+            Positive member-count limit supplied by the archive policy. The consumer
+            compares this count before reading entry contents.
+        """
         ...
 
     @property
     def maximum_archive_expanded_bytes(self) -> int:
-        """Return the maximum total size of uncompressed ZIP entries."""
+        """Read the permitted total size of uncompressed ZIP archive entries.
+
+        No input arguments.
+
+        Returns
+        -------
+        int
+            Positive byte limit supplied by the archive policy. The consumer sums declared
+            uncompressed sizes before decompressing entries.
+        """
         ...
 
     @property
     def maximum_archive_compression_ratio(self) -> float:
-        """Return the maximum permitted expansion ratio for one ZIP entry."""
+        """Read the permitted expansion ratio for one ZIP archive entry.
+
+        No input arguments.
+
+        Returns
+        -------
+        float
+            Positive finite limit on uncompressed bytes divided by compressed bytes. The
+            consumer rejects excessive expansion before loading entry contents.
+        """
         ...
 
 
@@ -476,6 +533,11 @@ def _check_sheet_extent(rows: int, columns: int, limits: InputLimits) -> None:
         Nonnegative rectangular extent, header row included.
     limits : InputLimits
         Row, column, and cell budgets.
+
+    Returns
+    -------
+    None
+        Return when the rectangular extent meets every budget. No data is loaded or changed.
 
     Raises
     ------

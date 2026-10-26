@@ -154,12 +154,30 @@ class XRaySession:
 
     @property
     def projections(self) -> tuple[ProjectionEvaluation, ...]:
-        """Return the accepted projections in pair order, or an empty tuple."""
+        """Return the accepted projections in pair order, or an empty tuple.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        tuple[ProjectionEvaluation, ...]
+            Accepted pair projections in requested pair order. The tuple is empty when
+            no projection result is retained.
+        """
         return () if self.projection_result is None else self.projection_result.projections
 
     @property
     def optimization(self) -> BoxOptimizationResult | None:
-        """Return the accepted optimization, or ``None``."""
+        """Return the accepted optimization, or ``None``.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        BoxOptimizationResult or None
+            Accepted optimization result, or None when no optimization is retained.
+            Presence does not itself imply convergence; inspect the result status.
+        """
         return None if self.optimization_result is None else self.optimization_result.optimization
 
     def bind_domain(self, domain: XRayDomain) -> None:
@@ -172,6 +190,11 @@ class XRaySession:
         ----------
         domain : XRayDomain
             Domain that the session uses for later computations and freshness checks.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Raises
         ------
@@ -195,6 +218,11 @@ class XRaySession:
         domain : XRayDomain | None, optional
             Replacement domain. ``None`` keeps the current domain and clears only the results
             and the selection.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         if domain is not None:
             self.domain = domain
@@ -206,8 +234,15 @@ class XRaySession:
     def discard_optimization(self) -> None:
         """Remove the accepted optimization; keep the solution box and the projections.
 
+        No call-time inputs.
+
         A later combined archive can then include current projections without obsolete
         optimization evidence.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         self.optimization_result = None
         self.optimization_configuration = None
@@ -364,6 +399,18 @@ class XRaySession:
 
             The work plan stores the layout and the retained numeric bytes, the bytes per
             row of the layout times the total sample rows.
+
+            Parameters
+            ----------
+            schema : Mapping[str, tuple[int, numpy.dtype]]
+                Numeric channel names mapped to column widths and element dtypes. Every
+                evaluator batch must report the same names, widths, and dtypes.
+
+            Returns
+            -------
+            None
+                No return value. Save the first layout and its planned retained bytes.
+                Raise ValueError when a later batch changes the schema.
             """
             nonlocal work_plan, channel_schema
             if channel_schema is not None:
@@ -543,6 +590,11 @@ class XRaySession:
         result : XRayProjectionResult | XRayOptimizationResult
             Complete result from :meth:`compute_projections` or :meth:`compute_optimization`.
 
+        Returns
+        -------
+        None
+            No return value.
+
         Raises
         ------
         TypeError
@@ -681,7 +733,22 @@ class XRaySession:
         exploration, consolidation = selected.phase_iterations()
 
         def phase_estimate(phase: OptimizationPhase, iterations: int) -> tuple[int, int]:
-            """Return the evaluator rows and the largest batch of one phase."""
+            """Return the evaluator rows and the largest batch of one phase.
+
+            Parameters
+            ----------
+            phase : OptimizationPhase
+                Exploration or consolidation schedule to inspect.
+            iterations : int
+                Nonnegative requested iteration count.
+
+            Returns
+            -------
+            tuple[int, int]
+                Planned evaluator-row total and largest batch. Zero iterations returns
+                (0, 0). A short schedule repeats its last count for the remaining iterations;
+                the result is an upper work estimate, not measured completed work.
+            """
             if iterations == 0:
                 return 0, 0
             schedule = (
@@ -767,6 +834,11 @@ class XRaySession:
             True for a combined archive, which also needs a current optimization. False
             for a projection table.
 
+        Returns
+        -------
+        None
+            No return value.
+
         Raises
         ------
         ValueError
@@ -833,6 +905,8 @@ class XRaySession:
 
     def session_record(self) -> dict[str, object]:
         """Return a portable record of the inputs, results, and their freshness.
+
+        No call-time inputs.
 
         The record is compatible with strict JavaScript Object Notation (JSON). Tags
         distinguish unavailable values from NaN and infinity. Callable references are

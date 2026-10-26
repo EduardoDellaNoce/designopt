@@ -458,7 +458,7 @@ def _duplicate_member_archive(path: Path) -> None:
 
 
 def _compressible_archive(path: Path) -> None:
-    """Write a ZIP archive containing twenty thousand zero bytes.
+    """Write a ZIP archive containing twenty thousand ``0`` characters.
 
     Parameters
     ----------
@@ -870,6 +870,8 @@ def test_streamed_cells_reject_before_broad_row_retention() -> None:
     """
 
     class Sheet:
+        """Expose two controlled rows and detect reading past the first excess cell budget."""
+
         def iter_rows(self, *, values_only: bool) -> Iterator[tuple[int, ...]]:
             """Yield two three-cell rows and fail if the reader requests any later row.
 

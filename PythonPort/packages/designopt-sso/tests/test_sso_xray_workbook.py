@@ -60,6 +60,8 @@ class _DeficitEvaluator:
 def _variables() -> tuple[DesignVariable, ...]:
     """Return two bounded design variables with distinct display metadata.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns

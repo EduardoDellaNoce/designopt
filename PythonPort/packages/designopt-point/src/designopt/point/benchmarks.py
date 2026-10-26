@@ -1675,6 +1675,13 @@ class BenchmarkDefinition(ImmutableArrayRecord):
 
         Require matching bound shapes and one compensation flag per design coordinate.
         Read-only metadata keeps shared registry entries stable without restricting callback inputs.
+
+        No explicit inputs. Use the initialized fields documented on :class:`BenchmarkDefinition`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this BenchmarkDefinition instance in place. Return no value.
         """
         lower = np.atleast_1d(
             as_float_array(self.design_space_lower_bound, name="design_space_lower_bound")
@@ -1720,6 +1727,24 @@ def _def(
     Convert registered benchmark values to floating-point arrays, then construct a read-only
     BenchmarkDefinition. Centralizing this conversion gives each registered benchmark entry the same
     array representation.
+
+    Parameters
+    ----------
+    display_name : str
+        Human-readable benchmark name.
+    function : Callable[[FloatArray], FloatArray]
+        Benchmark callback accepting design rows and returning output columns per row.
+    lower, upper : ArrayLike
+        Lower and upper design-bound vectors with the same length, one entry per variable.
+    output_lower, output_upper : ArrayLike
+        Desired lower and upper output-limit vectors, one entry per output.
+    compensation_is_a_space : tuple[bool, ...]
+        One flag per design variable that records the benchmark compensation convention.
+
+    Returns
+    -------
+    BenchmarkDefinition
+        Benchmark metadata with real array copies and the supplied callback.
     """
 
     return BenchmarkDefinition(
@@ -1738,6 +1763,18 @@ def _uniform(bound: float, dimensions: int) -> FloatArray:
 
     Fill a floating-point vector with one bound value per coordinate. Registered benchmark entries
     use this representation when all coordinates have the same bound.
+
+    Parameters
+    ----------
+    bound : float
+        Repeated real endpoint value.
+    dimensions : int
+        Nonnegative number of design variables.
+
+    Returns
+    -------
+    FloatArray
+        Real vector with shape (dimensions,), filled with bound.
     """
 
     return np.full(dimensions, bound, dtype=np.float64)

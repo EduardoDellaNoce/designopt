@@ -465,6 +465,8 @@ class _GaussianOutputFit:
     def frozen(self) -> _GaussianOutputFit:
         """Return a copy whose arrays are read-only snapshots.
 
+        No call-time inputs.
+
         Returns
         -------
         _GaussianOutputFit
@@ -1198,6 +1200,23 @@ class GaussianProcessSurrogate:
     optimizer: Callable[..., Any] | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
+        """Validate Gaussian-process configuration before the first fit.
+
+        No call-time inputs.
+
+        Read the Gaussian-process configuration fields documented on this class.
+        Fit budgets and starts are positive integers; selection folds are at least two.
+        Supplied signal/noise scales and the rational-quadratic shape are positive finite.
+        Require supported kernel, basis, optimizer, uncertainty, and failure-policy choices.
+        A random source is a Generator, a nonnegative seed, or None. Copy option mappings
+        and candidate sequences. Validate fallback overrides once, before any numerical fit,
+        so configuration failures cannot be mistaken for recoverable factorization failures.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         self.maximum_model_selection_fits = validate_integer(
             self.maximum_model_selection_fits, "maximum_model_selection_fits", minimum=1
         )
@@ -1284,6 +1303,8 @@ class GaussianProcessSurrogate:
     def _fallback_model(self) -> GaussianProcessSurrogate:
         """Return the unfitted recovery configuration of this model.
 
+        No call-time inputs.
+
         Returns
         -------
         GaussianProcessSurrogate
@@ -1313,8 +1334,17 @@ class GaussianProcessSurrogate:
     def __getstate__(self) -> dict[str, object]:
         """Return every configured and fitted field for serialization.
 
+        No call-time inputs.
+
         Serialization converts object state into data that can be saved and restored
         later.
+
+        Returns
+        -------
+        dict[str, object]
+            Every dataclass field keyed by name, including configuration and fitted
+            arrays. The dictionary is new; its values are the current field objects.
+            Restoration reapplies fitted-array protection in __setstate__.
         """
 
         return {model_field.name: getattr(self, model_field.name) for model_field in fields(self)}
@@ -1324,6 +1354,11 @@ class GaussianProcessSurrogate:
 
         Serialization stores object state for later restoration. Restored fitted arrays
         are protected against modification.
+
+        Returns
+        -------
+        None
+            No return value.
         """
 
         for name, value in state.items():
@@ -1331,7 +1366,20 @@ class GaussianProcessSurrogate:
         self._freeze_fitted_arrays()
 
     def _freeze_fitted_arrays(self) -> None:
-        """Copy fitted arrays into read-only snapshots."""
+        """Copy fitted arrays into read-only snapshots.
+
+        No call-time inputs.
+
+        Read optional training designs, measures, standardization arrays, and per-output fits.
+        Replace present arrays and fitted factors by independent read-only snapshots.
+        None remains unavailable. This protects a fitted or restored model from alias
+        mutation without fitting it or changing its covariance parameters.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
 
         for name in ("design_samples", "measures", "_x_mean", "_x_scale"):
             value = getattr(self, name)
@@ -1488,6 +1536,8 @@ class GaussianProcessSurrogate:
     def fitted_length_scale(self) -> FloatArray | None:
         """Return the fitted automatic relevance determination (ARD) length scales.
 
+        No call-time inputs.
+
         Returns
         -------
         ndarray of shape (n_measures, n_dimensions) or None
@@ -1509,6 +1559,8 @@ class GaussianProcessSurrogate:
     def fitted_signal_standard_deviation(self) -> tuple[float | None, ...] | None:
         """Return the fitted signal standard deviation of each output.
 
+        No call-time inputs.
+
         Returns
         -------
         tuple of float or None, or None
@@ -1523,6 +1575,8 @@ class GaussianProcessSurrogate:
     @property
     def fitted_noise_standard_deviation(self) -> FloatArray | None:
         """Return the fitted observation-noise standard deviation of each output.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -1539,6 +1593,8 @@ class GaussianProcessSurrogate:
     def fitted_noise_standard_deviation_lower_bound(self) -> FloatArray | None:
         """Return the noise lower bound that each output's fit used.
 
+        No call-time inputs.
+
         Returns
         -------
         ndarray of shape (n_measures,) or None
@@ -1552,6 +1608,8 @@ class GaussianProcessSurrogate:
     @property
     def fitted_rational_quadratic_alpha(self) -> tuple[float | None, ...] | None:
         """Return the fitted rational-quadratic shape of each output.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -1567,6 +1625,8 @@ class GaussianProcessSurrogate:
     @property
     def fitted_log_marginal_likelihood(self) -> FloatArray | None:
         """Return the profiled log marginal likelihood of each output's fit.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -1669,6 +1729,8 @@ class GaussianProcessSurrogate:
 
     def _optimization_flags(self) -> _OptimizedSettings:
         """Resolve which Gaussian process (GP) hyperparameters likelihood optimization changes.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -1977,11 +2039,38 @@ class GaussianProcessSurrogate:
             return last_evaluation
 
         def negative_log_likelihood(parameters: FloatArray) -> float:
-            """Return the negative profiled log marginal likelihood of one vector (see evaluate)."""
+            """Return the negative profiled log marginal likelihood of one vector (see evaluate).
+
+            Parameters
+            ----------
+            parameters : ndarray of shape (n_optimized_parameters,)
+                Log-coordinate optimizer vector in the order used by the enclosing evaluate
+                callback: selected length scales, shape, signal scale, and noise offset.
+
+            Returns
+            -------
+            float
+                Negative profiled log marginal likelihood from evaluate. Positive infinity
+                rejects unrepresentable parameters, failed covariance factorization, or
+                nonfinite likelihood/gradient values; it does not indicate convergence.
+            """
             return evaluate(parameters)[0]
 
         def likelihood_gradient(parameters: FloatArray) -> FloatArray:
-            """Return a copy of the analytic gradient of one vector (see evaluate)."""
+            """Return a copy of the analytic gradient of one vector (see evaluate).
+
+            Parameters
+            ----------
+            parameters : ndarray of shape (n_optimized_parameters,)
+                Log-coordinate optimizer vector accepted by the enclosing evaluate callback.
+
+            Returns
+            -------
+            ndarray with the same shape as parameters
+                Independent analytic gradient array. Failed evaluation returns zeros together
+                with an infinite objective in evaluate. Callable kernels also produce zeros
+                here; their optimizers use finite differences instead of this callback.
+            """
             return evaluate(parameters)[1].copy()
 
         # A native kernel has an analytic gradient. A
@@ -1996,6 +2085,8 @@ class GaussianProcessSurrogate:
 
         def draw_start() -> FloatArray:
             """Draw one additional start from the documented search ranges.
+
+            No call-time inputs.
 
             Returns
             -------
@@ -2158,6 +2249,11 @@ class GaussianProcessSurrogate:
             Accepted finite training designs.
         y : ndarray of shape (n_samples, n_measures)
             Accepted finite training responses.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Raises
         ------

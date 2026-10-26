@@ -140,6 +140,12 @@ def _normalize_real_fields(record: object) -> None:
         field with its validated ``float`` value, and each NumPy integer in an integer field with
         the equal built-in ``int``.
 
+    Returns
+    -------
+    None
+        Replace declared real scalar controls and NumPy integer controls in place. Leave array
+        fields and domain-specific validation to the caller.
+
     Raises
     ------
     TypeError, ValueError
@@ -246,6 +252,15 @@ class PenalizedObjectiveValues(ImmutableArrayRecord):
 
         Reject undefined arithmetic and preserve positive infinity as a barrier-domain marker.
         Independent storage prevents callback buffers from changing accepted evaluation evidence.
+
+        No explicit inputs. Use the initialized fields documented on
+        :class:`PenalizedObjectiveValues`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this PenalizedObjectiveValues instance in place. Return no
+            value.
         """
         values = as_float_array(self.values, name="penalized objective")
         if values.ndim != 1 or np.any(np.isnan(values)) or np.any(np.isneginf(values)):
@@ -451,6 +466,13 @@ class Bounds(ImmutableArrayRecord):
 
         Require matching dimensions and allow infinity only at outward endpoints.
         Fixed intervals remain valid because projection can keep a coordinate constant.
+
+        No explicit inputs. Use the initialized fields documented on :class:`Bounds`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this Bounds instance in place. Return no value.
         """
         lower = as_float_array(self.lower, name="lower").reshape(-1)
         upper = as_float_array(self.upper, name="upper").reshape(-1)
@@ -475,6 +497,8 @@ class Bounds(ImmutableArrayRecord):
         Return the common number of lower and upper bound entries.
         Each entry defines one design coordinate.
 
+        No explicit inputs. Read ``lower`` from this Bounds instance.
+
         Returns
         -------
         int
@@ -489,6 +513,8 @@ class Bounds(ImmutableArrayRecord):
 
         Subtract each lower limit from its corresponding upper limit.
         Unbounded coordinate intervals can therefore have infinite width.
+
+        No explicit inputs. Read ``lower``, ``upper`` from this Bounds instance.
 
         Returns
         -------
@@ -654,6 +680,13 @@ class ConstraintValues(ImmutableArrayRecord):
 
         Require both residual families to share the same sample count.
         Broadcast scalar tolerances to columns so combined sources keep their own acceptance rules.
+
+        No explicit inputs. Use the initialized fields documented on :class:`ConstraintValues`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this ConstraintValues instance in place. Return no value.
         """
         inequality = as_float_array(self.inequality, name="inequality")
         equality = as_float_array(self.equality, name="equality")
@@ -692,6 +725,8 @@ class ConstraintValues(ImmutableArrayRecord):
 
         Return the shared number of inequality and equality rows.
         Construction requires both groups to describe the same design samples.
+
+        No explicit inputs. Read ``inequality`` from this ConstraintValues instance.
 
         Returns
         -------
@@ -905,6 +940,13 @@ class LinearConstraints(ImmutableArrayRecord):
 
         Normalize absent families to zero-row matrices and require finite matching coefficient data.
         One coefficient row defines one residual column when design rows are evaluated.
+
+        No explicit inputs. Use the initialized fields documented on :class:`LinearConstraints`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this LinearConstraints instance in place. Return no value.
         """
         if isinstance(self.dimension, bool) or not isinstance(self.dimension, (int, np.integer)):
             raise TypeError("dimension must be an integer.")
@@ -993,6 +1035,13 @@ class NonlinearConstraints:
 
         Require a finite nonnegative tolerance and separate or combined callback definitions.
         Mixing both definitions would leave the residual source unclear.
+
+        No explicit inputs. Use the initialized fields documented on :class:`NonlinearConstraints`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this NonlinearConstraints instance in place. Return no value.
         """
         _normalize_real_fields(self)
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
@@ -1005,6 +1054,9 @@ class NonlinearConstraints:
         """Number of independent user callbacks invoked for each evaluated row.
 
         Count user callback sources, with a combined nonlinear callback counting once.
+
+        No explicit inputs. Read ``combined``, ``equality``, ``inequality`` from this
+        NonlinearConstraints instance.
 
         Returns
         -------
@@ -1214,6 +1266,13 @@ class EvaluationBudget:
 
         Accept a nonnegative integer limit or None and reject a boolean limit.
         A discrete row cap measures work rather than a truth-valued option.
+
+        No explicit inputs. Use the initialized fields documented on :class:`EvaluationBudget`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this EvaluationBudget instance in place. Return no value.
         """
         value = self.total
         if value is not None and (
@@ -1273,6 +1332,13 @@ class OptimizationProblem(ImmutableArrayRecord):
         Require starts inside bounds and an admissible integer for each declared integer index.
         Require linear coefficients with one column per design variable. Keep both constraint
         sources unchanged, so a copy made with ``dataclasses.replace`` keeps them too.
+
+        No explicit inputs. Use the initialized fields documented on :class:`OptimizationProblem`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this OptimizationProblem instance in place. Return no value.
         """
         if self.evaluation_budget is not None and not isinstance(
             self.evaluation_budget, EvaluationBudget
@@ -1313,6 +1379,9 @@ class OptimizationProblem(ImmutableArrayRecord):
     def has_constraints(self) -> bool:
         """Whether the problem has a linear or a nonlinear constraint source.
 
+        No explicit inputs. Read ``constraints``, ``linear_constraints`` from this
+        OptimizationProblem instance.
+
         Returns
         -------
         bool
@@ -1331,6 +1400,9 @@ class OptimizationProblem(ImmutableArrayRecord):
         tolerance keeps the rule of the strictest source, so a looser source cannot weaken the
         certificate of a stricter one. Evaluated residuals keep
         one tolerance per column; see :meth:`evaluate_constraints`.
+
+        No explicit inputs. Read ``constraints``, ``linear_constraints`` from this
+        OptimizationProblem instance.
 
         Returns
         -------
@@ -1466,6 +1538,8 @@ class OptimizationProblem(ImmutableArrayRecord):
         Return whether the problem declares any integer coordinate indices.
         An empty index array describes a continuous problem.
 
+        No explicit inputs. Read ``integer_variables`` from this OptimizationProblem instance.
+
         Returns
         -------
         bool
@@ -1542,6 +1616,11 @@ class OptimizationProblem(ImmutableArrayRecord):
         ----------
         solver_name : str
             Solver label inserted into the error message when integer metadata exists.
+
+        Returns
+        -------
+        None
+            Return normally when no integer variables are declared; raise ValueError otherwise.
         """
 
         if self.has_integer_variables:

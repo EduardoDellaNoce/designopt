@@ -240,6 +240,13 @@ class SqpOptions(ImmutableArrayRecord):
         Multipliers weight constraint curvature.
         The curvature policy and floor control the convexified step model.
 
+        No explicit inputs. Use the initialized fields documented on :class:`SqpOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this SqpOptions instance in place. Return no value.
+
         Raises
         ------
         TypeError

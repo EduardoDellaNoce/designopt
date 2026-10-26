@@ -141,6 +141,13 @@ class ParticleSwarmOptions(PopulationOptions):
         fraction limits. The solver checks the velocity width against the problem dimension and
         converts the fractions to design units.
 
+        No explicit inputs. Use the initialized fields documented on :class:`ParticleSwarmOptions`.
+
+        Returns
+        -------
+        None
+            Validate and initialize this ParticleSwarmOptions instance in place. Return no value.
+
         Raises
         ------
         TypeError, ValueError
