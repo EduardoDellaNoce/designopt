@@ -23,6 +23,12 @@
   The new `SlpResult.subproblem_failure` keeps the failed LP result, as
   `SqpResult.subproblem_failure` does. (audit relevance review CONS-3)
 
+- Behavior change: the final primal check of `simplex` scales every row allowance by the coordinate scales:
+  `tolerance * (abs(b) + abs(A) @ (abs(x) + s))`, with the bound width `s`. Bound allowances do not change. A finite
+  upper bound, which the solver also checks as a row, now gets the same allowance in both checks. For example,
+  `x = 5e-7` with `x <= 0` on `[0, 1]` and tolerance
+  `1e-6` now passes. (audit relevance review CONS-2)
+
 - Behavior change and new option: `method_of_moving_asymptotes` uses the approximation coefficients of Svanberg
   (2007), `p = (U - x)**2 * (1.001 * max(df, 0) + 0.001 * max(-df, 0) + raa0 / w)` and
   `q = (x - L)**2 * (0.001 * max(df, 0) + 1.001 * max(-df, 0) + raa0 / w)`, instead of the 1987 form with `p` or `q`

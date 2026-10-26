@@ -15,7 +15,14 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.point.methods.simplex import SimplexIteration, SimplexOptions, simplex
+from designopt.point.methods.simplex import (
+    SimplexIteration,
+    SimplexOptions,
+    _simplex_coordinate_scale,
+    _simplex_feasibility_message,
+    simplex,
+)
+from designopt.point.problem import Bounds
 from designopt.point.results import OptimizationStatus
 
 
@@ -620,6 +627,66 @@ def test_simplex_reports_primal_feasibility_after_phase_two() -> None:
     assert budget.status is OptimizationStatus.MAX_ITERATIONS and budget.feasible is True
     assert unbounded.status is OptimizationStatus.UNBOUNDED and unbounded.feasible is True
     assert infeasible.status is OptimizationStatus.INFEASIBLE and infeasible.feasible is None
+
+
+@pytest.mark.parametrize(
+    ("candidate", "upper", "row", "tolerance", "feasible"),
+    [
+        (5e-7, 1.0, True, 1e-6, True),
+        (-0.1, 1e9, False, 1e-9, True),
+        (-2.0, 1e9, False, 1e-9, False),
+        (1.0 + 2.5e-6, 1.0, False, 1e-6, True),
+    ],
+    ids=["row-near-zero", "wide-lower-bound", "wide-lower-violation", "upper-bound-as-row"],
+)
+def test_final_feasibility_allowance_uses_the_coordinate_scale(
+    candidate: float, upper: float, row: bool, tolerance: float, feasible: bool
+) -> None:
+    """The final primal check scales every allowance by the bound width.
+
+    Parameters
+    ----------
+    candidate : float
+        One-variable final design in caller coordinates.
+    upper : float
+        Finite upper bound; the lower bound is zero, so the coordinate scale is ``upper``.
+    row : bool
+        True adds the inequality row ``x <= 0``.
+    tolerance : float
+        Positive relative tolerance of the check.
+    feasible : bool
+        Expected verdict of the final primal check.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A bound allowance is ``t * (s + |bound| + |x|)`` and a row allowance is
+    ``t * (|b| + |A| @ (|x| + s))`` with the bound width ``s``. On [0, 1] with t = 1e-6, the row
+    ``x <= 0`` allows about 1e-6, so x = 5e-7 passes. On [0, 1e9] with t = 1e-9, the lower bound
+    allows about 1, so x = -0.1 passes and x = -2 fails. The solver also checks a finite upper
+    bound as the row ``x <= u``; both checks allow 3e-6 at x = 1 + 2.5e-6 on [0, 1].
+
+    Regression: Prevent the final simplex check from changing these pass and fail verdicts.
+    """
+    bounds = Bounds(np.array([0.0]), np.array([upper]))
+    # The solver appends each finite upper bound as one inequality row.
+    inequalities = np.vstack(([[1.0]] if row else np.zeros((0, 1)), [[1.0]]))
+    rhs = np.array(([0.0] if row else []) + [upper])
+    message = _simplex_feasibility_message(
+        np.array([candidate]),
+        inequalities,
+        rhs,
+        np.zeros((0, 1)),
+        np.zeros(0),
+        bounds,
+        _simplex_coordinate_scale(bounds),
+        tolerance,
+    )
+    assert (message is None) is feasible
 
 
 @pytest.mark.parametrize(

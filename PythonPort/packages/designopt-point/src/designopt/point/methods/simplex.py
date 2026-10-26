@@ -1367,14 +1367,16 @@ def _simplex_feasibility_message(
     """Return a final primal-feasibility failure message, or None when all checks pass.
 
     Require a finite candidate and check its bounds and affine (linear terms plus a constant)
-    constraint residuals. Scale bound tolerances by coordinate/design magnitudes and row tolerances
-    by the arithmetic terms. These checks account for rounding while preserving the caller's
-    physical coordinates.
+    constraint residuals. Scale each allowance by its arithmetic terms and by the coordinate
+    scales. These checks account for rounding while preserving the caller's physical coordinates.
 
     A bound allowance is ``tolerance * (scale + abs(bound) + abs(x))``. A row allowance is
-    ``tolerance * (abs(rhs) + abs(A) @ abs(x))``. The formulas are plain: near the float64 range
-    limit, for example on [-1e308, 1e308], a sum of terms can round to +inf.
-    An infinite allowance accepts its check.
+    ``tolerance * (abs(rhs) + abs(A) @ (abs(x) + scale))``. The tableau works in the coordinates ``x
+    applies the same rule. The tableau works in the coordinates ``x / scale``, so its rounding error
+    in ``x`` is proportional to ``scale``; the scale term accepts that error in physical units. A
+    finite upper bound, which is also an inequality row ``x <= u``, then gets the same allowance in
+    both checks. The formulas are plain: near the float64 range limit, for example on
+    [-1e308, 1e308], a sum of terms can round to +inf. An infinite allowance accepts its check.
 
     Parameters
     ----------
@@ -1415,13 +1417,17 @@ def _simplex_feasibility_message(
         if inequality_matrix.size:
             residual = inequality_matrix @ candidate - inequality_rhs
             scale = tolerance * (
-                np.abs(inequality_rhs) + np.abs(inequality_matrix) @ np.abs(candidate)
+                np.abs(inequality_rhs)
+                + np.abs(inequality_matrix) @ (np.abs(candidate) + coordinate_scale)
             )
             if np.any(residual > scale):
                 return "The final simplex candidate violates an inequality constraint."
         if equality_matrix.size:
             residual = np.abs(equality_matrix @ candidate - equality_rhs)
-            scale = tolerance * (np.abs(equality_rhs) + np.abs(equality_matrix) @ np.abs(candidate))
+            scale = tolerance * (
+                np.abs(equality_rhs)
+                + np.abs(equality_matrix) @ (np.abs(candidate) + coordinate_scale)
+            )
             if np.any(residual > scale):
                 return "The final simplex candidate violates an equality constraint."
     return None
