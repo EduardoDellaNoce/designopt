@@ -40,7 +40,27 @@ def _bounded_problem(
     objective: Callable[[FloatArray], FloatArray] | None = None,
     constraints: NonlinearConstraints | None = None,
 ) -> OptimizationProblem:
-    """Create a controlled one-dimensional local or population problem."""
+    """Create a controlled one-dimensional local or population problem.
+
+    Parameters
+    ----------
+    objective : Callable[[FloatArray], FloatArray] | None, optional
+        Vectorized objective accepting shape (n_samples, 1). None selects x**2. The
+        factory stores this callback without evaluating it.
+    constraints : NonlinearConstraints | None, optional
+        Optional nonlinear constraint provider; None adds no nonlinear constraints.
+
+    Returns
+    -------
+    OptimizationProblem
+        Scalar-design problem starting at zero in [-2, 2], with the selected objective
+        and optional nonlinear constraints.
+
+    Notes
+    -----
+    The scalar fixture uses [-2, 2] and start zero. Its default objective x**2 minimizes at
+    zero.
+    """
     return OptimizationProblem.from_bounds(
         objective or (lambda points: points[:, 0] ** 2),
         [[0.0]],
@@ -51,7 +71,23 @@ def _bounded_problem(
 
 
 def _pareto_options(seed: int) -> ParetoSearchOptions:
-    """Return a small repeatable Python Pareto-search configuration."""
+    """Return a small repeatable Python Pareto-search configuration.
+
+    Parameters
+    ----------
+    seed : int
+        Integer seed for an independent NumPy generator.
+
+    Returns
+    -------
+    ParetoSearchOptions
+        Zero-iteration, four-member options using an independent seeded generator.
+
+    Notes
+    -----
+    Zero iterations isolate initial archive and workflow behavior; a fresh generator owns
+    all random state.
+    """
 
     return ParetoSearchOptions(
         max_iterations=0,
@@ -60,16 +96,52 @@ def _pareto_options(seed: int) -> ParetoSearchOptions:
     )
 
 
-def _two_objectives(points: np.ndarray) -> np.ndarray:
-    """Return two smooth objectives for a bounded scalar design."""
+def _two_objectives(points: FloatArray) -> FloatArray:
+    """Return two smooth objectives for a bounded scalar design.
+
+    Parameters
+    ----------
+    points : FloatArray
+        Sample-major numerical design rows with the width required by the controlled model.
+
+    Returns
+    -------
+    FloatArray
+        Numerical result ``np.column_stack((points[:, 0] ** 2, (1.0 - points[:, 0]) **
+        2))``.
+
+    Notes
+    -----
+    For a real scalar coordinate x, the two columns are x**2 and (1 - x)**2; their minima
+    differ.
+    """
 
     return np.column_stack((points[:, 0] ** 2, (1.0 - points[:, 0]) ** 2))
 
 
 def _solve_pareto(
-    problem: OptimizationProblem, **policies: object
+    problem: OptimizationProblem,
+    **policies: ParetoSearchOptions | FeasibleStartOptions | bool | str,
 ) -> MultiobjectiveOptimizationResult:
-    """Run seeded Pareto search through solve with the requested workflow options."""
+    """Run Pareto search through solve with the requested workflow options.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Vector-objective problem supplied to the Pareto solver and workflow policies.
+    policies : ParetoSearchOptions | FeasibleStartOptions | bool | str
+        Workflow keyword policies forwarded to solve for this controlled Pareto run.
+
+    Returns
+    -------
+    MultiobjectiveOptimizationResult
+        Pareto solver result with its archive and workflow feasibility evidence.
+
+    Notes
+    -----
+    The dispatcher must return a multiobjective result for the Pareto route; scalar-only
+    policies remain invalid.
+    """
 
     result = solve(problem, "pareto-search", **policies)  # type: ignore[arg-type]
     assert isinstance(result, MultiobjectiveOptimizationResult)
@@ -90,7 +162,30 @@ def _solve_pareto(
 def test_pareto_ranks_match_literal_fronts_and_preserve_row_permutations(
     objectives: list[list[float]], tolerance: float, expected: list[int]
 ) -> None:
-    """Strict tolerance, exact weak dominance, and duplicates determine these literal fronts."""
+    """Strict tolerance, exact weak dominance, and duplicates determine these literal fronts.
+
+    Regression: Dominance ranking must preserve literal fronts, duplicates, and row permutations.
+
+    Parameters
+    ----------
+    objectives : list[list[float]]
+        Sample-major objective vectors with literal expected Pareto-front ranks.
+    tolerance : float
+        Nonnegative dominance comparison tolerance for the supplied objective vectors.
+        Cases: ``0.0``, ``0.75``, ``1e-06``.
+    expected : list[int]
+        Independent expected result supplied by the parametrized case.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A point dominates only when its objective comparison meets the stated tolerance and
+    strict-improvement rule.
+    """
     values = np.array(objectives, dtype=np.float64)
     expected_ranks = np.array(expected)
     np.testing.assert_array_equal(_nondominated_ranks(values, tolerance), expected_ranks)
@@ -106,6 +201,17 @@ def test_pareto_ranks_match_literal_fronts_and_preserve_row_permutations(
 def test_near_equal_pareto_vectors_have_an_acyclic_front() -> None:
     """Near-equal tradeoffs retain a nonempty aligned Pareto archive.
 
+    Regression: Tolerance comparisons must not create a cycle that empties a valid Pareto front.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     Tolerance comparisons must not create a dominance cycle that removes every candidate.
     """
     values = 1e-6 * np.array([[0, 0, 0], [-2, 1, 1], [-1, -1, 2]])
@@ -125,7 +231,24 @@ def test_near_equal_pareto_vectors_have_an_acyclic_front() -> None:
 
 
 def _scaled_linear_tradeoff(scale: float) -> OptimizationProblem:
-    """Return the objectives 2x - 1 and 1 - 2x times ``scale`` at x = 0, 0.1, 0.2, and 1."""
+    """Return the objectives 2x - 1 and 1 - 2x times ``scale`` at x = 0, 0.1, 0.2, and 1.
+
+    Parameters
+    ----------
+    scale : float
+        Finite positive multiplier applied to both objective columns.
+
+    Returns
+    -------
+    OptimizationProblem
+        Bound-only scalar-design problem on [0, 1], with four initial rows and two
+        oppositely sloped objective columns.
+
+    Notes
+    -----
+    On [0, 1], increasing one objective decreases the other. Positive scaling preserves
+    nondominance and normalized crowding gaps.
+    """
     return OptimizationProblem.from_bounds(
         lambda points: (
             scale * np.column_stack((2.0 * points[:, 0] - 1.0, 1.0 - 2.0 * points[:, 0]))
@@ -142,8 +265,23 @@ def test_capped_pareto_archive_preserves_resolved_spacing_across_objective_units
 ) -> None:
     """A three-member cap removes x = 0.1, the member with the smallest crowding distance.
 
-    The objectives 2x - 1 and 1 - 2x span [-1, 1] times the scale. Normalized neighbor gaps give
-    crowding 0.4 at x = 0.1 and 1.8 at x = 0.2 at every representable scale.
+    Regression: Objective-unit changes must not alter crowding-based archive removal.
+
+    Parameters
+    ----------
+    scale : float
+        Positive common multiplier of both linear tradeoff objective columns.
+        Cases: ``1e-200``, ``1.0``, ``1e+200``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The objectives 2x - 1 and 1 - 2x span [-1, 1] times the scale. Normalized neighbor gaps
+    give crowding 0.4 at x = 0.1 and 1.8 at x = 0.2 at every representable scale.
     """
     result = pareto_search(
         _scaled_linear_tradeoff(scale),
@@ -157,6 +295,17 @@ def test_capped_pareto_archive_preserves_resolved_spacing_across_objective_units
 def test_objective_span_above_float64_range_is_an_owned_error() -> None:
     """At scale 1e308 the finite objectives span 2e308, which the crowding distance rejects.
 
+    Regression: An overflowing objective span must fail instead of corrupting archive distances.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     The function raises ValueError because the objective span exceeds the float64 range.
     """
     with pytest.raises(ValueError, match="exceeds the float64 range"):
@@ -169,7 +318,23 @@ def test_objective_span_above_float64_range_is_an_owned_error() -> None:
 
 
 def test_pareto_search_returns_a_dedicated_nondominated_archive() -> None:
-    """The bounded population route retains both extremes of a convex front."""
+    """The bounded population route retains both extremes of a convex front.
+
+    Regression: Pareto search must return a nondominated archive without calling a budget stop
+    convergence.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The two squared-distance objectives trade off on [0, 1]; improving either endpoint
+    worsens the other objective.
+    """
 
     problem = OptimizationProblem.from_bounds(
         lambda points: np.column_stack((points[:, 0] ** 2, (1.0 - points[:, 0]) ** 2)),
@@ -208,7 +373,19 @@ def test_pareto_search_returns_a_dedicated_nondominated_archive() -> None:
 def test_pareto_history_cap_preserves_a_useful_feasible_archive() -> None:
     """Archive usefulness and completed work are independent of retained generations.
 
-    The run ends at its iteration budget, so the feasible archive is usable but not a success.
+    Regression: History caps must not change archive evidence or completed generation counts.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The run ends at its iteration budget, so the feasible archive is usable but not a
+    success.
     """
     front_tolerance = 1e-6
     problem = OptimizationProblem(
@@ -263,7 +440,22 @@ def test_pareto_history_cap_preserves_a_useful_feasible_archive() -> None:
 
 
 def test_empty_pareto_archive_preserves_callback_stop() -> None:
-    """Archive feasibility remains separate from the user's termination reason."""
+    """Archive feasibility remains separate from the user's termination reason.
+
+    Regression: An empty feasible archive must not overwrite an explicit callback stop.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Termination cause and availability of feasible archive members describe different result
+    properties.
+    """
     problem = _bounded_problem(
         lambda points: np.column_stack((points[:, 0] ** 2, (points[:, 0] - 1) ** 2)),
         NonlinearConstraints(inequality=lambda points: np.ones(points.shape[0])),
@@ -285,7 +477,26 @@ def test_empty_pareto_archive_preserves_callback_stop() -> None:
 def _budgeted_pareto_problem(
     total: int, constraints: NonlinearConstraints | None = None
 ) -> OptimizationProblem:
-    """Return the two-objective problem on [-2, 2] with a total callback-row budget."""
+    """Return the two-objective problem on [-2, 2] with a total callback-row budget.
+
+    Parameters
+    ----------
+    total : int
+        Nonnegative total callback-row budget for the controlled optimization problem.
+    constraints : NonlinearConstraints | None, optional
+        Optional nonlinear constraint provider; None adds no nonlinear constraints.
+
+    Returns
+    -------
+    OptimizationProblem
+        Problem for objectives x**2 and (1 - x)**2, starting at zero in [-2, 2], with
+        optional nonlinear constraints and the supplied total callback-row budget.
+
+    Notes
+    -----
+    The total budget counts callback rows, not iterations. Adding constraints can increase
+    the cost of each design batch.
+    """
     return OptimizationProblem.from_bounds(
         _two_objectives,
         [[0.0]],
@@ -299,6 +510,17 @@ def _budgeted_pareto_problem(
 def test_zero_budget_pareto_search_returns_the_initial_population_without_values() -> None:
     """A denied initial population gives MAX_EVALUATIONS, an empty archive, and no feasibility.
 
+    Regression: A denied initial batch must not fabricate objective columns or feasibility.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     No design was evaluated, so the result holds the projected initial population without
     objective columns or residuals, and ``feasible`` is None.
     """
@@ -321,10 +543,22 @@ def test_zero_budget_pareto_search_returns_the_initial_population_without_values
 def test_denied_offspring_batch_keeps_the_last_completed_archive() -> None:
     """A budget that admits only the initial population stops before the first generation.
 
-    Four rows pay for the initial population of the unconstrained problem. The first offspring
-    batch does not fit, so the run returns MAX_EVALUATIONS with the initial population and its
-    archive. Without constraints the final check needs no callback row, so the archive stays
-    qualified (``feasible`` True), but a budget stop is never a success.
+    Regression: A denied offspring batch must preserve the last completed archive and budget status.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Four rows pay for the initial population of the unconstrained problem. The first
+    offspring batch does not fit, so the run returns MAX_EVALUATIONS with the initial
+    population and its archive. Without constraints the final check needs no callback row,
+    so the archive stays qualified (``feasible`` True), but a budget stop is never a
+    success.
     """
     result = pareto_search(
         _budgeted_pareto_problem(4),
@@ -343,9 +577,21 @@ def test_denied_offspring_batch_keeps_the_last_completed_archive() -> None:
 def test_denied_final_archive_check_leaves_feasibility_unavailable() -> None:
     """A budget that denies the final archive check keeps the loop status in solver_status.
 
-    Every population batch costs four objective rows and four constraint rows. Sixteen rows pay
-    for the initial population and one generation, so the final check of the archive does not
-    fit. The archive keeps its unchecked rows, ``feasible`` is None, ``status`` is
+    Regression: A denied final archive check must not claim feasibility or erase the loop
+    termination status.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Every population batch costs four objective rows and four constraint rows. Sixteen rows
+    pay for the initial population and one generation, so the final check of the archive
+    does not fit. The archive keeps its unchecked rows, ``feasible`` is None, ``status`` is
     MAX_EVALUATIONS, and ``solver_status`` keeps MAX_ITERATIONS, the loop termination.
     """
     problem = _budgeted_pareto_problem(
@@ -365,11 +611,42 @@ def test_denied_final_archive_check_leaves_feasibility_unavailable() -> None:
 
 
 def test_final_pareto_check_removes_designs_rejected_by_changed_model() -> None:
-    """Previously accepted archive rows cannot survive a failed independent final check."""
+    """Previously accepted archive rows cannot survive a failed independent final check.
+
+    Regression: A changed final constraint model must remove archive rows that no longer pass.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Independent final residuals supersede earlier feasibility evidence for the returned
+    archive.
+    """
     valid = True
 
-    def inequality(points: np.ndarray) -> np.ndarray:
-        """Change the model after its first population evaluation to expose stale evidence."""
+    def inequality(points: FloatArray) -> FloatArray:
+        """Change the model after its first population evaluation to expose stale evidence.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        FloatArray
+            Numerical result ``np.full((len(points), 1), residual)``.
+
+        Notes
+        -----
+        The first call returns -0.5, then all later calls return 0.5. Final qualification must
+        therefore reject earlier archive rows.
+        """
         nonlocal valid
         residual = -0.5 if valid else 0.5
         valid = False
@@ -393,7 +670,22 @@ def test_final_pareto_check_removes_designs_rejected_by_changed_model() -> None:
 
 
 def test_infeasible_initial_point_runs_and_retains_feasibility_phase() -> None:
-    """Feasible-start recovery replaces an infeasible point before Pareto search."""
+    """Feasible-start recovery replaces an infeasible point before Pareto search.
+
+    Regression: Feasible-start recovery must retain its result and replace an infeasible start.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The inequality x >= 0.75 defines the recovered initial region independently of the two
+    objective values.
+    """
 
     problem = OptimizationProblem.from_bounds(
         _two_objectives,
@@ -419,7 +711,22 @@ def test_infeasible_initial_point_runs_and_retains_feasibility_phase() -> None:
 
 
 def test_disabled_feasibility_policy_preserves_all_initial_points() -> None:
-    """Without feasible_start, Pareto search keeps every supplied initial point."""
+    """Without feasible_start, Pareto search keeps every supplied initial point.
+
+    Regression: Disabled feasible-start recovery must preserve every supplied initial row.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Without the optional recovery policy, the workflow passes the original population to the
+    Pareto solver.
+    """
 
     initial = np.array([[0.1], [0.8]])
     problem = OptimizationProblem.from_bounds(
@@ -439,7 +746,21 @@ def test_disabled_feasibility_policy_preserves_all_initial_points() -> None:
 
 
 def test_any_infeasible_initial_point_triggers_recovery() -> None:
-    """Every initial population row must satisfy the configured feasibility policy."""
+    """Every initial population row must satisfy the configured feasibility policy.
+
+    Regression: A feasible first seed must not hide an infeasible later seed.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The recovery policy applies to every supplied initial row rather than only the first.
+    """
 
     problem = OptimizationProblem.from_bounds(
         _two_objectives,
@@ -460,7 +781,21 @@ def test_any_infeasible_initial_point_triggers_recovery() -> None:
 
 
 def test_linear_constraints_participate_in_recovery() -> None:
-    """Recovery moves the start into the linear inequality -x <= -0.7."""
+    """Recovery moves the start into the linear inequality -x <= -0.7.
+
+    Regression: Feasible-start recovery must include linear constraints.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The row -x <= -0.7 requires x >= 0.7 before the search starts.
+    """
 
     problem = OptimizationProblem.from_bounds(
         _two_objectives,
@@ -478,7 +813,22 @@ def test_linear_constraints_participate_in_recovery() -> None:
 
 
 def test_policy_options_are_boolean() -> None:
-    """Reject non-boolean policy values, including values that evaluate as true."""
+    """Reject non-boolean policy values, including values that evaluate as true.
+
+    Regression: Truthy nonboolean workflow policy values must fail type validation.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Boolean policies accept actual booleans; feasible_start accepts its explicit options
+    record.
+    """
 
     problem = OptimizationProblem.from_bounds(
         _two_objectives,
@@ -493,7 +843,22 @@ def test_policy_options_are_boolean() -> None:
 
 
 def test_scalar_only_policies_reject_a_pareto_solver() -> None:
-    """A Pareto archive has no single design to select or to refine."""
+    """A Pareto archive has no single design to select or to refine.
+
+    Regression: Scalar incumbent-selection and refinement policies must reject Pareto results.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A nondominated archive can contain many incomparable designs and has no single scalar
+    incumbent to refine.
+    """
 
     problem = OptimizationProblem.from_bounds(
         _two_objectives,

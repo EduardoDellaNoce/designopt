@@ -15,7 +15,14 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.point.methods.simplex import SimplexIteration, SimplexOptions, simplex
+from designopt.point.methods.simplex import (
+    SimplexIteration,
+    SimplexOptions,
+    _simplex_coordinate_scale,
+    _simplex_feasibility_message,
+    simplex,
+)
+from designopt.point.problem import Bounds
 from designopt.point.results import OptimizationStatus
 
 
@@ -33,9 +40,31 @@ from designopt.point.results import OptimizationStatus
 def test_scaled_inequality_returns_the_analytic_endpoint(
     coefficient: float, rhs: float, cost: float
 ) -> None:
-    """A negative cost selects x = rhs/a under a*x <= rhs and x >= 0, for every row scale.
+    """A negative cost selects x = rhs/a under a*x <= rhs and x >= 0, for every row
+    scale.
 
+    Parameters
+    ----------
+    coefficient : float
+        Positive inequality coefficient a; pytest varies its scale from 1e-12 to
+        1e12. Cases: ``1e-12``, ``1.0``, ``1000000000000.0``.
+    rhs : float
+        Positive inequality right-hand side b, equal to 1 or 1e12 in the selected
+        case. Cases: ``1.0``, ``1000000000000.0``.
+    cost : float
+        Linear objective coefficients; their signs select the tested box endpoint.
+        Cases: ``-1.0``, ``-2.0``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
     Equivalent row scalings keep the limiting constraint and the dual optimum.
+
+    Regression: Prevent row scaling from discarding the active inequality endpoint.
     """
     result = simplex([cost], 0.0, [[coefficient]], [rhs], None, None, [0.0], None)
     endpoint = rhs / coefficient
@@ -58,7 +87,36 @@ def test_scaled_inequality_returns_the_analytic_endpoint(
 def test_simplex_recovers_the_optimal_basic_design(
     cost: list[float], lower: list[float], upper: list[float], expected: list[float]
 ) -> None:
-    """Positive nonbasic costs cannot be confused with basic slack columns."""
+    """Positive nonbasic costs cannot be confused with basic slack columns.
+
+    Parameters
+    ----------
+    cost : list[float]
+        Linear objective coefficients; their signs select the tested box endpoint.
+        Cases: ``[1.0]``, ``[1.0, -1.0]``.
+    lower : list[float]
+        Coordinate lower bounds. Outward negative infinity denotes an absent lower
+        face. Cases: ``[0.0]``, ``[2.0]``, ``[0.0, 0.0]``.
+    upper : list[float]
+        Coordinate upper bounds. Outward positive infinity denotes an absent upper
+        face. Cases: ``[1.0]``, ``[4.0]``, ``[1.0, 2.0]``.
+    expected : list[float]
+        Expected output for the selected case, computed from the literal fixture or
+        analytic contract. Cases: ``[0.0]``, ``[2.0]``, ``[0.0, 2.0]``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A separable linear objective reaches the lower endpoint for positive cost and
+    the upper endpoint for negative cost. Slack columns represent constraints, not
+    design coordinates.
+
+    Regression: Prevent basic slack columns from being returned as design coordinates.
+    """
     result = simplex(cost, 0.0, None, None, None, None, lower, upper)
     assert result.success
     np.testing.assert_allclose(result.point, expected, atol=1e-9)
@@ -66,7 +124,23 @@ def test_simplex_recovers_the_optimal_basic_design(
 
 
 def test_duplicate_columns_return_an_optimal_feasible_sum() -> None:
-    """Identical columns give objective minus one for any nonnegative solution whose sum is one."""
+    """Identical columns give objective minus one for any nonnegative solution whose
+    sum is one.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The feasible sum lies in [0, 1]. Minimizing its negative forces sum one, but
+    identical columns do not determine a unique coordinate split.
+
+    Regression: Prevent duplicate columns from producing a nonoptimal or infeasible sum.
+    """
     result = simplex([-1.0, -1.0], 0.0, [[1.0, 1.0]], [1.0], None, None, [0.0, 0.0], None)
     assert result.success
     assert result.status is OptimizationStatus.OPTIMAL
@@ -76,7 +150,22 @@ def test_duplicate_columns_return_an_optimal_feasible_sum() -> None:
 
 
 def test_dense_simplex_returns_an_optimal_feasible_design() -> None:
-    """The simplex result satisfies the analytic objective and primal constraints."""
+    """The simplex result satisfies the analytic objective and primal constraints.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The constraints bound x + y by one, so minimizing -x - y gives objective -1.
+    Every retained pivot must still have a finite primal design.
+
+    Regression: Prevent optimal status without the correct objective and feasible recorded designs.
+    """
 
     result = simplex(
         np.array([-1.0, -1.0]),
@@ -99,7 +188,22 @@ def test_dense_simplex_returns_an_optimal_feasible_design() -> None:
 
 
 def test_dense_simplex_accepts_degenerate_zero_ratio_pivots() -> None:
-    """A tied degenerate pivot remains feasible and cannot worsen the objective."""
+    """A tied degenerate pivot remains feasible and cannot worsen the objective.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A degenerate pivot can have zero ratio and no immediate objective decrease. It
+    remains valid when primal feasibility and nonincreasing objective are preserved.
+
+    Regression: Prevent zero-ratio pivots from breaking feasibility or increasing the objective.
+    """
 
     result = simplex(
         np.array([-1.0, -1.0]),
@@ -135,7 +239,23 @@ def test_dense_simplex_accepts_degenerate_zero_ratio_pivots() -> None:
 
 
 def test_dense_simplex_uses_phase_one_and_removes_dependent_artificials() -> None:
-    """Dependent equalities retain a feasible real basis after Phase I cleanup."""
+    """Dependent equalities retain a feasible real basis after Phase I cleanup.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The equality rows both impose x + y = 1. Minimizing x with nonnegative
+    coordinates gives (0, 1); the dependent artificial row contributes no new
+    restriction.
+
+    Regression: Prevent dependent artificial rows from corrupting the real feasible basis.
+    """
 
     result = simplex(
         np.array([1.0, 0.0]),
@@ -156,7 +276,22 @@ def test_dense_simplex_uses_phase_one_and_removes_dependent_artificials() -> Non
 
 
 def test_simplex_removes_dependent_equalities_without_losing_primal_feasibility() -> None:
-    """Redundant artificial rows can be cleaned up and preserve a real optimum."""
+    """Redundant artificial rows can be cleaned up and preserve a real optimum.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Both equality rows impose the same sum one. Every nonnegative feasible split
+    therefore has objective -1, regardless of the basis used.
+
+    Regression: Prevent redundant equalities from losing the feasible optimal sum.
+    """
     result = simplex(
         [-1.0, -1.0], 0.0, None, None, [[1.0, 1.0], [2.0, 2.0]], [1.0, 2.0], [0.0, 0.0], None
     )
@@ -167,14 +302,44 @@ def test_simplex_removes_dependent_equalities_without_losing_primal_feasibility(
 
 
 def test_contradictory_bound_and_inequality_report_infeasibility() -> None:
-    """The constraints x>=0 and x<=-1 cannot both hold."""
+    """The constraints x>=0 and x<=-1 cannot both hold.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Nonnegativity and x <= -1 have an empty intersection. No objective value can
+    turn that model into a successful solve.
+
+    Regression: Prevent contradictory lower bounds and inequalities from reporting success.
+    """
     result = simplex([1.0], 0.0, [[1.0]], [-1.0], None, None, [0.0], None)
     assert result.status is OptimizationStatus.INFEASIBLE
     assert not result.success
 
 
 def test_dense_simplex_reports_infeasible_and_unbounded_models() -> None:
-    """Phase-I infeasibility and missing leaving rows have distinct states."""
+    """Phase-I infeasibility and missing leaving rows have distinct states.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The equality -x = 1 contradicts x >= 0. Without an upper restriction, minimizing
+    -x on x >= 0 instead has an improving unbounded ray.
+
+    Regression: Prevent infeasibility and unboundedness from sharing an incorrect termination state.
+    """
 
     infeasible = simplex(
         np.array([1.0]),
@@ -210,7 +375,23 @@ def test_dense_simplex_reports_infeasible_and_unbounded_models() -> None:
 
 
 def test_simplex_does_not_discard_a_small_unbounded_improving_direction() -> None:
-    """An improving reduced cost requires a pivot or an unbounded result."""
+    """An improving reduced cost requires a pivot or an unbounded result.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Any strictly negative slope on an unrestricted positive coordinate gives
+    unbounded improvement, even when its magnitude is tiny beside another
+    coefficient.
+
+    Regression: Prevent a tiny improving reduced cost from hiding an unbounded direction.
+    """
     result = simplex([-1e-20, -1.0], 0.0, None, None, None, None, [0.0, 0.0], [np.inf, 1.0])
     assert result.status is OptimizationStatus.UNBOUNDED
     assert not result.success
@@ -223,7 +404,30 @@ def test_simplex_does_not_discard_a_small_unbounded_improving_direction() -> Non
 def test_simplex_large_worsening_cost_does_not_hide_a_unit_improvement(
     linear: list[float], expected_point: list[float]
 ) -> None:
-    """A large worsening cost cannot suppress a separate bounded improving direction."""
+    """A large worsening cost cannot suppress a separate bounded improving direction.
+
+    Parameters
+    ----------
+    linear : list[float]
+        Linear cost vector for the selected scaled or coupled program. Cases:
+        ``[-1.0, 1000000000000.0]``, ``[1000000000000.0, -1.0]``.
+    expected_point : list[float]
+        Analytic optimal or one-pivot partial design for the selected program.
+        Cases: ``[1.0, 0.0]``, ``[0.0, 1.0]``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The coordinate with cost -1 should reach one; the coordinate with cost 1e12
+    should stay zero. A worsening coefficient cannot cancel an independent improving
+    direction.
+
+    Regression: Prevent a large worsening coefficient from masking an independent unit improvement.
+    """
     result = simplex(linear, 0.0, None, None, None, None, [0.0, 0.0], [1.0, 1.0])
     assert result.success and result.status is OptimizationStatus.OPTIMAL
     np.testing.assert_allclose(result.point, expected_point, rtol=0.0, atol=1e-10)
@@ -233,7 +437,26 @@ def test_simplex_large_worsening_cost_does_not_hide_a_unit_improvement(
 
 @pytest.mark.parametrize("first_unit", [1e-12, 1.0, 1e12])
 def test_simplex_wide_box_costs_account_for_full_coordinate_movement(first_unit: float) -> None:
-    """A small slope over a wide variable range contributes one full objective unit."""
+    """A small slope over a wide variable range contributes one full objective unit.
+
+    Parameters
+    ----------
+    first_unit : float
+        Positive coordinate-unit multiplier: 1e-12, 1, or 1e12. Cases: ``1e-12``,
+        ``1.0``, ``1000000000000.0``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The first full coordinate motion contributes -1 despite its small slope. The
+    second contributes another -1, giving the unit-invariant optimum -2.
+
+    Regression: Prevent small slopes over wide bounds from being discarded as immaterial.
+    """
     result = simplex(
         [-1e-12 / first_unit, -1.0],
         0.0,
@@ -256,7 +479,31 @@ def test_simplex_wide_box_costs_account_for_full_coordinate_movement(first_unit:
 def test_simplex_coupled_optimum_is_invariant_under_row_and_coordinate_units(
     row_unit: float, coordinate_units: tuple[float, float]
 ) -> None:
-    """Equivalent units preserve a unique hand-computed coupled two-variable optimum."""
+    """Equivalent units preserve a unique hand-computed coupled two-variable optimum.
+
+    Parameters
+    ----------
+    row_unit : float
+        Positive constraint-row multiplier: 1e-12, 1, or 1e12. Cases: ``1e-12``,
+        ``1.0``, ``1000000000000.0``.
+    coordinate_units : tuple[float, float]
+        Two positive coordinate-unit multipliers used to represent the same feasible
+        program. Cases: ``(1.0, 1.0)``, ``(1e-12, 1000000000000.0)``,
+        ``(1000000000000.0, 1e-12)``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    In caller-independent units, filling the first coordinate uses one of the 1.5
+    available row units. The remaining half goes to the second coordinate, giving
+    cost -2.5.
+
+    Regression: Prevent equivalent row or coordinate units from changing the coupled optimum.
+    """
     first_unit, second_unit = coordinate_units
     result = simplex(
         [-2e-12 / first_unit, -1.0 / second_unit],
@@ -277,10 +524,27 @@ def test_simplex_coupled_optimum_is_invariant_under_row_and_coordinate_units(
 
 @pytest.mark.parametrize("row_unit", [1e-12, 1.0, 1e12])
 def test_simplex_constraint_implied_wide_ranges_preserve_material_costs(row_unit: float) -> None:
-    """A small slope over a range that only an inequality limits still reaches its vertex.
+    """A small slope over a range that only an inequality limits still reaches its
+    vertex.
 
-    The coordinate has no finite bound width, so its scale is one. The attainable-gain rule keeps
-    its small reduced cost material: the cost times the row-limited step is one objective unit.
+    Parameters
+    ----------
+    row_unit : float
+        Positive constraint-row multiplier: 1e-12, 1, or 1e12. Cases: ``1e-12``,
+        ``1.0``, ``1000000000000.0``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The coordinate has no finite bound width, so its scale is one. The attainable-
+    gain rule keeps its small reduced cost material: the cost times the row-limited
+    step is one objective unit.
+
+    Regression: Prevent inequality-limited wide ranges from hiding material objective improvement.
     """
     result = simplex(
         [-1e-12, -1.0],
@@ -298,10 +562,26 @@ def test_simplex_constraint_implied_wide_ranges_preserve_material_costs(row_unit
 
 
 def test_simplex_solves_finite_bounds_whose_width_overflows() -> None:
-    """min x on [-1e308, 1e308] is optimal at the lower bound, although upper - lower overflows.
+    """min x on [-1e308, 1e308] is optimal at the lower bound, although upper - lower
+    overflows.
 
-    The coordinate scale is max(|lower|, |upper|), and the solver scales before it shifts, so the
-    tableau keeps the finite range [0, 2].
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The coordinate scale is max(|lower|, |upper|), and the solver scales before it
+    shifts, so the tableau keeps the finite range [0, 2].
+
+    Scaling before shifting keeps the transformed interval [0, 2] finite even when
+    direct width subtraction overflows. The positive cost selects the finite lower
+    endpoint.
+
+    Regression: Prevent overflowing bound subtraction from rejecting finite endpoint optima.
     """
     result = simplex([1.0], 0.0, None, None, None, None, [-1e308], [1e308])
     assert result.status is OptimizationStatus.OPTIMAL
@@ -311,7 +591,24 @@ def test_simplex_solves_finite_bounds_whose_width_overflows() -> None:
 
 
 def test_simplex_reports_primal_feasibility_after_phase_two() -> None:
-    """Phase II ends report the primal check; a Phase I stop leaves feasibility unavailable."""
+    """Phase II ends report the primal check; a Phase I stop leaves feasibility
+    unavailable.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Phase two has a primal candidate to check even after a budget or unboundedness
+    stop. A phase-one infeasibility stop has not established a feasible real
+    candidate.
+
+    Regression: Prevent phase-one stops from inventing a final primal feasibility verdict.
+    """
     optimal = simplex([-1.0], 0.0, None, None, None, None, [0.0], [2.0])
     budget = simplex(
         [-1.0],
@@ -333,6 +630,66 @@ def test_simplex_reports_primal_feasibility_after_phase_two() -> None:
 
 
 @pytest.mark.parametrize(
+    ("candidate", "upper", "row", "tolerance", "feasible"),
+    [
+        (5e-7, 1.0, True, 1e-6, True),
+        (-0.1, 1e9, False, 1e-9, True),
+        (-2.0, 1e9, False, 1e-9, False),
+        (1.0 + 2.5e-6, 1.0, False, 1e-6, True),
+    ],
+    ids=["row-near-zero", "wide-lower-bound", "wide-lower-violation", "upper-bound-as-row"],
+)
+def test_final_feasibility_allowance_uses_the_coordinate_scale(
+    candidate: float, upper: float, row: bool, tolerance: float, feasible: bool
+) -> None:
+    """The final primal check scales every allowance by the bound width.
+
+    Parameters
+    ----------
+    candidate : float
+        One-variable final design in caller coordinates.
+    upper : float
+        Finite upper bound; the lower bound is zero, so the coordinate scale is ``upper``.
+    row : bool
+        True adds the inequality row ``x <= 0``.
+    tolerance : float
+        Positive relative tolerance of the check.
+    feasible : bool
+        Expected verdict of the final primal check.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A bound allowance is ``t * (s + |bound| + |x|)`` and a row allowance is
+    ``t * (|b| + |A| @ (|x| + s))`` with the bound width ``s``. On [0, 1] with t = 1e-6, the row
+    ``x <= 0`` allows about 1e-6, so x = 5e-7 passes. On [0, 1e9] with t = 1e-9, the lower bound
+    allows about 1, so x = -0.1 passes and x = -2 fails. The solver also checks a finite upper
+    bound as the row ``x <= u``; both checks allow 3e-6 at x = 1 + 2.5e-6 on [0, 1].
+
+    Regression: Prevent the final simplex check from changing these pass and fail verdicts.
+    """
+    bounds = Bounds(np.array([0.0]), np.array([upper]))
+    # The solver appends each finite upper bound as one inequality row.
+    inequalities = np.vstack(([[1.0]] if row else np.zeros((0, 1)), [[1.0]]))
+    rhs = np.array(([0.0] if row else []) + [upper])
+    message = _simplex_feasibility_message(
+        np.array([candidate]),
+        inequalities,
+        rhs,
+        np.zeros((0, 1)),
+        np.zeros(0),
+        bounds,
+        _simplex_coordinate_scale(bounds),
+        tolerance,
+    )
+    assert (message is None) is feasible
+
+
+@pytest.mark.parametrize(
     ("pivot_rule", "expected_point", "expected_objective"),
     [("dantzig", [0.0, 1.0], -2.0), ("bland", [1.0, 0.0], -1.0)],
 )
@@ -343,8 +700,30 @@ def test_pivot_rule_selects_the_documented_entering_column(
 ) -> None:
     """One pivot on min -x1 - 2*x2 over [0, 1]**2 shows which column each rule enters.
 
+    Parameters
+    ----------
+    pivot_rule : Literal['dantzig', 'bland']
+        Entering-column policy: Dantzig chooses the largest improvement; Bland
+        chooses the lowest improving index. Cases: ``'dantzig'``, ``'bland'``.
+    expected_point : list[float]
+        Analytic optimal or one-pivot partial design for the selected program.
+        Cases: ``[0.0, 1.0]``, ``[1.0, 0.0]``.
+    expected_objective : float
+        Analytic objective value after the single permitted pivot. Cases: ``-2.0``,
+        ``-1.0``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
     The Dantzig rule enters the largest reduced cost (x2). The Bland rule enters the
-    lowest-index improving column (x1). Both stop at the pivot budget with x still improvable.
+    lowest-index improving column (x1). Both stop at the pivot budget with x still
+    improvable.
+
+    Regression: Prevent the selected pivot rule from entering the wrong improving coordinate.
     """
     result = simplex(
         [-1.0, -2.0],
@@ -363,7 +742,23 @@ def test_pivot_rule_selects_the_documented_entering_column(
 
 
 def test_zero_pivot_budget_reports_an_incomplete_feasible_start() -> None:
-    """A zero budget leaves the feasible start unresolved when the objective can improve."""
+    """A zero budget leaves the feasible start unresolved when the objective can
+    improve.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The start is feasible, but its negative reduced cost still admits improvement.
+    Zero permitted pivots therefore cannot certify optimality.
+
+    Regression: Prevent a zero pivot budget from certifying an improvable starting design.
+    """
     result = simplex(
         [-1.0],
         0.0,
@@ -382,7 +777,22 @@ def test_zero_pivot_budget_reports_an_incomplete_feasible_start() -> None:
 
 
 def test_simplex_shares_one_budget_between_feasibility_and_optimization() -> None:
-    """A feasibility pivot cannot grant phase II a second independent budget."""
+    """A feasibility pivot cannot grant phase II a second independent budget.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The feasibility phase may spend the only pivot satisfying x + y = 1.
+    Optimization must use the remaining shared budget, which is then zero.
+
+    Regression: Prevent phase two from receiving a fresh budget after feasibility pivots.
+    """
     result = simplex(
         [0.0, -1.0],
         0.0,
@@ -401,7 +811,22 @@ def test_simplex_shares_one_budget_between_feasibility_and_optimization() -> Non
 
 
 def test_simplex_artificial_cleanup_consumes_the_remaining_pivot_budget() -> None:
-    """A zero artificial basic variable still needs a budgeted cleanup pivot."""
+    """A zero artificial basic variable still needs a budgeted cleanup pivot.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Removing a zero artificial basic variable still requires a pivot. One pivot
+    cannot both clean that basis and optimize the remaining free cost direction.
+
+    Regression: Prevent artificial-variable cleanup pivots from bypassing the shared work cap.
+    """
     limited = simplex(
         [0.0, -1.0],
         0.0,
@@ -432,7 +857,22 @@ def test_simplex_artificial_cleanup_consumes_the_remaining_pivot_budget() -> Non
 
 
 def test_simplex_scaled_coordinates_keep_one_total_pivot_budget() -> None:
-    """Coordinate conditioning grants no extra work after a bounded first pivot."""
+    """Coordinate conditioning grants no extra work after a bounded first pivot.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Each of the two coordinate improvements contributes one cost unit. Conditioning
+    changes their units but cannot supply the second pivot under a one-pivot cap.
+
+    Regression: Prevent coordinate scaling from granting additional pivots beyond the caller cap.
+    """
     result = simplex(
         [-1e-12, -1.0],
         0.0,

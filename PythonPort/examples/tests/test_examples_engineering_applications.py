@@ -25,17 +25,55 @@ from examples.application_examples.engineering_applications import (
 )
 
 
+def _straight_descent_height(x: np.ndarray) -> np.ndarray:
+    """Return the unit straight-descent height 1-x.
+
+    Parameters
+    ----------
+    x : np.ndarray
+        Finite real horizontal positions in [0,1], in metres, supplied as a NumPy array.
+
+    Returns
+    -------
+    np.ndarray
+        One absolute height per supplied horizontal position, preserving the input array
+        shape.
+
+    Notes
+    -----
+    Positions in [0,1] join height one to zero; the exact slide time is independent of grid
+    resolution.
+    """
+    return 1 - x
+
+
 @pytest.mark.parametrize("five_variables", [False, True])
 def test_crash_energy_balance_sign_and_force_order_match_hand_calculation(
     five_variables: bool,
 ) -> None:
-    """Kinetic energy is 0.5 * 2000 kg * (15.6 m/s)**2 = 243360 J for every row.
+    """Check both crash variants against independent energy and force calculations.
+
+    Parameters
+    ----------
+    five_variables : bool
+        Whether to evaluate the five-variable crash model instead of the two-force model.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Kinetic energy is 0.5 * 2000 kg * (15.6 m/s)**2 = 243360 J for every row.
 
     With 0.3 m strokes, absorption work is 0.3 * (F1 + F2): 240000, 330000, and 300000 J.
-    The balances are 3360 J (deficit), -86640 J (margin), and -56640 J (margin).
-    The peak acceleration is max(F1, F2) / 2000 kg. Rows one and two have F1 <= F2, so it is
-    F2 / 2000 kg: 250 and 300 m/s**2. Row three has F1 > F2, so it is 600000 N / 2000 kg =
-    300 m/s**2. The order signal F1 - F2 is positive only in row three.
+    The balances are 3360 J (deficit), -86640 J (margin), and -56640 J (margin). The peak
+    acceleration is max(F1, F2) / 2000 kg. Rows one and two have F1 <= F2, so it is F2 /
+    2000 kg: 250 and 300 m/s**2. Row three has F1 > F2, so it is 600000 N / 2000 kg = 300
+    m/s**2. The order signal F1 - F2 is positive only in row three.
+
+    Regression: crash variants disagreeing on response signs or peak-force selection.
     """
     forces = np.array([[300e3, 500e3], [500e3, 600e3], [600e3, 400e3]])
     if five_variables:
@@ -53,21 +91,47 @@ def test_crash_energy_balance_sign_and_force_order_match_hand_calculation(
 
 
 def test_five_variable_crash_uses_its_own_mass_and_strokes() -> None:
-    """Kinetic energy is 0.5 * 1500 kg * (15.6 m/s)**2 = 182520 J.
+    """Check that each five-variable crash row supplies its own mass and strokes.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Kinetic energy is 0.5 * 1500 kg * (15.6 m/s)**2 = 182520 J.
 
     Absorption work is 300000 N * 0.2 m + 400000 N * 0.4 m = 220000 J, so the balance is
     -37480 J. The peak acceleration is 400000 N / 1500 kg, and the order signal F1 - F2 is
     -100000 N.
+
+    Regression: five-variable crash rows using fixed mass or stroke parameters.
     """
     response = car_crash_5d([[300e3, 400e3, 1500.0, 0.2, 0.4]], 15.6)
     assert_allclose(response, [[-37_480.0, 400e3 / 1500.0, -100e3]], rtol=1e-12)
 
 
 def test_five_variable_crash_with_zero_stroke_keeps_its_force_in_the_peak_acceleration() -> None:
-    """A zero first stroke absorbs no work: 0.5 * 2000 * 10**2 - 400000 * 0.5 = -100000 J.
+    """Keep a zero-stroke section's load in the peak-acceleration calculation.
 
-    The first force is still the larger one, so the peak acceleration is 500000 N / 2000 kg =
-    250 m/s**2, and the order signal is 100000 N.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A zero first stroke absorbs no work: 0.5 * 2000 * 10**2 - 400000 * 0.5 = -100000 J.
+
+    The first force is still the larger one, so the peak acceleration is 500000 N / 2000 kg
+    = 250 m/s**2, and the order signal is 100000 N.
+
+    Regression: zero-stroke loads disappearing from peak acceleration.
     """
     response = car_crash_5d([[500e3, 400e3, 2000.0, 0.0, 0.5]], 10.0)
     assert_allclose(response, [[-100e3, 250.0, 100e3]], rtol=1e-12, atol=0.0)
@@ -75,6 +139,24 @@ def test_five_variable_crash_with_zero_stroke_keeps_its_force_in_the_peak_accele
 
 @pytest.mark.parametrize("five_variables", [False, True])
 def test_empty_crash_batch_returns_three_response_columns(five_variables: bool) -> None:
+    """Keep the response-column contract for empty crash batches.
+
+    Parameters
+    ----------
+    five_variables : bool
+        Whether to evaluate the five-variable crash model instead of the two-force model.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Zero input rows still require energy, acceleration, and force-order output columns.
+
+    Regression: empty crash batches losing their three response columns.
+    """
     if five_variables:
         response = car_crash_5d(np.empty((0, 5)), 15.6)
     else:
@@ -98,7 +180,31 @@ def test_two_variable_crash_rejects_inputs_outside_the_physical_ranges(
     parameters: list[float],
     token: str,
 ) -> None:
-    """Forces and speed must be nonnegative; mass and both critical displacements positive."""
+    """Forces and speed must be nonnegative; mass and both critical displacements positive.
+
+    Parameters
+    ----------
+    forces : list[list[float]]
+        Two-force design rows containing the selected invalid load, or valid loads for an
+        invalid parameter case.
+    parameters : list[float]
+        Crash parameters [mass,stroke1,stroke2,speed], with one invalid physical value in
+        the selected case.
+    token : str
+        Expected identifying text in the input-specific error message.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Positive mass keeps acceleration defined. Nonnegative forces and speed, with positive
+    section strokes, define the two-section crash model.
+
+    Regression: nonphysical forces, mass, strokes, or speed reaching the two-variable crash model.
+    """
     with pytest.raises(ValueError, match=token):
         car_crash_2d(forces, parameters)
 
@@ -119,7 +225,31 @@ def test_five_variable_crash_rejects_inputs_outside_the_physical_ranges(
     speed: float,
     token: str,
 ) -> None:
-    """Forces, critical displacements, and speed must be nonnegative; mass must be positive."""
+    """Forces, critical displacements, and speed must be nonnegative; mass must be positive.
+
+    Parameters
+    ----------
+    design : list[float]
+        Five-variable crash row [F1,F2,mass,stroke1,stroke2] for the selected physical-range
+        or overflow case.
+    speed : float
+        Initial speed in metres per second, valid or deliberately invalid for the selected
+        case.
+    token : str
+        Expected identifying text in the input-specific error message.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Mass is the acceleration divisor and must be positive. A zero stroke is permitted here
+    because it absorbs zero work.
+
+    Regression: nonphysical row variables or speed reaching the five-variable crash model.
+    """
     with pytest.raises(ValueError, match=token):
         car_crash_5d([design], speed)
 
@@ -138,16 +268,57 @@ def test_crash_response_that_is_not_finite_raises_error_naming_it(
     speed: float,
     quantity: str,
 ) -> None:
+    """Name the crash response that exceeds the finite double range.
+
+    Parameters
+    ----------
+    design : list[float]
+        Five-variable crash row [F1,F2,mass,stroke1,stroke2] for the selected physical-range
+        or overflow case.
+    speed : float
+        Initial speed in metres per second, valid or deliberately invalid for the selected
+        case.
+    quantity : str
+        Expected response name in the overflow diagnostic: energy balance or peak
+        acceleration.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The controlled energy and acceleration cases exceed float64 capacity despite finite
+    inputs. Energy 0.5*2000*(1e160)**2 is 1e323 joules, beyond float64. Acceleration 1e10/1e-300 is
+    1e310 metres per second squared.
+
+    Regression: overflowing crash responses returning infinity without a quantity-specific error.
+    """
     with pytest.raises(ValueError, match=quantity):
         car_crash_5d([design], speed)
 
 
 def test_crash_feasible_box_matches_the_hand_calculation() -> None:
-    """Parameters [2, 1, 1, 2] and limit 10 give E = 4 J, M = 20 N, and the box [0, 10; 10, 20].
+    """Check the analytic crash box and its seed against a hand calculation.
 
-    The first area quadratic stops at u = E/d2 = 4 with area (4 - 0)*(20 - 4) = 64. The second
-    quadratic u*(20 - u) peaks at u = 10 with area 100, so the box spans F1 in [0, 10] and F2 in
-    [10, 20]. Its center is a feasible seed.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Parameters [2, 1, 1, 2] and limit 10 give E = 4 J, M = 20 N, and the box [0, 10; 10,
+    20].
+
+    The first area quadratic stops at u = E/d2 = 4 with area (4 - 0)*(20 - 4) = 64. The
+    second quadratic u*(20 - u) peaks at u = 10 with area 100, so the box spans F1 in [0,
+    10] and F2 in [10, 20]. Its center is a feasible seed.
+
+    Regression: analytic crash geometry choosing the wrong force box or an infeasible seed.
     """
     geometry = car_crash_feasible_geometry([2.0, 1.0, 1.0, 2.0], 10.0)
     assert_allclose(geometry.box, [[0.0, 10.0], [10.0, 20.0]], atol=1e-12)
@@ -161,8 +332,19 @@ def test_crash_feasible_box_matches_the_hand_calculation() -> None:
 def test_crash_feasible_vertices_box_corners_and_seed_satisfy_every_requirement() -> None:
     """Every polygon vertex, box corner, and the seed meet the three crash requirements.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
     The requirements are energy balance <= 0, peak acceleration <= 32 g, and F1 - F2 <= 0.
     Vertices and corners lie on the boundary, so the tolerance allows rounding.
+
+    Regression: reported crash geometry including boundary points that violate requirements.
     """
     parameters = [2000.0, 0.3, 0.3, 15.6]
     geometry = car_crash_feasible_geometry(parameters, 32.0 * 9.81)
@@ -175,30 +357,132 @@ def test_crash_feasible_vertices_box_corners_and_seed_satisfy_every_requirement(
 
 
 def test_unreachable_crash_acceleration_limit_raises() -> None:
-    """A limit of 1 m/s**2 permits 2000 N, less than the equal force 243360 J / 0.6 m."""
+    """A limit of 1 m/s**2 permits 2000 N, less than the equal force 243360 J / 0.6 m.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The acceleration cap limits both loads to 2000 newtons. Their maximum absorbed work is
+    less than the initial kinetic energy.
+
+    Regression: incompatible crash requirements returning a nonempty feasible region.
+    """
     with pytest.raises(ValueError, match="empty"):
         car_crash_feasible_geometry([2000.0, 0.3, 0.3, 15.6], 1.0)
 
 
 @pytest.mark.parametrize("count", [2, 5, 17, 101])
 def test_straight_bead_descent_is_grid_independent(count: int) -> None:
-    """The launch singularity integrates to the formula-based straight-slope time."""
-    value = bead_slide_time([lambda x: 1 - x], [1, 1, count])
+    """The launch singularity integrates to the formula-based straight-slope time.
+
+    Parameters
+    ----------
+    count : int
+        Supported straight-descent integration point count, one of 2, 5, 17, or 101.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Conservation of energy gives 2/sqrt(9.8) seconds on the unit straight descent.
+
+    Regression: launch-point integration making straight-slope travel time depend on grid size.
+    """
+    value = bead_slide_time([_straight_descent_height], [1, 1, count])
     np.testing.assert_allclose(value, [2 / np.sqrt(9.8)], rtol=2e-14)
 
 
 def test_bead_requires_consistent_endpoints_and_respects_rest() -> None:
-    """Endpoint mismatches fail; a flat launch cannot supply initial energy."""
+    """Endpoint mismatches fail; a flat launch cannot supply initial energy.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A bead released from rest has zero speed until height decreases.
+
+    Regression: inconsistent endpoints being accepted or a flat launch producing finite travel time.
+    """
+
+    def shallow_height(x: np.ndarray) -> np.ndarray:
+        """Return the straight height 1-x/2 with the wrong final endpoint.
+
+        Parameters
+        ----------
+        x : np.ndarray
+            Finite real horizontal positions in [0,1], in metres, supplied as a NumPy array.
+
+        Returns
+        -------
+        np.ndarray
+            One absolute height per input position, preserving the input shape.
+
+        Notes
+        -----
+        At x=1 the height is 0.5, so this curve cannot satisfy the requested zero terminal
+        height.
+        """
+        return 1 - x / 2
+
+    def flat_launch_height(x: np.ndarray) -> np.ndarray:
+        """Return a curve with an initial flat segment followed by a linear drop.
+
+        Parameters
+        ----------
+        x : np.ndarray
+            Finite real horizontal positions in [0,1], in metres, supplied as a NumPy array.
+
+        Returns
+        -------
+        np.ndarray
+            Heights one for x at most 0.25, followed by (1-x)/0.75.
+
+        Notes
+        -----
+        A bead released from rest cannot cross the initial constant-height segment, so total
+        travel time is infinite.
+        """
+        return np.where(x <= 0.25, 1.0, (1 - x) / 0.75)
+
     with pytest.raises(ValueError, match="endpoints"):
-        bead_slide_time([lambda x: 1 - x], [1, 2, 17])
+        bead_slide_time([_straight_descent_height], [1, 2, 17])
     with pytest.raises(ValueError, match="endpoints"):
-        bead_slide_time([lambda x: 1 - x / 2], [1, 1, 17])
-    value = bead_slide_time([lambda x: np.where(x <= 0.25, 1.0, (1 - x) / 0.75)], [1, 1, 5])
+        bead_slide_time([shallow_height], [1, 1, 17])
+    value = bead_slide_time([flat_launch_height], [1, 1, 5])
     assert np.isposinf(value[0])
 
 
 def test_cycloid_refinement_approaches_analytic_time() -> None:
-    """Refining the sampled polyline converges toward the independent cycloid solution."""
+    """Refining the sampled polyline converges toward the independent cycloid solution.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A sampled curve is integrated as straight segments. Adding segments reduces its
+    geometric approximation error against the analytic travel time.
+
+    Regression: bead-time refinement diverging from the analytic cycloid reference.
+    """
     curve = solve_brachistochrone(1, 1)
     coarse = bead_slide_time([curve.absolute_height], [1, 1, 21])[0]
     fine = bead_slide_time([curve.absolute_height], [1, 1, 1001])[0]
@@ -208,7 +492,24 @@ def test_cycloid_refinement_approaches_analytic_time() -> None:
 
 @pytest.mark.parametrize("endpoint", [(1.0, 0.01), (0.01, 1.0), (10.0, 5.0)])
 def test_bracketed_cycloid_joins_shallow_and_steep_endpoints(endpoint: tuple[float, float]) -> None:
-    """Physical angle and radius solve the endpoint equations without a guess."""
+    """Physical angle and radius solve the endpoint equations without a guess.
+
+    Parameters
+    ----------
+    endpoint : tuple[float, float]
+        Positive finite horizontal distance and vertical drop, in metres.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The endpoint equations require positive radius and a terminal angle in the first arch.
+
+    Regression: cycloid solving missing endpoints or using nonphysical parameters.
+    """
     result = solve_brachistochrone(*endpoint)
     assert result.radius > 0.0
     assert 0.0 < result.terminal_angle < 2.0 * np.pi
@@ -229,7 +530,18 @@ def test_bracketed_cycloid_joins_shallow_and_steep_endpoints(endpoint: tuple[flo
 def test_fastest_descent_stays_on_first_arch_for_multiple_arch_endpoint() -> None:
     """The physical reference beats the radius-one, three-pi cycloid to the same endpoint.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
     A later arch also joins this endpoint. Its extra rotation takes additional time.
+
+    Regression: the fastest-descent solver selecting a slower later cycloid arch.
     """
     result = solve_brachistochrone(3.0 * np.pi, 2.0)
     assert 0.0 < result.terminal_angle < 2.0 * np.pi
@@ -248,9 +560,23 @@ def test_fastest_descent_stays_on_first_arch_for_multiple_arch_endpoint() -> Non
 def test_steep_cycloid_height_and_slide_follow_vertical_limit(horizontal_distance: float) -> None:
     """Near-vertical cycloids interpolate finite heights and approach vertical free fall.
 
+    Parameters
+    ----------
+    horizontal_distance : float
+        Near-vertical horizontal distance, either 1e-5 or 1e-6 metres, for a one-metre drop.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
     Small-angle cycloids have drop proportional to horizontal position to power 2/3.
-    Corrections scale with the squared endpoint aspect ratio. The height tolerance
-    also allows cubic interpolation error. Travel time approaches sqrt(2*height/gravity).
+    Corrections scale with the squared endpoint aspect ratio. The height tolerance also
+    allows cubic interpolation error. Travel time approaches sqrt(2*height/gravity).
+
+    Regression: small-angle cancellation corrupting near-vertical heights or travel times.
     """
     solution = solve_brachistochrone(horizontal_distance, 1.0)
     positions = horizontal_distance * np.array([[0.0, 0.5, 1.0]])
@@ -266,8 +592,19 @@ def test_steep_cycloid_height_and_slide_follow_vertical_limit(horizontal_distanc
 def test_small_angle_endpoint_residual_matches_analytic_cycloid() -> None:
     """A radius of 1e12 metres and angle of 1e-6 radians retain the analytic endpoint.
 
-    The literals evaluate the analytic cycloid equations at high precision.
-    The tolerance allows an endpoint rounding error of 1e-13 metres.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The literals evaluate the analytic cycloid equations at high precision. The tolerance
+    allows an endpoint rounding error of 1e-13 metres.
+
+    Regression: small-angle subtraction losing the analytic cycloid endpoint.
     """
     residual = brachistochrone_endpoint_error(
         [1e12, 1e-6], [1.6666666666665833e-7, 0.4999999999999583]
@@ -287,21 +624,55 @@ def test_small_angle_endpoint_residual_matches_analytic_cycloid() -> None:
 def test_horizontal_factor_is_accurate_across_the_series_threshold(
     angle: float, reference: float
 ) -> None:
-    """With radius one, the horizontal residual is ``(theta - sin(theta)) - x``.
+    """Check horizontal cycloid accuracy across the series-to-subtraction threshold.
+
+    Parameters
+    ----------
+    angle : float
+        Positive cycloid angle in radians, selected on either side of the numerical series
+        threshold.
+    reference : float
+        Independent high-precision value of angle minus sin(angle), rounded to double
+        precision.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    With radius one, the horizontal residual is ``(theta - sin(theta)) - x``.
 
     The references are ``theta - sin(theta)`` from 50-digit arithmetic, rounded to double.
     Angle 2e-3 lay just above the former 1e-3 threshold, where direct subtraction kept only
-    9 to 10 digits. Angle 0.999 uses the series, and angles 1 and 1.5 use direct subtraction.
+    9 to 10 digits. Angle 0.999 uses the series, and angles 1 and 1.5 use direct
+    subtraction.
+
+    Regression: the series-to-subtraction transition losing significant horizontal endpoint digits.
     """
     residual = brachistochrone_endpoint_error([1.0, angle], [reference, 0.0])
     assert abs(residual[0]) <= 4.0 * np.finfo(float).eps * reference
 
 
 def test_endpoint_residuals_are_signed() -> None:
-    """Radius one and angle one end at (1 - sin 1, 1 - cos 1), short of the endpoint (4, 2).
+    """Retain the direction of both cycloid endpoint errors.
 
-    The horizontal residual (1 - sin 1) - 4 is negative. The vertical residual
-    2 - (1 - cos 1) = 1 + cos 1 is positive. Squared residuals would lose both signs.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Radius one and angle one end at (1 - sin 1, 1 - cos 1), short of the endpoint (4, 2).
+
+    The horizontal residual (1 - sin 1) - 4 is negative. The vertical residual 2 - (1 - cos
+    1) = 1 + cos 1 is positive. Squared residuals would lose both signs.
+
+    Regression: squared endpoint residuals erasing the direction of cycloid errors.
     """
     residual = brachistochrone_endpoint_error([1.0, 1.0], [4.0, 2.0])
     np.testing.assert_allclose(
@@ -310,6 +681,21 @@ def test_endpoint_residuals_are_signed() -> None:
 
 
 def test_brachistochrone_rejects_nonfinite_endpoints() -> None:
-    """The endpoint solve requires finite positive distances."""
+    """The endpoint solve requires finite positive distances.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The bracketed endpoint equations require finite positive distances. An infinite endpoint
+    cannot define a finite cycloid reference.
+
+    Regression: nonfinite endpoint distances entering the bracketed cycloid solve.
+    """
     with pytest.raises(ValueError, match="endpoint"):
         solve_brachistochrone(np.inf, 1.0)

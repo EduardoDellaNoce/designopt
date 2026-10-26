@@ -8,7 +8,7 @@ Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
-from typing import Any
+from typing import NoReturn
 
 import numpy as np
 import pytest
@@ -35,7 +35,23 @@ from designopt.point.workflow_wrappers import nonlinear_constraint_violation
 
 
 def test_multiobjective_scalarization_and_penalty_record() -> None:
-    """Evaluator retains raw objectives while exposing one merit value."""
+    """Evaluator retains raw objectives while exposing one merit value.
+
+    Regression: Scalarization and penalties must preserve raw objectives and count every evaluated
+    row.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    At x = 1, weighted objectives sum to five and the squared excess 0.25 is divided by
+    penalty_constant two.
+    """
 
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: np.column_stack((points[:, 0], points[:, 0] ** 2)),
@@ -61,7 +77,22 @@ def test_multiobjective_scalarization_and_penalty_record() -> None:
 
 
 def test_objective_meta_terms_derive_limit_normalization() -> None:
-    """Only limit penalties are normalized using the available finite limit scale."""
+    """Only limit penalties are normalized using the available finite limit scale.
+
+    Regression: Limit normalization must not rescale raw or nominal objective terms.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Only limit violations divide by their finite target scale; raw weights and nominal
+    distances keep their own units.
+    """
 
     values = np.array([[2.0, 5.0], [4.0, 1.0]])
     options = ScalarizationOptions(
@@ -85,7 +116,22 @@ def test_objective_meta_terms_derive_limit_normalization() -> None:
 
 
 def test_log_barrier_marks_boundary_and_infeasible_values() -> None:
-    """The strict logarithmic barrier is infinite at and beyond zero."""
+    """The strict logarithmic barrier is infinite at and beyond zero.
+
+    Regression: The strict logarithmic barrier must reject boundary and infeasible residuals.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The barrier -log(-c) is finite only for c < 0 and tends to positive infinity at the
+    boundary.
+    """
 
     result = logarithmic_barrier(np.array([[-2.0, -1.0, 0.0, 1.0]]))
     assert_allclose(result[0, :2], np.array([-np.log(2.0), 0.0]))
@@ -93,7 +139,22 @@ def test_log_barrier_marks_boundary_and_infeasible_values() -> None:
 
 
 def test_scalarization_snapshots_caller_weights() -> None:
-    """Changing caller storage cannot change an existing scalarization policy."""
+    """Changing caller storage cannot change an existing scalarization policy.
+
+    Regression: Scalarization weights must not alias mutable caller storage.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Copying the policy weights preserves the weighted value 2*1 + 3*2 = 8 after caller
+    mutation.
+    """
     weights = np.array([2.0, 3.0])
     options = ScalarizationOptions(weights=weights)
     weights[:] = 100.0
@@ -101,14 +162,48 @@ def test_scalarization_snapshots_caller_weights() -> None:
 
 
 @pytest.mark.parametrize("kwargs", [dict(normalization=[-1.0]), dict(lower=[2.0], upper=[1.0])])
-def test_violation_scalarization_rejects_reversed_sign_policy(kwargs: dict[str, Any]) -> None:
-    """Reject target or divisor settings that reward a larger positive violation."""
+def test_violation_scalarization_rejects_reversed_sign_policy(
+    kwargs: dict[str, list[float]],
+) -> None:
+    """Reject target or divisor settings that reward a larger positive violation.
+
+    Regression: Invalid sign or target ordering must not reward larger violations.
+
+    Parameters
+    ----------
+    kwargs : dict[str, list[float]]
+        Policy keyword values or additional callback arguments supplied by this case.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A positive divisor preserves penalty monotonicity, and lower targets must not exceed
+    upper targets.
+    """
     with pytest.raises(ValueError, match=r"normalization|lower"):
         ScalarizationOptions(**kwargs)
 
 
 def test_violation_merit_is_monotone_with_positive_weight_and_divisor() -> None:
-    """A hand-calculated upper-target excess grows with the violating output."""
+    """A hand-calculated upper-target excess grows with the violating output.
+
+    Regression: Positive violation weights and divisors must preserve monotone merit growth.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The upper excess is 2*(f - 1)/4, giving one-half and one for the two violating outputs.
+    """
     options = ScalarizationOptions(weights=[2.0], upper=[1.0], normalization=[4.0])
     np.testing.assert_allclose(
         scalarize_linear(np.array([[2.0], [3.0]]), options), [0.5, 1.0], atol=1e-12
@@ -118,6 +213,17 @@ def test_violation_merit_is_monotone_with_positive_weight_and_divisor() -> None:
 def test_missing_objective_column_rejects_but_explicit_zero_is_valid() -> None:
     """A missing output differs from a caller's valid constant-zero objective.
 
+    Regression: Missing objective columns must not be accepted as a measured zero objective.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     An empty output group means unavailable data. A numeric zero is a valid measured
     objective.
     """
@@ -134,17 +240,42 @@ def test_missing_objective_column_rejects_but_explicit_zero_is_valid() -> None:
 def test_empty_objective_batch_returns_aligned_values_and_no_records(dimension: int) -> None:
     """Return aligned empty values and no records for either valid design width.
 
-    A vectorized objective can receive an empty batch and return known output columns.
-    With no design rows, those columns do not create values or retained records.
+    Regression: Empty objective batches must not create records or lose output alignment.
 
     Parameters
     ----------
     dimension : int
-        Number of design variables in the controlled problem.
+        Number of design variables in the controlled problem. Cases: ``1``, ``2``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A vectorized objective can receive an empty batch and return known output columns. With
+    no design rows, those columns do not create values or retained records.
     """
 
-    def empty_objective(points: np.ndarray) -> np.ndarray:
-        """Accept only the zero-row batch and expose two known objective columns."""
+    def empty_objective(points: FloatArray) -> FloatArray:
+        """Accept only the zero-row batch and expose two known objective columns.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        FloatArray
+            Numerical result ``np.empty((0, 2))``.
+
+        Notes
+        -----
+        Only shape (0, dimension) is accepted; the two-column response declares schema without
+        supplying any objective row.
+        """
         assert points.shape == (0, dimension)
         return np.empty((0, 2))
 
@@ -159,9 +290,40 @@ def test_empty_objective_batch_returns_aligned_values_and_no_records(dimension: 
 
 
 def test_penalty_factor_and_single_column_policy_match_literal_merit() -> None:
-    """Penalty divisors and multiplier terms match the documented numeric formula."""
+    """Penalty divisors and multiplier terms match the documented numeric formula.
 
-    def scalarizer(values: np.ndarray) -> np.ndarray:
+    Regression: Penalty factors and multiplier terms must follow the literal documented merit
+    formula.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The merit is 3 + 4/4 + 2*2 + 3*2 = 14; a single objective column bypasses scalarization.
+    """
+
+    def scalarizer(values: FloatArray) -> NoReturn:
+        """Reject scalarizer invocation for an already scalar objective.
+
+        Parameters
+        ----------
+        values : FloatArray
+            Numerical values consumed by the callback or supplied by the parametrized case.
+
+        Returns
+        -------
+        NoReturn
+            Does not return. Raises AssertionError if this forbidden callback is invoked.
+
+        Notes
+        -----
+        The callback intentionally raises; one objective column needs no scalarization.
+        """
         raise AssertionError("single-column scalarizer should not run")
 
     problem = OptimizationProblem(
@@ -181,18 +343,84 @@ def test_penalty_factor_and_single_column_policy_match_literal_merit() -> None:
 
 
 def test_values_only_merits_keep_scalarization_constraint_terms_and_counts() -> None:
-    """Two analytic rows retain the configured merit and all observed callback work."""
+    """Two analytic rows retain the configured merit and all observed callback work.
+
+    Regression: Values-only evaluation must retain scalarization, constraint terms, and complete
+    work counts.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The configured objective and residual formulas give merits 0.125 and 6.625 through both
+    evaluator routes.
+    """
     observed = {"objective": 0, "constraints": 0}
 
     def objective(points: FloatArray) -> FloatArray:
+        """Count objective rows and return the columns x and 2*x.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        FloatArray
+            Numerical result ``np.column_stack((points[:, 0], 2 * points[:, 0]))``.
+
+        Notes
+        -----
+        Both columns contribute to the configured scalar merit and retain their sample
+        alignment.
+        """
         observed["objective"] += len(points)
         return np.column_stack((points[:, 0], 2 * points[:, 0]))
 
     def inequality(points: FloatArray) -> FloatArray:
+        """Count constraint rows and return inequality residual x - 1.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        FloatArray
+            Numerical result ``points[:, 0] - 1.0``.
+
+        Notes
+        -----
+        A positive residual violates x <= 1 and contributes to the configured penalty and
+        multiplier terms.
+        """
         observed["constraints"] += len(points)
         return points[:, 0] - 1.0
 
     def equality(points: FloatArray) -> FloatArray:
+        """Count constraint rows and return equality residual x - 0.5.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        FloatArray
+            Numerical result ``points[:, 0] - 0.5``.
+
+        Notes
+        -----
+        The equality contributes its signed multiplier and squared residual penalty.
+        """
         observed["constraints"] += len(points)
         return points[:, 0] - 0.5
 
@@ -218,10 +446,27 @@ def test_values_only_merits_keep_scalarization_constraint_terms_and_counts() -> 
 
 @pytest.mark.parametrize("value", [np.nan, -np.inf, 1j])
 def test_penalized_values_reject_undefined_arithmetic(value: float | complex) -> None:
-    """Explicit rejection values still reject undefined, negative-infinite, and complex results.
+    """Explicit rejection values still reject undefined, negative-infinite, and complex
+    results.
 
-    Positive infinity excludes designs from a strict barrier domain.
-    The other values cannot rank designs.
+    Regression: Explicit barrier-value wrappers must reject NaN, negative infinity, and complex
+    arithmetic.
+
+    Parameters
+    ----------
+    value : float | complex
+        Invalid scalar placed in the marked objective array. Cases: ``np.nan``,
+        ``-np.inf``, ``1j``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Positive infinity excludes designs from a strict barrier domain. The other values cannot
+    rank designs.
     """
     with pytest.raises((TypeError, ValueError), match="penalized objective"):
         PenalizedObjectiveValues(np.array([value]))
@@ -231,6 +476,22 @@ def test_penalized_values_reject_undefined_arithmetic(value: float | complex) ->
 def test_marked_barrier_rejection_survives_each_evaluator_route(route: str) -> None:
     """A marked positive infinity stays a rejection, while a raw positive infinity is invalid.
 
+    Regression: Evaluator routes must preserve marked barrier rejection while rejecting raw infinite
+    outputs.
+
+    Parameters
+    ----------
+    route : str
+        Evaluator route selected from evaluate, values, and scalar. Cases: ``'evaluate'``,
+        ``'values'``, ``'scalar'``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     Model outputs must be finite. Only an explicitly marked value excludes a barrier design.
     """
     marked = OptimizationProblem(
@@ -241,7 +502,26 @@ def test_marked_barrier_rejection_survives_each_evaluator_route(route: str) -> N
     raw = OptimizationProblem(lambda points: np.full(len(points), np.inf), [[0.5]], marked.bounds)
 
     def merits(problem: OptimizationProblem, rows: list[list[float]]) -> FloatArray:
-        """Return one merit per row through the selected evaluator route."""
+        """Return one merit per row through the selected evaluator route.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Controlled optimization problem whose objective and constraints the callback
+            consumes.
+        rows : list[list[float]]
+            Finite design rows submitted through the selected evaluator route.
+
+        Returns
+        -------
+        FloatArray
+            one merit per row through the selected evaluator route.
+
+        Notes
+        -----
+        The captured route selects record-producing, values-only, or scalar evaluation. Explicit
+        positive-infinity rejection must retain the same meaning through each route.
+        """
         evaluator = ObjectiveEvaluator(problem)
         if route == "evaluate":
             values, records = evaluator.evaluate(rows)
@@ -265,7 +545,25 @@ def test_marked_barrier_rejection_survives_each_evaluator_route(route: str) -> N
 def test_custom_merit_rejects_nan_and_bad_shapes(name: str) -> None:
     """Invalid custom policies fail before poisoning scalar merits or histories.
 
+    Regression: Custom merit policies must reject NaN and incompatible residual shapes.
+
+    Parameters
+    ----------
+    name : str
+        Merit-policy or weight option whose validation the case exercises. Cases:
+        ``'inequality_penalty'``, ``'equality_penalty'``, ``'inequality_barrier'``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     A positive penalty constant makes the policies active in a scalar evaluation.
+
+    An active policy must return one valid value per supplied residual without changing its
+    matrix shape.
     """
     problem = OptimizationProblem(
         lambda x: x[:, 0] ** 2,
@@ -287,7 +585,22 @@ def test_custom_merit_rejects_nan_and_bad_shapes(name: str) -> None:
 
 
 def test_overflowing_squared_penalty_gives_positive_infinite_merit() -> None:
-    """The square of the inequality residual 1e200 overflows, so the penalty saturates to +inf."""
+    """The square of the inequality residual 1e200 overflows, so the penalty saturates to +inf.
+
+    Regression: Overflowing squared violations must become rejecting positive-infinite merit.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The positive square of 1e200 exceeds float64; saturation cannot create a favorable
+    finite objective.
+    """
     problem = OptimizationProblem(
         lambda x: x[:, 0] ** 2,
         [[1.0]],
@@ -299,10 +612,41 @@ def test_overflowing_squared_penalty_gives_positive_infinite_merit() -> None:
 
 
 def test_zero_penalty_constant_skips_penalty_policies_in_scalar_evaluation() -> None:
-    """With penalty_constant zero, the merit of x = 1 is the objective 1; no policy runs."""
+    """With penalty_constant zero, the merit of x = 1 is the objective 1; no policy runs.
+
+    Regression: A zero penalty constant must not invoke penalty policies.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    When penalties are disabled, the scalar merit is only x**2 and the injected policy has
+    no work.
+    """
     calls: list[str] = []
 
     def penalty(residuals: FloatArray) -> FloatArray:
+        """Record an unexpected penalty-policy call and return a zero residual matrix.
+
+        Parameters
+        ----------
+        residuals : FloatArray
+            Sample-major constraint residual matrix accepted by the injected penalty policy.
+
+        Returns
+        -------
+        FloatArray
+            Numerical result ``np.zeros_like(residuals)``.
+
+        Notes
+        -----
+        With penalty_constant zero, scalar evaluation must never invoke this callback.
+        """
         calls.append("penalty")
         return np.zeros_like(residuals)
 
@@ -319,7 +663,25 @@ def test_zero_penalty_constant_skips_penalty_policies_in_scalar_evaluation() -> 
 
 @pytest.mark.parametrize("name", ["inequality_merit_weight", "equality_merit_weight"])
 def test_negative_merit_weight_is_rejected(name: str) -> None:
-    """A negative merit weight would reward violation, so the options reject it."""
+    """A negative merit weight would reward violation, so the options reject it.
+
+    Regression: Negative merit weights must fail rather than reward constraint violation.
+
+    Parameters
+    ----------
+    name : str
+        Merit-policy or weight option whose validation the case exercises. Cases:
+        ``'inequality_merit_weight'``, ``'equality_merit_weight'``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Nonnegative violation weights preserve the ordering of satisfied and violated designs.
+    """
     with pytest.raises(ValueError, match="nonnegative"):
         EvaluationOptions(**{name: -3.0})
 
@@ -327,7 +689,21 @@ def test_negative_merit_weight_is_rejected(name: str) -> None:
 def test_default_equality_violation_weight_and_explicit_weight_follow_normalized_residuals() -> (
     None
 ):
-    """One normalized equality output group has the same default weight as an inequality."""
+    """One normalized equality output group has the same default weight as an inequality.
+
+    Regression: Default equality violation weighting must count normalized residual columns.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The default gives 2 + 3**2 = 11; explicit equality factor two gives 2 + 2*3**2 = 20.
+    """
     constraints = NonlinearConstraints(
         inequality=lambda x: np.full(len(x), 2.0), equality=lambda x: np.full(len(x), 3.0)
     )
@@ -338,8 +714,22 @@ def test_default_equality_violation_weight_and_explicit_weight_follow_normalized
 
 
 def test_nonlinear_violation_combines_positive_inequalities_and_equality_residuals() -> None:
-    """Positive inequality residuals contribute linear violations. Equality residuals contribute
-    weighted squares.
+    """Positive inequality residuals contribute linear violations. Equality residuals
+    contribute weighted squares.
+
+    Regression: Combined constraint violation must preserve positive inequality excess and weighted
+    equality squares.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    At (3, 5), the residuals are two and three, so the total is 2 + 10*3**2 = 92.
     """
 
     constraints = NonlinearConstraints(
@@ -354,7 +744,23 @@ def test_nonlinear_violation_combines_positive_inequalities_and_equality_residua
 
 
 def test_constraint_callback_normalizes_residual_channels() -> None:
-    """A single callback keeps residual rows and represents the absent equality output group."""
+    """A single callback keeps residual rows and represents the absent equality output group.
+
+    Regression: Single constraint callbacks must preserve residual rows and the absent equality
+    channel.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Two requested designs produce two inequality rows and an equality matrix with shape (2,
+    0).
+    """
 
     inequality, equality, single = evaluate_optimization_constraint(
         lambda points, offset: points[:, [0]] - offset,

@@ -18,7 +18,22 @@ from designopt.point.problem import NonlinearConstraints
 
 
 def test_instance_loggers_preserve_exact_calls_and_flattened_history() -> None:
-    """Independent logger instances retain separate call histories."""
+    """Independent logger instances retain separate call histories.
+
+    Regression: Call boundaries and flattened objective or residual rows must stay aligned.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Concatenation changes the history layout, while each callback retains its original batch
+    boundary.
+    """
 
     objective = ObjectiveLogger(lambda points: np.sum(points**2, axis=1))
     objective(np.array([[1.0, 2.0], [3.0, 4.0]]))
@@ -36,7 +51,22 @@ def test_instance_loggers_preserve_exact_calls_and_flattened_history() -> None:
 
 
 def test_standalone_logger_preserves_scalar_and_sample_major_values() -> None:
-    """Real callback outputs retain their scalar or matrix return layout."""
+    """Real callback outputs retain their scalar or matrix return layout.
+
+    Regression: Logging must not change scalar returns or sample-major callback values.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    One output row belongs to each design row; logging stores evidence without changing the
+    callback result.
+    """
     scalar = ObjectiveLogger(lambda points: 3.0)
     assert scalar(np.array([2.0])) == pytest.approx(3.0, abs=1e-12)
     vectorized = ObjectiveLogger(lambda points: points * 2.0)
@@ -51,13 +81,25 @@ def test_objective_logger_retains_actual_rows_and_resets_for_reuse(
 ) -> None:
     """Preserve retained values and total evaluated rows through reset and reuse.
 
-    A retention limit discards earlier calls without reducing the evaluation count.
-    Reset clears evidence and counters while retaining the objective and limit.
+    Regression: History truncation must not undercount work or leave stale rows after reset.
 
     Parameters
     ----------
-    history_limit : int or None
-        Retain one call, no call, or every call when None.
+    history_limit : int | None
+        Retain one call, no call, or every call when None. Cases: ``None``, ``1``, ``0``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A retention limit discards earlier calls without reducing the evaluation count. Reset
+    clears evidence and counters while retaining the objective and limit.
+
+    Retention limits count calls. Evaluation counts include every submitted row, even after
+    its snapshot is discarded.
     """
     logger = ObjectiveLogger(lambda points: np.sum(points**2, axis=1), history_limit=history_limit)
     logger(np.array([[1.0], [2.0]]))
@@ -85,7 +127,22 @@ def test_objective_logger_retains_actual_rows_and_resets_for_reuse(
 
 
 def test_constraint_logger_bounds_calls_preserves_actual_rows_and_reset() -> None:
-    """Constraint logging bounds its snapshots without changing residual values."""
+    """Constraint logging bounds its snapshots without changing residual values.
+
+    Regression: Constraint truncation must preserve residuals and reset all work counters.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The absent equality channel has zero columns; its row count still matches the submitted
+    design batch.
+    """
     logger = ConstraintLogger(
         NonlinearConstraints(inequality=lambda points: points - 2), history_limit=1
     )
@@ -104,8 +161,23 @@ def test_constraint_logger_bounds_calls_preserves_actual_rows_and_reset() -> Non
 def test_nested_objective_loggers_keep_separate_histories_and_retention() -> None:
     """Nested evaluations retain their own samples, values, and row counts.
 
-    The outer objective adds a sample sum to a shifted inner quadratic.
-    Each logger owns its records, so outer retention and reset cannot change inner evidence.
+    Regression: Outer logger retention and reset must not erase nested or unrelated objective
+    evidence.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The outer objective adds a sample sum to a shifted inner quadratic. Each logger owns its
+    records, so outer retention and reset cannot change inner evidence.
+
+    The shifted inner quadratic gives 13 and 85; adding outer coordinate sums gives 16 and
+    96.
     """
     inner = ObjectiveLogger(lambda points: np.sum(points**2, axis=1))
     outer = ObjectiveLogger(
@@ -133,8 +205,22 @@ def test_nested_objective_loggers_keep_separate_histories_and_retention() -> Non
 def test_interleaved_constraint_loggers_keep_independent_residual_histories() -> None:
     """Alternating constraint loggers preserve independent residual rows and counts.
 
-    Separate nonlinear constraint providers calculate inequalities and equalities.
-    Reset clears only its owning logger because each instance stores its own call records.
+    Regression: Resetting one constraint logger must not erase another logger's residuals.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Separate nonlinear constraint providers calculate inequalities and equalities. Reset
+    clears only its owning logger because each instance stores its own call records.
+
+    Each instance owns its rows. The inequality is points minus one; the equality is the
+    coordinate difference.
     """
     inequality_logger = ConstraintLogger(NonlinearConstraints(inequality=lambda points: points - 1))
     equality_logger = ConstraintLogger(

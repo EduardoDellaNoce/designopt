@@ -11,7 +11,7 @@ Each stage runs one command in its own process tree with a deadline. Its output 
 the console while the stage runs and is also saved in ``logs/<stage>.log`` below the artifact
 folder. After each stage the run rewrites ``pre-release-report.json``. The archive stage
 leaves the tested wheels and source archives in ``distributions/``. Each run needs its own
-artifact folder: the default is a new ``artifacts/YYYY-MM-DD-HH-MM-SS_pre-release`` folder,
+artifact folder: the default is a new ``.artifacts/YYYY-MM-DD-HH-MM-SS_pre-release`` folder,
 and a folder that already holds a report is refused.
 
 The report field ``package_checks_passed`` is true only when every required stage passed in
@@ -238,7 +238,7 @@ class ExecutionPathError(ValueError):
 
 
 def dated_artifact_root(lane: str, python_root: Path = PYTHON_ROOT) -> Path:
-    """Return the path of a new run folder ``artifacts/YYYY-MM-DD-HH-MM-SS_<lane>``.
+    """Return the path of a new run folder ``.artifacts/YYYY-MM-DD-HH-MM-SS_<lane>``.
 
     Parameters
     ----------
@@ -246,7 +246,7 @@ def dated_artifact_root(lane: str, python_root: Path = PYTHON_ROOT) -> Path:
         Short name of the check lane, such as ``tests``, ``local-quality``, or
         ``pre-release``.
     python_root : pathlib.Path, optional
-        Workspace whose ignored ``artifacts`` folder receives the run folder.
+        Workspace whose ignored ``.artifacts`` folder receives the run folder.
 
     Returns
     -------
@@ -259,7 +259,7 @@ def dated_artifact_root(lane: str, python_root: Path = PYTHON_ROOT) -> Path:
     reports and logs and never mixes them with an earlier run. Two runs of one lane that
     start within the same second collide; the second one stops with an error.
     """
-    return python_root / "artifacts" / f"{datetime.now():%Y-%m-%d-%H-%M-%S}_{lane}"
+    return python_root / ".artifacts" / f"{datetime.now():%Y-%m-%d-%H-%M-%S}_{lane}"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -273,7 +273,7 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help=(
             "Report and tested-package directory. It must not hold a pre-release-report.json "
-            "(default: a new PythonPort/artifacts/YYYY-MM-DD-HH-MM-SS_pre-release directory)."
+            "(default: a new PythonPort/.artifacts/YYYY-MM-DD-HH-MM-SS_pre-release directory)."
         ),
     )
     parser.add_argument(
@@ -1009,11 +1009,11 @@ def stage_commands(
 # Stage definitions determine the verdict. Constructing them starts no process, and the
 # folder argument only names where Nox environments would go.
 REQUIRED_STAGE_IDS = tuple(
-    stage.stage_id for stage in stage_commands(PYTHON_ROOT / "artifacts") if stage.required
+    stage.stage_id for stage in stage_commands(PYTHON_ROOT / ".artifacts") if stage.required
 )
 SUPPORT_STAGE_IDS = tuple(
     stage.stage_id
-    for stage in stage_commands(PYTHON_ROOT / "artifacts", release_support=True)
+    for stage in stage_commands(PYTHON_ROOT / ".artifacts", release_support=True)
     if stage.stage_id not in REQUIRED_STAGE_IDS
 )
 

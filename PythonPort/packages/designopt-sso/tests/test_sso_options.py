@@ -24,14 +24,49 @@ from designopt.sso import (
 @pytest.mark.parametrize(
     "minimum,maximum", [(3, 1), ((0, 3), 1), (1, (2, 0)), ((0, 2), (3, 1)), ((0, 0, 4), (3, 3))]
 )
-def test_padding_rejects_scalar_and_repeat_last_crossings(minimum: object, maximum: object) -> None:
-    """Contradictory schedules are rejected before any workflow is started."""
+def test_padding_rejects_scalar_and_repeat_last_crossings(
+    minimum: int | tuple[int, ...], maximum: int | tuple[int, ...]
+) -> None:
+    """Contradictory schedules are rejected before any workflow is started.
+
+    Parameters
+    ----------
+    minimum : int | tuple[int, ...]
+        Minimum padding count or repeat-last count schedule.
+    maximum : int | tuple[int, ...]
+        Maximum padding count or repeat-last count schedule.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Finite schedules repeat their last entry, so ordering must hold after either schedule ends.
+
+    Regression: Reject padding schedules whose minimum exceeds their resolved maximum.
+    """
     with pytest.raises(ValueError, match="minimum_padding"):
         ComponentSsoOptions(minimum_padding=minimum, maximum_padding=maximum)
 
 
 def test_unlimited_padding_and_resolved_hard_bound_are_consistent() -> None:
-    """An absent maximum permits supplementation while bounded schedules stay ordered."""
+    """An absent maximum permits supplementation while bounded schedules stay ordered.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    None means no maximum; a finite schedule extends its last bound.
+
+    Regression: Preserve unlimited padding and repeat-last bounds at later iterations.
+    """
     unlimited = ComponentSsoOptions(minimum_padding=(1, 4))
     assert unlimited.padding_limits(7) == (4, None)
     bounded = ComponentSsoOptions(minimum_padding=(0, 2), maximum_padding=(3, 2, 4))
@@ -39,7 +74,21 @@ def test_unlimited_padding_and_resolved_hard_bound_are_consistent() -> None:
 
 
 def test_evaluation_caps_never_change_the_phase_iteration_limits() -> None:
-    """Iteration limits come only from the iteration options; evaluation caps only cap."""
+    """Iteration limits come only from the iteration options; evaluation caps only cap.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Row budgets stop model work independently of the number of permitted iterations.
+
+    Regression: Prevent evaluation budgets from silently reducing configured iteration limits.
+    """
     options = BoxSsoOptions(number_samples=(2**64, 1), maximum_function_evaluations=2)
     assert options.phase_iterations() == (20, 20)
     options = BoxSsoOptions(
@@ -54,7 +103,18 @@ def test_evaluation_caps_never_change_the_phase_iteration_limits() -> None:
 def test_options_schedule_repeats_last() -> None:
     """Reuse the final sample count after the supplied schedule ends.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     A finite schedule controls early iterations and extends its last value to later iterations.
+
+    Regression: Prevent sample schedules from ending or resetting after their final entry.
     """
 
     options = BoxSsoOptions(number_samples=(2, 4))
@@ -63,7 +123,21 @@ def test_options_schedule_repeats_last() -> None:
 
 
 def test_mutable_sample_schedule_is_snapshotted() -> None:
-    """Changing a caller-owned schedule cannot alter validated run options."""
+    """Changing a caller-owned schedule cannot alter validated run options.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Owning a copy separates validated options from mutable caller storage.
+
+    Regression: Prevent caller edits from changing a validated sample schedule.
+    """
     schedule = [2]
     options = BoxSsoOptions(number_samples=schedule)
     schedule[0] = 0
@@ -71,7 +145,21 @@ def test_mutable_sample_schedule_is_snapshotted() -> None:
 
 
 def test_total_iterations_and_an_evaluation_cap_can_be_given_together() -> None:
-    """At most ten iterations and at most 100 evaluated rows is a valid request."""
+    """At most ten iterations and at most 100 evaluated rows is a valid request.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The total splits between phases unless an explicit phase limit assigns the remainder.
+
+    Regression: Allow simultaneous iteration and model-row limits without changing phase allocation.
+    """
     options = BoxSsoOptions(maximum_iterations=10, maximum_function_evaluations=100)
     assert options.phase_iterations() == (5, 5)
     options = BoxSsoOptions(
@@ -104,7 +192,27 @@ def test_total_iterations_and_an_evaluation_cap_can_be_given_together() -> None:
 def test_total_iterations_allocate_missing_phase_limits(
     options: dict[str, int], expected: tuple[int, int]
 ) -> None:
-    """A total alone splits evenly; one explicit phase limit leaves the rest to the other."""
+    """A total alone splits evenly; one explicit phase limit leaves the rest to the other.
+
+    Parameters
+    ----------
+    options : dict
+        Integer total/phase iteration options with selected phase limits omitted.
+    expected : tuple[int, int]
+        Independently specified result for the selected case.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A total alone splits evenly; one explicit phase receives its count before the remainder is
+    allocated.
+
+    Regression: Preserve phase allocation when one or both phase limits are omitted.
+    """
     assert BoxSsoOptions(**options).phase_iterations() == expected  # type: ignore[arg-type]
 
 
@@ -126,12 +234,45 @@ def test_total_iterations_allocate_missing_phase_limits(
 def test_explicit_phase_limits_take_precedence_over_a_disagreeing_total(
     options: dict[str, int], expected: tuple[int, int]
 ) -> None:
-    """A total that disagrees with explicit phase limits gives way to them."""
+    """A total that disagrees with explicit phase limits gives way to them.
+
+    Parameters
+    ----------
+    options : dict
+        Integer total/phase limits whose explicit phases disagree with the total.
+    expected : tuple[int, int]
+        Independently specified result for the selected case.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Explicit phase limits define the requested work even when their sum differs from the total.
+
+    Regression: Prevent a conflicting total from overriding explicit phase limits.
+    """
     assert BoxSsoOptions(**options).phase_iterations() == expected  # type: ignore[arg-type]
 
 
 def test_consistent_total_and_phase_limits_keep_the_phase_limits() -> None:
-    """A total that equals the explicit phase sum is accepted with an evaluation budget."""
+    """A total that equals the explicit phase sum is accepted with an evaluation budget.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The evaluation budget limits rows independently of the consistent phase allocation.
+
+    Regression: Preserve explicit phase counts when their sum equals the total.
+    """
     consistent = BoxSsoOptions(
         maximum_iterations=4,
         maximum_exploration_iterations=3,
@@ -142,7 +283,21 @@ def test_consistent_total_and_phase_limits_keep_the_phase_limits() -> None:
 
 
 def test_options_reject_negative_total_and_zero_adaptive_target() -> None:
-    """Invalid scalar options fail before an optimizer starts."""
+    """Invalid scalar options fail before an optimizer starts.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Counts cannot be negative, and adaptation ratios need a positive denominator.
+
+    Regression: Reject negative iteration counts and a zero adaptation target before optimization.
+    """
     with pytest.raises(ValueError, match="maximum_iterations"):
         BoxSsoOptions(maximum_iterations=-1)
     with pytest.raises(ValueError, match="target_accepted_fraction"):
@@ -150,13 +305,41 @@ def test_options_reject_negative_total_and_zero_adaptive_target() -> None:
 
 
 def test_box_geometry_change_must_be_callable() -> None:
-    """A custom box convergence metric is a function of two boxes or None."""
+    """A custom box convergence metric is a function of two boxes or None.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The optimizer must call this option with two boxes to measure geometry change.
+
+    Regression: Reject a scalar supplied as a box convergence callback.
+    """
     with pytest.raises(TypeError, match="geometry_change"):
         BoxSsoOptions(geometry_change=0.01)  # type: ignore[arg-type]
 
 
 def test_save_geometry_change_must_be_bool() -> None:
-    """The geometry-change diagnostic flag is a bool in both box and component options."""
+    """The geometry-change diagnostic flag is a bool in both box and component options.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A diagnostic switch must express an explicit enabled or disabled state.
+
+    Regression: Reject nonboolean geometry-diagnostic flags in both optimizer families.
+    """
     with pytest.raises(TypeError, match="save_geometry_change"):
         BoxSsoOptions(save_geometry_change=1)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="save_geometry_change"):
@@ -164,7 +347,21 @@ def test_save_geometry_change_must_be_bool() -> None:
 
 
 def test_invalid_schedules_and_ranges_are_rejected() -> None:
-    """Reject booleans, zero sample batches, and inverted adaptation ranges."""
+    """Reject booleans, zero sample batches, and inverted adaptation ranges.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Boolean values are not count settings; lower adaptation bounds cannot exceed upper bounds.
+
+    Regression: Reject boolean counts, empty sample work, and reversed growth-factor bounds.
+    """
 
     with pytest.raises(ValueError, match="number_samples"):
         BoxSsoOptions(number_samples=0)
@@ -178,13 +375,44 @@ def test_invalid_schedules_and_ranges_are_rejected() -> None:
 
 @pytest.mark.parametrize("value", [0, -1, False])
 def test_invalid_maximum_sampler_evaluations_is_rejected_by_options(value: int | bool) -> None:
-    """A proposal cap must be a positive integer or None."""
+    """A proposal cap must be a positive integer or None.
+
+    Parameters
+    ----------
+    value : int | bool
+        Invalid proposal cap: zero, negative one, or False.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A hard proposal cap must be a positive integer, or None for unlimited work.
+
+    Regression: Reject zero, negative, and boolean sampler proposal caps.
+    """
     with pytest.raises(ValueError, match="maximum_sampler_evaluations"):
         ComponentSsoOptions(maximum_sampler_evaluations=value)
 
 
 def test_option_spellings_normalize_to_behavioral_enums() -> None:
-    """Public option spellings resolve to the requested leanness and shape policies."""
+    """Public option spellings resolve to the requested leanness and shape policies.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Normalized enum values let both workflows apply the same policy decisions.
+
+    Regression: Preserve conversion of public option spellings into the requested policies.
+    """
 
     compatible = BoxSsoOptions(
         apply_leanness="end-only",  # type: ignore[arg-type]
@@ -198,7 +426,21 @@ def test_option_spellings_normalize_to_behavioral_enums() -> None:
 
 
 def test_option_defaults_and_both_spelling_select_both_directions() -> None:
-    """Default options and the spelling "both" request both score directions."""
+    """Default options and the spelling "both" request both score directions.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Both directions provide distinct candidate removal orders for the trimming search.
+
+    Regression: Prevent default trimming from dropping either score direction.
+    """
 
     assert BoxSsoOptions().trimming_order is TrimmingOrderMode.BOTH
     assert ComponentSsoOptions().trimming_order is TrimmingOrderMode.BOTH

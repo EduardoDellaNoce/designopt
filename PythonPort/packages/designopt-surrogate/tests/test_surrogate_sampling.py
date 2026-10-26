@@ -11,6 +11,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Never
 
 import numpy as np
 import pytest
@@ -41,47 +42,153 @@ class CoordinateModel:
     """Retain observations and predict y = x in every output with unit uncertainty."""
 
     def __init__(self) -> None:
+        """Initialize empty retained designs and measures without numerical fitting.
+
+        No inputs beyond the instance.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         self.design_samples: FloatArray | None = None
         self.measures: FloatArray | None = None
 
     def fit(self, designs: FloatArray, measures: FloatArray) -> CoordinateModel:
-        """Retain the observations without numerical fitting."""
+        """Retain the observations without numerical fitting.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Design coordinates with one row per sample and one column per coordinate.
+        measures : FloatArray
+            Observed responses aligned with design rows; vectors represent one output.
+
+        Returns
+        -------
+        CoordinateModel
+            This instance after accepting the supplied observations.
+        """
         self.design_samples = np.asarray(designs, dtype=float).copy()
         self.measures = np.asarray(measures, dtype=float).reshape(self.design_samples.shape[0], -1)
         return self
 
     def predict(self, designs: FloatArray) -> Prediction:
-        """Return the first coordinate in each output column and unit deviation."""
+        """Return the first coordinate in each output column and unit deviation.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Design coordinates with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        Prediction
+            The first coordinate in each output column and unit deviation.
+        """
         columns = 1 if self.measures is None else self.measures.shape[1]
         mean = np.tile(np.asarray(designs, dtype=float)[:, :1], (1, columns))
         return Prediction(mean, np.ones_like(mean))
 
 
 def coordinate_model(*designs: float) -> CoordinateModel:
-    """Fit the coordinate model to the given one-dimensional designs and responses."""
+    """Fit the coordinate model to the given one-dimensional designs and responses.
+
+    Parameters
+    ----------
+    *designs : float
+        Finite real coordinates of the one-dimensional observations, in supplied order.
+
+    Returns
+    -------
+    CoordinateModel
+        First-coordinate predictor with the retained observations.
+    """
     samples = np.array(designs, dtype=float)[:, None]
     return CoordinateModel().fit(samples, samples)
 
 
 def first_point(available: int, count: int, rng: np.random.Generator) -> NDArray[np.int64]:
-    """Select the first retained observation as every line-search start."""
+    """Select the first retained observation as every line-search start.
+
+    Parameters
+    ----------
+    available : int
+        Number of retained observations available as starts; this fixture always selects index zero.
+    count : int
+        Requested number of rows; positive unless the case explicitly checks an empty or invalid
+        count.
+    rng : np.random.Generator
+        Caller-owned NumPy random generator; deterministic fixtures leave it unused.
+
+    Returns
+    -------
+    NDArray[np.int64]
+        ``np.zeros(count, dtype=np.int64)``.
+    """
     del available, rng
     return np.zeros(count, dtype=np.int64)
 
 
 def positive_direction(count: int, dimension: int, rng: np.random.Generator) -> FloatArray:
-    """Return the all-ones search direction."""
+    """Return the all-ones search direction.
+
+    Parameters
+    ----------
+    count : int
+        Requested number of rows; positive unless the case explicitly checks an empty or invalid
+        count.
+    dimension : int
+        Positive number of design coordinates supported by the controlled fixture.
+    rng : np.random.Generator
+        Caller-owned NumPy random generator; deterministic fixtures leave it unused.
+
+    Returns
+    -------
+    FloatArray
+        ``np.ones((count, dimension))``.
+    """
     del rng
     return np.ones((count, dimension))
 
 
 def test_random_limit_and_exploration_routes_cover_regions_and_options() -> None:
-    """Random routes honor counts and vector limits for both outside regions."""
+    """Random routes honor counts and vector limits for both outside regions.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent random regional routes from ignoring candidate counts, vector limits, or
+    cutoff validation.
+    """
     model = coordinate_model(0.0, 0.5, 1.0)
     candidates = np.array([[0.1], [0.25], [0.5], [0.75], [0.9]])
     requested_counts: list[int] = []
 
     def sampler(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
+        """Record the requested pool size and copy the controlled one-dimensional candidates.
+
+        Parameters
+        ----------
+        box : Box
+            Finite closed design bounds with matching lower and upper coordinate widths.
+        count : int
+            Requested number of rows; positive unless the case explicitly checks an empty or invalid
+            count.
+        rng : np.random.Generator
+            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
+
+        Returns
+        -------
+        FloatArray
+            ``candidates.copy()``.
+        """
         requested_counts.append(count)
         return candidates.copy()
 
@@ -129,9 +236,20 @@ def test_random_limit_and_exploration_routes_cover_regions_and_options() -> None
 def test_random_exploration_selects_the_farthest_eligible_candidate() -> None:
     """Exploration ranks eligible candidates by their nearest-observation distance.
 
-    Maximin selects the largest such distance.
-    The distances for 0.25 and 0.4 are 0.25 and 0.1, respectively.
-    Both candidates lie inside the requested response interval.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Maximin selects the largest such distance. The distances for 0.25 and 0.4 are 0.25 and 0.1,
+    respectively. Both candidates lie inside the requested response interval.
+
+    Regression: Prevent random exploration from selecting a nearer observation instead of the
+    maximin regional candidate.
     """
     selected = sample_exploration_random(
         coordinate_model(0.0, 0.5, 1.0),
@@ -152,11 +270,25 @@ def test_random_routes_retain_the_candidate_closest_to_unreached_limits(
 ) -> None:
     """Random routes retain a useful proposal when no regional candidate exists.
 
-    Responses 0.4 and 0.95 lie outside the requested interval [0.6, 0.8].
-    Their nearest-boundary distances are 0.2 and 0.15, respectively.
-    Neither meets the limit route's default maximum cutoff of 0.1.
-    Both routes therefore retain 0.95 as the closest predicted-region candidate.
-    This fallback does not guarantee region membership.
+    Parameters
+    ----------
+    function : Callable[..., CandidateSelection]
+        Case value: ``sample_limit_random``, ``sample_exploration_random``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Responses 0.4 and 0.95 lie outside the requested interval [0.6, 0.8]. Their nearest-boundary
+    distances are 0.2 and 0.15, respectively. Neither meets the limit route's default maximum cutoff
+    of 0.1. Both routes therefore retain 0.95 as the closest predicted-region candidate. This
+    fallback does not guarantee region membership.
+
+    Regression: Prevent an empty predicted region from discarding the closest useful random
+    fallback.
     """
     selected = function(
         coordinate_model(0.0, 0.5, 1.0),
@@ -175,7 +307,22 @@ def test_random_routes_retain_the_candidate_closest_to_unreached_limits(
 def test_random_sampling_is_reproducible_for_integer_and_mapping_counts(
     function: Callable[..., CandidateSelection],
 ) -> None:
-    """Equal generator seeds reproduce samples for both accepted count forms."""
+    """Equal generator seeds reproduce samples for both accepted count forms.
+
+    Parameters
+    ----------
+    function : Callable[..., CandidateSelection]
+        Case value: ``sample_limit_random``, ``sample_exploration_random``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent accepted candidate-count forms from changing seeded random samples.
+    """
     model = coordinate_model(0.0, 0.5, 1.0)
     first, second = (
         function(
@@ -196,9 +343,21 @@ def test_random_sampling_is_reproducible_for_integer_and_mapping_counts(
 def test_narrowed_domain_samplers_preserve_historical_observations() -> None:
     """All random and ray routes bound new proposals from exterior historical seeds.
 
-    The limit request selects the exterior lower observation. Exploration selects
-    the exterior upper observation. Projected bounds and starts permit bounded work
-    while the original observations retain their coordinate and response meaning.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The limit request selects the exterior lower observation. Exploration selects the exterior upper
+    observation. Projected bounds and starts permit bounded work while the original observations
+    retain their coordinate and response meaning.
+
+    Regression: Prevent narrowed sampling domains from changing historical observations or
+    emitting exterior proposals.
     """
     model = coordinate_model(0.0, 1.0)
     box = Box([0.25], [0.75])
@@ -228,7 +387,19 @@ def test_narrowed_domain_samplers_preserve_historical_observations() -> None:
 
 
 def test_line_search_limit_route_finds_a_limit_boundary() -> None:
-    """A positive ray from x = 0 reaches a response limit, 0.25 or 0.75."""
+    """A positive ray from x = 0 reaches a response limit, 0.25 or 0.75.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent line sampling from missing a reachable analytic response boundary.
+    """
     boundary = sample_limit_line_search(
         coordinate_model(0.0, 0.5, 1.0),
         UNIT_BOX,
@@ -257,7 +428,26 @@ def test_line_search_exploration_reaches_each_requested_region(
 ) -> None:
     """Interval, upper exterior, and lower exterior requests give designs in their regions.
 
+    Parameters
+    ----------
+    lower : float | None
+        Case value: ``0.25``, ``None``.
+    upper : float | None
+        Case value: ``0.75``, ``None``.
+    inside : Callable[[float], bool]
+        Case value: ``lambda value: 0.25 <= value <= 0.75``, ``lambda value: value > 0.75``,
+        ``lambda value: value < 0.25``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     Integer and mapping count forms give the same seeded result.
+
+    Regression: Prevent ray exploration from selecting the wrong interval or exterior region.
     """
     model = coordinate_model(0.0, 0.5, 1.0)
     first, second = (
@@ -282,9 +472,21 @@ def test_line_search_exploration_reaches_each_requested_region(
 def test_optimal_routes_forward_callbacks_and_filter_exploration_region() -> None:
     """Optimal routes prefer regional candidates and retain a fallback when none qualify.
 
-    If any candidate meets the predicted region, exclude violating candidates.
-    If all candidates violate it, retain the bounded candidate with the largest acquisition.
-    Predicted-region membership is a preference, not a guaranteed result.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    If any candidate meets the predicted region, exclude violating candidates. If all candidates
+    violate it, retain the bounded candidate with the largest acquisition. Predicted-region
+    membership is a preference, not a guaranteed result.
+
+    Regression: Prevent optimal sampling from dropping callback options or preferring fallback
+    over regional members.
     """
     model = coordinate_model(0.0, 0.5, 1.0)
     received: list[tuple[float, FloatArray, FloatArray]] = []
@@ -292,6 +494,24 @@ def test_optimal_routes_forward_callbacks_and_filter_exploration_region() -> Non
     def acquisition(
         prediction: Prediction, lower: FloatArray, upper: FloatArray, factor: float
     ) -> FloatArray:
+        """Record the exploration factor and limits, then rank designs by their predicted means.
+
+        Parameters
+        ----------
+        prediction : Prediction
+            Mean matrix and optional standard-deviation matrix supplied to acquisition.
+        lower : FloatArray
+            Lower response bound or per-output bound vector; None or negative infinity disables it.
+        upper : FloatArray
+            Upper response bound or per-output bound vector; None or positive infinity disables it.
+        factor : float
+            Nonnegative factor multiplying predictive deviation in acquisition scoring.
+
+        Returns
+        -------
+        FloatArray
+            ``prediction.mean[:, 0]``.
+        """
         received.append((factor, lower, upper))
         return prediction.mean[:, 0]
 
@@ -302,6 +522,27 @@ def test_optimal_routes_forward_callbacks_and_filter_exploration_region() -> Non
         constraint: Callable[[FloatArray], FloatArray] | None,
         rng: np.random.Generator,
     ) -> tuple[FloatArray, float]:
+        """Keep the start and return its negative acquisition, or negative coordinate for
+        constrained requests.
+
+        Parameters
+        ----------
+        objective : Callable[[FloatArray], FloatArray]
+            Optimizer objective with the input and output types shown in its callable annotation.
+        box : Box
+            Finite closed design bounds with matching lower and upper coordinate widths.
+        start : FloatArray
+            Finite real coordinate vector for one optimizer start.
+        constraint : Callable[[FloatArray], FloatArray] | None
+            Optional per-row constraint callback; a nonpositive residual denotes satisfaction.
+        rng : np.random.Generator
+            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
+
+        Returns
+        -------
+        tuple[FloatArray, float]
+            ``(start.copy(), -float(start[0]))``.
+        """
         del box, rng
         if constraint is None:
             return start.copy(), -float(objective(start[None, :])[0])
@@ -327,6 +568,18 @@ def test_optimal_routes_forward_callbacks_and_filter_exploration_region() -> Non
         assert_allclose(upper, [1.0], rtol=1e-12, atol=1e-12)
 
     def explore(starts: FloatArray) -> CandidateSelection:
+        """Select one candidate for the predicted interval [0.4, 0.6] from the supplied starts.
+
+        Parameters
+        ----------
+        starts : FloatArray
+            Finite real coordinate matrix containing one optimizer start per row.
+
+        Returns
+        -------
+        CandidateSelection
+            Select one candidate for the predicted interval [0.4, 0.6] from the supplied starts.
+        """
         return sample_exploration_optimal_acquisition(
             model,
             UNIT_BOX,
@@ -360,12 +613,32 @@ def test_optimal_exploration_puts_a_one_sided_limit_outside_the_region(
 ) -> None:
     """A prediction equal to a one-sided limit satisfies that limit, so it is not in the region.
 
-    A request with only a lower limit asks for predictions strictly below it; a request with
-    only an upper limit asks for predictions strictly above it. The coordinate model predicts
-    y = x. The optimizer keeps each start and gives the boundary design the better objective
-    -1 and the interior design -0.5. The strict post-check removes the boundary design from
-    the ranking, so the interior design is selected. A boundary design alone is a fallback
-    outside the region.
+    Parameters
+    ----------
+    lower : float | None
+        Case value: ``0.25``, ``None``.
+    upper : float | None
+        Case value: ``None``, ``0.75``.
+    boundary : float
+        Case value: ``0.25``, ``0.75``.
+    interior : float
+        Case value: ``0.1``, ``0.9``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A request with only a lower limit asks for predictions strictly below it; a request with only an
+    upper limit asks for predictions strictly above it. The coordinate model predicts y = x. The
+    optimizer keeps each start and gives the boundary design the better objective -1 and the
+    interior design -0.5. The strict post-check removes the boundary design from the ranking, so the
+    interior design is selected. A boundary design alone is a fallback outside the region.
+
+    Regression: Prevent a one-sided boundary point from being labeled as a strict exterior-region
+    member.
     """
     model = coordinate_model(0.0, 0.5, 1.0)
 
@@ -376,10 +649,43 @@ def test_optimal_exploration_puts_a_one_sided_limit_outside_the_region(
         constraint: Callable[[FloatArray], FloatArray] | None,
         rng: np.random.Generator,
     ) -> tuple[FloatArray, float]:
+        """Keep the start and assign the boundary objective -1, or the interior objective -0.5.
+
+        Parameters
+        ----------
+        objective : Callable[[FloatArray], FloatArray]
+            Optimizer objective with the input and output types shown in its callable annotation.
+        box : Box
+            Finite closed design bounds with matching lower and upper coordinate widths.
+        start : FloatArray
+            Finite real coordinate vector for one optimizer start.
+        constraint : Callable[[FloatArray], FloatArray] | None
+            Optional per-row constraint callback; a nonpositive residual denotes satisfaction.
+        rng : np.random.Generator
+            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
+
+        Returns
+        -------
+        tuple[FloatArray, float]
+            ``(start.copy(), -1.0 if float(start[0]) == boundary else -0.5)``, using the controlled
+            values described above.
+        """
         del objective, box, constraint, rng
         return start.copy(), -1.0 if float(start[0]) == boundary else -0.5
 
     def explore(starts: FloatArray) -> CandidateSelection:
+        """Run controlled exploration for the selected strict exterior response region.
+
+        Parameters
+        ----------
+        starts : FloatArray
+            Finite real coordinate matrix containing one optimizer start per row.
+
+        Returns
+        -------
+        CandidateSelection
+            Run controlled exploration for the selected strict exterior response region.
+        """
         return sample_exploration_optimal_acquisition(
             model,
             UNIT_BOX,
@@ -403,9 +709,43 @@ def test_optimal_exploration_puts_a_one_sided_limit_outside_the_region(
 
 
 def test_optimal_exploration_without_limits_raises_before_sampling() -> None:
-    """A request without any limit has no region, so it raises before any sampling work."""
+    """A request without any limit has no region, so it raises before any sampling work.
 
-    def sampler(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent missing exploration limits from reaching sampling work.
+    """
+
+    def sampler(box: Box, count: int, rng: np.random.Generator) -> Never:
+        """Raise AssertionError if a missing-region request reaches sampling.
+
+        Parameters
+        ----------
+        box : Box
+            Finite closed design bounds with matching lower and upper coordinate widths.
+        count : int
+            Requested number of rows; positive unless the case explicitly checks an empty or invalid
+            count.
+        rng : np.random.Generator
+            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
+
+        Returns
+        -------
+        Never
+            Does not return. Raises AssertionError when invoked.
+
+        Raises
+        ------
+        AssertionError
+            The deliberate failure occurs whenever this callback is invoked.
+        """
         raise AssertionError("sampling ran before the missing-region check")
 
     with pytest.raises(ValueError, match="at least one limit"):
@@ -425,10 +765,30 @@ def test_optimal_exploration_without_limits_raises_before_sampling() -> None:
         ({"NumberOfCandidates": "three"}, TypeError),
     ],
 )
-def test_sampling_rejects_invalid_candidate_counts(count: object, error: type[Exception]) -> None:
+def test_sampling_rejects_invalid_candidate_counts(
+    count: int | float | dict[str, str], error: type[Exception]
+) -> None:
     """Only a positive integer count, directly or in a mapping, is accepted.
 
+    Parameters
+    ----------
+    count : int | float | dict[str, str]
+        Case value: ``0``, ``-1``, ``1.5``, ``np.inf``, ``np.nan``, ``{'NumberOfCandidates':
+        'three'}``.
+    error : type[Exception]
+        Case value: ``ValueError``, ``TypeError``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     A count of the wrong type raises TypeError. An integer below one raises ValueError.
+
+    Regression: Prevent malformed candidate counts from being silently coerced to valid pool
+    sizes.
     """
     with pytest.raises(error, match="NumberOfCandidates"):
         sample_exploration_line_search(
@@ -442,13 +802,42 @@ def test_sampling_rejects_invalid_candidate_counts(count: object, error: type[Ex
 def test_default_candidate_count_follows_the_dimension_rule(dimension: int, count: int) -> None:
     """The default pool is min(1_000_000, floor(53_687_091 / (3 * d + 8))) rows.
 
+    Parameters
+    ----------
+    dimension : int
+        Case value: ``1``, ``15``, ``16``, ``20``.
+    count : int
+        Case value: ``1000000``, ``958698``, ``789516``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     For d = 16 and d = 20 the divisors are 56 and 68, which give 958_698 and 789_516.
+
+    Regression: Prevent the automatic candidate count from differing from the documented
+    memory rule.
     """
     assert default_candidate_count(dimension) == count
 
 
 def test_default_candidate_count_rejects_a_dimension_below_one() -> None:
-    """A design space needs at least one variable."""
+    """A design space needs at least one variable.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent a zero-dimensional design space from receiving a candidate pool.
+    """
     with pytest.raises(ValueError, match="n_dimensions"):
         default_candidate_count(0)
 
@@ -464,13 +853,44 @@ def test_default_candidate_count_rejects_a_dimension_below_one() -> None:
 def test_sampling_rejects_mappings_without_their_required_field(
     function: Callable[..., CandidateSelection], token: str
 ) -> None:
-    """A mapping without the route's required field names that field."""
+    """A mapping without the route's required field names that field.
+
+    Parameters
+    ----------
+    function : Callable[..., CandidateSelection]
+        Case value: ``sample_exploration_random``, ``sample_exploration_line_search``,
+        ``sample_limit_optimal_acquisition``.
+    token : str
+        Case value: ``'NumberOfCandidates'``, ``'ExplorationFactor'``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent incomplete sampling option mappings from bypassing required-field
+    validation.
+    """
     with pytest.raises(ValueError, match=token):
         function(coordinate_model(0.0, 0.5, 1.0), UNIT_BOX, 0, 0.0, 1.0, {"WrongField": 1})
 
 
 def test_sampling_rejects_reversed_limits_and_unfitted_models() -> None:
-    """Reversed limits and a model without training data fail before sampling."""
+    """Reversed limits and a model without training data fail before sampling.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent reversed limits or unfitted models from reaching regional sampling.
+    """
     with pytest.raises(ValueError, match="must not exceed"):
         sample_limit_random(coordinate_model(0.0, 0.5, 1.0), UNIT_BOX, 0, 2.0, 1.0, 1)
     with pytest.raises(ValueError, match="fitted training data"):
@@ -478,23 +898,95 @@ def test_sampling_rejects_reversed_limits_and_unfitted_models() -> None:
 
 
 def test_low_level_sampling_callbacks_receive_all_option_mappings() -> None:
-    """Random, ray, acquisition, and optimizer callbacks receive their configured options."""
+    """Random, ray, acquisition, and optimizer callbacks receive their configured options.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent low-level sampler, selector, direction, acquisition, or optimizer options
+    from being dropped.
+    """
     model = coordinate_model(0.0, 0.5, 1.0)
     calls: list[tuple[str, int]] = []
 
     def sampler(box: Box, count: int, rng: np.random.Generator, *, sample_token: int) -> FloatArray:
+        """Record the sampler token and return equally spaced rows across the one-dimensional box.
+
+        Parameters
+        ----------
+        box : Box
+            Finite closed design bounds with matching lower and upper coordinate widths.
+        count : int
+            Requested number of rows; positive unless the case explicitly checks an empty or invalid
+            count.
+        rng : np.random.Generator
+            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
+        sample_token : int
+            Integer marker recorded to verify forwarding of this callback's configured option.
+
+        Returns
+        -------
+        FloatArray
+            ``np.linspace(box.lower[0], box.upper[0], count)[:, None]``, using the controlled values
+            described above.
+        """
         calls.append(("sample", sample_token))
         return np.linspace(box.lower[0], box.upper[0], count)[:, None]
 
     def selector(
         available: int, count: int, rng: np.random.Generator, *, selector_token: int
     ) -> NDArray[np.int64]:
+        """Record the selector token and use the first observation for every start.
+
+        Parameters
+        ----------
+        available : int
+            Number of retained observations available as starts; this fixture always selects index
+            zero.
+        count : int
+            Requested number of rows; positive unless the case explicitly checks an empty or invalid
+            count.
+        rng : np.random.Generator
+            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
+        selector_token : int
+            Integer marker recorded to verify forwarding of this callback's configured option.
+
+        Returns
+        -------
+        NDArray[np.int64]
+            ``np.zeros(count, dtype=np.int64)``.
+        """
         calls.append(("selector", selector_token))
         return np.zeros(count, dtype=np.int64)
 
     def directions(
         count: int, dimension: int, rng: np.random.Generator, *, direction_token: int
     ) -> FloatArray:
+        """Record the direction token and return one all-ones direction per requested row.
+
+        Parameters
+        ----------
+        count : int
+            Requested number of rows; positive unless the case explicitly checks an empty or invalid
+            count.
+        dimension : int
+            Positive number of design coordinates supported by the controlled fixture.
+        rng : np.random.Generator
+            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
+        direction_token : int
+            Integer marker recorded to verify forwarding of this callback's configured option.
+
+        Returns
+        -------
+        FloatArray
+            ``np.ones((count, dimension))``.
+        """
         calls.append(("direction", direction_token))
         return np.ones((count, dimension))
 
@@ -506,6 +998,26 @@ def test_low_level_sampling_callbacks_receive_all_option_mappings() -> None:
         *,
         acquisition_token: int,
     ) -> FloatArray:
+        """Record the acquisition token and use the first predicted output as each row's score.
+
+        Parameters
+        ----------
+        prediction : Prediction
+            Mean matrix and optional standard-deviation matrix supplied to acquisition.
+        lower : FloatArray
+            Lower response bound or per-output bound vector; None or negative infinity disables it.
+        upper : FloatArray
+            Upper response bound or per-output bound vector; None or positive infinity disables it.
+        factor : float
+            Nonnegative factor multiplying predictive deviation in acquisition scoring.
+        acquisition_token : int
+            Integer marker recorded to verify forwarding of this callback's configured option.
+
+        Returns
+        -------
+        FloatArray
+            ``prediction.mean[:, 0]``.
+        """
         calls.append(("acquisition", acquisition_token))
         return prediction.mean[:, 0]
 
@@ -518,6 +1030,29 @@ def test_low_level_sampling_callbacks_receive_all_option_mappings() -> None:
         *,
         optimizer_token: int,
     ) -> tuple[FloatArray, float]:
+        """Record the optimizer token and return the start with its negative acquisition score.
+
+        Parameters
+        ----------
+        objective : Callable[[FloatArray], FloatArray]
+            Optimizer objective with the input and output types shown in its callable annotation.
+        box : Box
+            Finite closed design bounds with matching lower and upper coordinate widths.
+        start : FloatArray
+            Finite real coordinate vector for one optimizer start.
+        constraint : Callable[[FloatArray], FloatArray] | None
+            Optional per-row constraint callback; a nonpositive residual denotes satisfaction.
+        rng : np.random.Generator
+            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
+        optimizer_token : int
+            Integer marker recorded to verify forwarding of this callback's configured option.
+
+        Returns
+        -------
+        tuple[FloatArray, float]
+            ``(start.copy(), -float(objective(start[None, :])[0]))``, using the controlled values
+            described above.
+        """
         calls.append(("optimizer", optimizer_token))
         return start.copy(), -float(objective(start[None, :])[0])
 
@@ -575,9 +1110,30 @@ def test_low_level_sampling_callbacks_receive_all_option_mappings() -> None:
 )
 @pytest.mark.parametrize("point,value", [(np.array([2.0]), 0.0), (np.array([0.5]), np.nan)])
 def test_optimal_sampler_rejects_invalid_optimizer_output(
-    sampler: Callable[..., CandidateSelection], point: object, value: object
+    sampler: Callable[..., CandidateSelection], point: np.ndarray, value: float
 ) -> None:
-    """Optimizers cannot return outside designs or NaN objectives."""
+    """Optimizers cannot return outside designs or not a number (NaN) objectives.
+
+    Parameters
+    ----------
+    sampler : Callable[..., CandidateSelection]
+        Case value: ``sample_limit_optimal_acquisition``,
+        ``sample_exploration_optimal_acquisition``.
+    point : np.ndarray
+        Case value: ``np.array([2.0])``, ``np.array([0.5])``.
+    value : float
+        Case value: ``0.0``, ``np.nan``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent invalid optimizer coordinates or objectives from becoming selected
+    candidates.
+    """
     model = GaussianProcessSurrogate(optimize_hyperparameters=False).fit(
         np.array([[0.0], [1.0]]), np.array([0.0, 1.0])
     )
@@ -595,11 +1151,23 @@ def test_optimal_sampler_rejects_invalid_optimizer_output(
 
 
 def test_selected_output_acquisition_retains_named_latent_uncertainty() -> None:
-    """Selecting one GP output passes its latent deviation to the acquisition.
+    """Selecting one Gaussian process (GP) output passes its latent deviation to the acquisition.
 
-    With unit signal variance and noise variance 0.25, the latent variance at the single
-    observation is 1 - 1 / 1.25 = 0.2. With factor 2 and response limits [0, 1] at mean
-    0, the margin is 2 * sqrt(0.2) - 0 = 0.894.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    With unit signal variance and noise variance 0.25, the latent variance at the single observation
+    is 1 - 1 / 1.25 = 0.2. With factor 2 and response limits [0, 1] at mean 0, the margin is 2 *
+    sqrt(0.2) - 0 = 0.894.
+
+    Regression: Prevent output selection from losing named latent uncertainty in Gaussian-process
+    acquisition.
     """
     model = GaussianProcessSurrogate(
         basis="zero",
@@ -622,6 +1190,29 @@ def test_selected_output_acquisition_retains_named_latent_uncertainty() -> None:
         rng: np.random.Generator,
         **options: object,
     ) -> tuple[np.ndarray, float]:
+        """Record acquisition at the start and return unchanged coordinates with the negated score.
+
+        Parameters
+        ----------
+        acquisition : Callable[[np.ndarray], np.ndarray]
+            Callback that returns one acquisition score per design row.
+        box : Box
+            Finite closed design bounds with matching lower and upper coordinate widths.
+        start : np.ndarray
+            Finite real coordinate vector for one optimizer start.
+        constraint : Callable[[np.ndarray], np.ndarray] | None
+            Optional per-row constraint callback; a nonpositive residual denotes satisfaction.
+        rng : np.random.Generator
+            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
+        **options : object
+            Keyword settings forwarded to the controlled model or optimizer; defaults are described
+            above.
+
+        Returns
+        -------
+        tuple[np.ndarray, float]
+            ``(start.copy(), -score)``.
+        """
         score = float(acquisition(start[None, :])[0])
         scores.append(score)
         return start.copy(), -score
@@ -644,9 +1235,25 @@ def test_selected_output_acquisition_retains_named_latent_uncertainty() -> None:
 
 @pytest.mark.parametrize("route", ["limit", "exploration"])
 def test_standalone_gp_acquisition_uses_named_latent_uncertainty(route: str) -> None:
-    """Direct samplers consume latent GP deviations despite the public response default.
+    """Direct samplers consume latent Gaussian process (GP) deviations despite the public response
+    default.
 
+    Parameters
+    ----------
+    route : str
+        Case value: ``'limit'``, ``'exploration'``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     The response variance exceeds the latent variance by the noise variance 0.25.
+
+    Regression: Prevent standalone Gaussian-process samplers from using noisy response deviation
+    for acquisition.
     """
     model = GaussianProcessSurrogate(
         kernel_candidates=None,
@@ -661,18 +1268,54 @@ def test_standalone_gp_acquisition_uses_named_latent_uncertainty(route: str) -> 
     def acquisition(
         prediction: Prediction, lower: np.ndarray, upper: np.ndarray, factor: float
     ) -> np.ndarray:
-        """Record the consumed uncertainty quantity and return its deviations."""
+        """Record the consumed uncertainty quantity and return its deviations.
+
+        Parameters
+        ----------
+        prediction : Prediction
+            Mean matrix and optional standard-deviation matrix supplied to acquisition.
+        lower : np.ndarray
+            Lower response bound or per-output bound vector; None or negative infinity disables it.
+        upper : np.ndarray
+            Upper response bound or per-output bound vector; None or positive infinity disables it.
+        factor : float
+            Nonnegative factor multiplying predictive deviation in acquisition scoring.
+
+        Returns
+        -------
+        np.ndarray
+            ``prediction.standard_deviation[:, 0]``.
+        """
         captured.append(prediction)
         return prediction.standard_deviation[:, 0]
 
     def optimize(
-        acquisition: Callable,
+        acquisition: Callable[[np.ndarray], np.ndarray],
         box: Box,
         start: np.ndarray,
-        constraint: object,
+        constraint: Callable[[np.ndarray], np.ndarray] | None,
         rng: np.random.Generator,
     ) -> AcquisitionOptimizationResult:
-        """Evaluate the start and preserve its usable bounded coordinates."""
+        """Evaluate the start and preserve its usable bounded coordinates.
+
+        Parameters
+        ----------
+        acquisition : Callable[[np.ndarray], np.ndarray]
+            Callback that returns one acquisition score per design row.
+        box : Box
+            Finite closed design bounds with matching lower and upper coordinate widths.
+        start : np.ndarray
+            Finite real coordinate vector for one optimizer start.
+        constraint : Callable[[np.ndarray], np.ndarray] | None
+            Optional per-row constraint callback; a nonpositive residual denotes satisfaction.
+        rng : np.random.Generator
+            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
+
+        Returns
+        -------
+        AcquisitionOptimizationResult
+            ``AcquisitionOptimizationResult(start[None, :], -score, True, 'converged', 1, 0)``.
+        """
         score = acquisition(start[None, :])
         return AcquisitionOptimizationResult(start[None, :], -score, True, "converged", 1, 0)
 
@@ -703,7 +1346,20 @@ def test_standalone_gp_acquisition_uses_named_latent_uncertainty(route: str) -> 
 
 
 def test_line_sampler_rejects_complex_direction_before_casting() -> None:
-    """Discarding imaginary direction coordinates cannot conceal invalid input."""
+    """Discarding imaginary direction coordinates cannot conceal invalid input.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent complex directions from losing their imaginary coordinates during
+    conversion.
+    """
     model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
     with pytest.raises(ValueError, match="direction_sampling_function"):
         sample_limit_line_search(
@@ -720,10 +1376,36 @@ def test_line_sampler_rejects_complex_direction_before_casting() -> None:
 
 
 def test_line_direction_scale_preserves_boundary_coordinates() -> None:
-    """Finite extreme direction magnitudes retain the same normalized rays."""
+    """Finite extreme direction magnitudes retain the same normalized rays.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent extreme finite direction scaling from changing normalized boundary-search
+    coordinates.
+    """
     model = LinearSurrogate().fit(np.array([[0.0, 0.0], [1.0, 1.0]]), np.array([[0.0], [1.0]]))
 
     def candidate(scale: float) -> np.ndarray:
+        """Find a unit-box response boundary along a direction with the supplied positive magnitude.
+
+        Parameters
+        ----------
+        scale : float
+            Positive coordinate or response scale used by the stated numerical fixture.
+
+        Returns
+        -------
+        np.ndarray
+            Find a unit-box response boundary along a direction with the supplied positive
+            magnitude.
+        """
         return sample_limit_line_search(
             model,
             Box([0.0, 0.0], [1.0, 1.0]),
@@ -746,7 +1428,22 @@ def test_line_direction_scale_preserves_boundary_coordinates() -> None:
 def test_regional_random_sampling_filters_known_rows_before_region_ranking(
     sampler: Callable[..., CandidateSelection],
 ) -> None:
-    """A known boundary candidate cannot hide the available novel regional candidate."""
+    """A known boundary candidate cannot hide the available novel regional candidate.
+
+    Parameters
+    ----------
+    sampler : Callable[..., CandidateSelection]
+        Case value: ``sample_limit_random``, ``sample_exploration_random``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent known regional winners from hiding available novel random candidates.
+    """
     selected = sampler(
         coordinate_model(0.5),
         Box([0], [1]),
@@ -768,10 +1465,39 @@ def test_regional_random_sampling_filters_known_rows_before_region_ranking(
 def test_regional_optimized_known_rows_leave_novel_starts_available(
     sampler: Callable[..., CandidateSelection],
 ) -> None:
-    """When refinement collapses onto a known point, a novel original start remains eligible."""
+    """When refinement collapses onto a known point, a novel original start remains eligible.
+
+    Parameters
+    ----------
+    sampler : Callable[..., CandidateSelection]
+        Case value: ``sample_limit_optimal_acquisition``,
+        ``sample_exploration_optimal_acquisition``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent known optimized refinements from erasing eligible novel original starts.
+    """
 
     def optimizer(*_: object, **__: object) -> tuple[FloatArray, float]:
-        """Return a known coordinate with a high reported optimizer gain."""
+        """Return a known coordinate with a high reported optimizer gain.
+
+        Parameters
+        ----------
+        *_ : object
+            Unused protocol arguments; the deliberate fixture does not inspect their values.
+        **__ : object
+            Unused keyword protocol arguments; the deliberate fixture does not inspect their values.
+
+        Returns
+        -------
+        tuple[FloatArray, float]
+            ``(np.array([0.5]), -10.0)``.
+        """
         return np.array([0.5]), -10.0
 
     selected = sampler(
@@ -795,13 +1521,40 @@ def test_regional_optimized_known_rows_leave_novel_starts_available(
 def test_regional_refinement_fallback_keeps_query_batches_within_the_trial_cap(
     known_refinement: bool,
 ) -> None:
-    """Novel optimized rows and per-trial start fallbacks stay within the trial batch size."""
+    """Novel optimized rows and per-trial start fallbacks stay within the trial batch size.
+
+    Parameters
+    ----------
+    known_refinement : bool
+        Case value: ``False``, ``True``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent refinement fallbacks from issuing predictor queries larger than the
+    configured trial batch.
+    """
 
     class LimitedModel(CoordinateModel):
         """Accept prediction batches within the two-row trial batch."""
 
         def predict(self, designs: FloatArray) -> Prediction:
-            """Reject oversized consumer queries and otherwise return analytic predictions."""
+            """Reject oversized consumer queries and otherwise return analytic predictions.
+
+            Parameters
+            ----------
+            designs : FloatArray
+                Design coordinates with one row per sample and one column per coordinate.
+
+            Returns
+            -------
+            Prediction
+                Reject oversized consumer queries and otherwise return analytic predictions.
+            """
             if designs.shape[0] > 2:
                 raise AssertionError("prediction query exceeded the trial batch")
             return super().predict(designs)
@@ -809,7 +1562,20 @@ def test_regional_refinement_fallback_keeps_query_batches_within_the_trial_cap(
     outcomes = iter([0.5, 0.5] if known_refinement else [0.1, 0.9])
 
     def optimizer(*_: object, **__: object) -> tuple[FloatArray, float]:
-        """Return known or novel refined points without hidden prediction work."""
+        """Return known or novel refined points without hidden prediction work.
+
+        Parameters
+        ----------
+        *_ : object
+            Unused protocol arguments; the deliberate fixture does not inspect their values.
+        **__ : object
+            Unused keyword protocol arguments; the deliberate fixture does not inspect their values.
+
+        Returns
+        -------
+        tuple[FloatArray, float]
+            ``(np.array([next(outcomes)]), -1.0)``.
+        """
         return np.array([next(outcomes)]), -1.0
 
     selected = sample_exploration_optimal_acquisition(
@@ -834,7 +1600,25 @@ def test_regional_refinement_fallback_keeps_query_batches_within_the_trial_cap(
 def test_regional_line_sampling_signals_exhaustion_and_preserves_repeat_mode(
     sampler: Callable[..., CandidateSelection], allow_repeats: bool
 ) -> None:
-    """A point domain is empty under novelty suppression and remains selectable in repeat mode."""
+    """A point domain is empty under novelty suppression and remains selectable in repeat mode.
+
+    Parameters
+    ----------
+    sampler : Callable[..., CandidateSelection]
+        Case value: ``sample_limit_line_search``, ``sample_exploration_line_search``.
+    allow_repeats : bool
+        Case value: ``False``, ``True``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent novelty suppression from returning known point-domain designs or disabling
+    explicit repeat mode.
+    """
     selected = sampler(
         coordinate_model(0.5),
         Box([0.5], [0.5]),

@@ -31,7 +31,25 @@ from designopt.xray import XRayRenderPolicy, create_xray_gui
 
 
 def test_controller_widgets_attach_to_its_owned_figure(tmp_path: Path) -> None:
-    """Bounds controls belong to the controller figure and show the current solution box."""
+    """Bounds controls belong to the controller figure and show the current solution box.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Each slider represents its domain variable's current solution interval. Figure ownership
+    keeps independent controllers from sharing controls.
+
+    Regression: bounds controls attaching to another figure or showing stale box values.
+    """
     controller = editing_controller(tmp_path)
     try:
         assert (0, 1) in controller.axes
@@ -43,7 +61,25 @@ def test_controller_widgets_attach_to_its_owned_figure(tmp_path: Path) -> None:
 
 
 def test_slider_edit_requires_refresh_before_sample_selection(tmp_path: Path) -> None:
-    """Changing bounds makes old samples historical until refresh evaluates the edited domain."""
+    """Changing bounds makes old samples historical until refresh evaluates the edited domain.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A bound edit changes the model-input configuration. Earlier samples remain historical
+    until projection evaluation accepts the new configuration.
+
+    Regression: slider edits allowing selection from historical projection samples.
+    """
     controller = editing_controller(tmp_path)
     try:
         controller.sliders[0].set_val((3, 7))
@@ -59,7 +95,25 @@ def test_slider_edit_requires_refresh_before_sample_selection(tmp_path: Path) ->
 
 
 def test_rebuilt_controls_use_updated_design_space_and_qoi_state(tmp_path: Path) -> None:
-    """Rebuilt controls accept expanded bounds and update the active requirement."""
+    """Rebuilt controls accept expanded bounds and update the active requirement.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Slider endpoints come from the current design space. Requirement checkboxes must remain
+    bound to the current domain records.
+
+    Regression: rebuilt sliders retaining old ranges or checkboxes editing stale requirement state.
+    """
 
     domain = XRayDomain(
         RadialDeficits(),
@@ -91,7 +145,25 @@ def test_rebuilt_controls_use_updated_design_space_and_qoi_state(tmp_path: Path)
 
 
 def test_controller_drag_events_update_only_the_selected_box_bound(tmp_path: Path) -> None:
-    """A press/motion/release gesture changes the chosen lower endpoint."""
+    """A press/motion/release gesture changes the chosen lower endpoint.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Data coordinates determine the gesture, so the expected motion is independent of pixel
+    resolution.
+
+    Regression: canvas drag gestures failing to move the selected lower box endpoint.
+    """
     controller = editing_controller(tmp_path)
     domain, runtime = controller.domain, controller.runtime
     try:
@@ -124,7 +196,24 @@ def test_controller_drag_events_update_only_the_selected_box_bound(tmp_path: Pat
 
 
 def test_boundary_patches_honor_domain_patch_configuration(tmp_path: Path) -> None:
-    """patch_relative_width/patch_alpha/patch_options drive the rendered patches."""
+    """patch_relative_width/patch_alpha/patch_options drive the rendered patches.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A relative half-width of 0.2 gives full patch width 0.4 times the variable span.
+
+    Regression: boundary hit detection ignoring configured patch width or rendering options.
+    """
 
     domain = XRayDomain(
         RadialDeficits(),
@@ -181,7 +270,22 @@ def test_boundary_patches_honor_domain_patch_configuration(tmp_path: Path) -> No
 
 
 def test_cross_axes_motion_preserves_origin_interval() -> None:
-    """A y-coordinate in different units cannot edit an x boundary."""
+    """A y-coordinate in different units cannot edit an x boundary.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The panels use different variable scales. A drag started on one axis cannot interpret
+    another panel's coordinates as its bound.
+
+    Regression: cross-panel drag motion applying coordinates with unrelated physical units.
+    """
     controller = create_xray_gui(mixed_unit_domain(), show=False)
     try:
         first, other = controller.axes[(0, 1)], controller.axes[(1, 2)]
@@ -201,7 +305,22 @@ def test_cross_axes_motion_preserves_origin_interval() -> None:
 
 
 def test_render_failure_preserves_valid_drag_controls_and_recovers() -> None:
-    """A rejected scatter style cannot leave invalid plotted boundaries in the live controller."""
+    """A rejected scatter style cannot leave invalid plotted boundaries in the live controller.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A rejected artist style must not leave invalid boundary handles. A successful redraw
+    restores controls from retained valid geometry.
+
+    Regression: a failed render leaving stale boundary artists that corrupt later drags.
+    """
     controller = create_xray_gui(mixed_unit_domain(), show=False)
     try:
         controller.domain.configure({"plot_options_good": {"invalid_artist_option": 1}})
@@ -228,7 +347,22 @@ def test_render_failure_preserves_valid_drag_controls_and_recovers() -> None:
 
 
 def test_setter_then_other_checkbox_preserves_both_model_edits() -> None:
-    """A stale checkbox cannot undo a prior programmatic activation edit."""
+    """A stale checkbox cannot undo a prior programmatic activation edit.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Checkbox callbacks update one requirement at a time. Their local display state cannot
+    replace other current model records.
+
+    Regression: stale checkbox state undoing a prior programmatic requirement edit.
+    """
     controller = create_xray_gui(mixed_unit_domain(), show=False)
     try:
         controller.set_qoi_active(0, False)
@@ -243,9 +377,46 @@ def test_setter_then_other_checkbox_preserves_both_model_edits() -> None:
 
 
 def test_duplicate_qoi_labels_toggle_the_clicked_requirement() -> None:
-    """Checkbox positions remain aligned when display labels are identical."""
+    """Checkbox positions remain aligned when display labels are identical.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Display labels are not unique record identifiers. Checkbox position identifies the
+    second requirement even when both labels match.
+
+    Regression: duplicate display labels routing a checkbox edit to the wrong requirement.
+    """
     domain = zero_measure_domain()
-    domain.evaluator = lambda x: np.ones((len(x), 2))
+
+    def unit_measures(samples: np.ndarray) -> np.ndarray:
+        """Return two unit raw quantities for the duplicate-label control test.
+
+        Parameters
+        ----------
+        samples : np.ndarray
+            Finite real design matrix with one sample per row and the enclosing controlled
+            domain's coordinate width.
+
+        Returns
+        -------
+        np.ndarray
+            A floating response matrix with shape (len(samples),2), filled with one.
+
+        Notes
+        -----
+        Both quantities exceed their zero upper limits, so labels cannot distinguish the
+        corresponding checkbox records.
+        """
+        return np.ones((len(samples), 2))
+
+    domain.evaluator = unit_measures
     domain.set_quantities_of_interest(
         (
             QuantityOfInterest("q1", upper=0, display_name="duplicate"),
@@ -262,7 +433,24 @@ def test_duplicate_qoi_labels_toggle_the_clicked_requirement() -> None:
 
 
 def test_controller_setters_preserve_valid_state_after_rejected_edits(tmp_path: Path) -> None:
-    """Programmatic setters preserve valid domain state after rejected edits."""
+    """Programmatic setters preserve valid domain state after rejected edits.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Normalized evaluators own acceptance, so raw-measure limit changes are invalid.
+
+    Regression: rejected programmatic edits corrupting domain limits or other valid state.
+    """
     controller = editing_controller(tmp_path)
     domain, runtime = controller.domain, controller.runtime
     try:
@@ -289,7 +477,22 @@ def test_controller_setters_preserve_valid_state_after_rejected_edits(tmp_path: 
 
 
 def test_paired_limit_failure_preserves_prior_interval() -> None:
-    """An invalid upper limit cannot commit a new lower limit."""
+    """An invalid upper limit cannot commit a new lower limit.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A limit pair is one validated edit. Rejecting its nonfinite upper value must prevent the
+    lower value from committing.
+
+    Regression: an invalid upper limit partially committing a new lower limit.
+    """
     domain = zero_measure_domain()
     before = domain.quantities_of_interest
     controller = create_xray_gui(domain, show=False)
@@ -315,13 +518,31 @@ def test_paired_limit_failure_preserves_prior_interval() -> None:
     ],
 )
 def test_public_record_setters_reject_invalid_indices_without_changing_state(
-    method: str, index: object, args: tuple[object, ...]
+    method: str, index: int | float, args: tuple[float | bool, ...]
 ) -> None:
     """Invalid record indices raise and change no record.
 
-    One setter shows the four index rules: a negative index (Python would read -1 as the last
-    record), an index beyond the records, a Boolean, and a fraction. Every other setter
+    Parameters
+    ----------
+    method : str
+        Public controller record-setter name selected for invalid-index rejection.
+    index : int | float
+        Deliberately invalid record index: negative, out of range, Boolean, or fractional.
+    args : tuple[float | bool, ...]
+        Otherwise valid numeric or Boolean setter arguments following the invalid index.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    One setter shows the four index rules: a negative index (Python would read -1 as the
+    last record), an index beyond the records, a Boolean, and a fraction. Every other setter
     rejects one index beyond its records, which shows that each setter checks its index.
+
+    Regression: invalid record indices editing the last or an unintended record.
     """
     controller = create_xray_gui(
         parameter_domain(), show=False, render_policy=XRayRenderPolicy(render_dpi=40)

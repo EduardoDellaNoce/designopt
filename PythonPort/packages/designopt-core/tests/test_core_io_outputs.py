@@ -16,7 +16,24 @@ from designopt.core.io import staged_output_files
 
 
 def test_success_commits_existing_and_new_output_bytes(tmp_path: Path) -> None:
-    """Normal context exit publishes all completed temporary output files."""
+    """Check success commits existing and new output bytes.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Normal context exit publishes all completed temporary output files.
+
+    Regression: Staged outputs must publish completed bytes only after successful context exit.
+    """
     previous = tmp_path / "previous.txt"
     added = tmp_path / "added.txt"
     previous.write_bytes(b"old")
@@ -31,7 +48,24 @@ def test_success_commits_existing_and_new_output_bytes(tmp_path: Path) -> None:
 
 
 def test_render_failure_preserves_previous_outputs(tmp_path: Path) -> None:
-    """An exception while writing temporary output bytes never commits partial data."""
+    """Check render failure preserves previous outputs.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    An exception while writing temporary output bytes never commits partial data.
+
+    Regression: Rendering failures must preserve prior files and avoid partial new outputs.
+    """
     previous = tmp_path / "previous.txt"
     added = tmp_path / "added.txt"
     previous.write_bytes(b"old")
@@ -48,7 +82,26 @@ def test_render_failure_preserves_previous_outputs(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("first_exists", [False, True])
 def test_commit_failure_restores_prior_file_set(tmp_path: Path, first_exists: bool) -> None:
-    """A later replacement failure undoes both new and overwritten outputs."""
+    """Check commit failure restores prior file set.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+    first_exists : bool
+        Whether rollback must restore an existing first file or remove a newly created file.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A later replacement failure undoes both new and overwritten outputs.
+
+    Regression: Late commit failure must restore overwritten and new destinations.
+    """
     first = tmp_path / "first.txt"
     second = tmp_path / "second.txt"
     second.write_bytes(b"old second")
@@ -56,7 +109,24 @@ def test_commit_failure_restores_prior_file_set(tmp_path: Path, first_exists: bo
         first.write_bytes(b"old first")
 
     def reject_second(source: Path, destination: Path) -> None:
-        """Raise a filesystem replacement error for the second destination."""
+        """Replace the first destination and fail on the second one.
+
+        Parameters
+        ----------
+        source : Path
+            Completed staging file supplied by the transaction.
+        destination : Path
+            Requested final output path.
+
+        Returns
+        -------
+        None
+            No value. Moves source to destination, or raises OSError for the captured second path.
+
+        Notes
+        -----
+        A later commit failure tests rollback after an earlier output was already replaced.
+        """
         if destination == second:
             raise OSError("fixture_commit_failure")
         source.replace(destination)
@@ -77,7 +147,24 @@ def test_commit_failure_restores_prior_file_set(tmp_path: Path, first_exists: bo
 
 
 def test_directory_destination_preserves_existing_file(tmp_path: Path) -> None:
-    """An invalid counterpart destination cannot overwrite a completed file."""
+    """Check directory destination preserves existing file.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    An invalid counterpart destination cannot overwrite a completed file.
+
+    Regression: An invalid directory destination must fail before overwriting a valid file.
+    """
     first = tmp_path / "first.txt"
     second = tmp_path / "second.txt"
     first.write_bytes(b"old first")
@@ -89,7 +176,24 @@ def test_directory_destination_preserves_existing_file(tmp_path: Path) -> None:
 
 
 def test_overlapping_destinations_are_rejected(tmp_path: Path) -> None:
-    """A file cannot have two ambiguous temporary replacements in one transaction."""
+    """Check overlapping destinations are rejected.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A file cannot have two ambiguous temporary replacements in one transaction.
+
+    Regression: Equivalent destination paths must be rejected as an ambiguous transaction.
+    """
     destination = tmp_path / "output.txt"
     destination.write_bytes(b"old")
     with (
@@ -101,14 +205,50 @@ def test_overlapping_destinations_are_rejected(tmp_path: Path) -> None:
 
 
 def test_recovery_failure_retains_prior_bytes_and_original_error(tmp_path: Path) -> None:
-    """A blocked restoration preserves a recovery copy and all failure evidence."""
+    """Check recovery failure retains prior bytes and original error.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A blocked restoration preserves a recovery copy and all failure evidence.
+
+    Regression: Failed restoration must retain recoverable bytes and the original commit failure.
+    """
     first = tmp_path / "first.txt"
     second = tmp_path / "second.txt"
     first.write_bytes(b"old first")
     second.write_bytes(b"old second")
 
     def block_recovery(source: Path, destination: Path) -> None:
-        """Block restoration with a controlled filesystem obstacle after a later commit fails."""
+        """Create a restoration obstacle after a later commit fails.
+
+        Parameters
+        ----------
+        source : Path
+            Completed staging file supplied by the transaction.
+        destination : Path
+            Requested final output path.
+
+        Returns
+        -------
+        None
+            No value. Performs the first replacement; for the second, changes the first destination
+            to a directory and raises OSError.
+
+        Notes
+        -----
+        The controlled obstacle prevents rollback replacement, so recovery copies and the original
+        failure must both survive.
+        """
         if destination == second:
             first.unlink()
             first.mkdir()
@@ -130,7 +270,24 @@ def test_recovery_failure_retains_prior_bytes_and_original_error(tmp_path: Path)
 
 
 def test_cleanup_failure_still_removes_other_staging_files(tmp_path: Path) -> None:
-    """Cleanup attempts every temporary and preserves the render failure."""
+    """Check cleanup failure still removes other staging files.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Cleanup attempts every temporary and preserves the render failure.
+
+    Regression: One cleanup failure must not prevent cleanup of the other temporary files.
+    """
     first = tmp_path / "first.txt"
     second = tmp_path / "second.txt"
     first.write_bytes(b"old first")

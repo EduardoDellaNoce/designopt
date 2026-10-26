@@ -13,12 +13,14 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import NoReturn
 
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
 from designopt.core import CallableMapping, DesignEvaluation, MappingResult
+from designopt.core.arrays import FloatArray
 from designopt.point import (
     BayesianOptions,
     EvaluationBudget,
@@ -36,7 +38,27 @@ from designopt.point.results import EvaluationCounts, OptimizationResult, Optimi
 
 
 def _sequence_solver(problem: OptimizationProblem, **options: object) -> OptimizationResult:
-    """Evaluate four analytic candidates and return their known best design."""
+    """Evaluate four analytic candidates and return their known best design.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Scalar-design problem whose objective is evaluated at four fixed candidates.
+        This controlled solver assumes the fixture objective is x**2.
+    options : object
+        Extra solver keyword arguments accepted for the workflow interface; ignored.
+
+    Returns
+    -------
+    OptimizationResult
+        Stopped result at x = 0.2 with objective 0.04, four objective evaluations,
+        initial point 0.8, and no iteration history.
+
+    Notes
+    -----
+    The controlled scalar requests are 0.8, 0.6, 0.4, and 0.2. Their squared objective is
+    smallest at 0.2.
+    """
     del options
     for value in (0.8, 0.6, 0.4, 0.2):
         problem.objective(np.array([[value]]))
@@ -57,8 +79,19 @@ def _sequence_solver(problem: OptimizationProblem, **options: object) -> Optimiz
 def test_performance_only_core_mapping_optimizes_through_point_public_api() -> None:
     """A mapping with no physical-feasibility outputs supports a performance-only objective.
 
-    The sweep evaluates three rows in one batch. The final check of the selected row 0.25 is a
-    new request, so the model evaluates four rows.
+    Regression: Performance-only core mappings must optimize without a physical response channel.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The sweep evaluates three rows in one batch. The final check of the selected row 0.25 is
+    a new request, so the model evaluates four rows.
     """
     mapping = CallableMapping(lambda samples: (samples[:, [0]] - 0.25) ** 2)
     result = optimize_quantities_of_interest(
@@ -77,8 +110,44 @@ def test_performance_only_core_mapping_optimizes_through_point_public_api() -> N
 
 
 def test_response_method_may_return_a_bare_performance_array() -> None:
+    """Optimize a response method that returns only a performance array.
+
+    Regression: A bare response array must normalize into usable performance rows.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The sampled shifted square has its minimum at 0.25; omitted physical responses normalize
+    to zero columns.
+
+    A missing physical channel has zero columns and retains the performance sample count.
+    """
+
     class ArrayMapping:
-        def response(self, samples: np.ndarray) -> np.ndarray:
+        def response(self, samples: FloatArray) -> FloatArray:
+            """Return a single shifted-square performance column with no wrapper record.
+
+            Parameters
+            ----------
+            samples : FloatArray
+                Sample-major model design rows, including restored fixed coordinates when
+                applicable.
+
+            Returns
+            -------
+            FloatArray
+                Numerical result ``(samples[:, [0]] - 0.25) ** 2``.
+
+            Notes
+            -----
+            The raw response has its minimum at first coordinate 0.25.
+            """
             return (samples[:, [0]] - 0.25) ** 2
 
     result = optimize_quantities_of_interest(
@@ -95,13 +164,45 @@ def test_response_method_may_return_a_bare_performance_array() -> None:
 
 
 def test_scalar_response_and_shaped_empty_batch_are_normalized_at_consumer() -> None:
-    """Single-row scalars remain usable response forms."""
+    """Single-row scalars remain usable response forms.
+
+    Regression: A single-row scalar response must normalize into one performance column.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A scalar from one requested design is one measured value, so its normalized matrix has
+    shape (1, 1).
+    """
 
     class ScalarMapping:
         """Return a scalar response for controlled one-row objective requests."""
 
-        def response(self, samples: np.ndarray) -> tuple[float, None]:
-            """Provide the square of the sole supplied candidate."""
+        def response(self, samples: FloatArray) -> tuple[float, None]:
+            """Provide the square of the sole supplied candidate.
+
+            Parameters
+            ----------
+            samples : FloatArray
+                Sample-major model design rows, including restored fixed coordinates when
+                applicable.
+
+            Returns
+            -------
+            tuple[float, None]
+                Numerical result ``(float(samples[0, 0] ** 2), None)``.
+
+            Notes
+            -----
+            The fixture accepts one scalar design per request. Its scalar x**2 result normalizes to
+            a single performance matrix entry.
+            """
             return float(samples[0, 0] ** 2), None
 
     result = optimize_quantities_of_interest(
@@ -117,8 +218,46 @@ def test_scalar_response_and_shaped_empty_batch_are_normalized_at_consumer() -> 
 
 
 def test_quantity_workflow_rejects_a_deficit_response() -> None:
+    """Reject signed deficit records where the quantity workflow expects raw measures.
+
+    Regression: Quantity workflows must reject deficit records supplied as raw measures.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A DesignEvaluation contains requirement deficits, while the quantity mapper consumes a
+    MappingResult of physical measures.
+
+    A deficit encodes requirement satisfaction; treating it as a raw quantity changes its
+    physical meaning.
+    """
+
     class DeficitMapping:
-        def response(self, samples: np.ndarray) -> DesignEvaluation:
+        def response(self, samples: FloatArray) -> DesignEvaluation:
+            """Return a deficit record to exercise the raw-measure consumer's type boundary.
+
+            Parameters
+            ----------
+            samples : FloatArray
+                Sample-major model design rows, including restored fixed coordinates when
+                applicable.
+
+            Returns
+            -------
+            DesignEvaluation
+                Numerical result ``DesignEvaluation(samples[:, :1], np.empty((len(samples), 0)))``.
+
+            Notes
+            -----
+            The first coordinate supplies a performance deficit, and the physical deficit channel
+            has zero columns.
+            """
             return DesignEvaluation(samples[:, :1], np.empty((len(samples), 0)))
 
     with pytest.raises(TypeError, match="MappingResult"):
@@ -136,14 +275,57 @@ def test_quantity_workflow_rejects_a_deficit_response() -> None:
 def test_quantities_of_interest_restores_fixed_variables_in_batch_mapping() -> None:
     """Reduced sample rows reconstruct fixed coordinates before model evaluation.
 
+    Regression: Reduced optimizer coordinates must restore fixed variables before every model
+    request.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     The final check of the selected row [5, 1] is a new request after the two-row sweep.
     """
 
     class Mapping:
         def __init__(self) -> None:
+            """Create an empty local log of full model design batches.
+
+            No explicit inputs.
+
+            Returns
+            -------
+            None
+                No return value. Initialize the local fixture state described above.
+
+            Notes
+            -----
+            The log belongs to this fixture instance and does not change process-global state.
+            """
             self.samples = []
 
-        def response(self, samples: np.ndarray) -> tuple[np.ndarray, np.ndarray, dict[str, int]]:
+        def response(self, samples: FloatArray) -> tuple[FloatArray, FloatArray, None]:
+            """Record reconstructed full designs and return their second coordinate.
+
+            Parameters
+            ----------
+            samples : FloatArray
+                Sample-major model design rows, including restored fixed coordinates when
+                applicable.
+
+            Returns
+            -------
+            tuple[FloatArray, FloatArray, None]
+                Numerical result ``(samples[:, [1]], np.empty((samples.shape[0], 0)), None)``.
+
+            Notes
+            -----
+            The first coordinate is fixed by the workflow; the physical response channel is empty
+            and metadata is absent.
+            """
             self.samples.append(samples.copy())
             return samples[:, [1]], np.empty((samples.shape[0], 0)), None
 
@@ -166,7 +348,22 @@ def test_quantities_of_interest_restores_fixed_variables_in_batch_mapping() -> N
 def test_quantity_mapper_retains_multiple_columns_for_solver_scalarization() -> None:
     """Two mapped objective columns retain the analytic minimum after linear scalarization.
 
+    Regression: Multiple mapped objective columns must survive scalarization while raw rejection
+    remains infeasible.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     Raw model rejection has a smaller placeholder sum and must remain infeasible.
+
+    A finite placeholder cannot qualify a rejected model row merely because its scalarized
+    value is smaller.
     """
     result = optimize_quantities_of_interest(
         CallableMapping(lambda points: np.where(points == 0.0, np.inf, (points - 0.25) ** 2)),
@@ -184,11 +381,48 @@ def test_quantity_mapper_retains_multiple_columns_for_solver_scalarization() -> 
 
 @pytest.mark.parametrize("policy", ["none", "metrics", "all"])
 def test_mapped_response_retention_preserves_result_and_full_work_count(policy: str) -> None:
-    """Limiting stored responses preserves mapped outputs and actual evaluation counts."""
-    observed: list[np.ndarray] = []
+    """Limiting stored responses preserves mapped outputs and actual evaluation counts.
 
-    def model(samples: np.ndarray) -> tuple[np.ndarray, None, np.ndarray]:
-        """Return expensive auxiliary evidence for controlled response rows."""
+    Regression: Response retention limits must not change selected outputs or actual model-row
+    counts.
+
+    Parameters
+    ----------
+    policy : str
+        Response retention choice: none, metrics, or all. Cases: ``'none'``, ``'metrics'``,
+        ``'all'``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Retention controls stored evidence, while each real model request contributes to the
+    work count.
+    """
+    observed: list[FloatArray] = []
+
+    def model(samples: FloatArray) -> tuple[FloatArray, None, FloatArray]:
+        """Return expensive auxiliary evidence for controlled response rows.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Sample-major model design rows, including restored fixed coordinates when
+            applicable.
+
+        Returns
+        -------
+        tuple[FloatArray, None, FloatArray]
+            Numerical result ``(samples ** 2, None, np.ones((len(samples), 1000)))``.
+
+        Notes
+        -----
+        One performance measure column x**2 determines the objective. A thousand auxiliary columns
+        make retention policy observable without changing that measure.
+        """
         observed.extend(samples.copy())
         return samples**2, None, np.ones((len(samples), 1000))
 
@@ -216,16 +450,68 @@ def test_mapped_response_retention_preserves_result_and_full_work_count(policy: 
 
 
 def test_mapped_empty_batch_preserves_known_response_width_without_counting_work() -> None:
-    """A processed empty model batch preserves its two-output layout."""
+    """A processed empty model batch preserves its two-output layout.
+
+    Regression: Empty response batches must retain declared widths without charging sample work.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A zero-row batch can establish two performance columns but contains no evaluated design
+    rows.
+    """
     observed: list[int] = []
 
-    def model(samples: np.ndarray) -> tuple[np.ndarray, None]:
-        """Return two declared quantities even when no rows were requested."""
+    def model(samples: FloatArray) -> tuple[FloatArray, None]:
+        """Return two declared quantities even when no rows were requested.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Sample-major model design rows, including restored fixed coordinates when
+            applicable.
+
+        Returns
+        -------
+        tuple[FloatArray, None]
+            Numerical result ``(np.column_stack((samples[:, 0] ** 2, samples[:, 0])), None)``.
+
+        Notes
+        -----
+        The two columns x**2 and x preserve their declared width for zero rows; the captured log
+        distinguishes row work from callback count.
+        """
         observed.append(len(samples))
         return np.column_stack((samples[:, 0] ** 2, samples[:, 0])), None
 
     def solver(problem: OptimizationProblem, **options: object) -> OptimizationResult:
-        """Exercise the empty callback rules before controlled candidate work."""
+        """Exercise the empty callback rules before controlled candidate work.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Scalar-design problem whose objective receives an empty request and then
+            four fixed candidates. Constraints are not queried.
+        options : object
+            Extra solver keyword arguments accepted for the workflow interface; ignored.
+
+        Returns
+        -------
+        OptimizationResult
+            The stopped x = 0.2 fixture from _sequence_solver. The empty request adds no
+            objective rows to its four-row work count.
+
+        Notes
+        -----
+        A zero-row objective request must return a zero-length scalar vector before the four
+        controlled nonempty requests.
+        """
         del options
         output = problem.objective(np.empty((0, 1)))
         assert np.asarray(output).shape == (0,)
@@ -247,16 +533,68 @@ def test_mapped_empty_batch_preserves_known_response_width_without_counting_work
 
 
 def test_exact_last_response_cache_remains_independent_of_no_retention() -> None:
-    """Objective and constraint consumers reuse a response even with snapshots off."""
-    observed: list[np.ndarray] = []
+    """Objective and constraint consumers reuse a response even with snapshots off.
 
-    def model(samples: np.ndarray) -> np.ndarray:
-        """Count all model rows actually received."""
+    Regression: Disabling response history must not disable exact last-request reuse.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Objective and constraint consumers of an identical request share the same last response
+    even without saved snapshots.
+    """
+    observed: list[FloatArray] = []
+
+    def model(samples: FloatArray) -> FloatArray:
+        """Count all model rows actually received.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Sample-major model design rows, including restored fixed coordinates when
+            applicable.
+
+        Returns
+        -------
+        FloatArray
+            Numerical result ``samples ** 2``.
+
+        Notes
+        -----
+        The captured samples count actual model requests; a reused response cannot add rows to
+        this log.
+        """
         observed.extend(samples.copy())
         return samples**2
 
     def solver(problem: OptimizationProblem, **options: object) -> OptimizationResult:
-        """Consume both mapped channels for the same candidate."""
+        """Consume both mapped channels for the same candidate.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Scalar-design problem with objective and nonlinear constraints queried at
+            x = 0.2 before the four fixed objective candidates.
+        options : object
+            Extra solver keyword arguments accepted for the workflow interface; ignored.
+
+        Returns
+        -------
+        OptimizationResult
+            The stopped x = 0.2 fixture from _sequence_solver. Its four-row count covers
+            only that sequence; the mapping log separately counts the earlier probe.
+
+        Notes
+        -----
+        Identical objective and constraint requests at x = 0.2 should share one response before
+        the later controlled sequence.
+        """
         del options
         point = np.array([[0.2]])
         problem.objective(point)
@@ -279,9 +617,30 @@ def test_exact_last_response_cache_remains_independent_of_no_retention() -> None
 
 
 def _stopped_result(
-    problem: OptimizationProblem, point: np.ndarray, value: float
+    problem: OptimizationProblem, point: FloatArray, value: float
 ) -> OptimizationResult:
-    """Return a stopped result at a supplied design and objective value."""
+    """Return a stopped result at a supplied design and objective value.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem reference stored in the result; no objective or constraint callback runs.
+    point : FloatArray
+        One finite design vector; its width matches the controlled numerical model.
+    value : float
+        Scalar objective value stored unchanged as both the initial and final value.
+
+    Returns
+    -------
+    OptimizationResult
+        Stopped result with identical initial and final points, zero counts and
+        iterations, no history, and unavailable feasibility.
+
+    Notes
+    -----
+    This fixture reports an explicit stop and supplies no independent feasibility claim or
+    optimization history.
+    """
     return OptimizationResult(
         problem=problem,
         point=point,
@@ -299,18 +658,66 @@ def _stopped_result(
 def test_row_subset_of_the_latest_batch_requires_a_new_observation() -> None:
     """Only an identical request reuses the latest response.
 
-    The model returns the row positions 1 and 2 for the batch (0.25, 0.75). The later request
-    for the row 0.75 alone is a new request, so the model returns its position 1 again. Its
-    record never carries the metadata of the earlier batch.
-    """
-    requested: dict[str, np.ndarray] = {}
+    Regression: A row subset must not reuse a different batch's observation or metadata.
 
-    def model(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Return each row position as its literal measurement."""
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The model returns the row positions 1 and 2 for the batch (0.25, 0.75). The later
+    request for the row 0.75 alone is a new request, so the model returns its position 1
+    again. Its record never carries the metadata of the earlier batch.
+    """
+    requested: dict[str, FloatArray] = {}
+
+    def model(points: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Return each row position as its literal measurement.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Numerical result ``(np.arange(1, len(points) + 1, dtype=float).reshape(-1, 1),
+            np.empty((len(points), 0)))``.
+
+        Notes
+        -----
+        Measurements depend on row position, starting at one, rather than design value. A subset
+        request therefore needs its own observation.
+        """
         return np.arange(1, len(points) + 1, dtype=float).reshape(-1, 1), np.empty((len(points), 0))
 
     def solver(problem: OptimizationProblem, **options: object) -> OptimizationResult:
-        """Request a batch and then one of its rows."""
+        """Request a batch and then one of its rows.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Scalar-design problem whose objective receives the batch (0.25, 0.75) and
+            then the single row 0.75. Constraints are not queried.
+        options : object
+            Extra solver keyword arguments accepted for the workflow interface; ignored.
+
+        Returns
+        -------
+        OptimizationResult
+            Stopped fixture at x = 0.75 with objective one and zero solver counts.
+            The mapping log independently counts the three requested rows.
+
+        Notes
+        -----
+        The initial two-row request measures positions one and two; the later one-row request
+        must measure position one again.
+        """
         del options
         problem.objective(np.array([[0.25], [0.75]]))
         requested["selected"] = np.asarray(problem.objective(np.array([[0.75]])))
@@ -329,11 +736,48 @@ def test_row_subset_of_the_latest_batch_requires_a_new_observation() -> None:
 
 
 @pytest.mark.parametrize("limit", [0, -1, True, 1.5])
-def test_mapped_retention_limit_rejects_invalid_options_before_model_work(limit: object) -> None:
-    """A malformed retention cap is diagnosed before invoking a model."""
+def test_mapped_retention_limit_rejects_invalid_options_before_model_work(
+    limit: bool | int | float,
+) -> None:
+    """A malformed retention cap is diagnosed before invoking a model.
 
-    def unexpected(samples: np.ndarray) -> np.ndarray:
-        """Reject unintended model invocation."""
+    Regression: Invalid retention limits must fail before invoking the model.
+
+    Parameters
+    ----------
+    limit : bool | int | float
+        Invalid response-record cap: zero, a negative integer, a boolean, or a fractional
+        value. Cases: ``0``, ``-1``, ``True``, ``1.5``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A response cap must be a positive integer; booleans and fractional values do not specify
+    record counts.
+    """
+
+    def unexpected(samples: FloatArray) -> NoReturn:
+        """Reject unintended model invocation.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Sample-major model design rows, including restored fixed coordinates when
+            applicable.
+
+        Returns
+        -------
+        NoReturn
+            Does not return. Raises AssertionError if this forbidden callback is invoked.
+
+        Notes
+        -----
+        Malformed retention options must raise before this callback can observe any design row.
+        """
         raise AssertionError(f"unexpected rows {len(samples)}")
 
     with pytest.raises(ValueError, match="maximum_response_records"):
@@ -350,16 +794,63 @@ def test_mapped_retention_limit_rejects_invalid_options_before_model_work(limit:
 def test_raw_rejection_cannot_be_hidden_by_custom_mappers() -> None:
     """An invalid row loses to a valid row even when its placeholder objective is smaller.
 
+    Regression: Custom mappers must not conceal positive-infinity model rejection.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     The user constraint mapper deliberately reports a satisfaction margin for usable rows.
     The permanent rejection inequality still excludes the raw invalid design.
     """
 
-    def model(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Reject x=0 through a physical response, with finite performance everywhere."""
+    def model(points: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Reject x=0 through a physical response, with finite performance everywhere.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Numerical result ``(np.full((len(points), 1), 100.0), np.where(points == 0.0,
+            np.inf, -1.0))``.
+
+        Notes
+        -----
+        All performance values are 100. Positive infinity at x = 0 is physical rejection; other
+        rows have satisfying residual -1.
+        """
         return np.full((len(points), 1), 100.0), np.where(points == 0.0, np.inf, -1.0)
 
-    def objective(performance: np.ndarray, physical: np.ndarray) -> np.ndarray:
-        """Use the performance of usable rows without consuming rejection signals."""
+    def objective(performance: FloatArray, physical: FloatArray) -> FloatArray:
+        """Use the performance of usable rows without consuming rejection signals.
+
+        Parameters
+        ----------
+        performance : FloatArray
+            Usable sample-major performance measures; rejected rows do not reach the mapper.
+        physical : FloatArray
+            Aligned usable physical measures, including inactive negative infinity when
+            permitted.
+
+        Returns
+        -------
+        FloatArray
+            Numerical result ``performance[:, 0]``.
+
+        Notes
+        -----
+        Only usable rows may reach the mapper. The wrapper must handle raw positive-infinity
+        rejection before invoking this callback.
+        """
         assert not np.any(np.isposinf(physical))
         return performance[:, 0]
 
@@ -384,6 +875,18 @@ def test_raw_rejection_cannot_be_hidden_by_custom_mappers() -> None:
 def test_unknown_constraint_width_supports_an_initial_empty_usable_batch() -> None:
     """An empty vectorized constraint result declares its columns before all-invalid sampling.
 
+    Regression: An all-rejected initial batch must still establish constraint widths and report
+    rejection.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     The rejection column remains sufficient to reject every candidate. The status names the
     model rejection, and ``solver_status`` keeps the termination of the sampling run: the
     qualification describes the returned design, not the run.
@@ -407,15 +910,66 @@ def test_unknown_constraint_width_supports_an_initial_empty_usable_batch() -> No
 def test_discovered_constraint_width_skips_rejected_row_mappers() -> None:
     """Previously established mapper widths avoid empty reductions on later rejected rows.
 
-    A supplied solver claims success at the rejected endpoint. Final qualification corrects it.
+    Regression: Known constraint widths must avoid empty mapper reductions after raw rejection.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A supplied solver claims success at the rejected endpoint. Final qualification corrects
+    it.
     """
 
-    def mapper(performance: np.ndarray, physical: np.ndarray) -> float:
-        """Use a reduction that has no mathematical value for an empty batch."""
+    def mapper(performance: FloatArray, physical: FloatArray) -> float:
+        """Use a reduction that has no mathematical value for an empty batch.
+
+        Parameters
+        ----------
+        performance : FloatArray
+            Usable sample-major performance measures; rejected rows do not reach the mapper.
+        physical : FloatArray
+            Aligned usable physical measures, including inactive negative infinity when
+            permitted.
+
+        Returns
+        -------
+        float
+            Numerical result ``float(np.max(performance)) - 10.0``.
+
+        Notes
+        -----
+        The maximum requires at least one usable row. Once its width is known, rejected rows
+        must bypass this reduction.
+        """
         return float(np.max(performance)) - 10.0
 
     def solver(problem: OptimizationProblem, **options: object) -> OptimizationResult:
-        """Establish a usable observation, then return an explicitly rejected endpoint."""
+        """Establish a usable observation, then return an explicitly rejected endpoint.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Scalar-design problem whose objective and nonlinear constraints are queried
+            at usable x = 1 and rejected x = 0.
+        options : object
+            Extra solver keyword arguments accepted for the workflow interface; ignored.
+
+        Returns
+        -------
+        OptimizationResult
+            Deliberately successful, feasible result at rejected x = 0, with its mapped
+            objective placeholder and zero work counts. The wrapper must reject it.
+
+        Notes
+        -----
+        The first usable observation establishes mapper widths; the deliberately false
+        successful endpoint tests independent raw-rejection qualification.
+        """
         del options
         problem.objective(np.array([[1.0]]))
         problem.constraints.evaluate(np.array([[1.0]]))
@@ -454,7 +1008,26 @@ def test_discovered_constraint_width_skips_rejected_row_mappers() -> None:
 
 @pytest.mark.parametrize("invalid", [np.inf, -np.inf, np.nan])
 def test_usable_objective_mapper_must_return_finite_values(invalid: float) -> None:
-    """A derived nonfinite objective from usable evidence remains a callback error."""
+    """A derived nonfinite objective from usable evidence remains a callback error.
+
+    Regression: Nonfinite derived objectives from usable rows must fail as callback errors.
+
+    Parameters
+    ----------
+    invalid : float
+        Nonfinite mapped objective value supplied to exercise callback validation. Cases:
+        ``np.inf``, ``-np.inf``, ``np.nan``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Usable measurements require finite mapped objectives; infinity cannot manufacture an
+    inactive requirement.
+    """
     with pytest.raises(ValueError, match="mapped objective"):
         optimize_quantities_of_interest(
             CallableMapping(lambda points: points),
@@ -471,13 +1044,29 @@ def test_usable_objective_mapper_must_return_finite_values(invalid: float) -> No
 def test_bayesian_global_tolerance_cannot_certify_raw_rejection(noisy: bool) -> None:
     """A global tolerance of two cannot certify a selected raw positive-infinity observation.
 
-    The finite rejection placeholder is one. Raw final evidence has stronger meaning than
-    a solver tolerance, and final qualification must retain that meaning. In both modes the
+    Regression: A permissive Bayesian tolerance must not certify raw model rejection.
+
+    Parameters
+    ----------
+    noisy : bool
+        Disable response reuse and request fresh final evidence when true. Cases: ``False``,
+        ``True``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The finite rejection placeholder is one. Raw final evidence has stronger meaning than a
+    solver tolerance, and final qualification must retain that meaning. In both modes the
     qualified copy reports REJECTED_DESIGN with the objective positive infinity, in one
-    construction. The observation identity stays exact: the index, the selected point, and the
-    raw ``evaluated_objectives`` row with its placeholder one. ``solver_status`` keeps the
-    threshold stop that the solver reached under its tolerance. Deterministic mode qualifies the
-    observation by index without a model row; noisy mode observes the design once more.
+    construction. The observation identity stays exact: the index, the selected point, and
+    the raw ``evaluated_objectives`` row with its placeholder one. ``solver_status`` keeps
+    the threshold stop that the solver reached under its tolerance. Deterministic mode
+    qualifies the observation by index without a model row; noisy mode observes the design
+    once more.
     """
     result = optimize_quantities_of_interest(
         CallableMapping(lambda points: np.full((len(points), 1), np.inf)),
@@ -516,10 +1105,43 @@ def test_bayesian_global_tolerance_cannot_certify_raw_rejection(noisy: bool) -> 
 
 
 def test_performance_score_uses_physical_deficits_as_constraints() -> None:
-    """The score workflow returns the best physically feasible sampled design."""
+    """The score workflow returns the best physically feasible sampled design.
+
+    Regression: Performance scoring must keep physical deficits as separate feasibility evidence.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The scalar score prefers larger x, but physical feasibility x <= 0.75 makes the sampled
+    row 0.5 best.
+    """
 
     class Evaluator:
-        def evaluate(self, samples: np.ndarray) -> tuple[np.ndarray, np.ndarray, None]:
+        def evaluate(self, samples: FloatArray) -> tuple[FloatArray, FloatArray, None]:
+            """Return performance deficit -x - 1 and physical deficit x - 0.75.
+
+            Parameters
+            ----------
+            samples : FloatArray
+                Sample-major model design rows, including restored fixed coordinates when
+                applicable.
+
+            Returns
+            -------
+            tuple[FloatArray, FloatArray, None]
+                Numerical result ``(performance, physical, None)``.
+
+            Notes
+            -----
+            Smaller performance scores favor larger x, while the physical requirement limits x to at
+            most 0.75.
+            """
             performance = -samples[:, [0]] - 1.0
             physical = samples[:, [0]] - 0.75
             return performance, physical, None
@@ -549,11 +1171,43 @@ def test_performance_score_uses_physical_deficits_as_constraints() -> None:
 class _TableEvaluator:
     """Return one literal row of performance deficits for each design index 0, 1, or 2."""
 
-    def __init__(self, table: np.ndarray) -> None:
+    def __init__(self, table: FloatArray) -> None:
+        """Keep the supplied literal performance-deficit table for indexed evaluation.
+
+        Parameters
+        ----------
+        table : FloatArray
+            Literal performance-deficit matrix indexed by the rounded first design coordinate.
+
+        Returns
+        -------
+        None
+            No return value. Initialize the local fixture state described above.
+
+        Notes
+        -----
+        The caller does not mutate the table during the controlled score test.
+        """
         self.table = table
 
-    def evaluate(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray, None]:
-        """Select deficit rows by the rounded first coordinate."""
+    def evaluate(self, points: FloatArray) -> tuple[FloatArray, FloatArray, None]:
+        """Select deficit rows by the rounded first coordinate.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray, None]
+            Numerical result ``(self.table[rows], np.full((len(points), 1), -1.0), None)``.
+
+        Notes
+        -----
+        Controlled scalar designs index rows zero through two after rounding; physical residual
+        -1 satisfies every supplied row.
+        """
         rows = np.rint(points[:, 0]).astype(int)
         return self.table[rows], np.full((len(points), 1), -1.0), None
 
@@ -566,12 +1220,34 @@ class _TableEvaluator:
     ],
 )
 def test_default_performance_score_weights_deficits_and_ignores_infinite_margins(
-    weight: np.ndarray, deficits: list[list[float]], expected: list[float]
+    weight: FloatArray, deficits: list[list[float]], expected: list[float]
 ) -> None:
     """Violated rows score the weighted norm of violations. Satisfied rows score the negative
     weighted geometric mean of margins.
 
-    A negative-infinite deficit is an inactive requirement. The weight array can be flattened.
+    Regression: Weighted performance scoring must preserve violation norms and ignore inactive
+    infinite margins.
+
+    Parameters
+    ----------
+    weight : FloatArray
+        Positive performance weights, including singleton axes that normalization can
+        flatten.
+    deficits : list[list[float]]
+        Literal signed requirement-deficit rows; negative infinity marks inactive
+        requirements.
+    expected : list[float]
+        Independent expected result supplied by the parametrized case.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A negative-infinite deficit is an inactive requirement. The weight array can be
+    flattened.
     """
     result = optimize_performance_score(
         _TableEvaluator(np.array(deficits)),
@@ -588,13 +1264,44 @@ def test_default_performance_score_weights_deficits_and_ignores_infinite_margins
 
 
 def test_default_performance_score_requires_a_performance_requirement() -> None:
-    """A score needs at least one performance deficit column."""
+    """A score needs at least one performance deficit column.
+
+    Regression: Default scoring must reject a response with no performance requirements.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A zero-column group supplies no norm or geometric mean over requirement deficits.
+    """
 
     class EmptyEvaluator:
         """Return no performance deficits and one satisfied physical deficit."""
 
-        def evaluate(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray, None]:
-            """Return an empty performance group for every row."""
+        def evaluate(self, points: FloatArray) -> tuple[FloatArray, FloatArray, None]:
+            """Return an empty performance group for every row.
+
+            Parameters
+            ----------
+            points : FloatArray
+                Sample-major numerical design rows with the width required by the controlled model.
+
+            Returns
+            -------
+            tuple[FloatArray, FloatArray, None]
+                Numerical result ``(np.empty((len(points), 0)), np.full((len(points), 1), -1.0),
+                None)``.
+
+            Notes
+            -----
+            The absent performance group keeps zero columns and the physical group has satisfying
+            residual -1; no score can aggregate missing requirements.
+            """
             return np.empty((len(points), 0)), np.full((len(points), 1), -1.0), None
 
     with pytest.raises(ValueError, match="performance"):
@@ -609,17 +1316,69 @@ def test_default_performance_score_requires_a_performance_requirement() -> None:
 
 
 def test_performance_score_forwards_score_options_to_deficit_to_label_score() -> None:
-    """A custom score_bad callback replaces the default aggregation."""
+    """A custom score_bad callback replaces the default aggregation.
+
+    Regression: Custom bad-score options must replace the default violation aggregation.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The injected callback multiplies summed positive deficits by 100, giving score ten at x
+    = 0.5.
+    """
 
     class Evaluator:
-        def evaluate(self, samples: np.ndarray) -> tuple[np.ndarray, np.ndarray, None]:
+        def evaluate(self, samples: FloatArray) -> tuple[FloatArray, FloatArray, None]:
+            """Return positive shifted-square performance deficits and the physical limit x <= 0.75.
+
+            Parameters
+            ----------
+            samples : FloatArray
+                Sample-major model design rows, including restored fixed coordinates when
+                applicable.
+
+            Returns
+            -------
+            tuple[FloatArray, FloatArray, None]
+                Numerical result ``(performance, physical, None)``.
+
+            Notes
+            -----
+            The performance deficit (x - 0.5)**2 + 0.1 stays positive and therefore selects the bad-
+            score callback.
+            """
             performance = (samples[:, [0]] - 0.5) ** 2 + 0.1
             physical = samples[:, [0]] - 0.75
             return performance, physical, None
 
-    calls: list[np.ndarray] = []
+    calls: list[FloatArray] = []
 
-    def score_bad(violated: np.ndarray, _weights: np.ndarray) -> np.ndarray:
+    def score_bad(violated: FloatArray, _weights: FloatArray) -> FloatArray:
+        """Record violated rows and score each row as one hundred times its sum.
+
+        Parameters
+        ----------
+        violated : FloatArray
+            Rows of positive performance deficits passed to the injected bad-score policy.
+        _weights : FloatArray
+            Required score weights; this controlled sum policy does not use them.
+
+        Returns
+        -------
+        FloatArray
+            Numerical result ``np.sum(violated, axis=1) * 100.0``.
+
+        Notes
+        -----
+        The deliberate scale distinguishes the injected aggregation from the default violation
+        norm.
+        """
         calls.append(violated.copy())
         return np.sum(violated, axis=1) * 100.0
 
@@ -643,12 +1402,44 @@ def test_initial_all_rejected_score_batch_needs_no_score_reduction(
 ) -> None:
     """The performance score is never computed from a row that the raw model rejects.
 
+    Regression: An all-rejected first score batch must not invoke an empty score reduction.
+
+    Parameters
+    ----------
+    performance_failure : bool
+        Place positive-infinity rejection in performance when true, otherwise in physical
+        evidence. Cases: ``True``, ``False``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     Its width is one by contract, so an all-rejected first batch needs no empty reduction.
-    The rejected selected design has no score, so the reported objective is positive infinity.
+    The rejected selected design has no score, so the reported objective is positive
+    infinity.
     """
 
-    def model(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Supply rejection through either response group."""
+    def model(points: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Supply rejection through either response group.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Numerical result ``(failed, usable) if performance_failure else (usable, failed)``.
+
+        Notes
+        -----
+        A captured boolean selects which response group contains positive infinity. Either group
+        rejects the complete model row.
+        """
         failed = np.full((len(points), 1), np.inf)
         usable = np.zeros((len(points), 1))
         return (failed, usable) if performance_failure else (usable, failed)
@@ -656,8 +1447,25 @@ def test_initial_all_rejected_score_batch_needs_no_score_reduction(
     class Evaluator:
         """Expose the controlled raw responses as signed requirement deficits."""
 
-        def evaluate(self, points: np.ndarray) -> SimpleNamespace:
-            """Return both deficit groups with their original sample alignment."""
+        def evaluate(self, points: FloatArray) -> SimpleNamespace:
+            """Return both deficit groups with their original sample alignment.
+
+            Parameters
+            ----------
+            points : FloatArray
+                Sample-major numerical design rows with the width required by the controlled model.
+
+            Returns
+            -------
+            SimpleNamespace
+                Record with aligned performance_deficit and physical_feasibility_deficit matrices
+                and metadata set to None.
+
+            Notes
+            -----
+            Both raw response groups keep their submitted row count; positive infinity is retained
+            as rejection rather than scored.
+            """
             performance, physical = model(points)
             return SimpleNamespace(
                 performance_deficit=performance,
@@ -665,8 +1473,30 @@ def test_initial_all_rejected_score_batch_needs_no_score_reduction(
                 metadata=None,
             )
 
-    def forbidden_score(values: np.ndarray, *args: object, **kwargs: object) -> np.ndarray:
-        """Fail if the adapter tries to derive a score from rejected evidence."""
+    def forbidden_score(
+        values: FloatArray, *args: FloatArray | float, **kwargs: FloatArray | float
+    ) -> NoReturn:
+        """Fail if the adapter tries to derive a score from rejected evidence.
+
+        Parameters
+        ----------
+        values : FloatArray
+            Numerical values consumed by the callback or supplied by the parametrized case.
+        args : FloatArray | float
+            Additional callback arguments accepted to exercise the injected interface.
+        kwargs : FloatArray | float
+            Policy keyword values or additional callback arguments supplied by this case.
+
+        Returns
+        -------
+        NoReturn
+            Does not return. Raises AssertionError if this forbidden callback is invoked.
+
+        Notes
+        -----
+        Rejected raw rows have no meaningful scalar score. This callback always raises if the
+        wrapper tries to score them.
+        """
         raise AssertionError("Rejected model rows do not have a usable objective.")
 
     result = optimize_performance_score(
@@ -687,10 +1517,44 @@ def test_initial_all_rejected_score_batch_needs_no_score_reduction(
 
 
 def test_performance_score_rejects_an_evaluator_that_returns_measures() -> None:
-    """Measures 5 and 6 are raw quantities; scoring them as deficits would invert their meaning."""
+    """Measures 5 and 6 are raw quantities; scoring them as deficits would invert their
+    meaning.
+
+    Regression: Performance workflows must reject raw mapping measures presented as signed deficits.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    MappingResult identifies raw physical measures. A score requires signed deficits whose
+    zero boundary means requirement satisfaction.
+    """
 
     class MeasureEvaluator:
-        def evaluate(self, samples: np.ndarray) -> MappingResult:
+        def evaluate(self, samples: FloatArray) -> MappingResult:
+            """Return raw measure rows five and six where signed deficits are required.
+
+            Parameters
+            ----------
+            samples : FloatArray
+                Sample-major model design rows, including restored fixed coordinates when
+                applicable.
+
+            Returns
+            -------
+            MappingResult
+                Numerical result ``MappingResult(np.array([[5.0], [6.0]])[:len(samples)])``.
+
+            Notes
+            -----
+            This intentionally wrong record type protects the semantic distinction between measures
+            and deficits.
+            """
             return MappingResult(np.array([[5.0], [6.0]])[: len(samples)])
 
     with pytest.raises(TypeError, match="evaluator"):
@@ -707,14 +1571,43 @@ def test_performance_score_rejects_an_evaluator_that_returns_measures() -> None:
 def test_inactive_physical_deficit_keeps_raw_evidence_and_weighted_finite_residual() -> None:
     """A weight of two changes the inactive solver placeholder from minus one to minus two.
 
+    Regression: Inactive physical evidence must remain negative infinity while solver residuals stay
+    finite.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     The retained physical evidence stays negative infinity and cannot reject the design.
     """
 
     class Evaluator:
         """Supply a satisfying performance deficit and an inactive physical requirement."""
 
-        def evaluate(self, points: np.ndarray) -> SimpleNamespace:
-            """Return sample-aligned signed requirement deficits."""
+        def evaluate(self, points: FloatArray) -> SimpleNamespace:
+            """Return sample-aligned signed requirement deficits.
+
+            Parameters
+            ----------
+            points : FloatArray
+                Sample-major numerical design rows with the width required by the controlled model.
+
+            Returns
+            -------
+            SimpleNamespace
+                Record with aligned performance_deficit and physical_feasibility_deficit matrices
+                and metadata set to None.
+
+            Notes
+            -----
+            Performance -2 is satisfied and physical negative infinity is inactive. The raw inactive
+            signal must remain in retained evidence.
+            """
             return SimpleNamespace(
                 performance_deficit=np.full((len(points), 1), -2.0),
                 physical_feasibility_deficit=np.full((len(points), 1), -np.inf),
@@ -722,7 +1615,27 @@ def test_inactive_physical_deficit_keeps_raw_evidence_and_weighted_finite_residu
             )
 
     def solver(problem: OptimizationProblem, **options: object) -> OptimizationResult:
-        """Expose the actual solver constraint values at a manually chosen point."""
+        """Expose the actual solver constraint values at a manually chosen point.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Scalar-design problem whose objective and nonlinear constraints are queried
+            at x = 0.5.
+        options : object
+            Extra solver keyword arguments accepted for the workflow interface; ignored.
+
+        Returns
+        -------
+        OptimizationResult
+            Successful, feasible result at x = 0.5 with the measured objective, zero
+            iterations and solver counts, and no saved history.
+
+        Notes
+        -----
+        The physical weight two changes the finite inactive placeholder to -2; the permanent
+        rejection residual remains -1.
+        """
         del options
         points = np.array([[0.5]])
         value = float(np.asarray(problem.objective(points)).reshape(-1)[0])
@@ -759,12 +1672,46 @@ def test_inactive_physical_deficit_keeps_raw_evidence_and_weighted_finite_residu
 def test_performance_workflow_keeps_inactive_physical_evidence(inactive_only: bool) -> None:
     """Inactive deficits are neutral while an active physical limit remains effective.
 
-    With the active limit, the optimum x = 0.5 lies on the limit. Final qualification uses the
-    requirement label deficit <= 0, so a roundoff step beyond the limit reports infeasible.
+    Regression: Inactive requirements must remain neutral without suppressing active physical
+    limits.
+
+    Parameters
+    ----------
+    inactive_only : bool
+        Omit the active physical limit when true; otherwise keep x <= 0.5 beside the
+        inactive column. Cases: ``False``, ``True``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    With the active limit, the optimum x = 0.5 lies on the limit. Final qualification uses
+    the requirement label deficit <= 0, so a roundoff step beyond the limit reports
+    infeasible.
     """
 
     class Evaluator:
-        def evaluate(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        def evaluate(self, points: FloatArray) -> tuple[FloatArray, FloatArray]:
+            """Return score deficit -x and inactive physical evidence with an optional active limit.
+
+            Parameters
+            ----------
+            points : FloatArray
+                Sample-major numerical design rows with the width required by the controlled model.
+
+            Returns
+            -------
+            tuple[FloatArray, FloatArray]
+                Numerical result ``(-points[:, :1], physical)``.
+
+            Notes
+            -----
+            Negative infinity marks an inactive requirement; the optional finite column imposes x <=
+            0.5.
+            """
             physical = np.full((len(points), 1), -np.inf)
             if not inactive_only:
                 physical = np.hstack((physical, points[:, :1] - 0.5))
@@ -794,12 +1741,42 @@ def test_performance_workflow_keeps_inactive_physical_evidence(inactive_only: bo
 def test_small_positive_physical_deficit_fails_final_qualification() -> None:
     """A raw physical deficit of 5e-7 passes the solver tolerance 1e-6 but violates its label.
 
+    Regression: A small positive physical deficit must fail final requirement qualification.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     Requirement satisfaction is deficit <= 0, so the selected design is reported infeasible
     with the qualification status FINAL_FEASIBILITY_FAILED.
+    ``FinalFeasibilityFailed``).
     """
 
     class Evaluator:
-        def evaluate(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray, None]:
+        def evaluate(self, points: FloatArray) -> tuple[FloatArray, FloatArray, None]:
+            """Return satisfied performance and a physical deficit of 5e-7 for every design.
+
+            Parameters
+            ----------
+            points : FloatArray
+                Sample-major numerical design rows with the width required by the controlled model.
+
+            Returns
+            -------
+            tuple[FloatArray, FloatArray, None]
+                Numerical result ``(np.full((len(points), 1), -1.0), np.full((len(points), 1),
+                5e-07), None)``.
+
+            Notes
+            -----
+            The physical deficit passes a loose solver tolerance but fails the requirement label
+            deficit <= 0.
+            """
             return np.full((len(points), 1), -1.0), np.full((len(points), 1), 5e-7), None
 
     result = optimize_performance_score(
@@ -818,7 +1795,23 @@ def test_small_positive_physical_deficit_fails_final_qualification() -> None:
 
 
 def test_mapped_inequality_negative_infinity_needs_a_raw_negative_infinity() -> None:
-    """A mapper -inf from the finite measure 0 is invalid arithmetic, not an inactive limit."""
+    """A mapper -inf from the finite measure 0 is invalid arithmetic, not an inactive limit.
+
+    Regression: Finite raw evidence must not legitimize an invented negative-infinite mapped
+    residual.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    An inactive requirement must originate in the raw evidence. Finite measures cannot
+    justify a mapper-generated inactive signal.
+    """
     with pytest.raises(ValueError, match="raw -inf"):
         optimize_quantities_of_interest(
             CallableMapping(lambda points: np.zeros((len(points), 1))),
@@ -836,21 +1829,73 @@ def test_mapped_inequality_negative_infinity_needs_a_raw_negative_infinity() -> 
 def test_noisy_mode_qualifies_the_returned_design_with_one_fresh_observation(limit: float) -> None:
     """Each model call returns its own call number, so no two observations agree.
 
+    Regression: Noisy final qualification must use one fresh observation for its objective and
+    constraints.
+
+    Parameters
+    ----------
+    limit : float
+        Upper bound on the measured performance in ``performance - limit <= 0``.
+        Cases: ``10.0`` permits final feasibility; ``0.0`` rejects it.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     Noisy mode reuses no response: the two identical solver requests observe 1 and 2. The
     returned objective and the final check both come from the last call. The inequality
     ``performance - limit`` passes for the limit 10 and fails for the limit 0.
     """
     calls = [0]
 
-    def model(points: np.ndarray) -> np.ndarray:
-        """Return the call number as the measure of every requested row."""
+    def model(points: FloatArray) -> FloatArray:
+        """Return the call number as the measure of every requested row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        FloatArray
+            Numerical result ``np.full((len(points), 1), float(calls[0]))``.
+
+        Notes
+        -----
+        Every call increments a local counter, so repeated coordinates intentionally produce
+        different measured values.
+        """
         calls[0] += 1
         return np.full((len(points), 1), float(calls[0]))
 
     observed: list[float] = []
 
     def solver(problem: OptimizationProblem, **options: object) -> OptimizationResult:
-        """Request the same design twice and claim a converged feasible endpoint."""
+        """Request the same design twice and claim a converged feasible endpoint.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Scalar-design problem whose objective receives two identical x = 0.5 rows
+            in separate requests. Constraints are not queried by this solver.
+        options : object
+            Extra solver keyword arguments accepted for the workflow interface; ignored.
+
+        Returns
+        -------
+        OptimizationResult
+            Successful, feasible fixture at x = 0.5 with the second measured objective,
+            the first measured initial objective, one iteration, and zero solver counts.
+
+        Notes
+        -----
+        The two identical design requests must receive distinct noisy observations; the wrapper
+        then independently qualifies the returned endpoint.
+        """
         del options
         point = np.array([[0.5]])
         for _ in range(2):
@@ -892,18 +1937,98 @@ def test_noisy_mode_qualifies_the_returned_design_with_one_fresh_observation(lim
     )
 
 
+@pytest.mark.parametrize(("tolerance", "passes"), [(None, True), (1e-6, False)])
+def test_noisy_final_check_defaults_to_the_solver_tolerance(
+    tolerance: float | None, passes: bool
+) -> None:
+    """The final noisy check uses the solver's tolerance unless the caller gives another one.
+
+    Regression: The noisy final observation must not reject, with a stricter default tolerance,
+    a residual that the solver's own tolerance accepts.
+
+    Parameters
+    ----------
+    tolerance : float | None
+        Workflow ``constraint_tolerance``. Cases: ``None`` uses the Bayesian tolerance 1e-3;
+        ``1e-6`` replaces it for the final observation.
+    passes : bool
+        Expected final verdict for the residual 5e-4.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The mapping returns one for every design, so the mapped residual ``1 - 0.9995`` is 5e-4 at
+    every observation. It lies between 1e-6 and the Bayesian ``constraint_tolerance`` 1e-3.
+    The Bayesian verdict accepts it. The default final check then agrees, while the explicit
+    tolerance 1e-6 fails the fresh observation with FINAL_FEASIBILITY_FAILED.
+    """
+    result = optimize_quantities_of_interest(
+        CallableMapping(lambda points: np.ones((len(points), 1))),
+        [0.5],
+        [0.0],
+        [1.0],
+        lambda performance, physical: performance[:, 0],
+        inequality=lambda performance, physical: performance - (1.0 - 5e-4),
+        solver="bayesian",
+        options=BayesianOptions(
+            initial_evaluations=1, max_iterations=0, constraint_tolerance=1e-3, rng=0
+        ),
+        noisy_repeat_evaluations=True,
+        constraint_tolerance=tolerance,
+    )
+    assert result.optimization.feasible is passes
+    if passes:
+        assert result.optimization.status is result.optimization.solver_status
+    else:
+        assert result.optimization.status is OptimizationStatus.FINAL_FEASIBILITY_FAILED
+
+
 @pytest.mark.parametrize("noisy", [False, True])
 def test_denied_initial_batch_leaves_qualification_unavailable(noisy: bool) -> None:
     """A budget that denies the initial population adds no qualification model row.
 
-    The genetic algorithm evaluates no design under the zero budget. The workflow then observes
-    no design for qualification, in either mode: the objective stays NaN, ``feasible`` stays
-    None, and the model receives no row.
+    Regression: A denied initial optimization batch must not spend an extra qualification model row.
+
+    Parameters
+    ----------
+    noisy : bool
+        Disable response reuse and request fresh final evidence when true. Cases: ``False``,
+        ``True``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The genetic algorithm evaluates no design under the zero budget. The workflow then
+    observes no design for qualification, in either mode: the objective stays NaN,
+    ``feasible`` stays None, and the model receives no row.
     """
     rows: list[int] = []
 
-    def model(points: np.ndarray) -> np.ndarray:
-        """Record the requested row count and return a quadratic measure."""
+    def model(points: FloatArray) -> FloatArray:
+        """Record the requested row count and return a quadratic measure.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        FloatArray
+            Numerical result ``points[:, [0]] ** 2``.
+
+        Notes
+        -----
+        A zero evaluation budget must deny every request before this local log receives any row.
+        """
         rows.append(len(points))
         return points[:, [0]] ** 2
 
@@ -929,9 +2054,20 @@ def test_denied_initial_batch_leaves_qualification_unavailable(noisy: bool) -> N
 def test_empty_start_searches_only_the_solver_generated_designs() -> None:
     """An empty start adds no design, so the sweep (0, 0.25, 1) selects 0.25.
 
+    Regression: An empty start must not inject a candidate or invent a fixed coordinate.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     The sweep runs as one batch of three rows, so the first retained response holds exactly
-    these three designs and no start row. The default batch size, ceil(sqrt(3)) = 2 rows, would
-    split the sweep over two responses.
+    these three designs and no start row. The default batch size, ceil(sqrt(3)) = 2 rows,
+    would split the sweep over two responses.
 
     An empty start supplies no fixed value, so a fixed variable raises.
     """
@@ -959,7 +2095,22 @@ def test_empty_start_searches_only_the_solver_generated_designs() -> None:
 
 
 def test_mapped_pareto_search_returns_reconstructed_archive_designs() -> None:
-    """The fixed coordinate 7 is restored in every archive design of x**2 and (1 - x)**2."""
+    """The fixed coordinate 7 is restored in every archive design of x**2 and (1 - x)**2.
+
+    Regression: Mapped Pareto archives must reconstruct fixed design coordinates.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Archive optimization coordinates omit fixed variables; reconstruction inserts their
+    supplied value seven in every returned design.
+    """
     result = optimize_quantities_of_interest_pareto(
         CallableMapping(
             lambda points: np.column_stack((points[:, 0] ** 2, (1.0 - points[:, 0]) ** 2))
@@ -983,19 +2134,47 @@ def test_mapped_pareto_search_returns_reconstructed_archive_designs() -> None:
 def test_noisy_pareto_mode_qualifies_the_archive_with_one_fresh_observation() -> None:
     """Noisy Pareto mode observes the archive once more and reports that observation.
 
-    A first run counts the mapping calls of the seeded search, N. A second run repeats the same
-    requests and changes only call N, the fresh archive observation: it adds 10 to the first
-    objective column and violates the inequality ``physical <= 0`` in the first archive row. The
-    search path is therefore identical. The returned objective rows are the fresh rows, and
-    ``final_feasible`` marks only the first row as failed. The failed row withdraws success and
-    feasibility with FINAL_FEASIBILITY_FAILED, and
-    ``solver_status`` keeps the loop termination.
+    Regression: Noisy Pareto qualification must report fresh archive values and withdraw failed
+    feasibility.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A first run counts the mapping calls of the seeded search, N. A second run repeats the
+    same requests and changes only call N, the fresh archive observation: it adds 10 to the
+    first objective column and violates the inequality ``physical <= 0`` in the first
+    archive row. The search path is therefore identical. The returned objective rows are the
+    fresh rows, and ``final_feasible`` marks only the first row as failed. The failed row
+    withdraws success and feasibility with FINAL_FEASIBILITY_FAILED. The ``solver_status``
+    ``Feasible=false``, and ``solver_status`` keeps the loop termination.
     """
     calls = [0]
     final_call = [0]
 
-    def model(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Return x**2 and (1 - x)**2, changed only on the selected call number."""
+    def model(points: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Return x**2 and (1 - x)**2, changed only on the selected call number.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Numerical result ``(np.column_stack((first, second)), violation)``.
+
+        Notes
+        -----
+        A local call counter changes only the selected final call, preserving all earlier search
+        requests while invalidating one archive row.
+        """
         calls[0] += 1
         first = points[:, 0] ** 2
         second = (1.0 - points[:, 0]) ** 2
@@ -1006,7 +2185,20 @@ def test_noisy_pareto_mode_qualifies_the_archive_with_one_fresh_observation() ->
         return np.column_stack((first, second)), violation
 
     def run() -> MappedParetoResult:
-        """Run the seeded noisy Pareto workflow from a reset call counter."""
+        """Run the seeded noisy Pareto workflow from a reset call counter.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        MappedParetoResult
+            Reconstructed Pareto designs and their fresh mapped qualification evidence.
+
+        Notes
+        -----
+        Resetting the local counter reproduces the seeded search; the captured final_call
+        decides whether its final observation changes.
+        """
         calls[0] = 0
         return optimize_quantities_of_interest_pareto(
             CallableMapping(model),
@@ -1044,16 +2236,43 @@ def test_noisy_pareto_mode_qualifies_the_archive_with_one_fresh_observation() ->
 def test_failed_noisy_threshold_recheck_reports_final_objective_threshold_failed() -> None:
     """A fresh final objective above the sampling threshold withdraws the threshold success.
 
+    Regression: A fresh objective above threshold must withdraw noisy threshold success.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
     Each model call returns its call index. Sampling observes the objective 0, below the
-    threshold 0.5, and its constraint request observes call 1. The fresh final observation has
-    the objective 2, above the threshold. The status then names the failed recheck,
-    FINAL_OBJECTIVE_THRESHOLD_FAILED. The design stays feasible, and ``solver_status``
-    keeps the threshold stop of the sampling run.
+    threshold 0.5, and its constraint request observes call 1. The fresh final observation
+    has the objective 2, above the threshold. The status then names the failed recheck, as
+    The design stays feasible, and
+    ``solver_status`` keeps the threshold stop of the sampling run.
     """
     calls = [0]
 
-    def model(points: np.ndarray) -> np.ndarray:
-        """Return the number of earlier calls as the measure of every requested row."""
+    def model(points: FloatArray) -> FloatArray:
+        """Return the number of earlier calls as the measure of every requested row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major numerical design rows with the width required by the controlled model.
+
+        Returns
+        -------
+        FloatArray
+            Numerical result ``np.full((len(points), 1), value)``.
+
+        Notes
+        -----
+        The local counter starts at zero. Repeated requests produce zero, one, and two, making
+        the final threshold failure deterministic.
+        """
         value = float(calls[0])
         calls[0] += 1
         return np.full((len(points), 1), value)
@@ -1078,9 +2297,22 @@ def test_failed_noisy_threshold_recheck_reports_final_objective_threshold_failed
 def test_deterministic_run_keeps_the_record_that_qualified_the_returned_design() -> None:
     """A deterministic sampling run returns the response of its returned design.
 
-    The sweep (0, 0.25, 1) runs as one batch. The returned design 0.25 is a row subset of that
-    batch, so final qualification observes it once more. That one-row record, the fourth model
-    row, is ``final_evaluation``; the metrics retention keeps it as the last record.
+    Regression: Deterministic qualification must retain the exact response that certified the
+    returned design.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The sweep (0, 0.25, 1) runs as one batch. The returned design 0.25 is a row subset of
+    that batch, so final qualification observes it once more. That one-row record, the
+    fourth model row, is ``final_evaluation``; the metrics retention keeps it as the last
+    record.
     """
     result = optimize_quantities_of_interest(
         CallableMapping(lambda samples: (samples[:, [0]] - 0.25) ** 2),

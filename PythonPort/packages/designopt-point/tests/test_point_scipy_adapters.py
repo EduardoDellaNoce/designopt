@@ -9,12 +9,11 @@ Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
-from typing import Any
-
 import numpy as np
 import pytest
 from numpy.random import default_rng
 from numpy.testing import assert_allclose
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray
 from designopt.point.adapters import (
@@ -27,8 +26,26 @@ from designopt.point.problem import Bounds, NonlinearConstraints, OptimizationPr
 from designopt.point.results import OptimizationStatus
 
 
-def _shifted_bowl(initial: object = np.array([[-1.5, 1.5]])) -> OptimizationProblem:
-    """Return a simple bounded two-dimensional bowl."""
+def _shifted_bowl(initial: ArrayLike = ((-1.5, 1.5),)) -> OptimizationProblem:
+    """Return a simple bounded two-dimensional bowl.
+
+    Parameters
+    ----------
+    initial : ArrayLike, optional
+        Finite initial design rows with two coordinates inside [-2, 2] per coordinate.
+        The default is [[-1.5, 1.5]].
+
+    Returns
+    -------
+    OptimizationProblem
+        Squared-distance problem on [-2, 2] in each coordinate, with the supplied
+        initial rows, minimum at (0.25, -0.5), and no nonlinear constraints.
+
+    Notes
+    -----
+    The objective is squared distance to (0.25, -0.5) on [-2, 2] in each coordinate.
+    The positive definite quadratic has that unique interior minimizer.
+    """
 
     center = np.array([0.25, -0.5])
     return OptimizationProblem.from_bounds(
@@ -43,8 +60,20 @@ def _shifted_bowl(initial: object = np.array([[-1.5, 1.5]])) -> OptimizationProb
 def test_scipy_adapters_share_the_base_result_contract() -> None:
     """Local and global SciPy wrappers expose common histories and counts.
 
-    The global run has no constraints and no polishing, so SciPy evaluates every row that it
-    counts in nfev. The adapter adds one row for the initial objective value.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The global run has no constraints and no polishing, so SciPy evaluates every row
+    that it counts in nfev. The adapter adds one row for the initial objective
+    value.
+
+    Regression: Prevent normalization from losing the bounded minimum or backend row counts.
     """
 
     local = scipy_minimize(
@@ -70,15 +99,45 @@ def test_scipy_adapters_share_the_base_result_contract() -> None:
 
 
 def test_scipy_history_costs_no_objective_rows_beyond_scipy_work() -> None:
-    """With history retained, objective rows equal SciPy nfev plus the initial-value row.
+    """With history retained, objective rows equal SciPy nfev plus the initial-value
+    row.
 
-    L-BFGS-B passes its observation (x, fun) to the callback, so a history record needs no new
-    objective call. Each record holds the backend value of its design.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    L-BFGS-B passes its observation (x, fun) to the callback, so a history record
+    needs no new objective call. Each record holds the backend value of its design.
+
+    Regression: Prevent SciPy history from adding rows or recording mismatched trial costs.
     """
     rows = 0
 
     def objective(points: FloatArray) -> FloatArray:
-        """Count rows of the bowl (x - 0.3)**2 + (y - 0.4)**2."""
+        """Count rows of the bowl (x - 0.3)**2 + (y - 0.4)**2.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``(points[:, 0] - 0.3) ** 2 + (points[:, 1] - 0.4) ** 2``,
+            with one output row per input design.
+
+        Notes
+        -----
+        The unique quadratic minimum is (0.3, 0.4). History must reuse SciPy's stored
+        value rather than invoking this counter again.
+        """
         nonlocal rows
         rows += len(points)
         return (points[:, 0] - 0.3) ** 2 + (points[:, 1] - 0.4) ** 2
@@ -94,7 +153,22 @@ def test_scipy_history_costs_no_objective_rows_beyond_scipy_work() -> None:
 
 
 def test_trust_constr_records_its_callback_iterations() -> None:
-    """The advertised solver accepts and records trust-constr iterations."""
+    """The advertised solver accepts and records trust-constr iterations.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The bounded square (x - 0.5)**2 has its interior minimum at 0.5. The trust-
+    constr callback signature must provide actual iteration records to the adapter.
+
+    Regression: Prevent trust-constr callbacks from dropping all iteration history.
+    """
     result = scipy_minimize(
         OptimizationProblem(lambda x: (x[:, 0] - 0.5) ** 2, [[0.2]], Bounds([0.0], [1.0])),
         options=ScipyMinimizeOptions(method="trust-constr"),
@@ -119,7 +193,30 @@ def test_scipy_work_limits_report_budget_statuses(
 ) -> None:
     """A deliberately exhausted local solve reports the limit that stopped it.
 
+    Parameters
+    ----------
+    method : str
+        Selected search, derivative, or optimization method from the parameter
+        table. Cases: ``'SLSQP'``, ``'Nelder-Mead'``, ``'L-BFGS-B'``.
+    scipy_options : dict[str, int]
+        Backend controls for the selected work-limit case or intentionally
+        unsupported execution mode. Cases: ``{'maxiter': 1}``, ``{'maxfev': 5}``,
+        ``{'maxfun': 2}``, ``{'maxiter': 1, 'maxfun': 1}``.
+    status : OptimizationStatus
+        Expected or injected termination status for the selected controlled case.
+        Cases: ``OptimizationStatus.MAX_ITERATIONS``,
+        ``OptimizationStatus.MAX_EVALUATIONS``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
     The minimum of the bowl is at (0.7, 0.7); these limits stop every run before it.
+
+    Regression: Prevent SciPy work limits from reporting convergence or the wrong budget.
     """
     problem = OptimizationProblem(
         lambda x: np.sum((x - 0.7) ** 2, axis=1), [[0.0, 0.0]], Bounds([0.0, 0.0], [1.0, 1.0])
@@ -135,33 +232,118 @@ def test_scipy_work_limits_report_budget_statuses(
 def test_scipy_constraint_groups_run_only_their_own_callback() -> None:
     """Separate constraint callbacks run only for their own SciPy constraint group.
 
-    The minimum of (x - 0.3)**2 + (y - 0.4)**2 subject to x + y <= 0.6 and x = 0.3 is
-    (0.3, 0.3). Separate callbacks and one combined callback define the same residuals, so SLSQP
-    makes the same group requests and returns the same design. A group request runs one user
-    callback in both cases: the callback of its group, or the combined callback. Only the width
-    probe at the start and the final feasibility check run both separate callbacks. Thus the
-    separate callbacks receive two rows more than the combined callback in total. A request
-    that also ran the callback of the other group would double the separate rows instead.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The minimum of (x - 0.3)**2 + (y - 0.4)**2 subject to x + y <= 0.6 and x = 0.3
+    is (0.3, 0.3). Separate callbacks and one combined callback define the same
+    residuals, so sequential least squares programming (SLSQP) makes the same group
+    requests and returns the same design. A group request runs one user callback in
+    both cases: the callback of its group, or the combined callback. Only the width
+    probe at the start and the final feasibility check run both separate callbacks.
+    Thus the separate callbacks receive two rows more than the combined callback in
+    total. A request that also ran the callback of the other group would double the
+    separate rows instead.
+
+    Regression: Prevent constraint-group queries from evaluating unrelated callbacks.
     """
     rows = {"inequality": 0, "equality": 0, "combined": 0}
 
     def inequality(points: FloatArray) -> FloatArray:
-        """Count rows of the residual x + y - 0.6."""
+        """Count rows of the residual x + y - 0.6.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``points[:, :1] + points[:, 1:2] - 0.6``, with one output
+            row per input design.
+
+        Notes
+        -----
+        The nonpositive half-plane x + y <= 0.6 intersects the equality x = 0.3 at y <=
+        0.3.
+        """
         rows["inequality"] += len(points)
         return points[:, :1] + points[:, 1:2] - 0.6
 
     def equality(points: FloatArray) -> FloatArray:
-        """Count rows of the residual x - 0.3."""
+        """Count rows of the residual x - 0.3.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``points[:, :1] - 0.3``, with one output row per input
+            design.
+
+        Notes
+        -----
+        The equality fixes x = 0.3. A query for this group must not also call the
+        independent inequality.
+        """
         rows["equality"] += len(points)
         return points[:, :1] - 0.3
 
     def combined(points: FloatArray) -> tuple[FloatArray, FloatArray]:
-        """Count rows of both residual groups returned in one call."""
+        """Count rows of both residual groups returned in one call.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Inequality column x + y - 0.6 and equality column x - 0.3, each shape
+            (n_rows, 1). Count one combined call per batch.
+
+        Notes
+        -----
+        The literal output is ``(points[:, :1] + points[:, 1:2] - 0.6, points[:, :1] -
+        0.3)``.
+        """
         rows["combined"] += len(points)
         return points[:, :1] + points[:, 1:2] - 0.6, points[:, :1] - 0.3
 
     def bowl(points: FloatArray) -> FloatArray:
-        """Return the distance squared to (0.3, 0.4)."""
+        """Return the distance squared to (0.3, 0.4).
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``(points[:, 0] - 0.3) ** 2 + (points[:, 1] - 0.4) ** 2``,
+            with one output row per input design.
+
+        Notes
+        -----
+        The nonnegative squared distance vanishes at (0.3, 0.4), outside the joint
+        constraints. Their closest feasible point is (0.3, 0.3).
+        """
         return (points[:, 0] - 0.3) ** 2 + (points[:, 1] - 0.4) ** 2
 
     bounds = Bounds([0.0, 0.0], [1.0, 1.0])
@@ -183,14 +365,66 @@ def test_scipy_constraint_groups_run_only_their_own_callback() -> None:
 
 
 def test_scipy_reports_actual_analytic_derivative_work() -> None:
-    """Gradient/Hessian counts match independently observed calls to the supplied function."""
+    """Gradient/Hessian counts match independently observed calls to the supplied
+    function.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The objective x**2 has gradient 2*x and Hessian [[2]]. Independent provider
+    counters identify work that objective-call totals alone cannot measure.
+
+    Regression: Prevent analytic gradient or Hessian calls from being omitted from adapter counts.
+    """
     calls = {"gradient": 0, "hessian": 0}
 
-    def gradient(point: np.ndarray) -> np.ndarray:
+    def gradient(point: FloatArray) -> FloatArray:
+        """Count analytic gradient calls and return 2*x for the scalar bowl.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Finite real design vector, shape (1,), for the stated polynomial or
+            derivative callback.
+
+        Returns
+        -------
+        FloatArray
+            Exact gradient, shape (1,), given by ``2.0 * point``.
+
+        Notes
+        -----
+        Differentiating x**2 gives 2*x. The local counter measures each analytic
+        provider invocation independently of SciPy's report.
+        """
         calls["gradient"] += 1
         return 2.0 * point
 
-    def hessian(point: np.ndarray) -> np.ndarray:
+    def hessian(point: FloatArray) -> FloatArray:
+        """Count analytic Hessian calls and return the scalar curvature matrix [[2]].
+
+        Parameters
+        ----------
+        point : FloatArray
+            Finite real design vector, shape (1,), for the stated polynomial or
+            derivative callback.
+
+        Returns
+        -------
+        FloatArray
+            Exact hessian, shape (1, 1), given by ``np.array([[2.0]])``.
+
+        Notes
+        -----
+        The second derivative of x**2 is two at every real x. The matrix shape matches a
+        single design coordinate.
+        """
         calls["hessian"] += 1
         return np.array([[2.0]])
 
@@ -207,13 +441,44 @@ def test_scipy_reports_actual_analytic_derivative_work() -> None:
 
 
 def test_scipy_analytic_derivatives_and_native_diagnostics_survive_normalization() -> None:
-    """Analytic derivative functions supplied to the adapter solve a known minimum and retain Python
-    evidence.
+    """Analytic derivative functions supplied to the adapter solve a known minimum and
+    retain Python evidence.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The analytic gradient 2*(x - 0.4) vanishes at 0.4. Discarding backend
+    diagnostics must not change this bounded optimum.
+
+    Regression: Prevent lost analytic derivatives or ignored backend-result retention.
     """
     problem = OptimizationProblem(lambda x: (x[:, 0] - 0.4) ** 2, [[0.8]], Bounds([0.0], [1.0]))
 
     def gradient(point: FloatArray) -> FloatArray:
-        """Differentiate the analytic objective on its supported bounded domain."""
+        """Differentiate the analytic objective on its supported bounded domain.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Finite real design vector, shape (1,), for the stated polynomial or
+            derivative callback.
+
+        Returns
+        -------
+        FloatArray
+            Exact gradient, shape (1,), given by ``2.0 * (point - 0.4)``.
+
+        Notes
+        -----
+        The objective (x - 0.4)**2 has derivative 2*(x - 0.4). Assertions restrict every
+        derivative query to [0, 1].
+        """
         assert np.all(point >= 0.0) and np.all(point <= 1.0)
         return 2.0 * (point - 0.4)
 
@@ -229,7 +494,23 @@ def test_scipy_analytic_derivatives_and_native_diagnostics_survive_normalization
 
 
 def test_scipy_preflight_rejects_bounds_ignoring_method_before_callback() -> None:
-    """A bound-incompatible solver cannot evaluate or certify an outside optimum."""
+    """A bound-incompatible solver cannot evaluate or certify an outside optimum.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The unconstrained minimum at three lies outside [0, 1]. Broyden-Fletcher-
+    Goldfarb-Shanno (BFGS) ignores these bounds, so accepting that method would
+    invalidate domain guarantees before optimization begins.
+
+    Regression: Prevent bound-ignoring methods from evaluating the model before rejection.
+    """
     calls = []
     problem = OptimizationProblem(
         lambda x: calls.append(x.copy()) or (x[:, 0] - 3.0) ** 2, [[0.5]], Bounds([0.0], [1.0])
@@ -244,20 +525,82 @@ def test_scipy_preflight_rejects_bounds_ignoring_method_before_callback() -> Non
     [({"vectorized": True}, "vectorized"), ({"workers": 2}, "workers"), ({"seed": 1}, "seed")],
 )
 def test_unsupported_de_controls_reject_before_any_objective_work(
-    scipy_options: dict[str, Any], token: str
+    scipy_options: dict[str, bool | int], token: str
 ) -> None:
-    """Parallel or vectorized modes and adapter-owned keywords fail before model evaluation."""
+    """Parallel or vectorized modes and adapter-owned keywords fail before model
+    evaluation.
+
+    Parameters
+    ----------
+    scipy_options : dict[str, bool | int]
+        Backend controls for the selected work-limit case or intentionally
+        unsupported execution mode. Cases: ``{'vectorized': True}``, ``{'workers':
+        2}``, ``{'seed': 1}``.
+    token : str
+        Option name expected in the validation error. Cases: ``'vectorized'``,
+        ``'workers'``, ``'seed'``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The adapter owns execution and random-generator accounting. Unsupported
+    parallel/vectorized modes or a competing backend seed would bypass that
+    contract.
+
+    Regression: Prevent unsupported parallel, vectorized, or adapter-owned backend controls.
+    """
     with pytest.raises(ValueError, match=token):
         ScipyDifferentialEvolutionOptions(scipy_options=scipy_options)
 
 
 @pytest.mark.parametrize("maxiter", [0, 1])
 def test_scipy_de_projects_integer_start_before_all_callbacks(maxiter: int) -> None:
-    """Differential evolution callbacks and results use integer-feasible designs."""
+    """Differential evolution callbacks and results use integer-feasible designs.
+
+    Parameters
+    ----------
+    maxiter : int
+        Nonnegative differential-evolution generation cap, zero or one in this test.
+        Cases: ``0``, ``1``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Within [0.2, 1.8], integer one is the only valid coordinate. Projection must
+    precede the initial objective and every evolution callback.
+
+    Regression: Prevent fractional integer starts from reaching differential-evolution callbacks.
+    """
     seen = []
 
     def objective(x: FloatArray) -> FloatArray:
-        """Reject fractional integer designs at every callback boundary."""
+        """Reject fractional integer designs at every callback boundary.
+
+        Parameters
+        ----------
+        x : FloatArray
+            Finite real design rows, shape (n_rows, 1), for the stated polynomial or
+            residual callback.
+
+        Returns
+        -------
+        FloatArray
+            Callback values ``(x[:, 0] - 1.0) ** 2``, with one output row per input
+            design.
+
+        Notes
+        -----
+        The box [0.2, 1.8] permits only integer one. Every objective query, including
+        initialization, must already have that projected coordinate.
+        """
         np.testing.assert_allclose(x[:, 0], np.rint(x[:, 0]), rtol=0.0, atol=1e-12)
         seen.extend(x[:, 0])
         return (x[:, 0] - 1.0) ** 2
@@ -279,8 +622,23 @@ def test_scipy_de_projects_integer_start_before_all_callbacks(maxiter: int) -> N
 
 
 def test_scipy_de_polish_is_explicit_and_generation_budget_remains_honest() -> None:
-    """Polishing can improve the initial candidate while the completed generation count remains
-    zero.
+    """Polishing can improve the initial candidate while the completed generation count
+    remains zero.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A zero generation cap still permits optional local polishing. Polishing may
+    improve cost and consume rows, but it does not complete an evolution generation
+    or override the exhausted cap.
+
+    Regression: Prevent polishing from counting as evolution generations or convergence.
     """
     problem = OptimizationProblem(lambda x: (x[:, 0] - 0.371) ** 2, [[0.8]], Bounds([0.0], [1.0]))
     plain = scipy_differential_evolution(

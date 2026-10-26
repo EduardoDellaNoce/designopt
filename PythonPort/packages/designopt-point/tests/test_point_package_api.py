@@ -21,7 +21,23 @@ pytestmark = pytest.mark.slow
 
 
 def test_point_root_imports_every_listed_name_without_loading_matplotlib() -> None:
-    """A fresh import binds every name in __all__ and leaves Matplotlib unloaded."""
+    """A fresh import binds every name in __all__ and leaves Matplotlib unloaded.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A separate interpreter has no earlier test imports to conceal an import cycle.
+    Public eager exports must bind while plotting stays an optional, unloaded
+    subpackage.
+
+    Regression: Prevent unbound public exports or eager Matplotlib imports in a fresh process.
+    """
     code = (
         "import sys; import designopt.point as package; "
         "missing = [name for name in package.__all__ if not hasattr(package, name)]; "

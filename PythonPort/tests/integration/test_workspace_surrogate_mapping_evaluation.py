@@ -30,12 +30,40 @@ from designopt.surrogate import LinearSurrogate, Prediction
 
 
 def _doubling_model() -> LinearSurrogate:
-    """Fit the exact linear response y = 2x on the training designs 0, 1, and 2."""
+    """Fit the exact linear response y = 2x on the training designs 0, 1, and 2.
+
+    No inputs.
+
+    Returns
+    -------
+    LinearSurrogate
+        A fitted LinearSurrogate with training designs 0, 1, and 2 and responses 0, 2, and
+        4.
+
+    Notes
+    -----
+    The affine data determine slope two and intercept zero without model approximation
+    error.
+    """
     return LinearSurrogate().fit(np.array([[0.0], [1.0], [2.0]]), np.array([[0.0], [2.0], [4.0]]))
 
 
 def test_surrogate_mapping_retains_prediction_details_through_mapping_evaluator() -> None:
-    """Predictions 2 and 4 against the upper limit 3 give deficits (2 - 3)/3 and (4 - 3)/3."""
+    """Predictions 2 and 4 against the upper limit 3 give deficits (2 - 3)/3 and (4 - 3)/3.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The fitted response y=2x gives predictions 2 and 4 against an upper limit of 3.
+
+    Regression: mapping conversion losing prediction metadata or changing deficits.
+    """
     mapping = SurrogateMapping(performance_model=_doubling_model(), default_feasibility=-1.0)
     evaluation = MappingEvaluator(mapping, performance_upper=3.0).evaluate(np.array([[1.0], [2.0]]))
     assert_allclose(evaluation.performance_deficit, [[-1.0 / 3.0], [1.0 / 3.0]])
@@ -49,10 +77,21 @@ def test_surrogate_mapping_retains_prediction_details_through_mapping_evaluator(
 def test_fast_forward_evaluator_rejects_an_extrapolated_good_prediction() -> None:
     """The prediction 2 against the upper limit 4 gives the deficit (2 - 4)/4 = -0.5.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
     The training measures 0, 2, and 4 all satisfy the limit 4, so the documented
-    satisfying-training-box recipe gives the trusted range [0, 2]. The design -1 lies outside
-    it. It is not predicted and gets the rejection deficit +inf, so its good extrapolated
-    prediction -2 is not trusted.
+    satisfying-training-box recipe gives the trusted range [0, 2]. The design -1 lies
+    outside it. It is not predicted and gets the rejection deficit +inf, so its good
+    extrapolated prediction -2 is not trusted.
+
+    Regression: apparently feasible extrapolated predictions bypassing the trusted training range.
     """
     model = _doubling_model()
     deficit, _ = measure_to_deficit(cast(FloatArray, model.measures), -np.inf, 4.0)

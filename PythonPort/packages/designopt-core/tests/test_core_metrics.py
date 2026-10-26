@@ -21,6 +21,22 @@ from designopt.core.metrics import (
 
 
 def test_each_label_combination_belongs_to_one_category() -> None:
+    """Check each label combination belongs to one category.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The four expected/predicted Boolean pairs each occur once, so each category count must equal
+    one.
+
+    Regression: Confusion categories must not swap false positives and false negatives.
+    """
     matrix = confusion_matrix([1, 1, 0, 0], [1, 0, 1, 0])
     assert matrix.true_positive_count == 1
     assert matrix.true_negative_count == 1
@@ -29,6 +45,22 @@ def test_each_label_combination_belongs_to_one_category() -> None:
 
 
 def test_balanced_category_counts_give_half_accuracy_and_f1() -> None:
+    """Check balanced category counts give half accuracy and F1.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Two correct predictions out of four give accuracy 1/2. F1 is 2/(2+1+1), and the correlation
+    numerator is zero.
+
+    Regression: Balanced counts must retain the hand-calculated accuracy, F1, and correlation.
+    """
     metrics = classification_metrics([1, 1, 0, 0], [1, 0, 1, 0])
     # Two of four predictions are correct. F1 is 2 / (2 + 1 + 1).
     # Matthews correlation has numerator 1 * 1 - 1 * 1, which is zero.
@@ -38,7 +70,21 @@ def test_balanced_category_counts_give_half_accuracy_and_f1() -> None:
 
 
 def test_undefined_ratio_is_nan() -> None:
-    """No predicted or expected positives leave precision and recall with zero denominators."""
+    """Check undefined ratio is NaN.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    No predicted or expected positives leave precision and recall with zero denominators.
+
+    Regression: Undefined precision and recall must remain NaN rather than claim a valid ratio.
+    """
     metrics = classification_metrics([0, 0], [0, 0])
     assert np.isnan(metrics.precision)
     assert np.isnan(metrics.recall)
@@ -51,11 +97,49 @@ def test_undefined_ratio_is_nan() -> None:
 def test_nonbinary_labels_are_rejected(
     expected: list[int], predicted: list[int], token: str
 ) -> None:
+    """Check nonbinary labels are rejected.
+
+    Parameters
+    ----------
+    expected : list[int]
+        Expected-label sequence; the value two is invalid in the selected case.
+    predicted : list[int]
+        Predicted binary-label sequence with an invalid value in the selected case.
+    token : str
+        Expected regular-expression fragment in the parameter's error message.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The value two cannot denote a binary class in either input.
+
+    Regression: Nonbinary expected or predicted labels must fail with their channel name.
+    """
     with pytest.raises(ValueError, match=token):
         confusion_matrix(expected, predicted)
 
 
 def test_confusion_matrix_preserves_label_shape() -> None:
+    """Check confusion matrix preserves label shape.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    False positives occur only where the prediction is true and the expected label is false,
+    independently in each row.
+
+    Regression: Confusion membership arrays must retain the original label shape.
+    """
     expected = np.array([[1, 1, 0, 0], [0, 1, 1, 0]], dtype=bool)
     predicted = np.array([[1, 0, 1, 0], [0, 1, 0, 1]], dtype=bool)
     matrix = confusion_matrix(expected, predicted)
@@ -65,11 +149,42 @@ def test_confusion_matrix_preserves_label_shape() -> None:
 
 
 def test_confusion_matrix_rejects_mismatched_label_shapes() -> None:
+    """Check confusion matrix rejects mismatched label shapes.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A column and row describe different sample layouts and cannot be paired element by element.
+
+    Regression: Equal-size labels with different shapes must not broadcast into a confusion matrix.
+    """
     with pytest.raises(ValueError, match=r"expected.*predicted"):
         confusion_matrix(np.array([[1], [0]]), np.array([[1, 0]]))
 
 
 def test_independent_confusion_results_compare_classification_values() -> None:
+    """Check independent confusion results compare classification values.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Numeric and Boolean spellings define the same labels. Changing one predicted label changes the
+    record.
+
+    Regression: Confusion records must compare category values rather than array identity.
+    """
     first = confusion_matrix([1, 0, 1, 0], [1, 1, 0, 0])
     same = confusion_matrix([True, False, True, False], [True, True, False, False])
     different = confusion_matrix([1, 0, 1, 0], [1, 0, 0, 0])
@@ -94,12 +209,49 @@ def test_independent_confusion_results_compare_classification_values() -> None:
     ids=["numeric", "logical"],
 )
 def test_evaluation_metrics_accept_nonnegative_scalar_counts(
-    counts: tuple[object, ...], expected: list[float]
+    counts: tuple[int | bool, int | bool, int | bool, int | bool], expected: list[float]
 ) -> None:
+    """Check evaluation metrics accept nonnegative scalar counts.
+
+    Parameters
+    ----------
+    counts : tuple[int | bool, int | bool, int | bool, int | bool]
+        Parameterized scalar counts or invalid grid counts described in Notes.
+    expected : list[float]
+        Literal expected values calculated independently for this parameterized case.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Nonnegative numeric counts and Boolean counts are valid. The literal expectations use the stated
+    false-positive, false-negative, true-positive, and true-negative totals.
+
+    Regression: Scalar count inputs must retain their exact metric formulas.
+    """
     assert_allclose(classification_evaluation_metrics(*counts), expected)
 
 
 def test_evaluation_metrics_reduce_binary_membership_by_test_column() -> None:
+    """Check evaluation metrics reduce binary membership by test column.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Each column defines a distinct classification problem. Zero denominators must remain NaN in that
+    column alone.
+
+    Regression: Membership arrays must reduce counts independently by test column.
+    """
     array_metrics = classification_evaluation_metrics(
         [[0, 1], [0, 0]], [[1, 0], [0, 0]], [[0, 0], [1, 1]], [[0, 0], [0, 0]]
     )
@@ -123,21 +275,83 @@ def test_evaluation_metrics_reduce_binary_membership_by_test_column() -> None:
 
 @pytest.mark.parametrize("count", [1.0, 1e6])
 def test_equal_counts_give_half_at_any_count_scale(count: float) -> None:
+    """Check equal counts give half at any count scale.
+
+    Parameters
+    ----------
+    count : float
+        Parameterized count or count scale used by the stated numerical case.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Equal category counts make the first eight ratios 1/2 and the Matthews correlation zero.
+
+    Regression: Metric ratios must not depend on a common finite count scale.
+    """
     actual = classification_evaluation_metrics(count, count, count, count)
     # Equal counts give the ratio 1/2 and an MCC of exactly zero (chance-level prediction).
     assert_allclose(actual, [0.5] * 8 + [0.0], rtol=1e-15, atol=0.0)
 
 
 def test_evaluation_metrics_zero_denominators_are_nan() -> None:
+    """Check evaluation metrics zero denominators are NaN.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Every metric denominator is zero, so every reported value must be NaN.
+
+    Regression: All-zero counts must not invent defined classification ratios.
+    """
     assert np.all(np.isnan(classification_evaluation_metrics(0.0, 0.0, 0.0, 0.0)))
 
 
 def test_count_sums_outside_the_numeric_domain_raise() -> None:
-    """The accuracy denominator 2e308 + 2 exceeds the double-precision range."""
+    """Check count sums outside the numeric domain raise.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The accuracy denominator 2e308 + 2 exceeds the double-precision range.
+
+    Regression: Count-sum overflow must raise rather than return a misleading accuracy.
+    """
     with pytest.raises(ValueError, match="accuracy"):
         classification_evaluation_metrics(1e308, 1e308, 1.0, 1.0)
 
 
 def test_evaluation_metrics_reject_mixed_scalar_and_membership_inputs() -> None:
+    """Check evaluation metrics reject mixed scalar and membership inputs.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The two input representations have different reduction rules and cannot be combined in one call.
+
+    Regression: Count mode must not mix scalar totals with membership arrays.
+    """
     with pytest.raises(ValueError, match="scalar counts"):
         classification_evaluation_metrics(0, [[0], [0]], [[1], [0]], [[0], [1]])

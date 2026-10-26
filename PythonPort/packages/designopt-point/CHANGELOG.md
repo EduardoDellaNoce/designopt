@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- Fix: `PlotOptions.save_options` and `AnimationOptions.frame_save_options` pass nested mappings to `Figure.savefig`
+  as plain dictionaries. Before, the read-only snapshot of a nested option such as `pil_kwargs` made the PNG writer
+  raise `AttributeError` on `pil_kwargs.copy()`. The stored option snapshots do not change.
+
+- Behavior change: `optimize_quantities_of_interest` and `optimize_quantities_of_interest_pareto` default to
+  `constraint_tolerance=None`. The noisy final observation then uses the tolerance of the solver's own feasibility
+  verdict: the `constraint_tolerance` that a Bayesian result records, else the constraint-source tolerance `1e-6`.
+  Before, the fixed `1e-6` could reject a residual that a Bayesian `constraint_tolerance` override accepted. Other
+  solvers keep `1e-6`. An explicit value applies to the final observation only. (archived decision PBO-2)
+
+- Fix: option records store a NumPy integer in an `int` or `int | None` field as the equal built-in `int`
+  (`_normalize_real_fields`, `FeasibleStartOptions`, `LPBackendOptions`, `EvaluationBudget`, and the SciPy adapter
+  options). Before, `max_iterations=np.int8(127)` overflowed in `max_iterations + 1`, so differential evolution ran no
+  generation and backtracking made no trial. (audit relevance review PY-2)
+
+- Behavior change: point plot exports (`PlotOptions.save_path`, `plot_bayesian` `save_folder`, and
+  `AnimationOptions.individual_frames_path`) render into a temporary sibling file and then replace the destination
+  through `designopt.core.io.outputs.staged_output_files`. An existing file is still replaced, and the help now
+  states it. A failed export keeps the previous bytes; individual animation
+  frames are replaced as one set. (audit relevance review PY-3)
+
+- Behavior change and new record: a failed elastic LP stops `sequential_linear_programming` with `NUMERICAL_ERROR`
+  and the message `SLP subproblem failed at iteration k: <LP status>: <LP message>`.
+  Before, the LP status passed through, so an LP pivot limit reported `MAX_ITERATIONS` with `budget_exhausted=True`.
+  The new `SlpResult.subproblem_failure` keeps the failed LP result, as
+  `SqpResult.subproblem_failure` does. (audit relevance review CONS-3)
+
+- Behavior change: the final primal check of `simplex` scales every row allowance by the coordinate scales:
+  `tolerance * (abs(b) + abs(A) @ (abs(x) + s))`, with the bound width `s`. Bound allowances do not change. A finite
+  upper bound, which the solver also checks as a row, now gets the same allowance in both checks. For example,
+  `x = 5e-7` with `x <= 0` on `[0, 1]` and tolerance
+  `1e-6` now passes. (audit relevance review CONS-2)
+
 - Behavior change and new option: `method_of_moving_asymptotes` uses the approximation coefficients of Svanberg
   (2007), `p = (U - x)**2 * (1.001 * max(df, 0) + 0.001 * max(-df, 0) + raa0 / w)` and
   `q = (x - L)**2 * (0.001 * max(df, 0) + 1.001 * max(-df, 0) + raa0 / w)`, instead of the 1987 form with `p` or `q`

@@ -116,37 +116,78 @@ def _is_scalar_float_annotation(annotation: object, name: str) -> bool:
 
 
 def _normalize_real_fields(record: object) -> None:
-    """Normalize declared float controls in data records before their domain checks.
+    """Normalize declared float and integer controls in data records before their domain checks.
 
     Convert initialized float controls to real scalars before their individual domain checks.
+    Replace a NumPy integer in an integer control with the equal built-in ``int``.
     Array fields keep separate validators because scalar and array shape requirements differ.
 
     Array controls retain their owning validation. Scalar infinity and NaN
     rules also remain with the caller; this helper only validates real input
     and a single value, including NumPy and object-array scalar forms.
+    Integer controls keep their owning ``validate_integer`` check. This helper changes only the
+    stored integer type, so a Boolean or a float still reaches that check unchanged.
 
     A dataclass is a Python data record class whose declared fields define constructor arguments.
     This helper validates scalar fields without changing array-field validation.
-    :func:`_is_scalar_float_annotation` decides which fields are scalar float controls.
+    :func:`_is_scalar_float_annotation` decides which fields are scalar float controls. An
+    integer control has the annotation ``int`` or ``int | None``.
 
     Parameters
     ----------
     record : object
         Dataclass instance during its ``__post_init__``. The helper replaces each scalar float
-        field with its validated ``float`` value.
+        field with its validated ``float`` value, and each NumPy integer in an integer field with
+        the equal built-in ``int``.
 
     Raises
     ------
     TypeError, ValueError
         A scalar float field holds a complex, nonnumeric, or multi-value input, or uses an
         unsupported scalar annotation.
+
+    Notes
+    -----
+    A NumPy integer has a fixed width. For example, ``numpy.int8`` holds values from -128 to
+    127. Arithmetic such as ``max_iterations + 1`` then wraps around (integer overflow), so a
+    loop limit can become negative and skip every iteration. A built-in ``int`` has no fixed
+    width, so the stored count keeps its value in all later arithmetic.
     """
     for field in fields(cast(Any, record)):
-        if not field.init or not _is_scalar_float_annotation(field.type, field.name):
+        if not field.init:
             continue
         value = getattr(record, field.name)
+        if _is_scalar_integer_annotation(field.type):
+            if isinstance(value, np.integer):
+                object.__setattr__(record, field.name, int(value))
+            continue
+        if not _is_scalar_float_annotation(field.type, field.name):
+            continue
         if value is not None:
             object.__setattr__(record, field.name, _as_real_scalar(value, name=field.name))
+
+
+_SCALAR_INTEGER_ANNOTATIONS = frozenset({"int", "int|None", "None|int"})
+
+
+def _is_scalar_integer_annotation(annotation: object) -> bool:
+    """Decide whether a dataclass field annotation declares a scalar integer control.
+
+    Accept ``int`` and ``int | None`` as text (postponed evaluation) or as a type object.
+
+    Parameters
+    ----------
+    annotation : object
+        Field annotation, as text or as a type object.
+
+    Returns
+    -------
+    bool
+        True for an ``int`` or ``int | None`` field.
+    """
+    if not isinstance(annotation, str):
+        return annotation is int or annotation == (int | None)
+    return annotation.replace(" ", "") in _SCALAR_INTEGER_ANNOTATIONS
 
 
 class ObjectiveFunction(Protocol):
@@ -1179,6 +1220,9 @@ class EvaluationBudget:
             isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 0
         ):
             raise ValueError("evaluation_budget total must be a nonnegative integer or None.")
+        if value is not None:
+            # A built-in integer keeps row-cap arithmetic free of fixed-width overflow.
+            object.__setattr__(self, "total", int(value))
 
 
 @dataclass(frozen=True, slots=True, eq=False)

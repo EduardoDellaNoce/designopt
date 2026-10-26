@@ -10,6 +10,8 @@
   Sampling, cache keys, confidence intervals, and classification counts are unchanged.
   Custom `Box` subclasses retain their separate measure-property reads.
 
+- Geometry tests now compare four region measures with analytic values. Earlier Boolean expressions accepted any nonzero measure.
+
 - Behavior change: box SSO records the trimming stages apart, as component SSO does.
   `IterationTimings.trimming_order` holds the removal order, `trim` the order check, the trimming function, and the checks
   of its result, and `leanness` the iteration leanness pass; the measurement of the lean box adds to `measure`. Before, box

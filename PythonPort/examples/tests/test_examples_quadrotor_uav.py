@@ -23,7 +23,7 @@ import pytest
 from numpy.testing import assert_allclose
 from numpy.typing import ArrayLike
 
-from designopt.core import DesignEvaluation
+from designopt.core import DesignEvaluation, DesignEvaluator
 from designopt.sso import MappingEvaluationOutput
 from examples.application_examples.quadrotor_uav import (
     QuadrotorResult,
@@ -94,12 +94,48 @@ def _write_catalogue(
     destination.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
+def _component_cost_id(
+    value: Callable[[ArrayLike], np.ndarray] | list[list[float]] | int,
+) -> str | None:
+    """Name callable cost parameters and leave other parameter names to pytest.
+
+    Parameters
+    ----------
+    value : Callable[[ArrayLike], np.ndarray] | list[list[float]] | int
+        Parameterized component cost callback, numeric design rows, or expected rating-trend
+        direction.
+
+    Returns
+    -------
+    str | None
+        The callback's function name, or None for design arrays and direction integers.
+
+    Notes
+    -----
+    This preserves the original parameterized node identifiers without an undocumented
+    lambda callback.
+    """
+    return getattr(value, "__name__", None)
+
+
 @pytest.fixture
 def component_catalogues(tmp_path: Path) -> Path:
     """Provide component boxes that contain all-two designs.
 
-    Inward normals bound every coordinate between one and five.
-    Temporary files in the catalogue format supply the public catalogue input.
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    Path
+        The temporary folder containing the five comma-separated catalogue files.
+
+    Notes
+    -----
+    Inward unit normals bound each component coordinate between one and five. Temporary
+    files in the catalogue format supply the public catalogue input.
     """
     for component, (_, properties) in _CATALOGUE_PROPERTIES.items():
         width = len(properties)
@@ -113,7 +149,22 @@ def component_catalogues(tmp_path: Path) -> Path:
 
 
 def test_reference_design_has_clearance_geometry_and_feasible_components() -> None:
-    """A five-inch frame and propeller touch, with package width from a square diagonal."""
+    """A five-inch frame and propeller touch, with package width from a square diagonal.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The package width is frame_size*sqrt(2)+propeller_diameter. Equal frame size and
+    propeller diameter give zero collision clearance.
+
+    Regression: the UAV reference losing component feasibility or packaging geometry.
+    """
     result = run()
     assert result.performance.shape == (1, 5)
     assert result.physical_feasibility.shape == (1, 5)
@@ -128,8 +179,19 @@ def test_reference_design_has_clearance_geometry_and_feasible_components() -> No
 def test_payload_scaling_follows_weight_and_ideal_hover_power() -> None:
     """Doubling mass halves thrust-to-weight. Hover time follows inverse weight to power 1.5.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
     Component mass is 529 g. Payloads 200 g and 929 g give 729 g and 1458 g. Thrust is
     unchanged; momentum-theory hover power is proportional to weight**1.5.
+
+    Regression: payload mass scaling thrust and hover duration with incorrect powers.
     """
     design = np.array(
         [[2600.0, 48.0, 28.0, 5.0, 120.0, 60.0, 27.0, 2600.0, 210.0, 250.0, 5.0, 3.0, 20.0]]
@@ -148,7 +210,22 @@ def test_payload_scaling_follows_weight_and_ideal_hover_power() -> None:
 
 
 def test_battery_capacity_scales_hover_time_without_changing_thrust() -> None:
-    """Doubling stored charge doubles ideal hover time at unchanged voltage and weight."""
+    """Doubling stored charge doubles ideal hover time at unchanged voltage and weight.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Stored energy is charge times voltage. Fixed voltage, weight, and propellers keep hover
+    power and thrust unchanged.
+
+    Regression: battery charge changing thrust or failing to scale hover duration linearly.
+    """
     design = reference_design()
     baseline = quadrotor_uav_model(design, 200.0)
     design[0, 7] *= 2.0
@@ -168,12 +245,36 @@ def test_battery_capacity_scales_hover_time_without_changing_thrust() -> None:
         (battery_cost, [[1000, 10, 10], [2000, 10, 10], [1000, 100, 100]], 1),
         (propeller_cost, [[2, 2, 10], [4, 2, 10], [2, 4, 100]], 1),
     ],
-    ids=lambda value: getattr(value, "__name__", None),
+    ids=_component_cost_id,
 )
 def test_catalogue_costs_follow_rating_trends_and_ignore_unused_properties(
-    cost: Callable[[object], np.ndarray], designs: list[list[float]], direction: int
+    cost: Callable[[ArrayLike], np.ndarray], designs: list[list[float]], direction: int
 ) -> None:
-    """Catalogue fits use the first rating. The required mass and other columns do not set cost."""
+    """Catalogue fits use the first rating. The required mass and other columns do not set
+    cost.
+
+    Parameters
+    ----------
+    cost : Callable[[ArrayLike], np.ndarray]
+        Component cost callback evaluated on the three controlled catalogue design rows.
+    designs : list[list[float]]
+        Three finite positive component-design rows: baseline, changed first rating, and
+        changed unused properties.
+    direction : int
+        Expected cost-change sign when the first rating doubles: either -1 or +1.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The fitted catalogue formulas depend on the first rating only. Three rows separate that
+    dependency from unused columns.
+
+    Regression: catalogue costs using irrelevant columns or reversing the fitted rating trend.
+    """
     costs = cost(designs)
     assert np.all(costs > 0.0)
     assert direction * (costs[1] - costs[0]) > 0.0
@@ -185,8 +286,23 @@ def test_insufficient_thrust_retains_conditional_energy_duration(
 ) -> None:
     """An overloaded design keeps positive ideal duration but has no horizontal speed.
 
-    Doubling battery charge doubles this conditional duration. It does not restore
-    the missing thrust needed to support the specified payload.
+    Parameters
+    ----------
+    component_catalogues : Path
+        Injected temporary folder with five box-hull catalogues bounding component
+        coordinates in [1,5].
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Doubling battery charge doubles this conditional duration. It does not restore the
+    missing thrust needed to support the specified payload.
+
+    Regression: overload erasing conditional duration or permitting horizontal flight.
     """
     design = np.full((1, 13), 2.0)
     overloaded = quadrotor_uav_model(design, 1e6, feasibility_data_folder=component_catalogues)
@@ -204,7 +320,24 @@ def test_insufficient_thrust_retains_conditional_energy_duration(
 
 @pytest.mark.parametrize("count", [1.5, np.nan, np.inf])
 def test_fleet_size_requires_a_finite_integer(count: float) -> None:
-    """Invalid fleet counts fail before loading component catalogue data."""
+    """Invalid fleet counts fail before loading component catalogue data.
+
+    Parameters
+    ----------
+    count : float
+        Invalid fleet count: fractional, NaN, or positive infinity.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Invalid counts are rejected before any catalogue loading.
+
+    Regression: fractional or nonfinite fleet counts entering physical cost calculations.
+    """
     with pytest.raises(ValueError, match="number_units"):
         drone_individual_design_model(
             reference_design(),
@@ -227,12 +360,29 @@ def test_fleet_size_requires_a_finite_integer(count: float) -> None:
     ],
 )
 def test_fleet_cost_exponent_requires_a_finite_raw_real_scalar(
-    exponent: object, tmp_path: Path
+    exponent: complex | float | list[float] | np.ndarray, tmp_path: Path
 ) -> None:
     """Reject complex, nonscalar, and nonfinite exponents before reading catalogues.
 
-    A complex quantity exponent would create complex monetary costs. Even a complex
-    value with zero imaginary part fails the raw-real physical input contract.
+    Parameters
+    ----------
+    exponent : complex | float | list[float] | np.ndarray
+        Invalid exponent: complex scalar, complex object array, one- or two-dimensional
+        array, NaN, or infinity.
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A complex quantity exponent would create complex monetary costs. Even a complex value
+    with zero imaginary part fails the raw-real physical input contract.
+
+    Regression: complex, nonscalar, or nonfinite exponents creating invalid fleet costs.
     """
     with pytest.raises(ValueError, match="economies_of_scale_factor"):
         drone_individual_design_model(
@@ -246,12 +396,33 @@ def test_fleet_cost_exponent_requires_a_finite_raw_real_scalar(
 
 @pytest.mark.parametrize("exponent", [0.5, np.float64(0.5), np.array(0.5)])
 def test_finite_real_scalar_exponent_preserves_manual_fleet_quantity_scaling(
-    exponent: object, component_catalogues: Path
+    exponent: complex | float | list[float] | np.ndarray, component_catalogues: Path
 ) -> None:
     """Four aircraft with exponent 1/2 multiply motor costs by 16 and other costs by 8.
 
-    Four aircraft use sixteen motors and propellers. Their quantity factor is
-    four times sqrt(16). Other components use four times sqrt(4).
+    Parameters
+    ----------
+    exponent : complex | float | list[float] | np.ndarray
+        Valid exponent one-half represented as a Python float, NumPy scalar, or
+        zero-dimensional real array.
+    component_catalogues : Path
+        Injected temporary folder with five box-hull catalogues bounding component
+        coordinates in [1,5].
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Four aircraft use sixteen motors and propellers. Their quantity factor is four times
+    sqrt(16). Other components use four times sqrt(4).
+
+    All thirteen component ratings equal two and lie inside the injected [1,5] catalogue
+    hulls.
+
+    Regression: valid scalar exponent representations changing component quantity scaling.
     """
     design = np.full((1, 13), 2.0)
     single = drone_individual_design_model(
@@ -279,7 +450,24 @@ def test_finite_real_scalar_exponent_preserves_manual_fleet_quantity_scaling(
 
 
 def test_system_and_fleet_use_all_injected_component_catalogues(tmp_path: Path) -> None:
-    """Controlled box hulls give formula-based signed distances in both model entry points."""
+    """Controlled box hulls give formula-based signed distances in both model entry points.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The box [1,3] gives signed distance -1 at 2 and +1 at 4 for every component.
+
+    Regression: system or fleet models ignoring injected component feasibility hulls.
+    """
     two_dimensional_points = np.array([[1.0, 0.0], [3.0, 0.0], [0.0, 1.0], [0.0, 3.0]])
     two_dimensional_normals = np.array([[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]])
     three_dimensional_points = np.array(
@@ -325,11 +513,46 @@ def test_system_and_fleet_use_all_injected_component_catalogues(tmp_path: Path) 
 def test_replaced_catalogue_file_takes_effect_at_the_next_call(tmp_path: Path) -> None:
     """The catalogue cache reads a replaced file again, so scores follow the current file.
 
-    The first square hull ``[1, 3]^2`` puts the frame design ``(4, 4)`` one unit outside. The
-    replacement hull ``[1, 5]^2`` puts it one unit inside.
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The first square hull ``[1, 3]^2`` puts the frame design ``(4, 4)`` one unit outside.
+    The replacement hull ``[1, 5]^2`` puts it one unit inside.
+
+    Regression: cached catalogue geometry remaining stale after a file replacement.
     """
 
     def save_square_hull(file: Path, upper: float) -> None:
+        """Write a controlled square frame hull with lower bound one.
+
+        Parameters
+        ----------
+        file : Path
+            Temporary catalogue-file destination for the square frame hull.
+        upper : float
+            Finite square-hull upper coordinate, greater than the fixed lower coordinate
+            one.
+
+        Returns
+        -------
+        None
+            No value is returned. The requested file receives points and inward unit
+            normals.
+
+        Notes
+        -----
+        For finite upper greater than one, the half-spaces define [1,upper] in both
+        coordinates.
+        """
         _write_catalogue(
             file.parent,
             "frame",
@@ -351,7 +574,21 @@ def test_replaced_catalogue_file_takes_effect_at_the_next_call(tmp_path: Path) -
 
 
 def test_quadrotor_result_snapshot_is_owned_equal_and_pickle_readonly() -> None:
-    """Mutating source arrays cannot rewrite a saved example result or its speed diagnostics."""
+    """Mutating source arrays cannot rewrite a saved example result or its speed diagnostics.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Saved arrays own independent storage and remain read-only after serialization.
+
+    Regression: mutable inputs or serialization rewriting retained quadrotor evidence.
+    """
     source = np.array([[1.0, 2.0]])
     speeds = np.array([3.0])
     diagnostics = QuadrotorSpeedDiagnostics(speeds, np.array([4.0]), np.array([False]), speeds)
@@ -371,10 +608,21 @@ def test_quadrotor_result_snapshot_is_owned_equal_and_pickle_readonly() -> None:
 def test_low_speed_constant_activates_the_voltage_speed_bound() -> None:
     """A 1000 rpm/V motor reaches its no-load speed ``Kv*V/60`` before its torque limit.
 
-    The torque-limited speed of this design is about 1248 rev/s. The no-load bounds are
-    400 rev/s at 24 V and 200 rev/s at 12 V, so the voltage sets the speed in both cases. At
-    the no-load speed the motor back-EMF equals the supply voltage, so no torque remains.
-    Thrust grows with the squared speed, so halving the voltage quarters thrust-to-weight.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The torque-limited speed of this design is about 1248 rev/s. The no-load bounds are 400
+    rev/s at 24 V and 200 rev/s at 12 V, so the voltage sets the speed in both cases. At the
+    no-load speed the motor back-EMF equals the supply voltage, so no torque remains. Thrust
+    grows with the squared speed, so halving the voltage quarters thrust-to-weight.
+
+    Regression: motor speed exceeding the voltage bound or thrust scaling linearly with voltage.
     """
     design = reference_design()
     design[0, 0] = 1000.0
@@ -396,9 +644,20 @@ def test_low_speed_constant_activates_the_voltage_speed_bound() -> None:
 def test_battery_voltage_scales_hover_time_while_the_speed_bound_is_inactive() -> None:
     """Doubling the voltage doubles the battery energy and the ideal hover time.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
     The reference torque-limited speed, about 774 rev/s, stays below the no-load bound
-    2600*24/60 = 1040 rev/s. The bound is inactive at 24 V and 48 V, so thrust, speed, and the
-    geometry columns do not change.
+    2600*24/60 = 1040 rev/s. The bound is inactive at 24 V and 48 V, so thrust, speed, and
+    the geometry columns do not change.
+
+    Regression: inactive voltage limits changing thrust or failing to scale stored battery energy.
     """
     baseline = quadrotor_uav_model(reference_design(), 200.0)
     doubled = quadrotor_uav_model(reference_design(), 200.0, battery_voltage=48.0)
@@ -413,7 +672,24 @@ class _HalfSquareEvaluator:
     """Return the deficits ``x - 0.5`` of two-variable designs with thrust-to-weight two."""
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Return performance deficits ``[x0 - 0.5, -1, x1 - 0.5]`` and physical deficit -1."""
+        """Return performance deficits ``[x0 - 0.5, -1, x1 - 0.5]`` and physical deficit -1.
+
+        Parameters
+        ----------
+        samples : np.ndarray
+            Finite real design matrix with one sample per row and the enclosing controlled
+            domain's coordinate width.
+
+        Returns
+        -------
+        DesignEvaluation
+            Performance columns [x0-0.5,-1,x1-0.5], physical deficit -1, and raw
+            thrust-to-weight two.
+
+        Notes
+        -----
+        The nonpositive-deficit convention accepts both coordinates at or below 0.5.
+        """
         designs = np.asarray(samples, dtype=np.float64)
         count = len(designs)
         performance = np.column_stack(
@@ -428,10 +704,21 @@ class _HalfSquareEvaluator:
 def test_thrust_bridge_raises_only_positive_speed_deficits() -> None:
     """The bridge adds ``1 - T/W`` to a positive speed deficit below hover thrust only.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
     Row 0 has T/W 0.5 and speed deficit 0.3, so the bridge gives 0.8. Row 1 has a satisfied
     speed deficit and keeps it. Row 2 hovers (T/W 1.2) and keeps its speed deficit. Infinite
     deficits become -1 and +1. Every sign is kept, so the set of qualified designs does not
     change.
+
+    Regression: seed bridging changing signs or penalizing satisfied speed deficits.
     """
     count = 3
     evaluation = DesignEvaluation(
@@ -449,10 +736,50 @@ def test_thrust_bridge_raises_only_positive_speed_deficits() -> None:
 
 
 def test_qualified_start_skips_the_repair() -> None:
-    """A start whose deficits are all nonpositive becomes a seed without a repair call."""
+    """A start whose deficits are all nonpositive becomes a seed without a repair call.
 
-    def unusable_repair(*arguments: object) -> SeedRepair:
-        """Fail the test if the search calls the repair."""
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Every initial deficit is nonpositive, so no repair is necessary.
+
+    Regression: seed search calling repair for an already qualified start.
+    """
+
+    def unusable_repair(
+        evaluator: DesignEvaluator, start: np.ndarray, lower: np.ndarray, upper: np.ndarray
+    ) -> SeedRepair:
+        """Fail the test if the search calls the repair.
+
+        Parameters
+        ----------
+        evaluator : DesignEvaluator
+            Injected design evaluator providing the controlled finite-deficit or failure
+            behavior.
+        start : np.ndarray
+            Finite design vector that the search would submit to a repair callback.
+        lower : np.ndarray
+            Finite lower design-bound vector matching start.
+        upper : np.ndarray
+            Finite upper design-bound vector matching start; unused because repair must not
+            run.
+
+        Returns
+        -------
+        SeedRepair
+            No repair result is returned; AssertionError always interrupts an unexpected
+            call.
+
+        Notes
+        -----
+        All supplied repair inputs are unused because the start must qualify independently.
+        """
         raise AssertionError("a qualified start must not be repaired")
 
     result = uav_seed_search(
@@ -474,12 +801,26 @@ def test_qualified_start_skips_the_repair() -> None:
 def test_stored_failing_start_is_repaired_and_checked_independently(variant: int) -> None:
     """The default repair qualifies the stored racer and spot-sprayer starts.
 
-    With the voltage bound, the stored racer reaches thrust-to-weight of about 4.6, below its
-    requirement of five. The stored spot-sprayer has thrust below weight, so its modeled speed
-    is zero, a plateau without a speed gradient. The default phase I repair runs from each
-    start and must return a seed that passes the independent check: every deficit is
+    Parameters
+    ----------
+    variant : int
+        Stored zero-based UAV variant index: two for racer or four for spot-sprayer.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    With the voltage bound, the stored racer reaches thrust-to-weight of about 4.6, below
+    its requirement of five. The stored spot-sprayer has thrust below weight, so its modeled
+    speed is zero, a plateau without a speed gradient. The default phase I repair runs from
+    each start and must return a seed that passes the independent check: every deficit is
     that passes the independent check: every deficit is nonpositive and the design lies
     requires the same two repairs.
+
+    Regression: default repair accepting failing starts without independent checks.
     """
     problem = uav_problem()
     result = uav_seed_search(
@@ -505,8 +846,28 @@ def test_stored_failing_start_is_repaired_and_checked_independently(variant: int
 
 
 @pytest.mark.parametrize("attempts,seeds", [(-1, 1), (1, 0), (1.5, 1), (True, 1)])
-def test_invalid_seed_search_budget_raises(attempts: object, seeds: object) -> None:
-    """A negative, fractional, or Boolean attempt count, or a zero seed target, raises."""
+def test_invalid_seed_search_budget_raises(attempts: int | float, seeds: int) -> None:
+    """A negative, fractional, or Boolean attempt count, or a zero seed target, raises.
+
+    Parameters
+    ----------
+    attempts : int | float
+        Invalid attempt budget: negative, fractional, or Boolean in the selected case.
+    seeds : int
+        Seed target, either one or the invalid zero target in the selected budget case.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Attempt and seed budgets count discrete work. Boolean and fractional values cannot
+    represent an intentional integer budget.
+
+    Regression: negative, fractional, Boolean, or zero-target seed budgets reaching the search.
+    """
     with pytest.raises(ValueError, match="budget"):
         uav_seed_search(
             _HalfSquareEvaluator(),

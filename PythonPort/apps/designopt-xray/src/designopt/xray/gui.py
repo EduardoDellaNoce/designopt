@@ -74,6 +74,21 @@ _SESSION_JOB_SERVICES: WeakKeyDictionary[XRaySession, ReferenceType[XRayJobServi
 )
 
 
+class _QuietRangeSlider(RangeSlider):
+    """Range slider whose construction does not request a figure draw.
+
+    ``RangeSlider.__init__`` shows its initial value through ``set_val``. When ``drawon`` is
+    true, ``set_val`` requests a draw of the whole figure. A noninteractive canvas, such as the
+    Agg canvas of tests and scripts, renders each request at once, so every new slider would
+    render the complete window. This class attribute turns the request off during
+    construction. :meth:`XRayController._build_controls` turns it on again for each instance
+    and requests one draw for all new controls. An interactive canvas combines draw requests
+    into one render anyway, so the shown window is the same.
+    """
+
+    drawon = False
+
+
 @dataclass(frozen=True, slots=True)
 class _Boundary:
     """Identify a design variable, its lower or upper bound, and the line orientation.
@@ -1428,7 +1443,8 @@ class XRayController:
         Show at most six variables and six quantities of interest (QoIs) on their current
         pages. A widget calls a configured function when an input event occurs; such an
         event-driven function is a callback. Bind each widget to the controller callback that
-        updates domain state.
+        updates domain state. Construct the sliders without a figure draw and request one draw
+        after all controls exist, because a noninteractive canvas renders every draw request.
 
         Parameters
         ----------
@@ -1452,7 +1468,7 @@ class XRayController:
                 if variable.unit
                 else cast(str, variable.display_name)
             )
-            slider = RangeSlider(
+            slider = _QuietRangeSlider(
                 slider_axes,
                 wrap_text_to_limit(label, 14),
                 variable.lower,
@@ -1460,6 +1476,8 @@ class XRayController:
                 valinit=(variable.box_lower, variable.box_upper),
                 valfmt="%.12g",
             )
+            # Later value changes draw the figure, as for any slider.
+            slider.drawon = True
             slider.label.set_fontsize(8)
             slider.valtext.set_fontsize(8)
             slider.on_changed(partial(self._on_slider, index))
@@ -1508,6 +1526,9 @@ class XRayController:
             button.label.set_fontsize(9)
             button.on_clicked(editor_callback)
             self.buttons[name] = button
+        # The sliders did not draw during construction (see _QuietRangeSlider). One request
+        # shows all new controls.
+        self.figure.canvas.draw_idle()
 
     def _rebuild_controls(self) -> None:
         """Retire current widget events and recreate controls from current domain records.

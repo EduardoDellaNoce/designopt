@@ -35,12 +35,39 @@ class _DeficitEvaluator:
     """Evaluate a quadratic performance requirement with no physical constraints."""
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+        """Return the squared-radius deficit sum(samples**2) - 0.5 and no physical requirements.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite real design matrix with one design per row.
+
+        Returns
+        -------
+        DesignEvaluation
+            One performance column sum(samples**2, axis=1) - 0.5 and an empty physical matrix.
+            Both have one row per design.
+
+        Notes
+        -----
+        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
+        physical matrix means no physical requirements. Positive infinity marks model rejection.
+        """
         performance = (np.sum(samples**2, axis=1) - 0.5)[:, None]
         return DesignEvaluation(performance, np.empty((samples.shape[0], 0)))
 
 
 def _variables() -> tuple[DesignVariable, ...]:
-    """Return two bounded design variables with distinct display metadata."""
+    """Return two bounded design variables with distinct display metadata.
+
+    No parameters.
+
+    Returns
+    -------
+    tuple
+        Two design-variable records, x and y, with the declared bounds and distinct display
+        metadata.
+    """
     return (
         DesignVariable("x", 0, 10, 2, 8, description="first", unit="m"),
         DesignVariable("y", -1, 1, -0.5, 0.5, display_name="Y"),
@@ -63,20 +90,48 @@ _FIXTURE_THEME = b"""
 def _write_xray_workbook(
     path: Path,
     *,
-    monitor: object = "2",
-    number_samples: object = "11",
-    qoi_lower: object = "",
-    qoi_upper: object = "1",
+    monitor: str | int | None = "2",
+    number_samples: str | int | None = "11",
+    qoi_lower: str | float | None = "",
+    qoi_upper: str | float | None = "1",
     omit_options: bool = False,
     theme: bytes = _FIXTURE_THEME,
     theme_index: int = 4,
 ) -> None:
     """Write a small styled workbook with literal Box X-Ray schema values.
 
-    Decimal-comma strings, blank metadata, and one theme fill exercise the public parser's inputs.
-    Values and styles live in the same workbook archive that the parser admits and reads. The
-    violation color cell uses the Excel theme color ``theme_index``. The default index 4 is
-    accent1 of the fixture theme, 336699, which is the RGB triple (0.2, 0.4, 0.6).
+    Parameters
+    ----------
+    path : Path
+        Temporary workbook path to create or rewrite.
+    monitor : str | int | None, optional, default='2'
+        Literal optional monitor cell value; blank values request the parser default.
+    number_samples : str | int | None, optional, default='11'
+        Nonnegative requested sample count, or a literal cell value in workbook fixtures.
+    qoi_lower : str | float | None, optional, default=''
+        Literal lower quantity-of-interest limit. A blank value leaves the bound inactive.
+    qoi_upper : str | float | None, optional, default='1'
+        Literal upper quantity-of-interest limit. A blank value leaves the bound inactive.
+    omit_options : bool, optional, default=False
+        Whether to omit the required Other Options sheet and exercise missing-sheet
+        handling.
+    theme : bytes, optional, default=_FIXTURE_THEME
+        Office theme XML bytes embedded in the workbook fixture.
+    theme_index : int, optional, default=4
+        Nonnegative Excel theme color index used by the violation-cell fill.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Decimal-comma strings, blank metadata, and one theme fill exercise the public parser's
+    inputs. Values and styles live in the same workbook archive that the parser admits and
+    reads. The violation color cell uses the Excel theme color ``theme_index``. The default
+    index 4 is accent1 of the fixture theme, 336699, which is the RGB triple (0.2, 0.4,
+    0.6).
     """
     tables = {
         "Design Variables": [
@@ -139,18 +194,54 @@ class _Deficits:
     """Return good performance together with a physical violation."""
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Create aligned constant deficit columns."""
+        """Create aligned constant deficit columns.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite real design matrix with one design per row.
+
+        Returns
+        -------
+        DesignEvaluation
+            One performance column equal to -1 and one physical column equal to +1, with one row
+            per design.
+
+        Notes
+        -----
+        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
+        physical matrix means no physical requirements. Positive infinity marks model rejection.
+        """
         return DesignEvaluation(-np.ones((len(samples), 1)), np.ones((len(samples), 1)))
 
 
 def _book(
     path: Path,
     *,
-    qoi_upper: object = 0.1,
+    qoi_upper: str | float | None = 0.1,
     formula_cell: tuple[str, str] | None = None,
     design_bounds: tuple[float, float, float | None, float | None] | None = None,
 ) -> None:
-    """Create the required five-sheet layout using small literal rows and optional formulas."""
+    """Create the required five-sheet layout using small literal rows and optional formulas.
+
+    Parameters
+    ----------
+    path : Path
+        Temporary workbook path to create or rewrite.
+    qoi_upper : str | float | None, optional, default=0.1
+        Literal upper quantity-of-interest limit. A blank value leaves the bound inactive.
+    formula_cell : tuple, optional, default=None
+        Optional sheet name and cell coordinate that receive a formula without a cached
+        result.
+    design_bounds : tuple, optional, default=None
+        Optional domain lower/upper bounds and solution-box lower/upper values; None leaves
+        fixture defaults.
+
+    Returns
+    -------
+    None
+        No return value.
+    """
     tables = {
         "Design Variables": [
             [
@@ -204,8 +295,20 @@ def _book(
 
 
 def _rewrite(path: Path, transform: Callable[[str, bytes], bytes]) -> None:
-    """Rewrite controlled worksheet Extensible Markup Language (XML) while retaining every unrelated
-    ZIP member.
+    """Rewrite controlled worksheet Extensible Markup Language (XML) while retaining every
+    unrelated ZIP member.
+
+    Parameters
+    ----------
+    path : Path
+        Temporary workbook path to create or rewrite.
+    transform : callable
+        Worksheet transform called with an archive member name and its XML bytes.
+
+    Returns
+    -------
+    None
+        No return value.
     """
     replacement = path.with_name("replacement.xlsx")
     with ZipFile(path) as source, ZipFile(replacement, "w") as destination:
@@ -218,15 +321,46 @@ def _rewrite(path: Path, transform: Callable[[str, bytes], bytes]) -> None:
 
 
 def _mapping(samples: np.ndarray, parameters: np.ndarray) -> np.ndarray:
-    """Return a known measure above the literal 0.1 requirement limit."""
+    """Return a known measure above the literal 0.1 requirement limit.
+
+    Parameters
+    ----------
+    samples : numpy.ndarray
+        Finite real design matrix with one design per row.
+    parameters : numpy.ndarray
+        Real constant-parameter array accepted by the mapping interface. Unused by this
+        callback.
+
+    Returns
+    -------
+    numpy.ndarray
+        One response column equal to 0.25 for every design, above the literal upper limit
+        0.1.
+    """
     return np.full((len(samples), 1), 0.25)
 
 
 def test_excel_parser_reads_the_workbook_schema_and_reuses_objects(tmp_path: Path) -> None:
     """Parse a real styled workbook into existing domain and session objects.
 
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents parsing from replacing supplied objects or retaining stale projections.
+
     Decimal strings and theme fills supply domain values directly from the admitted archive.
-    Blank bounds use defaults. Successful parsing invalidates the session's stale projections.
+    Blank bounds use defaults. Successful parsing invalidates the session's stale
+    projections.
     """
     filename = tmp_path / "box.xlsx"
     _write_xray_workbook(filename)
@@ -256,7 +390,23 @@ def test_excel_parser_reads_the_workbook_schema_and_reuses_objects(tmp_path: Pat
 
 
 def test_excel_parser_validates_all_mutable_targets_before_io(tmp_path: Path) -> None:
-    """An invalid runtime target preserves public domain configuration and revision."""
+    """An invalid runtime target preserves public domain configuration and revision.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents invalid runtime targets from mutating domain state before validation.
+    """
     domain = XRayDomain(_DeficitEvaluator(), _variables())
     before = (domain.variables, domain.quantities_of_interest, domain.parameters, domain.revision)
     with pytest.raises(TypeError, match="gui_runtime_state"):
@@ -270,8 +420,28 @@ def test_excel_parser_validates_all_mutable_targets_before_io(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize("optional", [None, "", "[]"])
-def test_blank_optional_workbook_options_restore_defaults(tmp_path: Path, optional: object) -> None:
-    """Absent optional monitor/sample cells restore defaults before option validation."""
+def test_blank_optional_workbook_options_restore_defaults(
+    tmp_path: Path, optional: str | None
+) -> None:
+    """Absent optional monitor/sample cells restore defaults before option validation.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+    optional : str | None
+        Blank optional cell value: None, empty text, or whitespace.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents blank optional cells from overriding defaults with invalid values.
+    """
     filename = tmp_path / "defaults.xlsx"
     _write_xray_workbook(
         filename,
@@ -288,7 +458,23 @@ def test_blank_optional_workbook_options_restore_defaults(tmp_path: Path, option
 
 
 def test_workbook_validates_the_final_small_workload_once(tmp_path: Path) -> None:
-    """Explicit pairs and sample count override expensive intermediate defaults."""
+    """Explicit pairs and sample count override expensive intermediate defaults.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents intermediate defaults from rejecting a valid final projection workload.
+    """
     workbook = Workbook()
     workbook.remove(workbook.active)
     tables = {
@@ -338,7 +524,23 @@ def test_workbook_validates_the_final_small_workload_once(tmp_path: Path) -> Non
 
 
 def test_workbook_rejects_duplicate_desired_plot_rows(tmp_path: Path) -> None:
-    """Workbook pairs follow the same uniqueness contract before a controller renders them."""
+    """Workbook pairs follow the same uniqueness contract before a controller renders them.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents duplicate plot pairs from reaching projection rendering.
+    """
     tables = {
         "Design Variables": [
             [
@@ -412,8 +614,38 @@ def test_workbook_default_box_uses_finite_quarter_points(
 ) -> None:
     """Blank bounds use the central half; supplied bounds keep their declared values.
 
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+    lower : float
+        Finite lower bound or vector of lower coordinate bounds.
+    upper : float
+        Finite upper bound or vector of upper coordinate bounds.
+    supplied_lower : float | None
+        Explicit solution-box lower endpoint, or None to request the quarter-point default.
+    supplied_upper : float | None
+        Explicit solution-box upper endpoint, or None to request the three-quarter-point
+        default.
+    scale : float
+        Finite coordinate or objective scale used by the controlled numerical fixture.
+    expected : list
+        Analytically expected scalar, coordinate values, or score for this parameterized
+        case.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents overflowing arithmetic from corrupting default quarter-point bounds.
+
     Quarter points are representable even when a midpoint sum or full width overflows.
-    Literal scaled expectations come from each interval's one-quarter and three-quarter points.
+    Literal scaled expectations come from each interval's one-quarter and three-quarter
+    points.
     """
     path = tmp_path / "bounds.xlsx"
     _book(path, design_bounds=(lower, upper, supplied_lower, supplied_upper))
@@ -437,7 +669,25 @@ def test_workbook_default_box_uses_finite_quarter_points(
 def test_uncached_numeric_formula_is_rejected_without_silent_blank_defaults(
     tmp_path: Path, location: tuple[str, str]
 ) -> None:
-    """Optional limits and required numerical values all require usable caches."""
+    """Optional limits and required numerical values all require usable caches.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+    location : tuple
+        Sheet name and coordinate of the numeric cell replaced by an uncached formula.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents uncached formulas from silently becoming blank numeric defaults.
+    """
     path = tmp_path / "uncached.xlsx"
     _book(path, formula_cell=location)
     with pytest.raises(ValueError, match="uncached formula"):
@@ -446,9 +696,29 @@ def test_uncached_numeric_formula_is_rejected_without_silent_blank_defaults(
 
 @pytest.mark.parametrize("upper, expected_good", [(None, True), (0.1, False)])
 def test_intentional_blank_limit_remains_unlimited_and_literal_limit_is_enforced(
-    tmp_path: Path, upper: object, expected_good: bool
+    tmp_path: Path, upper: str | float | None, expected_good: bool
 ) -> None:
-    """Real blank limits retain their meaning as an unlimited bound independently of formulas."""
+    """Real blank limits retain their meaning as an unlimited bound independently of formulas.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+    upper : str | float | None
+        Finite upper bound or vector of upper coordinate bounds.
+    expected_good : bool
+        Expected Boolean performance label for the known response 0.25.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents literal requirements and intentional blank limits from sharing a meaning.
+    """
     path = tmp_path / "literal.xlsx"
     _book(path, qoi_upper=upper)
     domain, session = parse_xray_workbook(path, evaluator=_mapping)
@@ -459,12 +729,41 @@ def test_intentional_blank_limit_remains_unlimited_and_literal_limit_is_enforced
 
 
 def test_cached_formula_limit_is_read_as_the_numeric_requirement(tmp_path: Path) -> None:
-    """A cached formula and its literal equivalent classify the same known measure."""
+    """A cached formula and its literal equivalent classify the same known measure.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents ignoring a usable numeric formula cache when labeling responses.
+    """
     path = tmp_path / "cached.xlsx"
     _book(path, qoi_upper="=1/10")
 
     def cache(name: str, xml: bytes) -> bytes:
-        """Supply an Excel-compatible cached value for the controlled formula cell."""
+        """Supply an Excel-compatible cached value for the controlled formula cell.
+
+        Parameters
+        ----------
+        name : str
+            Workbook archive member name used to select the worksheet to rewrite.
+        xml : bytes
+            Worksheet Extensible Markup Language (XML) bytes to transform.
+
+        Returns
+        -------
+        bytes
+            Transformed worksheet XML bytes; unrelated archive members remain unchanged.
+        """
         if name.endswith("sheet3.xml"):
             return re.sub(rb"<f>1/10</f><v(?:\s*/>|></v>)", b"<f>1/10</f><v>0.1</v>", xml)
         return xml
@@ -479,12 +778,45 @@ def test_cached_formula_limit_is_read_as_the_numeric_requirement(tmp_path: Path)
 def test_unusable_formula_cache_does_not_become_an_unlimited_requirement(
     tmp_path: Path, cache_type: str, cache_value: str
 ) -> None:
-    """Nonempty formula caches must still carry usable numeric requirement evidence."""
+    """Nonempty formula caches must still carry usable numeric requirement evidence.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+    cache_type : str
+        Excel cell type of the deliberately unusable formula cache.
+    cache_value : str
+        Error text or NaN text stored as the deliberately unusable formula result.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents invalid formula caches from disabling a requirement.
+    """
     path = tmp_path / "unusable-cache.xlsx"
     _book(path, qoi_upper="=1/10")
 
     def cache(name: str, xml: bytes) -> bytes:
-        """Supply a controlled unusable error or NaN cache for the formula cell."""
+        """Supply a controlled unusable error or NaN cache for the formula cell.
+
+        Parameters
+        ----------
+        name : str
+            Workbook archive member name used to select the worksheet to rewrite.
+        xml : bytes
+            Worksheet Extensible Markup Language (XML) bytes to transform.
+
+        Returns
+        -------
+        bytes
+            Transformed worksheet XML bytes; unrelated archive members remain unchanged.
+        """
         if name.endswith("sheet3.xml"):
             value = (f'<c r="F2" t="{cache_type}"><f>1/10</f><v>{cache_value}</v></c>').encode()
             return re.sub(rb'<c r="F2"[^>]*>.*?</c>', value, xml)
@@ -496,7 +828,23 @@ def test_unusable_formula_cache_does_not_become_an_unlimited_requirement(
 
 
 def test_workbook_byte_cap_rejects_before_archive_reading(tmp_path: Path) -> None:
-    """Workbook byte admission rejects the controlled input before parsing a ZIP archive."""
+    """Workbook byte admission rejects the controlled input before parsing a ZIP archive.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents oversized files from reaching workbook archive parsing.
+    """
     filename = tmp_path / "oversized.xlsx"
     filename.write_bytes(b"more than four bytes")
     with pytest.raises(ValueError, match="bytes"):
@@ -504,7 +852,23 @@ def test_workbook_byte_cap_rejects_before_archive_reading(tmp_path: Path) -> Non
 
 
 def test_malformed_workbook_archive_reports_container_rejection(tmp_path: Path) -> None:
-    """A non-ZIP workbook input reports the project container diagnostic."""
+    """A non-ZIP workbook input reports the project container diagnostic.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents malformed archives from escaping the workbook container diagnostic.
+    """
     malformed = tmp_path / "malformed.xlsx"
     malformed.write_bytes(b"not a zip")
     with pytest.raises(ValueError, match="ZIP"):
@@ -512,7 +876,23 @@ def test_malformed_workbook_archive_reports_container_rejection(tmp_path: Path) 
 
 
 def test_declared_sheet_cap_rejects_before_reader_allocation(tmp_path: Path) -> None:
-    """Workbook metadata declares three sheets under an explicit two-sheet cap."""
+    """Workbook metadata declares three sheets under an explicit two-sheet cap.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents declared sheet counts from bypassing admission limits.
+    """
     declared_sheets = tmp_path / "declared-sheet-count-large.xlsx"
     with ZipFile(declared_sheets, "w") as archive:
         archive.writestr("[Content_Types].xml", "<Types/>")
@@ -534,7 +914,23 @@ def test_declared_sheet_cap_rejects_before_reader_allocation(tmp_path: Path) -> 
 def test_declared_worksheet_row_cap_rejects_before_reader_allocation(tmp_path: Path) -> None:
     """The declared A1:B11 range exceeds the configured ten-row cap.
 
-    The rewritten archive keeps every other member, so admission reaches the worksheet row cap.
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents declared worksheet ranges from bypassing the row limit.
+
+    The rewritten archive keeps every other member, so admission reaches the worksheet row
+    cap.
     """
     declared = tmp_path / "declared-large.xlsx"
     _write_xray_workbook(declared)
@@ -556,12 +952,43 @@ def test_real_worksheet_data_survives_missing_or_understated_dimensions(
 ) -> None:
     """Extensible Markup Language (XML) coordinates preserve rows and columns that read-only
     metadata underreports.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+    dimension : str
+        Worksheet-dimension mode: missing or understated as A1.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents inaccurate worksheet dimensions from hiding data or evading limits.
     """
     path = tmp_path / "dimensions.xlsx"
     _book(path)
 
     def change(name: str, xml: bytes) -> bytes:
-        """Remove or reduce each worksheet's dimension declaration."""
+        """Remove or reduce each worksheet's dimension declaration.
+
+        Parameters
+        ----------
+        name : str
+            Workbook archive member name used to select the worksheet to rewrite. Unused by this
+            callback.
+        xml : bytes
+            Worksheet Extensible Markup Language (XML) bytes to transform.
+
+        Returns
+        -------
+        bytes
+            Transformed worksheet XML bytes; unrelated archive members remain unchanged.
+        """
         value = b"" if dimension == "missing" else b'<dimension ref="A1"/>'
         return re.sub(rb"<dimension[^>]*/>", value, xml)
 
@@ -578,14 +1005,42 @@ def test_real_worksheet_data_survives_missing_or_understated_dimensions(
 
 
 def test_sparse_far_coordinate_is_rejected_before_reader_expansion(tmp_path: Path) -> None:
-    """Actual Extensible Markup Language (XML) coordinates cannot evade a column cap with a small
-    declaration.
+    """Actual Extensible Markup Language (XML) coordinates cannot evade a column cap with a
+    small declaration.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents sparse far-column cells from bypassing worksheet admission.
     """
     path = tmp_path / "sparse.xlsx"
     _book(path)
 
     def sparse(name: str, xml: bytes) -> bytes:
-        """Place one controlled cell outside the bounded reader's admitted extent."""
+        """Place one controlled cell outside the bounded reader's admitted extent.
+
+        Parameters
+        ----------
+        name : str
+            Workbook archive member name used to select the worksheet to rewrite.
+        xml : bytes
+            Worksheet Extensible Markup Language (XML) bytes to transform.
+
+        Returns
+        -------
+        bytes
+            Transformed worksheet XML bytes; unrelated archive members remain unchanged.
+        """
         if name.endswith("sheet3.xml"):
             return xml.replace(
                 b"</sheetData>", b'<row r="3"><c r="XFD3" t="n"><v>1</v></c></row></sheetData>'
@@ -600,7 +1055,23 @@ def test_sparse_far_coordinate_is_rejected_before_reader_expansion(tmp_path: Pat
 def test_worksheet_cell_cap_rejects_a_larger_sheet_before_any_domain_change(
     tmp_path: Path,
 ) -> None:
-    """A three-cell cap rejects the controlled workbook, whose first sheet has more cells."""
+    """A three-cell cap rejects the controlled workbook, whose first sheet has more cells.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents oversized worksheets from partially mutating the supplied domain.
+    """
     path = tmp_path / "cells.xlsx"
     _book(path)
     limited = XRayDomain()
@@ -612,7 +1083,23 @@ def test_worksheet_cell_cap_rejects_a_larger_sheet_before_any_domain_change(
 
 
 def test_declared_theme_byte_cap_rejects_before_reader_allocation(tmp_path: Path) -> None:
-    """Archive metadata rejects a nine-byte theme under an eight-byte cap."""
+    """Archive metadata rejects a nine-byte theme under an eight-byte cap.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents oversized theme members from reaching the workbook reader.
+    """
     declared_theme = tmp_path / "declared-theme-large.xlsx"
     with ZipFile(declared_theme, "w") as archive:
         archive.writestr("[Content_Types].xml", "<Types/>")
@@ -627,6 +1114,21 @@ def test_declared_theme_byte_cap_rejects_before_reader_allocation(tmp_path: Path
 
 def test_unsafe_theme_declarations_produce_no_color_evidence(tmp_path: Path) -> None:
     """A theme with an entity declaration supplies no theme color, so the default red remains.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents entity-bearing theme data from supplying trusted colors.
 
     Defensive Extensible Markup Language (XML) parsing rejects entity-bearing theme content.
     The violation cell's theme fill then has no resolved color.
@@ -650,6 +1152,28 @@ def test_theme_fill_resolves_the_excel_theme_color_index(
 ) -> None:
     """Excel theme color 0 is light 1 (FFFFFF), not the first scheme entry dark 1 (000000).
 
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+    theme_index : int
+        Nonnegative Excel theme color index used by the violation-cell fill.
+    theme : bytes
+        Office theme XML bytes embedded in the workbook fixture.
+    expected : list
+        Analytically expected scalar, coordinate values, or score for this parameterized
+        case.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents Excel theme indices from selecting the wrong color scheme entry.
+
     The scheme lists dk1, lt1, dk2, lt2, then the accents; Excel numbers lt1, dk1, lt2, dk2,
     then the accents. An lt2 entry without a valid color must not shift accent1 (index 4).
     """
@@ -665,8 +1189,26 @@ def test_workbook_reader_releases_the_file_after_success_or_missing_sheet(
 ) -> None:
     """Parsing releases the workbook file after reading it or after rejecting a missing sheet.
 
-    On Windows, an open archive handle blocks deletion. Deleting the file therefore detects a
-    reader that the parser did not close.
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+    omit_options : bool
+        Whether to omit the required Other Options sheet and exercise missing-sheet
+        handling.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents workbook handles from leaking after parsing or a missing-sheet error.
+
+    On Windows, an open archive handle blocks deletion. Deleting the file therefore detects
+    a reader that the parser did not close.
     """
     filename = tmp_path / "reader-close.xlsx"
     _write_xray_workbook(filename, omit_options=omit_options)

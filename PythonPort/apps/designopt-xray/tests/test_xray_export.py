@@ -36,11 +36,41 @@ class _SwitchableDeficits(RadialDeficits):
     """Return radial deficits until the test sets ``fail``; then raise a model error."""
 
     def __init__(self) -> None:
-        """Start with a working model."""
+        """Start with a working model.
+
+        No inputs.
+
+        Returns
+        -------
+        None
+            No value is returned. The instance starts with fail=False.
+
+        Notes
+        -----
+        The test changes only availability, leaving the earlier valid projection evidence
+        unchanged.
+        """
         self.fail = False
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Raise the controlled failure when requested; otherwise return radial deficits."""
+        """Raise the controlled failure when requested; otherwise return radial deficits.
+
+        Parameters
+        ----------
+        samples : np.ndarray
+            Finite real design matrix with one sample per row and the enclosing controlled
+            domain's coordinate width.
+
+        Returns
+        -------
+        DesignEvaluation
+            The radial DesignEvaluation, or RuntimeError when fail is true.
+
+        Notes
+        -----
+        The switch isolates failed refresh behavior from changes to the domain
+        configuration.
+        """
         if self.fail:
             raise RuntimeError("model unavailable")
         return super().evaluate(samples)
@@ -49,6 +79,22 @@ class _SwitchableDeficits(RadialDeficits):
 def _finish(controller: XRayController) -> None:
     """Wait for controlled worker jobs that have not timed out and apply each result on the
     controller thread.
+
+    Parameters
+    ----------
+    controller : XRayController
+        Live controller owned by the enclosing test; its owner thread performs the requested
+        interaction.
+
+    Returns
+    -------
+    None
+        No value is returned. The controller has no active job after successful completion.
+
+    Notes
+    -----
+    Each wait is bounded at five seconds; the controlled optimization may chain one
+    projection replacement.
     """
     for _ in range(3):
         handle = controller.active_job
@@ -60,7 +106,24 @@ def _finish(controller: XRayController) -> None:
 
 
 def test_controller_exports_current_projection_evidence(tmp_path: Path) -> None:
-    """Image, table, and archive exports retain the current projection samples and deficits."""
+    """Image, table, and archive exports retain the current projection samples and deficits.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The numeric archive must preserve the same rows as the current session.
+
+    Regression: exports losing files or changing retained sample and deficit rows.
+    """
     controller = editing_controller(tmp_path)
     runtime = controller.runtime
     try:
@@ -85,11 +148,26 @@ def test_controller_exports_current_projection_evidence(tmp_path: Path) -> None:
 
 
 def test_saved_figure_and_archive_always_show_the_same_projection_rows(tmp_path: Path) -> None:
-    """A failed evaluation keeps eight rows drawn and archived; a failed save keeps them usable.
+    """A failed evaluation keeps eight rows drawn and archived; a failed save keeps them
+    usable.
 
-    The model fails at the second evaluation. The figure keeps the eight retained rows, and the
-    archive stores the same eight rows. A failed save changes no evidence, so selection still
-    works.
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The model fails at the second evaluation. The figure keeps the eight retained rows, and
+    the archive stores the same eight rows. A failed save changes no evidence, so selection
+    still works.
+
+    Regression: failed refresh or save separating displayed rows from exported numeric evidence.
     """
     model = _SwitchableDeficits()
     controller = create_xray_gui(
@@ -119,12 +197,29 @@ def test_saved_figure_and_archive_always_show_the_same_projection_rows(tmp_path:
 def test_figure_that_cannot_show_the_retained_projections_blocks_saving(
     tmp_path: Path, failure: str
 ) -> None:
-    """A redraw that cannot show the retained projections makes ``ready`` False and blocks saving.
+    """A redraw that cannot show the retained projections makes ``ready`` False and blocks
+    saving.
 
-    An invalid artist option fails while the projection artists are made. Invalid math text in
-    a legend label fails only while the canvas draws. A desired-pair edit leaves the figure with
-    axes for the earlier pair. Each failure is stored in ``last_error``, and ``save`` raises
-    before it writes anything.
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+    failure : str
+        Controlled failure case selected by this parameterized test.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    An invalid artist option fails while the projection artists are made. Invalid math text
+    in a legend label fails only while the canvas draws. A desired-pair edit leaves the
+    figure with axes for the earlier pair. Each failure is stored in ``last_error``, and
+    ``save`` raises before it writes anything.
+
+    Regression: exports pairing retained numbers with an invalid or mismatched projection figure.
     """
     variables = (*metadata_variables(), DesignVariable("z", 0, 1, 0.2, 0.8))
     controller = create_xray_gui(
@@ -151,8 +246,24 @@ def test_figure_that_cannot_show_the_retained_projections_blocks_saving(
 
 
 def test_gui_discard_recovers_combined_save_and_preserves_manual_geometry(tmp_path: Path) -> None:
-    """Optimize, edit, refresh and discard allow a current archive through graphical user interface
-    (GUI) actions.
+    """Optimize, edit, refresh and discard allow a current archive through graphical user
+    interface (GUI) actions.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The saved geometry must remain [0.3,0.7] while obsolete optimization fields disappear.
+
+    Regression: discarding stale optimization losing manual bounds or current projection evidence.
     """
     domain = constant_measure_domain()
     domain.configure(optimization_options=BoxSsoOptions(maximum_iterations=1, number_samples=2))
@@ -190,8 +301,22 @@ def test_gui_discard_recovers_combined_save_and_preserves_manual_geometry(tmp_pa
 def test_save_sanitizes_and_disambiguates_axis_image_names(tmp_path: Path) -> None:
     """Variable names cannot create paths or overwrite another axis export.
 
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
     Keep all six projection pairs. Draw at 40 and export at 20 dots per inch (DPI), because
     filename safety does not depend on image resolution and small images save quickly.
+
+    Regression: axis names escaping the export folder or overwriting other images.
     """
 
     variables = (
@@ -231,10 +356,26 @@ def test_save_sanitizes_and_disambiguates_axis_image_names(tmp_path: Path) -> No
 
 
 def test_save_names_axis_images_with_portable_filename_components(tmp_path: Path) -> None:
-    """Invalid path characters become underscores; a name with no usable character is "variable".
+    """Invalid path characters become underscores; a name with no usable character is
+    "variable".
 
-    The first name holds "force", nine reserved path characters, and outer spaces. Stripping the
-    spaces leaves "force" and nine underscores. Stripping the periods of "..." leaves nothing.
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The first name holds "force", nine reserved path characters, and outer spaces. Stripping
+    the spaces leaves "force" and nine underscores. Stripping the periods of "..." leaves
+    nothing.
+
+    Regression: reserved characters or empty names producing nonportable axis exports.
     """
     domain = XRayDomain(
         RadialDeficits(),
@@ -258,7 +399,25 @@ def test_save_names_axis_images_with_portable_filename_components(tmp_path: Path
 
 
 def test_controller_save_failure_is_recoverable(tmp_path: Path) -> None:
-    """A failed export reports its exception and leaves controls usable."""
+    """A failed export reports its exception and leaves controls usable.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A regular file blocks the requested output parent. Failed export must preserve its bytes
+    and leave valid domain setters usable.
+
+    Regression: failed saves damaging existing files or disabling later domain edits.
+    """
     controller = editing_controller(tmp_path)
     blocked_directory = tmp_path / "blocked"
     blocked_directory.write_bytes(b"existing output parent")
@@ -278,7 +437,24 @@ def test_controller_save_failure_is_recoverable(tmp_path: Path) -> None:
 def test_staged_export_commits_complete_files_and_rejects_existing_destination(
     tmp_path: Path,
 ) -> None:
-    """Successful writers commit their bytes and cannot overwrite a prior complete folder."""
+    """Successful writers commit their bytes and cannot overwrite a prior complete folder.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The destination appears only after a successful writer exits its staging context.
+
+    Regression: export staging exposing partial output or overwriting a completed destination.
+    """
     destination = tmp_path / "result"
     with _staged_export(destination) as staging:
         (staging / "data.bin").write_bytes(b"sample")
@@ -291,7 +467,25 @@ def test_staged_export_commits_complete_files_and_rejects_existing_destination(
 
 
 def test_staged_export_removes_incomplete_files_on_failure(tmp_path: Path) -> None:
-    """A writer failure removes staging without disturbing neighboring files."""
+    """A writer failure removes staging without disturbing neighboring files.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The writer owns only its temporary staging directory. Failure removes that directory
+    while preserving neighboring files.
+
+    Regression: failed export writers leaving partial files or deleting neighboring evidence.
+    """
     sentinel = tmp_path / "keep.bin"
     sentinel.write_bytes(b"keep")
     destination = tmp_path / "result"

@@ -21,7 +21,21 @@ pytestmark = pytest.mark.slow
 
 
 def test_sso_root_imports_every_listed_name_without_loading_matplotlib() -> None:
-    """A fresh import binds every name in __all__ and leaves Matplotlib unloaded."""
+    """A fresh import binds every name in __all__ and leaves Matplotlib unloaded.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A new interpreter removes cached imports that can hide package initialization failures.
+
+    Regression: Import-order dependencies, missing root exports, and eager Matplotlib loading.
+    """
     code = (
         "import sys; import designopt.sso as package; "
         "missing = [name for name in package.__all__ if not hasattr(package, name)]; "

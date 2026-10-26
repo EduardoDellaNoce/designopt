@@ -2,7 +2,9 @@
 # Results folders
 RESULTS/
 # Separate local test, static quality, performance, and package qualification reports
-artifacts/
+.artifacts/
+# Separate reports
+.agent-docs/
 # Rust workspace build products and local dependency cache
 RustPort/target/
 RustPort/.cargo-home/

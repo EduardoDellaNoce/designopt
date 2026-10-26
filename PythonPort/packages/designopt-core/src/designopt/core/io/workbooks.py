@@ -166,10 +166,10 @@ def read_workbook_model_data(
     In one-sheet mode, ``quantity_columns`` contains unique measure-column indices starting at
     zero for the first column; all remaining columns are design variables. With two sheets, the
     first sheet contains designs and the second measures. Every cell is converted independently
-    to ``float``: numbers keep their value, Python Booleans become 1.0 or 0.0, numeric text is
-    parsed by Python ``float`` (including ``inf`` and ``nan``), and unparseable or empty cells
-    become ``NaN``. Trailing wholly blank rows are removed, and short rows are padded with
-    ``NaN``.
+    to ``float``: real numbers keep their value, Python Booleans become 1.0 or 0.0, numeric text
+    is parsed by Python ``float`` (including ``inf`` and ``nan``), and complex, unparseable, or
+    empty cells become ``NaN``. Trailing wholly blank rows are removed, and short rows are padded
+    with ``NaN``.
 
     Without a supplied loader, import OpenPyXL only when this function is called. Install the
     ``designopt-core[io]`` extra to enable it. A supplied loader controls workbook creation at
@@ -901,8 +901,8 @@ def _cell_to_float(value: object, *, maximum_text_length: int) -> float:
         ``float(value)`` for a Python Boolean (1.0 or 0.0), a Python ``int`` or ``float``, or
         a NumPy number. For text, the value that Python ``float`` parses after white space is
         removed, which includes ``inf`` and ``nan``. NaN for an empty cell, unparseable text,
-        or another type, such as a date, a NumPy Boolean, or a Python complex number.
-        ``numpy.complex128`` is a subclass of Python ``complex``, so it also gives NaN.
+        or another type, such as a date or a NumPy Boolean. Every complex number gives NaN:
+        a Python ``complex`` and every NumPy complex type, such as ``numpy.complex64``.
 
     Raises
     ------
@@ -911,17 +911,19 @@ def _cell_to_float(value: object, *, maximum_text_length: int) -> float:
     TypeError
         If ``float`` rejects a NumPy number, such as a ``numpy.timedelta64`` value.
 
-    Warns
+    Notes
     -----
-    numpy.exceptions.ComplexWarning
-        If ``value`` is another NumPy complex number, such as ``numpy.complex64``. ``float``
-        keeps only its real part.
+    A worksheet cell holds one real value. ``float`` of a NumPy complex number keeps only its
+    real part and drops the imaginary part with a warning. The reader therefore marks every
+    complex form as unavailable before conversion, so no complex cell becomes a real number.
     """
     if value is None:
         return np.nan
     if isinstance(value, bool):
         return float(value)
-    if isinstance(value, (int, float, np.number)) and not isinstance(value, complex):
+    if isinstance(value, (int, float, np.number)) and not isinstance(
+        value, (complex, np.complexfloating)
+    ):
         return float(value)
     if isinstance(value, str):
         if len(value) > maximum_text_length:

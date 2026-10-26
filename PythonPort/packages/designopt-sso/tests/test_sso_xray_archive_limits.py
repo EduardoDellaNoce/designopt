@@ -20,6 +20,25 @@ from designopt.core.io import validate_archive_members
 
 @pytest.mark.parametrize("problem", ["duplicate", "encrypted", "expanded", "compression"])
 def test_archive_metadata_rejects_unsafe_entries(problem: str) -> None:
+    """Reject each controlled unsafe ZIP entry before expanding workbook data.
+
+    Parameters
+    ----------
+    problem : str
+        Unsafe archive-metadata case: duplicate, encrypted, expanded, or compression.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Archive metadata is checked before workbook members are expanded, limiting unsafe resource
+    use.
+
+    Regression: Reject duplicate, encrypted, oversized, and extreme-ratio workbook archive entries.
+    """
     limits = InputLimits()
     member = ZipInfo("xl/worksheets/sheet1.xml")
     member.file_size = 10

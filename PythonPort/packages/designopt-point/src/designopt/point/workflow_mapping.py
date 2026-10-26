@@ -217,7 +217,7 @@ def optimize_quantities_of_interest(
     maximum_response_records: int | None = None,
     evaluation_budget: EvaluationBudget | None = None,
     noisy_repeat_evaluations: bool = False,
-    constraint_tolerance: float = 1e-6,
+    constraint_tolerance: float | None = None,
 ) -> MappedOptimizationResult:
     """Optimize arbitrary quantities derived from one cached bottom-up response.
 
@@ -306,11 +306,13 @@ def optimize_quantities_of_interest(
         it passes, and None when the solver gave no verdict. An ``OBJECTIVE_THRESHOLD`` stop is
         rechecked against the final objective; a failed recheck sets ``success`` False and the
         status FINAL_OBJECTIVE_THRESHOLD_FAILED.
-    constraint_tolerance : float, default=1e-6
+    constraint_tolerance : float | None, default=None
         Finite nonnegative residual allowance of the final noisy-observation check, applied to
-        the mapped inequality residuals and to the absolute mapped equality residuals. The
-        solver's own check keeps the solver's tolerance; give both the same value to judge both
-        observations alike. Deterministic mode does not use it.
+        the mapped inequality residuals and to the absolute mapped equality residuals. None uses
+        the tolerance of the solver's own feasibility verdict, so both checks judge residuals
+        alike: the ``constraint_tolerance`` that the result records (a Bayesian override), else
+        the tolerance of the workflow's constraint source, 1e-6. An explicit value applies to
+        the final observation only. Deterministic mode does not use it.
 
     Returns
     -------
@@ -346,9 +348,9 @@ def optimize_quantities_of_interest(
     every requirement that the solver received, with the solver's tolerance; it includes the
     bounds, linear constraints, and integer variables that this workflow does not see. The final
     observation check requires no raw ``+inf`` rejection and mapped residuals within
-    ``constraint_tolerance``. ``feasible`` is True only when both pass. It is None when the final
-    check passes and the solver gave no verdict, because requirements that only the solver sees
-    stay unverified.
+    ``constraint_tolerance`` (by default the solver's tolerance). ``feasible`` is True only when
+    both pass. It is None when the final check passes and the solver gave no verdict, because
+    requirements that only the solver sees stay unverified.
 
     For initial_design=[2, 5, 7] and fixed_variables=[False, True, False],
     lower=[0, 3] and upper=[4, 9] bound coordinates 0 and 2.
@@ -391,7 +393,7 @@ def optimize_quantities_of_interest_pareto(
     maximum_response_records: int | None = None,
     evaluation_budget: EvaluationBudget | None = None,
     noisy_repeat_evaluations: bool = False,
-    constraint_tolerance: float = 1e-6,
+    constraint_tolerance: float | None = None,
 ) -> MappedParetoResult:
     """Approximate the Pareto front of quantities derived from one cached bottom-up response.
 
@@ -456,10 +458,11 @@ def optimize_quantities_of_interest_pareto(
         :func:`optimize_quantities_of_interest`. True evaluates the mapping again for every
         solver request and observes every archive design once more after the search. The
         returned objective rows and the final residual check then come from that observation.
-    constraint_tolerance : float, default=1e-6
+    constraint_tolerance : float | None, default=None
         Finite nonnegative residual allowance of the final noisy-observation check, applied to
         the mapped inequality residuals and to the absolute mapped equality residuals of each
-        archive row. Deterministic mode does not use it.
+        archive row. None uses the tolerance of the Pareto search's own feasibility verdict,
+        the workflow's constraint-source tolerance 1e-6. Deterministic mode does not use it.
 
     Returns
     -------
@@ -485,9 +488,7 @@ def optimize_quantities_of_interest_pareto(
     """
     if not isinstance(noisy_repeat_evaluations, bool):
         raise TypeError("noisy_repeat_evaluations must be a boolean.")
-    tolerance = _as_real_scalar(constraint_tolerance, name="constraint_tolerance")
-    if not np.isfinite(tolerance) or tolerance < 0.0:
-        raise ValueError("constraint_tolerance must be finite and nonnegative.")
+    explicit_tolerance = _explicit_constraint_tolerance(constraint_tolerance)
     initial, bounds, fixed = _workflow_inputs(initial_design, lower, upper, fixed_variables)
     cache = _ResponseCache(
         lambda designs: _mapping_measures(mapping, designs),
@@ -537,7 +538,8 @@ def optimize_quantities_of_interest_pareto(
         if noisy_repeat_evaluations:
             # Step 3: the fresh observation supplies the returned objective rows and the final
             # residual check of each row. The last inequality column is the rejection signal,
-            # which step 2 already owns.
+            # which step 2 already owns. By default, the solver's tolerance judges the residuals.
+            tolerance = _final_constraint_tolerance(explicit_tolerance, optimization, free_problem)
             objectives = _mapped_values(cache, final_evaluation, objective, "objective")
             final_inequality, final_equality = _constraint_values(
                 cache, final_evaluation, inequality, equality
@@ -618,7 +620,7 @@ def _optimize_mapped_quantities(
     evaluation_budget: EvaluationBudget | None = None,
     objective_width: int | None = None,
     noisy_repeat_evaluations: bool = False,
-    constraint_tolerance: float = 1e-6,
+    constraint_tolerance: float | None = None,
     physical_feasibility_check: bool = False,
 ) -> MappedOptimizationResult:
     """Run the shared mapped workflow with an optionally known objective width.
@@ -663,7 +665,8 @@ def _optimize_mapped_quantities(
         True disables response reuse during the solve and qualifies the returned design with one
         fresh final observation.
     constraint_tolerance
-        Finite nonnegative residual allowance of the final noisy-observation check.
+        Finite nonnegative residual allowance of the final noisy-observation check, or None for
+        the tolerance of the solver's own feasibility verdict.
     physical_feasibility_check
         True (performance score) also requires every raw physical deficit of the qualifying
         observation to be at most zero.
@@ -684,9 +687,7 @@ def _optimize_mapped_quantities(
     """
     if not isinstance(noisy_repeat_evaluations, bool):
         raise TypeError("noisy_repeat_evaluations must be a boolean.")
-    tolerance = _as_real_scalar(constraint_tolerance, name="constraint_tolerance")
-    if not np.isfinite(tolerance) or tolerance < 0.0:
-        raise ValueError("constraint_tolerance must be finite and nonnegative.")
+    explicit_tolerance = _explicit_constraint_tolerance(constraint_tolerance)
     initial, bounds, fixed = _workflow_inputs(initial_design, lower, upper, fixed_variables)
     cache = _ResponseCache(
         response,
@@ -760,7 +761,9 @@ def _optimize_mapped_quantities(
             final_evaluation,
             reported_objective,
             final_constraints,
-            constraint_tolerance=tolerance,
+            constraint_tolerance=_final_constraint_tolerance(
+                explicit_tolerance, optimization, free_problem
+            ),
             physical_feasibility_check=physical_feasibility_check,
             objective_threshold=_objective_threshold(optimization, options),
         )
@@ -1405,6 +1408,69 @@ def _qualify_rejection_evidence(
         )
         return qualified, record
     return result, record
+
+
+def _explicit_constraint_tolerance(constraint_tolerance: float | None) -> float | None:
+    """Validate an explicit final-observation tolerance; keep None for the solver default.
+
+    Parameters
+    ----------
+    constraint_tolerance : float | None
+        Caller value of ``constraint_tolerance``.
+
+    Returns
+    -------
+    float | None
+        The value as a finite nonnegative float, or None when the caller supplied None.
+
+    Raises
+    ------
+    ValueError
+        The value is negative, not finite, or not one real scalar.
+    """
+    if constraint_tolerance is None:
+        return None
+    tolerance = _as_real_scalar(constraint_tolerance, name="constraint_tolerance")
+    if not np.isfinite(tolerance) or tolerance < 0.0:
+        raise ValueError("constraint_tolerance must be finite and nonnegative.")
+    return tolerance
+
+
+def _final_constraint_tolerance(
+    explicit_tolerance: float | None,
+    result: OptimizationResult | MultiobjectiveOptimizationResult,
+    problem: OptimizationProblem,
+) -> float:
+    """Return the residual tolerance of the final noisy-observation check.
+
+    Parameters
+    ----------
+    explicit_tolerance : float | None
+        Validated caller tolerance, or None for the solver's tolerance.
+    result : OptimizationResult | MultiobjectiveOptimizationResult
+        Solver result. A result that records ``constraint_tolerance``, such as a Bayesian
+        result with an override, states the tolerance of its feasibility verdict.
+    problem : OptimizationProblem
+        Free-coordinate problem that the solver received.
+
+    Returns
+    -------
+    float
+        The explicit tolerance; else the tolerance that the result records; else
+        ``problem.constraint_tolerance``, the constraint-source tolerance that the other solver
+        verdicts use (1e-6 for the workflow's mapped constraints).
+
+    Notes
+    -----
+    The solver verdict and the final observation then judge residuals with one tolerance, so a
+    stricter default cannot reject a residual that the solver accepts.
+    """
+    if explicit_tolerance is not None:
+        return explicit_tolerance
+    recorded = getattr(result, "constraint_tolerance", None)
+    if recorded is not None:
+        return float(recorded)
+    return problem.constraint_tolerance
 
 
 def _qualify_noisy_final_observation(

@@ -30,7 +30,24 @@ _CORE_FACADES = (
 
 
 def _run_fresh(code: str) -> None:
-    """Run an isolated Python interpreter and report complete import-failure output."""
+    """Run Python code in a fresh interpreter and assert successful completion.
+
+    Parameters
+    ----------
+    code : str
+        Trusted Python source for the isolated import and behavior probe.
+
+    Returns
+    -------
+    None
+        No value. A nonzero exit raises AssertionError with captured standard output and standard
+        error.
+
+    Notes
+    -----
+    A new interpreter has no earlier imports that could mask circular initialization. The process
+    has a sixty-second timeout.
+    """
     completed = subprocess.run(
         [sys.executable, "-c", code],
         check=False,
@@ -43,6 +60,25 @@ def _run_fresh(code: str) -> None:
 
 @pytest.mark.parametrize("module_name", _CORE_FACADES)
 def test_each_public_core_facade_imports_first(module_name: str) -> None:
+    """Check each public core facade imports first.
+
+    Parameters
+    ----------
+    module_name : str
+        Public core facade imported first in an isolated interpreter.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A fresh interpreter avoids cached package initialization, so import-order dependencies remain
+    observable.
+
+    Regression: Public facades must import and expose declared exports without an earlier import.
+    """
     _run_fresh(
         "import importlib; "
         f"module = importlib.import_module({module_name!r}); "
@@ -61,9 +97,27 @@ def test_geometry_and_regions_behave_consistently_in_either_import_order(
     first: str,
     second: str,
 ) -> None:
-    """The grid midpoint of [0, 1] is 0.5, where 2x is 1.
+    """Check geometry and regions behave consistently in either import order.
+
+    Parameters
+    ----------
+    first : str
+        First module imported in the isolated import-order case.
+    second : str
+        Second module imported in the isolated import-order case.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The grid midpoint of [0, 1] is 0.5, where 2x is 1.
 
     The boundary x = 0.6 lies at the step 0.4 from the start 0.2.
+
+    Regression: Geometry and region operations must work in either initial import order.
     """
     _run_fresh(
         "import importlib; import numpy as np; "

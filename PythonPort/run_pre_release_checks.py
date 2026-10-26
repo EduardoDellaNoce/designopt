@@ -3,7 +3,7 @@
 Delegate command-line arguments to ``tooling.qualification``, which the static quality
 runner also uses. The run keeps each stage log, the tested archives in ``distributions/``,
 and ``pre-release-report.json`` in its artifact folder. The default folder is a new
-``artifacts/YYYY-MM-DD-HH-MM-SS_pre-release``; a folder that already holds a report is
+``.artifacts/YYYY-MM-DD-HH-MM-SS_pre-release``; a folder that already holds a report is
 refused.
 
 Copyright 2026 Eduardo Rodrigues Della Noce

@@ -31,6 +31,11 @@ from designopt.core.arrays import (
 )
 from designopt.core.evaluation import DeficitScoringPolicy
 
+# Target number of query-facet-coordinate differences held at once by the facet projections.
+# A block of 65,536 float64 values (512 KiB) stays in a typical processor cache. A block holds
+# at least one query row, so a row with more differences than this target forms its own block.
+_PROJECTION_BLOCK_ELEMENTS = 1 << 16
+
 
 @overload
 def _local_facet_projections(
@@ -107,6 +112,20 @@ def _local_facet_projections(
     A stored point therefore gets the same projection when it defines a plane position and
     when it is classified later, in any batch.
 
+    The loop runs over the coordinates only. Each pass multiplies and adds for every query row
+    and facet at once, which is vectorization: one NumPy operation replaces a Python loop over
+    facets. Every projection still receives the same operations in the same order, so the
+    rounded values equal those of a loop over facets. The allowance sums ``|d_i| * |n_i|`` with
+    the NumPy sum along the coordinate axis. That sum adds contiguous values pairwise but adds
+    strided values one after another, so its rounding depends on the memory layout. The
+    products are therefore stored in row-major (C) order first. The allowance then does not
+    depend on the layout of the queries, references, or normals. Query rows are processed in
+    blocks of about 65,536 differences; a block always holds at least one query row, so one row
+    with more facet-coordinate differences forms its own block. The block bounds the temporary
+    memory and stays in a typical processor cache, so the repeated passes over the coordinates
+    read cached data. A nonfinite value is reported at the first facet in facet order, as a loop
+    over facets would report it.
+
     Supported numeric domain: ordinary engineering magnitudes in double precision. A
     difference ``q - p`` that overflows gives an infinite or NaN projection. The function then
     raises instead of returning a NaN score and a false label. The allowance can be infinite or
@@ -118,46 +137,88 @@ def _local_facet_projections(
     ``Tolerance`` is empty.
     """
 
-    projections = np.empty((queries.shape[0], references.shape[0]), dtype=np.float64)
-    tolerances = np.empty_like(projections)
-    for facet, (reference, normal) in enumerate(zip(references, normals, strict=True)):
-        # An overflowing difference gives inf or NaN; the check below reports it.
+    n_queries, n_dimensions = queries.shape
+    projections = np.zeros((n_queries, references.shape[0]), dtype=np.float64)
+    tolerances = None if hull_extent is None else np.empty_like(projections)
+    if hull_extent is not None:
+        # The facet term |n| @ ptp(points) of each facet; an overflow reaches the check below.
         with np.errstate(over="ignore", invalid="ignore"):
-            differences = queries - reference
+            # Row-major products give the same sum order for every input layout.
+            facet_magnitudes = np.sum(np.multiply(np.abs(normals), hull_extent, order="C"), axis=1)
+    # A block of query rows holds one difference per row, facet, and coordinate. The block
+    # size bounds this temporary memory; it does not change any computed value.
+    block_rows = max(1, _PROJECTION_BLOCK_ELEMENTS // max(1, references.size))
+    for start in range(0, n_queries, block_rows):
+        rows = slice(start, start + block_rows)
+        # An overflowing difference gives inf or NaN; the checks below report it.
+        with np.errstate(over="ignore", invalid="ignore"):
+            # differences[q, f, i] = queries[q, i] - references[f, i]
+            differences = queries[rows, None, :] - references[None, :, :]
             # Add the coordinate products in coordinate order, one coordinate at a time.
-            projection = np.zeros(queries.shape[0], dtype=np.float64)
-            for coordinate, component in enumerate(normal):
-                projection += differences[:, coordinate] * component
-            projections[:, facet] = projection
-        nonfinite = np.flatnonzero(~np.isfinite(projections[:, facet]))
-        if nonfinite.size:
-            raise ValueError(
-                f"facet {facet} projection of query {int(nonfinite[0])} is not finite, "
-                "outside the supported numeric domain"
-            )
-        if hull_extent is None:
-            # The caller does not use the allowance, so it is not computed or checked.
-            continue
-        # The allowance can overflow, or give 0 * inf = NaN; the check below reports it.
-        with np.errstate(over="ignore", invalid="ignore"):
-            projected_magnitude = np.sum(np.abs(differences) * np.abs(normal), axis=1)
-            facet_magnitude = float(np.sum(np.abs(normal) * hull_extent))
-            local_scale = np.maximum(projected_magnitude, facet_magnitude)
-            # Scale-aware tolerance protects boundary membership; tiny keeps a zero scale
-            # positive.
-            tolerances[:, facet] = 10.0 * np.abs(
-                np.spacing(np.maximum(local_scale, np.finfo(np.float64).tiny))
-            )
-        nonfinite = np.flatnonzero(~np.isfinite(tolerances[:, facet]))
-        if nonfinite.size:
-            raise ValueError(
-                f"facet {facet} rounding allowance of query {int(nonfinite[0])} is not "
-                "finite, outside the supported numeric domain; rescale the coordinates or "
-                "pass an explicit tolerance"
-            )
-    if hull_extent is None:
-        return projections, None
+            # Each pass updates every query row and facet of the block at once.
+            block = projections[rows]
+            for coordinate in range(n_dimensions):
+                block += differences[:, :, coordinate] * normals[:, coordinate]
+            if tolerances is not None:
+                # The allowance can overflow, or give 0 * inf = NaN; the check below
+                # reports it.
+                # Row-major products give the same sum order for every input layout.
+                projected_magnitudes = np.sum(
+                    np.multiply(np.abs(differences), np.abs(normals), order="C"), axis=2
+                )
+                local_scale = np.maximum(projected_magnitudes, facet_magnitudes)
+                # Scale-aware tolerance protects boundary membership; tiny keeps a zero scale
+                # positive.
+                tolerances[rows] = 10.0 * np.abs(
+                    np.spacing(np.maximum(local_scale, np.finfo(np.float64).tiny))
+                )
+    _require_finite_projections(projections, tolerances)
     return projections, tolerances
+
+
+def _require_finite_projections(projections: FloatArray, tolerances: FloatArray | None) -> None:
+    """Raise for the first facet, in facet order, with a nonfinite projection or allowance.
+
+    Parameters
+    ----------
+    projections : numpy.ndarray
+        Signed projections of shape ``(n_queries, n_facets)``.
+    tolerances : numpy.ndarray or None
+        Rounding allowances of the same shape, or ``None`` when the caller forms none.
+
+    Raises
+    ------
+    ValueError
+        At the first facet with a nonfinite value. A nonfinite projection of that facet is
+        reported before a nonfinite allowance. The message names the facet and its first
+        failing query row.
+
+    Notes
+    -----
+    This is the report order of a loop over facets that checks each facet's projections and
+    then its allowances, so the diagnostic does not depend on the vectorized evaluation.
+    """
+
+    projection_failed = ~np.isfinite(projections)
+    tolerance_failed = (
+        np.zeros_like(projection_failed) if tolerances is None else ~np.isfinite(tolerances)
+    )
+    failed_facets = np.flatnonzero(np.any(projection_failed | tolerance_failed, axis=0))
+    if failed_facets.size == 0:
+        return
+    facet = int(failed_facets[0])
+    if np.any(projection_failed[:, facet]):
+        query = int(np.flatnonzero(projection_failed[:, facet])[0])
+        raise ValueError(
+            f"facet {facet} projection of query {query} is not finite, "
+            "outside the supported numeric domain"
+        )
+    query = int(np.flatnonzero(tolerance_failed[:, facet])[0])
+    raise ValueError(
+        f"facet {facet} rounding allowance of query {query} is not "
+        "finite, outside the supported numeric domain; rescale the coordinates or "
+        "pass an explicit tolerance"
+    )
 
 
 class HullConsistencyError(ValueError):

@@ -24,8 +24,22 @@ def test_decision_example_reaches_known_minima_and_saves_population_and_bayesian
 ) -> None:
     """Differential evolution and Bayesian optimization approach the known minima.
 
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
     The figure folder receives one population-stage view and one Bayesian frame for the
     initial data plus one per retained iteration. No figure stays open.
+
+    Regression: the decision walkthrough losing known minima, retained frames, or figure cleanup.
     """
     open_figures = plt.get_fignums()
     results = run(figure_folder=tmp_path)

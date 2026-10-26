@@ -23,6 +23,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from designopt.core.arrays import as_float_array
+from designopt.core.io.outputs import staged_output_files
 from designopt.core.plotting import color_palette_tol
 from designopt.point.methods.bayesian_optimization import (
     BayesianIteration,
@@ -240,7 +241,9 @@ def plot_bayesian_progress_1d(
     number_evaluation_points : int
         Number of grid samples used to draw every curve, at least two.
     save_folder : str | Path | None
-        Folder receiving ``InitialData`` and ``Iteration-<n>`` images.
+        Folder receiving ``InitialData`` and ``Iteration-<n>`` images. An existing image with
+        the same name is replaced. Each image renders into a temporary file first, so a failed
+        image keeps its previous bytes; images written earlier in the call keep their new bytes.
     close_figure_after_saving : bool
         Whether to close each figure once it has been saved.
     save_options : Mapping[str, Any] | None
@@ -319,7 +322,9 @@ def plot_bayesian_progress_1d(
         if include_legend:
             axis.legend(loc="lower left")
         if folder is not None:
-            figure.savefig(folder / filename, **keyword_save_options)
+            # Render into a temporary sibling first; a failed frame keeps the previous bytes.
+            with staged_output_files((folder / filename,)) as (staged,):
+                figure.savefig(staged, **keyword_save_options)
             if close_figure_after_saving:
                 plt.close(figure)
         if retain_figures:

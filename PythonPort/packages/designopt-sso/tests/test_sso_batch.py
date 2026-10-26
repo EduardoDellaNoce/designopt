@@ -10,6 +10,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import csv
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +20,7 @@ import numpy as np
 import openpyxl
 import pytest
 
-from designopt.core import DesignEvaluation, InputLimits
+from designopt.core import DesignEvaluation, DesignEvaluator, InputLimits
 from designopt.core.arrays import FloatArray
 from designopt.core.geometry import Box
 from designopt.sso import (
@@ -57,7 +58,24 @@ class BatchEvaluator:
     """Evaluate a unit-circle performance deficit."""
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Return performance deficits and no physical requirements."""
+        """Return performance deficits and no physical requirements.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite real design matrix with one design per row.
+
+        Returns
+        -------
+        DesignEvaluation
+            One performance column sum(samples**2, axis=1) - 1 and no physical requirements,
+            with one row per design.
+
+        Notes
+        -----
+        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
+        physical matrix means no physical requirements. Positive infinity marks model rejection.
+        """
 
         return DesignEvaluation(
             np.sum(samples**2, axis=1, keepdims=True) - 1.0,
@@ -69,10 +87,39 @@ class MinimalEvaluator:
     """Small valid evaluator used to verify batch-factory input and result rules."""
 
     def __init__(self, marker: str) -> None:
+        """Store the factory identity returned by the controlled batch runner.
+
+        Parameters
+        ----------
+        marker : str
+            Factory identity or option marker retained by the controlled collaborator.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         self.marker = marker
 
     def evaluate(self, samples: FloatArray) -> DesignEvaluation:
-        """Return one always-satisfied performance requirement."""
+        """Return one always-satisfied performance requirement.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite real design matrix with one design per row.
+
+        Returns
+        -------
+        DesignEvaluation
+            One performance column equal to -1, no physical requirements, and self.marker as
+            evaluator metadata.
+
+        Notes
+        -----
+        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
+        physical matrix means no physical requirements. Positive infinity marks model rejection.
+        """
 
         return DesignEvaluation(
             -np.ones((samples.shape[0], 1)),
@@ -82,14 +129,45 @@ class MinimalEvaluator:
 
 
 def _runner(*, evaluator: MinimalEvaluator, rng: np.random.Generator) -> str:
-    """Return factory identity. Accept the generic batch random number generator (RNG)."""
+    """Return factory identity. Accept the generic batch random number generator (RNG).
+
+    Parameters
+    ----------
+    evaluator : MinimalEvaluator
+        Controlled design evaluator supplied by batch execution.
+    rng : numpy.random.Generator
+        Local NumPy random number generator supplied by the workflow. Unused by this
+        callback.
+
+    Returns
+    -------
+    str
+        Factory identity stored by the supplied evaluator.
+    """
 
     del rng
     return evaluator.marker
 
 
 def accepted(samples: FloatArray) -> DesignEvaluation:
-    """Accept every design through a satisfied performance requirement."""
+    """Accept every design through a satisfied performance requirement.
+
+    Parameters
+    ----------
+    samples : numpy.ndarray
+        Finite real design matrix with one design per row.
+
+    Returns
+    -------
+    DesignEvaluation
+        One performance column equal to -1 and no physical requirements, with one row per
+        design.
+
+    Notes
+    -----
+    Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
+    physical matrix means no physical requirements. Positive infinity marks model rejection.
+    """
     return DesignEvaluation(-np.ones((len(samples), 1)), np.empty((len(samples), 0)))
 
 
@@ -97,15 +175,56 @@ class AcceptedEvaluator:
     """Supply the public evaluator protocol for batch fixtures."""
 
     def evaluate(self, samples: FloatArray) -> DesignEvaluation:
-        """Return a satisfied performance requirement for every input row."""
+        """Return a satisfied performance requirement for every input row.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite real design matrix with one design per row.
+
+        Returns
+        -------
+        DesignEvaluation
+            One performance column equal to -1 and no physical requirements, with one row per
+            design.
+
+        Notes
+        -----
+        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
+        physical matrix means no physical requirements. Positive infinity marks model rejection.
+        """
         return accepted(samples)
 
 
 def test_batch_preflight_rejects_missing_references() -> None:
-    """Broken comparison metadata is rejected before any case runs."""
+    """Broken comparison metadata is rejected before any case runs.
 
-    def runner(**kwargs: object) -> object:
-        """Fail if invalid case metadata reaches execution."""
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents missing comparison references from permitting partial batch execution.
+    """
+
+    def runner(**kwargs: object) -> Never:
+        """Fail if invalid case metadata reaches execution.
+
+        Parameters
+        ----------
+        **kwargs : object
+            Keyword arguments of the injected collaborator; their values are not used by this
+            callback. Unused by this callback.
+
+        Returns
+        -------
+        Never
+            No return value. This controlled callback always raises the stated exception.
+        """
         raise AssertionError("runner should not run")
 
     with pytest.raises(ValueError, match="reference_id"):
@@ -113,10 +232,34 @@ def test_batch_preflight_rejects_missing_references() -> None:
 
 
 def test_invalid_case_sequence_is_rejected_before_runner() -> None:
-    """An invalid later case prevents any partial batch."""
+    """An invalid later case prevents any partial batch.
 
-    def forbidden_runner(**kwargs: object) -> None:
-        """Fail if initial validation permits a partial run."""
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents invalid later case records from allowing earlier runner work.
+    """
+
+    def forbidden_runner(**kwargs: object) -> Never:
+        """Fail if initial validation permits a partial run.
+
+        Parameters
+        ----------
+        **kwargs : object
+            Keyword arguments of the injected collaborator; their values are not used by this
+            callback. Unused by this callback.
+
+        Returns
+        -------
+        Never
+            No return value. This controlled callback always raises the stated exception.
+        """
         raise AssertionError("runner was called for an invalid case sequence")
 
     cases = (BatchCase("one", "", {}),)
@@ -125,29 +268,97 @@ def test_invalid_case_sequence_is_rejected_before_runner() -> None:
 
 
 def test_batch_option_names_must_be_strings() -> None:
-    """Non-string option names are rejected before case construction."""
+    """Non-string option names are rejected before case construction.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents nonstring option names from entering batch case records.
+    """
 
     with pytest.raises(TypeError, match="strings"):
         BatchCase("bad", "", {1: True})  # type: ignore[dict-item]
 
 
 def test_empty_batch_runs_return_empty_results_without_work() -> None:
-    """A known empty case sequence requires no runner or evaluator factory work."""
+    """A known empty case sequence requires no runner or evaluator factory work.
 
-    def runner(**kwargs: object) -> object:
-        """Reject unexpected work for the empty batch."""
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents empty batches from performing runner work.
+    """
+
+    def runner(**kwargs: object) -> Never:
+        """Reject unexpected work for the empty batch.
+
+        Parameters
+        ----------
+        **kwargs : object
+            Keyword arguments of the injected collaborator; their values are not used by this
+            callback. Unused by this callback.
+
+        Returns
+        -------
+        Never
+            No return value. This controlled callback always raises the stated exception.
+        """
         raise AssertionError("unexpected runner")
 
     assert run_batch((), runner).runs == ()
 
 
 def test_blank_case_option_inherits_fixed_runner_policy() -> None:
-    """A blank cell inherits the fixed cap and a nonblank override changes it."""
+    """A blank cell inherits the fixed cap and a nonblank override changes it.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents blank case overrides from erasing a fixed runner policy.
+    """
 
     def runner(
-        *, evaluator: object, rng: np.random.Generator, maximum_function_evaluations: int
+        *,
+        evaluator: DesignEvaluator | None,
+        rng: np.random.Generator,
+        maximum_function_evaluations: int,
     ) -> int:
-        """Return the effective cap as observable configured runner behavior."""
+        """Return the effective cap as observable configured runner behavior.
+
+        Parameters
+        ----------
+        evaluator : DesignEvaluator | None
+            Controlled design evaluator supplied by batch execution. Unused by this callback.
+        rng : numpy.random.Generator
+            Local NumPy random number generator supplied by the workflow. Unused by this
+            callback.
+        maximum_function_evaluations : int
+            Effective nonnegative evaluation cap after fixed and per-case options merge.
+
+        Returns
+        -------
+        int
+            Effective evaluation cap supplied to the controlled runner, or its fixed successful
+            result four.
+        """
         return maximum_function_evaluations
 
     result = run_batch(
@@ -162,7 +373,19 @@ def test_blank_case_option_inherits_fixed_runner_policy() -> None:
 
 
 def test_batch_value_records_compare_nested_array_results_by_value() -> None:
-    """Generic batch results own and compare array values without ambiguous truth values."""
+    """Generic batch results own and compare array values without ambiguous truth values.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents nested array results from breaking value equality or exposing mutable data.
+    """
     left = BatchResult(
         (BatchRun(BatchCase("case", "", {"weights": np.array([1, 2])}), np.array([3, 4])),)
     )
@@ -174,10 +397,35 @@ def test_batch_value_records_compare_nested_array_results_by_value() -> None:
 
 
 def test_batch_entropy_seed_is_paired_across_cases() -> None:
-    """An unseeded batch still uses one shared starting generator state."""
+    """An unseeded batch still uses one shared starting generator state.
 
-    def runner(*, evaluator: object, rng: np.random.Generator) -> np.ndarray:
-        """Expose the stochastic design sample drawn by each case."""
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents entropy-seeded cases from starting with different random generator states.
+    """
+
+    def runner(*, evaluator: DesignEvaluator | None, rng: np.random.Generator) -> np.ndarray:
+        """Expose the stochastic design sample drawn by each case.
+
+        Parameters
+        ----------
+        evaluator : DesignEvaluator | None
+            Controlled design evaluator supplied by batch execution. Unused by this callback.
+        rng : numpy.random.Generator
+            Local NumPy random number generator supplied by the workflow.
+
+        Returns
+        -------
+        numpy.ndarray
+            Local-generator uniform vector, with the stated case scale applied when configured.
+        """
         return rng.uniform(size=4)
 
     result = run_batch((BatchCase("base", "", {}), BatchCase("other", "base", {})), runner)
@@ -187,12 +435,40 @@ def test_batch_entropy_seed_is_paired_across_cases() -> None:
 def test_generic_stream_delivers_completed_cases_with_matched_random_starts() -> None:
     """Advancement executes one case with matched random number generator (RNG) starts.
 
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents streaming from eagerly running cases or losing matched random starts.
+
     Equivalent controlled cases receive identical initial generator states.
     """
     executed = []
 
-    def runner(*, evaluator: object, rng: np.random.Generator, scale: float) -> FloatArray:
-        """Record execution and expose controlled random outputs for comparison."""
+    def runner(
+        *, evaluator: DesignEvaluator | None, rng: np.random.Generator, scale: float
+    ) -> FloatArray:
+        """Record execution and expose controlled random outputs for comparison.
+
+        Parameters
+        ----------
+        evaluator : DesignEvaluator | None
+            Controlled design evaluator supplied by batch execution. Unused by this callback.
+        rng : numpy.random.Generator
+            Local NumPy random number generator supplied by the workflow.
+        scale : float
+            Finite coordinate or objective scale used by the controlled numerical fixture.
+
+        Returns
+        -------
+        numpy.ndarray
+            Local-generator uniform vector, with the stated case scale applied when configured.
+        """
         del evaluator
         executed.append(scale)
         return scale * rng.uniform(size=3)
@@ -210,11 +486,40 @@ def test_generic_stream_delivers_completed_cases_with_matched_random_starts() ->
 
 
 def test_generic_stream_retains_completed_output_before_later_failure() -> None:
-    """The first result remains available when the second runner fails."""
+    """The first result remains available when the second runner fails.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents later runner failure from discarding an already delivered result.
+    """
     error = RuntimeError("controlled runner failure")
 
-    def runner(*, evaluator: object, rng: np.random.Generator, fail: bool) -> int:
-        """Produce an analytic result or fail under case options."""
+    def runner(*, evaluator: DesignEvaluator | None, rng: np.random.Generator, fail: bool) -> int:
+        """Produce an analytic result or fail under case options.
+
+        Parameters
+        ----------
+        evaluator : DesignEvaluator | None
+            Controlled design evaluator supplied by batch execution. Unused by this callback.
+        rng : numpy.random.Generator
+            Local NumPy random number generator supplied by the workflow. Unused by this
+            callback.
+        fail : bool
+            Whether the case runner raises the captured sentinel exception.
+
+        Returns
+        -------
+        int
+            Effective evaluation cap supplied to the controlled runner, or its fixed successful
+            result four.
+        """
         del evaluator, rng
         if fail:
             raise error
@@ -234,11 +539,37 @@ def test_generic_stream_retains_completed_output_before_later_failure() -> None:
 
 
 def test_factory_that_ignores_the_case_creates_one_evaluator_per_case() -> None:
-    """A factory that does not use case data still creates an isolated evaluator per case."""
+    """A factory that does not use case data still creates an isolated evaluator per case.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents factories that ignore case data from sharing one evaluator across cases.
+    """
 
     calls = 0
 
     def factory(_case: BatchCase) -> MinimalEvaluator:
+        """Create an evaluator with a fresh sequential identity for every factory call.
+
+        Parameters
+        ----------
+        _case : BatchCase
+            Batch case supplied to a factory that deliberately ignores case data. Unused by this
+            callback.
+
+        Returns
+        -------
+        MinimalEvaluator
+            Fresh controlled evaluator configured from the stated factory identity or case
+            options.
+        """
         nonlocal calls
         calls += 1
         return MinimalEvaluator(f"factory-{calls}")
@@ -249,27 +580,98 @@ def test_factory_that_ignores_the_case_creates_one_evaluator_per_case() -> None:
 
 
 def test_case_aware_factory_creates_independent_evaluator_configuration() -> None:
-    """Case context is available without shared changeable factory indexing."""
+    """Case context is available without shared changeable factory indexing.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents case-aware factories from mixing independent model configuration.
+    """
     cases = (BatchCase("low", "", {"value": -2.0}), BatchCase("high", "", {"value": -4.0}))
 
     class ConstantEvaluator:
         """Return the response configured independently by the factory."""
 
         def __init__(self, value: float) -> None:
+            """Store the finite constant performance deficit for this evaluator instance.
+
+            Parameters
+            ----------
+            value : float
+                Controlled numeric value or deliberately malformed input supplied by pytest.
+
+            Returns
+            -------
+            None
+                No return value.
+            """
             self.value = value
 
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Repeat the configured requirement value in sample order."""
+            """Repeat the configured requirement value in sample order.
+
+            Parameters
+            ----------
+            samples : numpy.ndarray
+                Finite real design matrix with one design per row.
+
+            Returns
+            -------
+            DesignEvaluation
+                One performance column equal to self.value and no physical requirements, with one
+                row per design.
+
+            Notes
+            -----
+            Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
+            physical matrix means no physical requirements. Positive infinity marks model rejection.
+            """
             return DesignEvaluation(
                 np.full((len(samples), 1), self.value), np.empty((len(samples), 0))
             )
 
     def factory(case: BatchCase) -> ConstantEvaluator:
-        """Configure the model from the supplied case."""
+        """Configure the model from the supplied case.
+
+        Parameters
+        ----------
+        case : BatchCase
+            Batch case containing its identity, reference identity, and runner options.
+
+        Returns
+        -------
+        ConstantEvaluator
+            Fresh controlled evaluator configured from the stated factory identity or case
+            options.
+        """
         return ConstantEvaluator(case.options["value"])
 
     def runner(*, evaluator: ConstantEvaluator, rng: np.random.Generator, value: float) -> float:
-        """Consume the factory model using a single controlled design."""
+        """Consume the factory model using a single controlled design.
+
+        Parameters
+        ----------
+        evaluator : ConstantEvaluator
+            Controlled design evaluator supplied by batch execution.
+        rng : numpy.random.Generator
+            Local NumPy random number generator supplied by the workflow. Unused by this
+            callback.
+        value : float
+            Controlled numeric value or deliberately malformed input supplied by pytest. Unused
+            by this callback.
+
+        Returns
+        -------
+        float
+            Configured performance deficit of the supplied evaluator, observed at the single
+            design [[0.5]].
+        """
         del rng, value
         return float(evaluator.evaluate(np.array([[0.5]])).performance_deficit[0, 0])
 
@@ -278,10 +680,34 @@ def test_case_aware_factory_creates_independent_evaluator_configuration() -> Non
 
 
 def test_factory_output_and_case_sequences_are_validated_before_running() -> None:
-    """Malformed inputs fail before a partial batch can be produced."""
+    """Malformed inputs fail before a partial batch can be produced.
 
-    def forbidden_runner(**kwargs: object) -> None:
-        """Reject execution before invalid factory output is validated."""
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents malformed factory output from reaching the case runner.
+    """
+
+    def forbidden_runner(**kwargs: object) -> Never:
+        """Reject execution before invalid factory output is validated.
+
+        Parameters
+        ----------
+        **kwargs : object
+            Keyword arguments of the injected collaborator; their values are not used by this
+            callback. Unused by this callback.
+
+        Returns
+        -------
+        Never
+            No return value. This controlled callback always raises the stated exception.
+        """
         raise AssertionError("runner received an invalid evaluator")
 
     cases = (BatchCase("one", "", {}),)
@@ -290,13 +716,37 @@ def test_factory_output_and_case_sequences_are_validated_before_running() -> Non
 
 
 def test_factory_internal_failure_propagates_unchanged() -> None:
-    """An error raised inside the factory body propagates unchanged."""
+    """An error raised inside the factory body propagates unchanged.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents internal factory errors from being misreported as signature failures.
+    """
 
     class FactoryFailureError(RuntimeError):
         """Owned controlled test example diagnostic for a factory body failure."""
 
-    def failed_factory(case: BatchCase) -> object:
-        """Raise a controlled body error."""
+    def failed_factory(case: BatchCase) -> Never:
+        """Raise a controlled body error.
+
+        Parameters
+        ----------
+        case : BatchCase
+            Batch case containing its identity, reference identity, and runner options. Unused
+            by this callback.
+
+        Returns
+        -------
+        Never
+            No return value. This controlled callback always raises the stated exception.
+        """
         del case
         raise FactoryFailureError("controlled factory body")
 
@@ -306,8 +756,25 @@ def test_factory_internal_failure_propagates_unchanged() -> None:
         )
 
 
-def _table(tmp_path: Path, suffix: str, rows: list[list[object]]) -> Path:
-    """Write the same controlled header-inclusive table in either format."""
+def _table(tmp_path: Path, suffix: str, rows: list[list[str | float | int | bool | None]]) -> Path:
+    """Write the same controlled header-inclusive table in either format.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+    suffix : str
+        Table format suffix: .csv or .xlsx.
+    rows : list
+        Header-inclusive table rows containing text, finite scalar values, booleans, or
+        blank None cells.
+
+    Returns
+    -------
+    Path
+        Path of the created table inside the supplied temporary directory.
+    """
     path = tmp_path / ("cases" + suffix)
     if suffix == ".csv":
         with path.open("w", newline="", encoding="utf-8") as stream:
@@ -322,7 +789,23 @@ def _table(tmp_path: Path, suffix: str, rows: list[list[object]]) -> Path:
 
 
 def test_csv_parser_uses_safe_spreadsheet_literals(tmp_path: Path) -> None:
-    """Arrays, cells, booleans, and text are parsed without evaluation."""
+    """Arrays, cells, booleans, and text are parsed without evaluation.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents spreadsheet text parsing from executing expressions.
+    """
     path = tmp_path / "batch.csv"
     marker = tmp_path / "executed.txt"
     expression = f"__import__('pathlib').Path({str(marker)!r}).write_text('executed')"
@@ -341,6 +824,26 @@ def test_csv_parser_uses_safe_spreadsheet_literals(tmp_path: Path) -> None:
 
 
 def test_batch_csv_exact_id_columns(tmp_path: Path) -> None:
+    """Read exact ID and Reference ID headers while retaining only real runner options.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents exact ID and Reference ID columns from leaking into runner options.
+
+    The identifier columns describe comparison relationships. They are not runner keyword
+    arguments.
+    """
     path = tmp_path / "batch.csv"
     path.write_text("ID,ReferenceID,seed,grid\na,r,3,true\n", encoding="utf-8")
     cases = read_batch_cases(path)
@@ -348,7 +851,23 @@ def test_batch_csv_exact_id_columns(tmp_path: Path) -> None:
 
 
 def test_batch_csv_resource_limits(tmp_path: Path) -> None:
-    """Batch tables reject row and cell-text overflow before case parsing."""
+    """Batch tables reject row and cell-text overflow before case parsing.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents row or cell-text limits from being ignored during batch parsing.
+    """
     path = tmp_path / "batch.csv"
     path.write_text("ID,ReferenceID\na,r\nb,r\n", encoding="utf-8")
     with pytest.raises(ValueError, match="1-row limit"):
@@ -370,6 +889,29 @@ def test_batch_forwards_literal_limits(
 ) -> None:
     """Comma-separated values (CSV) and Excel workbook (XLSX) tables enforce the same literal
     element and depth limits.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+    suffix : str
+        Table format suffix: .csv or .xlsx.
+    limits : InputLimits
+        Explicit table or spreadsheet-literal admission limits.
+    literal : str
+        Spreadsheet literal chosen to exceed the configured element or nesting limit.
+    token : str
+        Integer option marker forwarded to the controlled solver.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents CSV and workbook parsing from bypassing literal depth or size limits.
     """
     path = _table(tmp_path, suffix, [["ID", "ReferenceID", "Vector"], ["case", "", literal]])
     with pytest.raises(ValueError, match=token):
@@ -379,9 +921,29 @@ def test_batch_forwards_literal_limits(
 @pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
 @pytest.mark.parametrize("identifier", [None, "   "])
 def test_blank_case_ids_reject_with_source_row(
-    tmp_path: Path, suffix: str, identifier: object
+    tmp_path: Path, suffix: str, identifier: str | None
 ) -> None:
-    """Required IDs cannot become the text None or whitespace-only identifiers."""
+    """Required IDs cannot become the text None or whitespace-only identifiers.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+    suffix : str
+        Table format suffix: .csv or .xlsx.
+    identifier : str | None
+        Missing or blank table ID that must fail validation.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents blank IDs from becoming valid string identifiers without row diagnostics.
+    """
     path = _table(tmp_path, suffix, [["ID", "ReferenceID"], [identifier, ""]])
     with pytest.raises(ValueError, match=r"row 2.*ID"):
         read_batch_cases(path)
@@ -389,7 +951,25 @@ def test_blank_case_ids_reject_with_source_row(
 
 @pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
 def test_numeric_ids_and_text_ids_normalize_predictably(tmp_path: Path, suffix: str) -> None:
-    """Numeric identifiers use decimal text and surrounding whitespace is stripped."""
+    """Numeric identifiers use decimal text and surrounding whitespace is stripped.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+    suffix : str
+        Table format suffix: .csv or .xlsx.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents numeric and padded text IDs from normalizing inconsistently.
+    """
     path = _table(tmp_path, suffix, [["ID", "ReferenceID"], [12, ""], [" case ", " 12 "]])
     cases = read_batch_cases(path)
     assert cases[0].id == "12" and cases[1].id == "case" and cases[1].reference_id == "12"
@@ -410,7 +990,33 @@ def test_numeric_ids_and_text_ids_normalize_predictably(tmp_path: Path, suffix: 
 def test_csv_and_workbook_share_header_inclusive_caps(
     tmp_path: Path, suffix: str, rows: int, maximum_rows: int, maximum_cells: int, allowed: bool
 ) -> None:
-    """Equivalent format requests accept and reject identical row/cell boundaries."""
+    """Equivalent format requests accept and reject identical row/cell boundaries.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory. Workbook, table, or image fixtures stay inside this
+        directory.
+    suffix : str
+        Table format suffix: .csv or .xlsx.
+    rows : int
+        Number of expected evaluated designs or body rows in the controlled table.
+    maximum_rows : int
+        Nonnegative admitted row count, including the table header.
+    maximum_cells : int
+        Nonnegative admitted table cell count, including header cells.
+    allowed : bool
+        Whether the header-inclusive table fits both configured caps.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents CSV and workbook formats from counting table caps differently.
+    """
     path = _table(
         tmp_path, suffix, [["ID", "ReferenceID"]] + [[str(index), ""] for index in range(rows)]
     )
@@ -425,7 +1031,19 @@ def test_csv_and_workbook_share_header_inclusive_caps(
 
 
 def test_batch_sso_returns_best_design_and_run_results() -> None:
-    """One call retains solution spaces, metrics, traces, and processed cases."""
+    """One call retains solution spaces, metrics, traces, and processed cases.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents typed batches from losing aligned geometry, metrics, traces, or cases.
+    """
 
     cases = (
         BatchCase(
@@ -468,7 +1086,19 @@ def test_batch_sso_returns_best_design_and_run_results() -> None:
 
 
 def test_unknown_sso_options_fail_instead_of_becoming_noops() -> None:
-    """A misspelled or unsupported option raises a focused error."""
+    """A misspelled or unsupported option raises a focused error.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents unsupported batch optimization options from silently becoming no-ops.
+    """
 
     cases = (BatchCase("bad", "", {"NonexistentOption": 4}),)
     with pytest.raises(ValueError, match="unsupported batch SSO options"):
@@ -483,17 +1113,52 @@ def test_unknown_sso_options_fail_instead_of_becoming_noops() -> None:
 
 
 def test_blank_unknown_case_option_still_rejects_before_factory() -> None:
-    """Blank inheritance does not suppress validation of unknown option names."""
+    """Blank inheritance does not suppress validation of unknown option names.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents blank unknown options from bypassing validation before factory work.
+    """
 
     class Evaluator:
         """Provide a valid model interface with no allowed work."""
 
-        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Reject unexpected model work for invalid options."""
+        def evaluate(self, samples: np.ndarray) -> Never:
+            """Reject unexpected model work for invalid options.
+
+            Parameters
+            ----------
+            samples : numpy.ndarray
+                Finite real design matrix with one design per row. Unused by this callback.
+
+            Returns
+            -------
+            Never
+                No return value. This controlled callback always raises the stated exception.
+            """
             raise AssertionError("unexpected model evaluation")
 
-    def factory(case: BatchCase) -> Evaluator:
-        """Reject any evaluator construction before complete option validation."""
+    def factory(case: BatchCase) -> Never:
+        """Reject any evaluator construction before complete option validation.
+
+        Parameters
+        ----------
+        case : BatchCase
+            Batch case containing its identity, reference identity, and runner options. Unused
+            by this callback.
+
+        Returns
+        -------
+        Never
+            No return value. This controlled callback always raises the stated exception.
+        """
         raise AssertionError("unexpected factory")
 
     with pytest.raises(ValueError, match="unsupported batch SSO options"):
@@ -508,17 +1173,51 @@ def test_blank_unknown_case_option_still_rejects_before_factory() -> None:
 
 
 def test_invalid_later_case_options_fail_before_factory_with_case_identity() -> None:
-    """Validate all options and identify the invalid case before model evaluation."""
+    """Validate all options and identify the invalid case before model evaluation.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents invalid later options from starting work or losing the case identity.
+    """
 
     class ControlledEvaluator:
         """Provide the required model interface without allowing expensive execution."""
 
-        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Fail if invalid options reach model work."""
+        def evaluate(self, samples: np.ndarray) -> Never:
+            """Fail if invalid options reach model work.
+
+            Parameters
+            ----------
+            samples : numpy.ndarray
+                Finite real design matrix with one design per row.
+
+            Returns
+            -------
+            Never
+                No return value. This controlled callback always raises the stated exception.
+            """
             raise AssertionError(f"unexpected model rows {len(samples)}")
 
-    def unexpected_factory(case: BatchCase) -> ControlledEvaluator:
-        """Fail if later invalid options allow any case construction."""
+    def unexpected_factory(case: BatchCase) -> Never:
+        """Fail if later invalid options allow any case construction.
+
+        Parameters
+        ----------
+        case : BatchCase
+            Batch case containing its identity, reference identity, and runner options.
+
+        Returns
+        -------
+        Never
+            No return value. This controlled callback always raises the stated exception.
+        """
         raise AssertionError(f"unexpected factory for {case.id}")
 
     cases = (
@@ -537,11 +1236,35 @@ def test_invalid_later_case_options_fail_before_factory_with_case_identity() -> 
 
 
 def test_typed_stream_preflights_all_options_before_first_factory() -> None:
-    """An invalid later case prevents all model and factory work."""
+    """An invalid later case prevents all model and factory work.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents typed streaming from creating evaluators before validating all options.
+    """
     created = []
 
     def factory(case: BatchCase) -> AcceptedEvaluator:
-        """Record factory execution if preflight incorrectly permits it."""
+        """Record factory execution if preflight incorrectly permits it.
+
+        Parameters
+        ----------
+        case : BatchCase
+            Batch case containing its identity, reference identity, and runner options.
+
+        Returns
+        -------
+        AcceptedEvaluator
+            Fresh controlled evaluator configured from the stated factory identity or case
+            options.
+        """
         created.append(case.id)
         return AcceptedEvaluator()
 
@@ -561,24 +1284,69 @@ def test_typed_stream_preflights_all_options_before_first_factory() -> None:
 
 
 def test_typed_blank_and_explicit_infinite_caps_preserve_intent() -> None:
-    """Typed batch workflows inherit blanks and use explicit infinity for unlimited caps."""
+    """Typed batch workflows inherit blanks and use explicit infinity for unlimited caps.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents blanks from erasing caps or explicit infinity from staying bounded.
+    """
 
     class Evaluator:
         """Provide the model interface without performing model work."""
 
-        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Reject unexpected model evaluations in this test of configuration only."""
+        def evaluate(self, samples: np.ndarray) -> Never:
+            """Reject unexpected model evaluations in this test of configuration only.
+
+            Parameters
+            ----------
+            samples : numpy.ndarray
+                Finite real design matrix with one design per row. Unused by this callback.
+
+            Returns
+            -------
+            Never
+                No return value. This controlled callback always raises the stated exception.
+            """
             raise AssertionError("unexpected model evaluation")
 
     def optimizer(
-        evaluator: object,
-        initial: object,
+        evaluator: DesignEvaluator | None,
+        initial: Box | FloatArray,
         bounds: Box,
         *,
-        options: object,
+        options: BoxSsoOptions,
         rng: np.random.Generator,
     ) -> SimpleNamespace:
-        """Expose the effective cap through a tiny result accepted by the interface."""
+        """Expose the effective cap through a tiny result accepted by the interface.
+
+        Parameters
+        ----------
+        evaluator : DesignEvaluator | None
+            Controlled design evaluator supplied by batch execution. Unused by this callback.
+        initial : Box | FloatArray
+            Finite initial design vector supplied by the selected workflow. Unused by this
+            callback.
+        bounds : Box
+            Finite box defining the controlled design domain.
+        options : BoxSsoOptions
+            Resolved typed box options whose effective caps or execution settings are observed.
+        rng : numpy.random.Generator
+            Local NumPy random number generator supplied by the workflow. Unused by this
+            callback.
+
+        Returns
+        -------
+        SimpleNamespace
+            Minimal result containing the supplied candidate bounds and, when requested, its
+            effective evaluation cap.
+        """
 
         return SimpleNamespace(candidate_box=bounds, cap=options.maximum_function_evaluations)
 
@@ -598,18 +1366,54 @@ def test_typed_blank_and_explicit_infinite_caps_preserve_intent() -> None:
     assert result.metrics == (7, None)
 
 
-def _recording_box_optimizer(seen: list[object]) -> object:
-    """Return a box optimizer stand-in that records its options and performs no model work."""
+def _recording_box_optimizer(
+    seen: list[BoxSsoOptions],
+) -> Callable[..., SimpleNamespace]:
+    """Return a box optimizer stand-in that records its options and performs no model work.
+
+    Parameters
+    ----------
+    seen : list
+        Mutable collection receiving the options actually passed to each optimizer call.
+
+    Returns
+    -------
+    callable
+        Optimizer callback that appends its resolved BoxSsoOptions to seen, returns the
+        supplied bounds as candidate_box, and performs no model work.
+    """
 
     def optimizer(
-        evaluator: object,
-        initial: object,
+        evaluator: DesignEvaluator | None,
+        initial: Box | FloatArray,
         bounds: Box,
         *,
-        options: object,
+        options: BoxSsoOptions,
         rng: np.random.Generator,
     ) -> SimpleNamespace:
-        """Record the executed options and return the bounds as the solution box."""
+        """Record the executed options and return the bounds as the solution box.
+
+        Parameters
+        ----------
+        evaluator : DesignEvaluator | None
+            Controlled design evaluator supplied by batch execution. Unused by this callback.
+        initial : Box | FloatArray
+            Finite initial design vector supplied by the selected workflow. Unused by this
+            callback.
+        bounds : Box
+            Finite box defining the controlled design domain.
+        options : BoxSsoOptions
+            Resolved typed box options whose effective caps or execution settings are observed.
+        rng : numpy.random.Generator
+            Local NumPy random number generator supplied by the workflow. Unused by this
+            callback.
+
+        Returns
+        -------
+        SimpleNamespace
+            Minimal result containing the supplied candidate bounds and, when requested, its
+            effective evaluation cap.
+        """
         del evaluator, initial, rng
         seen.append(options)
         return SimpleNamespace(candidate_box=bounds)
@@ -620,13 +1424,24 @@ def _recording_box_optimizer(seen: list[object]) -> object:
 def test_case_limits_scale_schedules_cap_limits_and_record_executed_options() -> None:
     """One common factor scales every phase sample count; caps bound iterations and rows.
 
-    The largest declared count is 400, so the sample limit 100 gives the factor 0.25 for every
-    case: 400 becomes 100, 200 becomes 50, 10 becomes 2, and 40 becomes 10. The iteration cap
-    3 limits each resolved phase limit of 20. The evaluation cap 500 limits the declared 1000
-    and the unlimited case. Both cases change, so one warning names them. Metrics-only
-    streaming still records the executed options.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents case limits from distorting relative schedules or hiding executed options.
+
+    The largest declared count is 400, so the sample limit 100 gives the factor 0.25 for
+    every case: 400 becomes 100, 200 becomes 50, 10 becomes 2, and 40 becomes 10. The
+    iteration cap 3 limits each resolved phase limit of 20. The evaluation cap 500 limits
+    the declared 1000 and the unlimited case. Both cases change, so one warning names them.
+    Metrics-only streaming still records the executed options.
     """
-    seen: list[object] = []
+    seen: list[BoxSsoOptions] = []
     cases = (
         BatchCase("large", "", {"exploration_samples": 400, "consolidation_samples": (200, 10)}),
         BatchCase("small", "", {"number_samples": 40, "maximum_function_evaluations": 1000}),
@@ -657,7 +1472,19 @@ def test_case_limits_scale_schedules_cap_limits_and_record_executed_options() ->
 
 
 def test_case_limits_warn_when_different_cases_execute_equal_settings() -> None:
-    """A sample limit of one makes the 2-row and 4-row cases execute one row per batch."""
+    """A sample limit of one makes the 2-row and 4-row cases execute one row per batch.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents equal settings after case limiting from being reported as distinct work.
+    """
     cases = (
         BatchCase("two", "", {"number_samples": 2}),
         BatchCase("four", "", {"number_samples": 4}),
@@ -681,7 +1508,19 @@ def test_case_limits_warn_when_different_cases_execute_equal_settings() -> None:
 
 
 def test_case_limits_reject_invalid_limits() -> None:
-    """Limits are typed records with a positive sample count and nonnegative caps."""
+    """Limits are typed records with a positive sample count and nonnegative caps.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents malformed case-limit records from reaching typed batch execution.
+    """
     with pytest.raises(ValueError, match="sample_count"):
         BatchCaseLimits(sample_count=0)
     with pytest.raises(ValueError, match="maximum_iterations"):
@@ -700,20 +1539,53 @@ def test_case_limits_reject_invalid_limits() -> None:
 
 
 def test_empty_typed_batch_preserves_empty_result_channels_without_work() -> None:
-    """An empty solution space optimization (SSO) batch returns aligned empty output arrays without
-    model
-    or factory work.
+    """An empty solution space optimization (SSO) batch returns aligned empty output arrays
+    without model or factory work.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents empty typed batches from doing model work or losing output channels.
     """
 
     class Evaluator:
         """Expose the required model interface while rejecting unexpected work."""
 
-        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Reject any model call from an empty case sequence."""
+        def evaluate(self, samples: np.ndarray) -> Never:
+            """Reject any model call from an empty case sequence.
+
+            Parameters
+            ----------
+            samples : numpy.ndarray
+                Finite real design matrix with one design per row. Unused by this callback.
+
+            Returns
+            -------
+            Never
+                No return value. This controlled callback always raises the stated exception.
+            """
             raise AssertionError("unexpected model evaluation")
 
-    def factory(case: BatchCase) -> Evaluator:
-        """Reject any factory call from an empty case sequence."""
+    def factory(case: BatchCase) -> Never:
+        """Reject any factory call from an empty case sequence.
+
+        Parameters
+        ----------
+        case : BatchCase
+            Batch case containing its identity, reference identity, and runner options. Unused
+            by this callback.
+
+        Returns
+        -------
+        Never
+            No return value. This controlled callback always raises the stated exception.
+        """
         raise AssertionError("unexpected factory")
 
     result = batch_sso_stochastic_analysis(
@@ -727,7 +1599,22 @@ def test_empty_typed_batch_preserves_empty_result_channels_without_work() -> Non
 def test_typed_stream_preserves_aggregate_results_and_explicit_trace_retention(
     component: bool,
 ) -> None:
-    """Discarding traces preserves metrics and final geometry under matched RNG starts."""
+    """Discarding traces preserves metrics and final geometry under matched RNG starts.
+
+    Parameters
+    ----------
+    component : bool
+        Whether to exercise the component workflow instead of the box workflow.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents discarded traces from changing metrics, geometry, or random starts.
+    """
     cases = (BatchCase("first", "", {}), BatchCase("second", "first", {}))
     domain = Box([0], [1])
     layout = ComponentLayout(([0],), 1) if component else None
@@ -792,11 +1679,43 @@ def test_typed_batch_execution_errors_keep_original_exception_and_case_context(
     stage: str,
     component: bool,
 ) -> None:
-    """Identify the failing case at every typed execution boundary without replacing its error."""
+    """Identify the failing case at every typed execution boundary without replacing its error.
+
+    Parameters
+    ----------
+    stage : str
+        Injected failure stage selected by pytest.
+    component : bool
+        Whether to exercise the component workflow instead of the box workflow.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents wrappers from replacing the original error or losing case context.
+    """
     error = RuntimeError("controlled collaborator failure")
 
     def fail(*args: object, **kwargs: object) -> Never:
-        """Raise the owned sentinel error from a selected injected collaborator."""
+        """Raise the owned sentinel error from a selected injected collaborator.
+
+        Parameters
+        ----------
+        *args : object
+            Positional arguments of the injected collaborator; their values are not used by this
+            callback. Unused by this callback.
+        **kwargs : object
+            Keyword arguments of the injected collaborator; their values are not used by this
+            callback. Unused by this callback.
+
+        Returns
+        -------
+        Never
+            No return value. This controlled callback always raises the stated exception.
+        """
         del args, kwargs
         raise error
 
@@ -825,9 +1744,38 @@ def test_typed_batch_execution_errors_keep_original_exception_and_case_context(
 
 
 def test_option_facade_binds_callback_payloads_and_independent_save_flags() -> None:
-    """Named option values control each independent trace-retention flag."""
+    """Named option values control each independent trace-retention flag.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents callback payload binding from coupling independent trace-retention flags.
+    """
 
     def measure(box: Box, fraction: float, *, scale: float) -> float:
+        """Multiply geometric box volume by the accepted fraction and configured scale.
+
+        Parameters
+        ----------
+        box : Box
+            Finite box defining the coordinate bounds of the controlled geometry.
+        fraction : float
+            Accepted sample fraction in [0, 1] used to weight the box measure.
+        scale : float
+            Finite coordinate or objective scale used by the controlled numerical fixture.
+
+        Returns
+        -------
+        float
+            Nonnegative scalar scale * fraction * product(box.lengths). The fixture uses
+            positive scale and fraction in [0, 1].
+        """
         return float(scale * fraction * np.prod(box.lengths))
 
     options = sso_stochastic_options(
@@ -853,7 +1801,19 @@ def test_option_facade_binds_callback_payloads_and_independent_save_flags() -> N
 
 
 def test_option_facade_applies_payloads_to_default_callbacks() -> None:
-    """Options without an explicit function configure the built-in configured function."""
+    """Options without an explicit function configure the built-in configured function.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents callback options from being ignored when built-in functions are selected.
+    """
 
     box_options = sso_stochastic_options(
         "box",
@@ -954,13 +1914,46 @@ def test_option_facade_applies_payloads_to_default_callbacks() -> None:
 def test_batch_callback_options_reject_values_that_the_workflow_passes(
     solution_space_type: str, options_name: str, options: dict[str, object], key: str
 ) -> None:
-    """Caps and the random generator reach callbacks only through the workflow."""
+    """Caps and the random generator reach callbacks only through the workflow.
+
+    Parameters
+    ----------
+    solution_space_type : str
+        Box or component option-facade selector.
+    options_name : str
+        Callback-options field containing a forbidden workflow-owned keyword.
+    options : dict
+        Keyword options forwarded to the selected controlled collaborator.
+    key : str
+        Keyword name that the public configuration error must identify.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents callback payloads from overriding workflow-owned work controls.
+    """
     with pytest.raises(ValueError, match=key):
         sso_stochastic_options(solution_space_type, {options_name: options})
 
 
 def test_trimming_order_options_translate_order_preference_key() -> None:
-    """A name/value option list selects the requested trimming-order preference."""
+    """A name/value option list selects the requested trimming-order preference.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents translated order preferences from choosing the wrong trimming direction.
+    """
 
     options = sso_stochastic_options(
         "box",
@@ -983,7 +1976,22 @@ def test_trimming_order_options_translate_order_preference_key() -> None:
 
 @pytest.mark.parametrize("spelling", ["score", "score-both"])
 def test_score_spellings_translate_only_in_batch_options(spelling: str) -> None:
-    """Batch tables translate "score" and "score-both" to BOTH; typed options reject them."""
+    """Batch tables translate "score" and "score-both" to BOTH; typed options reject them.
+
+    Parameters
+    ----------
+    spelling : str
+        Batch-table score spelling translated to the typed BOTH trimming-order mode.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents score-order spellings from bypassing the typed option boundary.
+    """
     translated = sso_stochastic_options("box", {"TrimmingOrder": spelling})
     assert translated.trimming_order is TrimmingOrderMode.BOTH
     with pytest.raises(TypeError, match="TrimmingOrderMode"):
@@ -991,10 +1999,40 @@ def test_score_spellings_translate_only_in_batch_options(spelling: str) -> None:
 
 
 def test_box_iteration_retains_only_requested_trace_fields() -> None:
-    """One save flag does not retain neighbouring labels or geometry."""
+    """One save flag does not retain neighbouring labels or geometry.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents one box trace flag from retaining unrelated labels or geometry.
+    """
 
     class MetadataEvaluator:
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Return squared-radius deficits and the constant metadata marker seven.
+
+            Parameters
+            ----------
+            samples : numpy.ndarray
+                Finite real design matrix with one design per row.
+
+            Returns
+            -------
+            DesignEvaluation
+                One performance column sum(samples**2, axis=1) - 1, no physical requirements, and
+                metadata {'marker': 7}.
+
+            Notes
+            -----
+            Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
+            physical matrix means no physical requirements. Positive infinity marks model rejection.
+            """
             return DesignEvaluation(
                 np.sum(samples**2, axis=1, keepdims=True) - 1.0,
                 np.empty((samples.shape[0], 0)),
@@ -1036,7 +2074,19 @@ def test_box_iteration_retains_only_requested_trace_fields() -> None:
 
 
 def test_component_iteration_retains_each_geometry_field_independently() -> None:
-    """Component before/after boxes, regions, and padding use separate flags."""
+    """Component before/after boxes, regions, and padding use separate flags.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents component trace flags from coupling independent geometry fields.
+    """
 
     options = sso_stochastic_options(
         "component",
@@ -1071,13 +2121,36 @@ def test_component_iteration_retains_each_geometry_field_independently() -> None
 
 
 def test_component_factory_sequence_initializes_each_local_region() -> None:
-    """Named factories produce independently configured component geometry."""
+    """Named factories produce independently configured component geometry.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents per-component factories from sharing or ignoring local seed configuration.
+    """
 
     class LowerSeedRegion(PlanarRegion):
         """Choose a controlled lower-half seed during object initialization."""
 
         def initialize_from_box(self, initial_box: Box) -> PlanarRegion:
-            """Initialize the retained domain with the fixed local seed."""
+            """Initialize the retained domain with the fixed local seed.
+
+            Parameters
+            ----------
+            initial_box : Box
+                Finite initial component box supplied by the workflow. Unused by this callback.
+
+            Returns
+            -------
+            PlanarRegion
+                Planar region with the stated box, cuts, and definition evidence.
+            """
 
             del initial_box
             return super().initialize_from_box(Box([0.1], [0.3]))
@@ -1086,7 +2159,18 @@ def test_component_factory_sequence_initializes_each_local_region() -> None:
         """Choose a controlled upper-half seed during object initialization."""
 
         def initialize_from_box(self, initial_box: Box) -> PlanarRegion:
-            """Initialize the retained domain with the fixed local seed."""
+            """Initialize the retained domain with the fixed local seed.
+
+            Parameters
+            ----------
+            initial_box : Box
+                Finite initial component box supplied by the workflow. Unused by this callback.
+
+            Returns
+            -------
+            PlanarRegion
+                Planar region with the stated box, cuts, and definition evidence.
+            """
 
             del initial_box
             return super().initialize_from_box(Box([0.7], [0.9]))
@@ -1117,7 +2201,19 @@ def test_component_factory_sequence_initializes_each_local_region() -> None:
 
 
 def test_component_save_all_and_common_sampler_are_consumed() -> None:
-    """Component interface routes the common sampler through padding and candidates."""
+    """Component interface routes the common sampler through padding and candidates.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents common sampler options or save-all controls from being dropped.
+    """
 
     def sampler(
         box: Box,
@@ -1126,6 +2222,27 @@ def test_component_save_all_and_common_sampler_are_consumed() -> None:
         *,
         offset: float,
     ) -> np.ndarray:
+        """Repeat the point at the configured fractional offset within each box coordinate.
+
+        Parameters
+        ----------
+        box : Box
+            Finite box defining the coordinate bounds of the controlled geometry.
+        count : int
+            Nonnegative requested row count or positive grid resolution.
+        rng : numpy.random.Generator
+            Local NumPy random number generator supplied by the workflow. Unused by this
+            callback.
+        offset : float
+            Finite fractional offset within each coordinate interval; controlled cases use 0.25
+            or 0.4.
+
+        Returns
+        -------
+        numpy.ndarray
+            Design matrix whose rows and coordinate values follow the controlled sampling rule
+            stated above.
+        """
         del rng
         return np.broadcast_to(box.lower + offset * box.lengths, (count, box.dimension))
 
@@ -1186,14 +2303,37 @@ def test_component_save_all_and_common_sampler_are_consumed() -> None:
 def test_hit_and_run_options_reach_the_sampler_parameters() -> None:
     """A one-element RegionLimitLineSearchOptions sequence sets boundary_refinement_steps.
 
-    A zero refinement count is invalid, so the error that names boundary_refinement_steps shows
-    that the value arrived.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents translated line-search settings from missing hit-and-run parameters.
+
+    A zero refinement count is invalid, so the error that names boundary_refinement_steps
+    shows that the value arrived.
     """
 
     regions = (PlanarRegion(Box(np.zeros(1), np.ones(1))).generated([[0.2], [0.8]]),)
     layout = ComponentLayout((np.array([0]),), 1)
 
     def configured(steps: list[int]) -> ComponentSsoOptions:
+        """Translate table hit-and-run options with the supplied line-search refinement steps.
+
+        Parameters
+        ----------
+        steps : list
+            One-element list containing the hit-and-run boundary-refinement count.
+
+        Returns
+        -------
+        ComponentSsoOptions
+            Typed component options containing the translated hit-and-run controls.
+        """
         options = sso_stochastic_options(
             "component",
             {

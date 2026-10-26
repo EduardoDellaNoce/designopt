@@ -29,6 +29,7 @@ EXCLUDED_SOURCE_NAMES = frozenset(
 )
 GENERATED_PROJECT_DIRECTORY_NAMES = frozenset(
     {
+        ".artifacts",
         ".coverage",
         ".cursor",
         ".env",

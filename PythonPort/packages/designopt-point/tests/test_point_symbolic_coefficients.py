@@ -28,7 +28,22 @@ from designopt.point.coefficients import (
 
 @pytest.fixture
 def sympy_installed() -> None:
-    """Fail with a message that names SymPy when the optional dependency is not installed."""
+    """Fail with a message that names SymPy when the optional dependency is not
+    installed.
+
+    This function takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Fail the requesting test with installation guidance when
+        SymPy is unavailable.
+
+    Notes
+    -----
+    Only tests that need symbolic execution request this fixture. Dependency failure
+    names SymPy instead of silently skipping coverage.
+    """
     if importlib.util.find_spec("sympy") is None:
         pytest.fail(
             "SymPy is not installed; install designopt-point[symbolic] to run this test.",
@@ -36,11 +51,31 @@ def sympy_installed() -> None:
         )
 
 
-def _hidden_degree_polynomial(points: NDArray[np.float64] | NDArray[np.object_]) -> object:
-    """Return x (x - 1) (x + 0.73) (x - 0.4893) (x + 0.7191) for numeric or symbolic rows.
+def _hidden_degree_polynomial(
+    points: NDArray[np.float64] | NDArray[np.object_],
+) -> NDArray[np.float64] | NDArray[np.object_]:
+    """Return x (x - 1) (x + 0.73) (x - 0.4893) (x + 0.7191) for numeric or symbolic
+    rows.
 
-    The roots are the numeric recovery probes 0 and 1 and, within rounding, the three
-    off-center validation designs of one coordinate with unit scale.
+    Parameters
+    ----------
+    points : NDArray[np.float64] | NDArray[np.object_]
+        Design rows of shape (n_rows, 1), containing real numeric coordinates or
+        real SymPy symbols.
+
+    Returns
+    -------
+    NDArray[np.float64] | NDArray[np.object_]
+        One degree-five polynomial value per row, shape (n_rows,). Symbolic input
+        preserves SymPy expressions in an object array.
+
+    Notes
+    -----
+    The roots are the numeric recovery probes 0 and 1 and, within rounding, the
+    three off-center validation designs of one coordinate with unit scale.
+
+    The literal output is ``x * (x - 1.0) * (x + 0.73) * (x - 0.4893) * (x +
+    0.7191)``.
     """
     x = points[:, 0]
     return x * (x - 1.0) * (x + 0.73) * (x - 0.4893) * (x + 0.7191)
@@ -50,8 +85,23 @@ def _hidden_degree_polynomial(points: NDArray[np.float64] | NDArray[np.object_])
 def test_symbolic_route_recovers_the_hessian_and_affine_constraint_rows() -> None:
     """Exact derivatives give the Hessian, the constraint rows, and the bounds.
 
-    The objective x0**2 + x0*x1 + 3 has the Hessian [[2, 1], [1, 0]]. The residuals x0 - 2 and
-    -x1 - 1 give the rows of A @ x <= b with b = (2, 1); x0 + x1 - 4 gives one equality row.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The objective x0**2 + x0*x1 + 3 has the Hessian [[2, 1], [1, 0]]. The residuals
+    x0 - 2 and -x1 - 1 give the rows of A @ x <= b with b = (2, 1); x0 + x1 - 4
+    gives one equality row.
+
+    The sympy_installed fixture requires the optional SymPy dependency and fails
+    with installation guidance when it is unavailable.
+
+    Regression: Prevent symbolic extraction from losing cross curvature or residual signs.
     """
     coefficients = extract_program_coefficients_symbolic(
         lambda x: x[:, 0] ** 2 + x[:, 0] * x[:, 1] + 3.0,
@@ -72,7 +122,27 @@ def test_symbolic_route_recovers_the_hessian_and_affine_constraint_rows() -> Non
 
 @pytest.mark.usefixtures("sympy_installed")
 def test_symbolic_route_rejects_a_degree_that_numeric_probes_cannot_see() -> None:
-    """The numeric route accepts the zero affine model; the symbolic gradient depends on x."""
+    """The numeric route accepts the zero affine model; the symbolic gradient depends
+    on x.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A degree-five polynomial can vanish at every finite numeric probe without being
+    affine. A symbolic gradient that depends on x disproves an affine model
+    globally.
+
+    The sympy_installed fixture requires the optional SymPy dependency and fails
+    with installation guidance when it is unavailable.
+
+    Regression: Prevent numeric probes from falsely proving that a polynomial is affine.
+    """
     numeric = extract_program_coefficients(_hidden_degree_polynomial, None, None, 1)
     assert_allclose(numeric.linear, [0.0], rtol=0.0, atol=1e-12)
     with pytest.raises(ValueError, match="not affine"):
@@ -84,7 +154,27 @@ def test_symbolic_route_rejects_a_degree_that_numeric_probes_cannot_see() -> Non
 def test_symbolic_route_names_the_missing_optional_dependency(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Without SymPy, the error names the package and the extra that installs it."""
+    """Without SymPy, the error names the package and the extra that installs it.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Pytest fixture that restores the simulated missing SymPy module after this
+        test.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The test injects a missing SymPy entry through monkeypatch, which restores
+    module state. Numeric optimization remains independent of this optional symbolic
+    extra.
+
+    Regression: Prevent missing SymPy from failing without installation guidance.
+    """
     monkeypatch.setitem(sys.modules, "sympy", None)
     with pytest.raises(ImportError, match=r"sympy.*designopt-point\[symbolic\]"):
         extract_program_coefficients_symbolic(lambda x: x[:, 0], None, None, 1)

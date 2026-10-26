@@ -21,7 +21,20 @@ pytestmark = pytest.mark.slow
 
 
 def test_surrogate_root_imports_every_listed_name_without_loading_matplotlib() -> None:
-    """A fresh import binds every name in __all__ and leaves Matplotlib unloaded."""
+    """A fresh import binds every name in __all__ and leaves Matplotlib unloaded.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent public surrogate exports from becoming unbound or importing Matplotlib
+    eagerly.
+    """
     code = (
         "import sys; import designopt.surrogate as package; "
         "missing = [name for name in package.__all__ if not hasattr(package, name)]; "

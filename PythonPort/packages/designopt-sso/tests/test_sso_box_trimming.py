@@ -33,9 +33,20 @@ from designopt.sso import (
 def test_box_validation_geometry_and_measure() -> None:
     """Classify a rectangle and measure its area and weighted shortest side.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     Side lengths two and four give area eight. Weighting the first side by two gives length one.
-    Relative to the reference side lengths four and eight, the half-useful box measures
-    0.5 * (2 / 4) * (4 / 8) = 0.125.
+    Relative to the reference side lengths four and eight, the half-useful box measures 0.5 * (2
+    / 4) * (4 / 8) = 0.125.
+
+    Regression: Preserve inclusive membership, weighted box measures, and bound validation.
     """
 
     box = Box(np.array([-1.0, 0.0]), np.array([1.0, 4.0]))
@@ -55,7 +66,26 @@ def test_box_measures_reject_invalid_exponents_and_divisors(
     measure: Callable[..., float],
     weight: float,
 ) -> None:
-    """Both public weight input and result rules reject nonpositive or NaN or infinite values."""
+    """Both public weight input and result rules reject nonpositive or NaN or infinite values.
+
+    Parameters
+    ----------
+    measure : callable
+        Public box-measure function selected for invalid-weight validation.
+    weight : float
+        Invalid weight: zero, negative, NaN, or positive infinity.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Volume exponents and minimum-length divisors must be finite and positive.
+
+    Regression: Reject nonfinite or nonpositive weights in both public box measures.
+    """
     with pytest.raises(ValueError, match="weight"):
         measure(Box([0, 0], [2, 3]), weight=weight)
 
@@ -63,7 +93,18 @@ def test_box_measures_reject_invalid_exponents_and_divisors(
 def test_grow_box_clips_to_domain() -> None:
     """Grow each bound by 0.3 and clip it to the unit-square domain.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     Coordinate limits prevent the first lower bound from extending below zero.
+
+    Regression: Prevent box growth from extending outside its declared design domain.
     """
 
     domain = Box(np.zeros(2), np.ones(2))
@@ -74,9 +115,20 @@ def test_grow_box_clips_to_domain() -> None:
 def test_growth_adapters_return_linear_and_volume_factors() -> None:
     """Return the linear fraction and two-dimensional volume growth factors.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     Linear adaptation uses the purity-to-target ratio and ignores dimension and added volume.
     Volume adaptation takes its square root in two dimensions; the conservative rule omits the
     purity-to-target factor.
+
+    Regression: Preserve the distinct linear, volume, and conservative adaptation formulas.
     """
 
     assert growth_rate_adaptation_linear(0.4, 0.8, 2, 0.0) == pytest.approx(0.5, abs=1e-7)
@@ -89,6 +141,21 @@ def test_growth_adapters_return_linear_and_volume_factors() -> None:
 
 
 def test_trim_box_removes_bad_end() -> None:
+    """Move the upper box face to 0.75 to exclude the rejected endpoint at one.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Half slack places the upper face halfway between the viable row 0.5 and rejected row 1.
+
+    Regression: Trimming retaining a rejected endpoint or reporting the wrong interval length.
+    """
     samples = np.array([[0.0], [0.5], [1.0]])
     result, measure = trim_box(
         samples,
@@ -102,7 +169,21 @@ def test_trim_box_removes_bad_end() -> None:
 
 
 def test_anchored_passes_inside_the_unanchored_box_count_as_completed() -> None:
-    """Every viable anchor stays inside the unanchored result, so all four passes count."""
+    """Every viable anchor stays inside the unanchored result, so all four passes count.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    An already retained viable anchor requires no different cut but still completes its pass.
+
+    Regression: Count covered anchor passes without changing the selected box or completeness.
+    """
     result = trim_box(
         [[0.1], [0.3], [0.5], [0.9]], [True, True, True, False], [3], Box([0.0], [1.0])
     )
@@ -127,8 +208,28 @@ def test_mixed_duplicate_and_new_anchored_passes_keep_counts_and_box(
 ) -> None:
     """Anchors 0.6 and 0.9 repeat the unanchored pass; anchor 0.1 needs a new pass.
 
+    Parameters
+    ----------
+    passes : TrimmingPasses
+        Trimming pass policy supplied by the parameterized case.
+    maximum_passes : int | None
+        Hard positive pass cap, or None for an unrestricted search.
+    completed : int
+        Expected number of completed trimming passes.
+    complete : bool
+        Expected search-completeness flag.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
     FULL visits every anchor: four passes. REDUCED marks 0.6 and 0.9 covered by the best
     unanchored pass, so it runs only the anchor-0.1 pass: two passes.
+
+    Regression: Preserve pass counts and completeness when anchors mix covered and new work.
     """
     result = trim_box(
         [[0.1], [0.4], [0.6], [0.9]],
@@ -152,12 +253,28 @@ def test_reduced_coverage_comes_from_the_best_pass_of_each_anchor_group(
 ) -> None:
     """REDUCED covers only the anchors that the best pass of a group retains.
 
-    Viable rows 0.1, 0.45, and 0.95 surround the rejected rows 0.2 and 0.6. The order
-    (0.2, 0.6) ends at [0.775, 1] with measure 0.225 and retains 0.95. The order (0.6, 0.2)
-    ends at [0.325, 0.525] with measure 0.2 and retains 0.45. The first pass is the group's
-    best pass, so only 0.95 is covered: REDUCED still runs the groups of anchors 0.1 and 0.45,
-    two passes each, and skips the group of 0.95. A union over both orders would also skip
-    0.45. FULL runs all four groups. Both select the best pass [0.775, 1].
+    Parameters
+    ----------
+    passes : TrimmingPasses | str
+        Trimming pass policy supplied by the parameterized case.
+    completed : int
+        Expected number of completed trimming passes.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Viable rows 0.1, 0.45, and 0.95 surround the rejected rows 0.2 and 0.6. The order (0.2, 0.6)
+    ends at [0.775, 1] with measure 0.225 and retains 0.95. The order (0.6, 0.2) ends at [0.325,
+    0.525] with measure 0.2 and retains 0.45. The first pass is the group's best pass, so only
+    0.95 is covered: REDUCED still runs the groups of anchors 0.1 and 0.45, two passes each, and
+    skips the group of 0.95. A union over both orders would also skip 0.45. FULL runs all four
+    groups. Both select the best pass [0.775, 1].
+
+    Regression: Prevent reduced search from covering anchors retained only by losing passes.
     """
     result = trim_box(
         [[0.1], [0.2], [0.45], [0.6], [0.95]],
@@ -175,9 +292,20 @@ def test_reduced_coverage_comes_from_the_best_pass_of_each_anchor_group(
 def test_lean_box_keeps_an_interval_that_kept_and_removal_rows_share() -> None:
     """A leanness move that cannot exclude the removal row is skipped.
 
-    The removal row (0.5, 0.5) shares x2 = 0.5 with both kept rows. A lower or upper x2 bound
-    at 0.5 keeps the removal row inside, because bounds are inclusive, and would only give
-    x2 zero width. The x1 moves would exclude a kept row. The unit square therefore stays.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The removal row (0.5, 0.5) shares x2 = 0.5 with both kept rows. A lower or upper x2 bound at
+    0.5 keeps the removal row inside, because bounds are inclusive, and would only give x2 zero
+    width. The x1 moves would exclude a kept row. The unit square therefore stays.
+
+    Regression: Prevent useless zero-width cuts that keep the rejected row.
     """
     lean = make_box_lean(
         [[0.2, 0.5], [0.8, 0.5], [0.5, 0.5]],
@@ -192,7 +320,25 @@ def test_lean_box_keeps_an_interval_that_kept_and_removal_rows_share() -> None:
 def test_fixed_coordinate_removes_rejection_without_losing_viable_rows(
     passes: TrimmingPasses,
 ) -> None:
-    """Retain both viable rows and remove an exterior rejection in a zero-volume box."""
+    """Retain both viable rows and remove an exterior rejection in a zero-volume box.
+
+    Parameters
+    ----------
+    passes : TrimmingPasses
+        Trimming pass policy supplied by the parameterized case.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Residual exclusions and retained viable counts resolve comparisons when geometric measures
+    tie at zero.
+
+    Regression: Remove an exterior rejection even when every candidate has zero volume.
+    """
     samples = np.array([[0.0, 0.2], [0.0, 0.4], [0.0, 0.9]])
     result = trim_box(
         samples,
@@ -210,7 +356,24 @@ def test_fixed_coordinate_removes_rejection_without_losing_viable_rows(
 def test_zero_volume_keeps_larger_viable_group_after_excluding_interior_rejection(
     passes: TrimmingPasses,
 ) -> None:
-    """Remove an interior rejection and keep the two-row viable group among tied cuts."""
+    """Remove an interior rejection and keep the two-row viable group among tied cuts.
+
+    Parameters
+    ----------
+    passes : TrimmingPasses
+        Trimming pass policy supplied by the parameterized case.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    After exclusions tie, retained viable evidence breaks equal-measure ties.
+
+    Regression: Prevent zero-volume ties from discarding the larger viable group.
+    """
     samples = np.array([[0.0, 0.05], [0.0, 0.1], [0.0, 0.5], [0.0, 0.6]])
     result = trim_box(
         samples,
@@ -228,8 +391,19 @@ def test_zero_volume_keeps_larger_viable_group_after_excluding_interior_rejectio
 def test_box_exact_tie_keeps_the_first_cut() -> None:
     """Both cuts remove the target and keep one viable row, and the measure is constant.
 
-    The search tests the lower bound first, so the first-tie rule keeps the lower cut at
-    0.5 * 0.5 + 0.5 * 0.8 = 0.65, although the upper cut has the smaller endpoints.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The search tests the lower bound first, so the first-tie rule keeps the lower cut at 0.5 *
+    0.5 + 0.5 * 0.8 = 0.65, although the upper cut has the smaller endpoints.
+
+    Regression: Prevent exact cut ties from replacing the first valid proposal.
     """
     result = trim_box(
         [[0.5], [0.2], [0.8]],
@@ -243,7 +417,21 @@ def test_box_exact_tie_keeps_the_first_cut() -> None:
 
 
 def test_box_measure_tie_prefers_more_viable_rows() -> None:
-    """Under a constant measure, the upper cut keeps two viable rows and the lower cut one."""
+    """Under a constant measure, the upper cut keeps two viable rows and the lower cut one.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Retained viable count breaks a measure tie before stable proposal order applies.
+
+    Regression: Prevent a measure tie from selecting a cut with fewer viable rows.
+    """
     result = trim_box(
         [[0.5], [0.2], [0.1], [0.9]],
         [False, True, True, True],
@@ -259,8 +447,24 @@ def test_box_measure_tie_prefers_more_viable_rows() -> None:
 def test_box_exact_pass_tie_keeps_the_first_order(order: list[list[int]], upper: float) -> None:
     """Both orders keep the same two viable rows and remove both rejected rows.
 
-    Removing 0.5 first cuts at 0.5 * 0.5 + 0.5 * 0.2 = 0.35; removing 0.6 first cuts at 0.4.
-    The constant measure and the counts tie, so the pass of the first order column wins.
+    Parameters
+    ----------
+    order : list[list[int]]
+        Two removal-order columns arranged to control which exact-tie pass is visited first.
+    upper : float
+        Expected upper interval endpoint: 0.35 or 0.4.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Removing 0.5 first cuts at 0.5 * 0.5 + 0.5 * 0.2 = 0.35; removing 0.6 first cuts at 0.4. The
+    constant measure and the counts tie, so the pass of the first order column wins.
+
+    Regression: Prevent exact pass ties from changing the first removal order's result.
     """
     result = trim_box(
         [[0.5], [0.6], [0.2], [0.1], [0.9]],
@@ -274,7 +478,21 @@ def test_box_exact_pass_tie_keeps_the_first_order(order: list[list[int]], upper:
 
 
 def test_default_candidate_box_matches_explicit_bounding_box() -> None:
-    """Omitting the candidate box uses the relaxed kept-sample bounding box."""
+    """Omitting the candidate box uses the relaxed kept-sample bounding box.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Leanness removes unsupported faces while enclosing every required sample row.
+
+    Regression: Preserve the relaxed kept-sample bounding box when no candidate is supplied.
+    """
     samples = np.array([[0.0, 0.0], [1.0, 1.0], [0.2, 0.2], [0.8, 0.8], [0.5, 0.05]])
     is_keep = np.array([False, False, True, True, False])
     order = trimming_order(~is_keep, np.zeros(samples.shape[0]))
@@ -295,6 +513,21 @@ def test_default_candidate_box_matches_explicit_bounding_box() -> None:
 
 
 def test_orders_map_back_to_full_indices() -> None:
+    """Return full sample indices after ordering only the excluded rows by score.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Sorting uses excluded scores, then maps the sorted positions back to the original rows.
+
+    Regression: Prevent excluded-subset indices from being mistaken for full sample indices.
+    """
     order = trimming_order(
         [False, True, True],
         [0.0, 3.0, 1.0],
@@ -304,7 +537,22 @@ def test_orders_map_back_to_full_indices() -> None:
 
 
 def test_score_order_returns_ascending_and_descending_orders() -> None:
-    """Scores determine ascending and descending orders for only the excluded rows."""
+    """Scores determine ascending and descending orders for only the excluded rows.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Only excluded rows enter the permutations; ascending and descending scores define separate
+    passes.
+
+    Regression: Preserve both score orders and their explicit single-direction selections.
+    """
 
     # Excluded rows 1, 2 and 4 carry scores 0.3, 0.1 and 0.7, so the
     # ascending order is (2, 1, 4). Independently sorted descending order
@@ -326,7 +574,22 @@ def test_score_order_returns_ascending_and_descending_orders() -> None:
 
 
 def test_low_level_custom_order_preference_maps_excluded_rows() -> None:
-    """A Python configured function can provide multiple validated removal permutations."""
+    """A Python configured function can provide multiple validated removal permutations.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A custom preference orders the excluded subset and must mention each excluded row exactly
+    once.
+
+    Regression: Map custom order columns correctly and reject incomplete permutations.
+    """
 
     is_exclude = np.array([False, True, True, False, True])
     score = np.array([0.9, 0.3, 0.1, 0.5, 0.7])
@@ -354,18 +617,61 @@ def test_low_level_custom_order_preference_maps_excluded_rows() -> None:
 
 
 def test_score_ties_are_stable_in_both_explicit_orders() -> None:
-    """Equal scores retain declared row order in ascending and descending columns."""
+    """Equal scores retain declared row order in ascending and descending columns.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Independent stable sorts preserve declared row order within tied score groups.
+
+    Regression: Prevent descending sorting from reversing rows with equal scores.
+    """
     np.testing.assert_array_equal(trimming_order([True] * 3, [1, 1, 2]), [[0, 2], [1, 0], [2, 1]])
 
 
 def test_explicit_rejection_sorts_with_stable_ties_in_both_orders() -> None:
-    """Infinite rejections sort last ascending and first descending, retaining row order."""
+    """Infinite rejections sort last ascending and first descending, retaining row order.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Positive infinity sorts after finite scores ascending and before them descending.
+
+    Regression: Preserve positive-infinity rejection ordering and stable rejection ties.
+    """
     ordered = trimming_order([True, True, True], [np.inf, 2.0, np.inf])
     np.testing.assert_array_equal(ordered, [[1, 0], [0, 2], [2, 1]])
 
 
 def test_custom_order_receives_and_handles_explicit_rejection_scores() -> None:
-    """A supplied ranking function receives the same positive-infinity rejection signal."""
+    """A supplied ranking function receives the same positive-infinity rejection signal.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Positive infinity is an intentional rejection score that the supplied ranking function
+    receives unchanged.
+
+    Regression: Prevent rejection signals from being removed before custom ordering.
+    """
     ordered = trimming_order(
         [True, False, True],
         [np.inf, -1.0, 2.0],
@@ -376,6 +682,24 @@ def test_custom_order_receives_and_handles_explicit_rejection_scores() -> None:
 
 @pytest.mark.parametrize("invalid", [np.nan, -np.inf])
 def test_undefined_ordinary_scores_still_raise(invalid: float) -> None:
-    """Unavailable or invalid ordinary scores cannot enter a trimming order."""
+    """Unavailable or invalid ordinary scores cannot enter a trimming order.
+
+    Parameters
+    ----------
+    invalid : float
+        Invalid ordinary score: NaN or negative infinity.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Only finite ordinary scores and the explicit positive-infinity rejection signal have defined
+    ordering semantics.
+
+    Regression: Reject NaN and negative infinity as ordinary trimming scores.
+    """
     with pytest.raises(ValueError, match="score"):
         trimming_order([True], [invalid], mode=TrimmingOrderMode.LOW_TO_HIGH)

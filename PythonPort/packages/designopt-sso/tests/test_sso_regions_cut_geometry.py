@@ -36,7 +36,20 @@ from designopt.sso.regions.geometry import geometry_change_evidence
 
 
 def _defined(box: Box, cuts: tuple[PlanarCut, ...] = ()) -> PlanarRegion:
-    """Construct full proposal bounds with controlled definition evidence."""
+    """Construct full proposal bounds with controlled definition evidence.
+
+    Parameters
+    ----------
+    box : Box
+        Finite box defining the coordinate bounds of the controlled geometry.
+    cuts : tuple, optional, default=()
+        Tuple of planar half-space cuts; the default empty tuple leaves the box uncut.
+
+    Returns
+    -------
+    PlanarRegion
+        Planar region with the stated box, cuts, and definition evidence.
+    """
     return PlanarRegion(
         box,
         cuts=cuts,
@@ -46,7 +59,19 @@ def _defined(box: Box, cuts: tuple[PlanarCut, ...] = ()) -> PlanarRegion:
 
 
 def test_planar_cut_rejects_degenerate_geometry_and_is_immutable() -> None:
-    """Planar cuts require finite vectors and a nonzero inward normal."""
+    """Planar cuts require finite vectors and a nonzero inward normal.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents malformed or caller-mutated vectors from defining planar cuts.
+    """
 
     for normal in (np.zeros(2), np.array([np.nan, 1.0]), np.array([np.inf, 1.0])):
         with pytest.raises(ValueError, match="inward_normal"):
@@ -69,7 +94,19 @@ def test_planar_cut_rejects_degenerate_geometry_and_is_immutable() -> None:
 
 
 def test_corner_cut_requires_boolean_directions_and_is_immutable() -> None:
-    """Numeric truthiness cannot silently choose a corner orientation."""
+    """Numeric truthiness cannot silently choose a corner orientation.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents numeric directions or caller mutation from changing corner orientation.
+    """
 
     with pytest.raises(TypeError, match="Boolean"):
         CornerCut(np.zeros(2), np.array([0, 1]))
@@ -88,12 +125,40 @@ def test_corner_cut_requires_boolean_directions_and_is_immutable() -> None:
 
 
 def test_cut_direction_outside_the_float_range_is_rejected() -> None:
-    """The ratio 1 / 1e-309 = 1e309 exceeds the float64 maximum of 1.8e308."""
+    """The ratio 1 / 1e-309 = 1e309 exceeds the float64 maximum of 1.8e308.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents overflowed cut directions from entering membership calculations.
+    """
     with pytest.raises(ValueError, match="direction"):
         PlanarCut([1.5], [-1.0], [1e-309])
 
 
 def test_planar_and_corner_regions() -> None:
+    """Check the retained sides of a planar cut and an open upper-right corner removal.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents reversing the retained half-space or corner-removal orientation.
+
+    The plane keeps x >= 0.5. The corner removes only points with both coordinates above
+    0.5.
+    """
     planar = PlanarRegion(
         Box(np.zeros(2), np.ones(2)),
         (PlanarCut(np.array([0.5, 0.0]), np.array([1.0, 0.0]), np.ones(2)),),
@@ -109,6 +174,22 @@ def test_planar_and_corner_regions() -> None:
 
 
 def test_candidate_cut_redundancy_pruning() -> None:
+    """Keep the strongest parallel plane and nondominated corner orientations.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents duplicate and dominated cuts from surviving basic pruning.
+
+    The bound x >= 0.4 implies x >= 0.2. The upper-right corner at (0.2, 0.2) contains the
+    smaller removal.
+    """
     one_dimensional = Box(np.array([0.0]), np.array([1.0]))
     planar, _ = prune_planar_cuts(
         (
@@ -134,9 +215,21 @@ def test_candidate_cut_redundancy_pruning() -> None:
 def test_planar_generation_growth_update_measure_and_shape() -> None:
     """Track a planar half-interval through growth and an added lower cut.
 
-    The first cut retains [-2, 0], with length two. Ten-percent domain growth moves its boundary
-    by 0.4, giving length 2.4. Adding the opposite cut retains [0, 0.4], with length 0.4.
-    Membership, proposal bounds, and refreshed shape evidence must describe that same region.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents planar growth and updates from desynchronizing measure and membership.
+
+    The first cut retains [-2, 0], with length two. Ten-percent domain growth moves its
+    boundary by 0.4, giving length 2.4. Adding the opposite cut retains [0, 0.4], with
+    length 0.4. Membership, proposal bounds, and refreshed shape evidence must describe that
+    same region.
     """
 
     samples = np.array([[-2.0], [-0.8], [0.0], [0.9], [2.0]])
@@ -175,7 +268,19 @@ def test_planar_generation_growth_update_measure_and_shape() -> None:
 
 
 def test_planar_controls_normalize_validate_and_prune() -> None:
-    """Exercise logical coercion, the equal-normal pruning pass, and update cadence."""
+    """Exercise logical coercion, the equal-normal pruning pass, and update cadence.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents ignored control flags from retaining redundant equal-normal cuts.
+    """
 
     region = PlanarRegion(
         Box(np.zeros(2), np.ones(2)),
@@ -208,7 +313,22 @@ def test_planar_controls_normalize_validate_and_prune() -> None:
 
 
 def test_planar_variant_score_and_convex_hull_slice() -> None:
-    """Match multi-plane scoring and full/fixed-variable hull reconstruction."""
+    """Match multi-plane scoring and full/fixed-variable hull reconstruction.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents wrong variant scores, clipped hull vertices, or fixed-slice measures.
+
+    Two violated cuts each contribute 0.2, giving the Euclidean score sqrt(0.08). The
+    clipped rectangle and horizontal slice both have measure 0.75.
+    """
 
     bounds = Box(np.zeros(2), np.ones(2))
     samples = np.array(
@@ -236,17 +356,32 @@ def test_planar_variant_score_and_convex_hull_slice() -> None:
         [[0, 0], [0, 1], [0.75, 0], [0.75, 1]],
     )
     assert index.size > 0
-    assert measure or pytest.approx(0.75, abs=1e-7) == 0.0
+    assert measure == pytest.approx(0.75, abs=1e-7)
     slice_points, slice_index, slice_measure = clipped.convex_hull(fixed_variables=[np.nan, 0.5])
     np.testing.assert_allclose(slice_points.ravel(), [0.0, 0.75])
     assert slice_index.size > 0
-    assert slice_measure or pytest.approx(0.75, abs=1e-7) == 0.0
+    assert slice_measure == pytest.approx(0.75, abs=1e-7)
     with pytest.raises(ValueError, match="one value per design variable"):
         clipped.convex_hull(fixed_variables=[np.nan, 0.5, 0.75])
 
 
 def test_planar_convex_hull_with_many_cuts_matches_cut_cube_corner() -> None:
-    """Reconstruct the cube corner x + y + z >= 2 among many weaker parallel cuts."""
+    """Reconstruct the cube corner x + y + z >= 2 among many weaker parallel cuts.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents many weaker planes from changing the cut-cube tetrahedron.
+
+    The four retained vertices form a unit right tetrahedron of volume 1/6. The level-two
+    plane dominates every weaker plane.
+    """
 
     bounds = Box(np.zeros(3), np.ones(3))
     corner = np.array([[0, 1, 1], [1, 0, 1], [1, 1, 0], [1, 1, 1]], dtype=float)
@@ -258,13 +393,25 @@ def test_planar_convex_hull_with_many_cuts_matches_cut_cube_corner() -> None:
     points, _, measure = region.convex_hull()
     # The tetrahedron with these four vertices has volume 1/6.
     np.testing.assert_allclose(points[np.lexsort(points.T[::-1])], corner, atol=1e-12)
-    assert measure or pytest.approx(1.0 / 6.0, abs=1e-12) == 0.0
+    assert measure == pytest.approx(1.0 / 6.0, abs=1e-12)
 
 
 def test_planar_hull_and_fixed_slice_have_literal_measure() -> None:
     """A generated square and one fixed-coordinate slice have exact geometry.
 
-    The exported vertices and area describe the classified region, whose sides have length 0.6.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents exported square and slice measures from differing from membership.
+
+    The exported vertices and area describe the classified region, whose sides have length
+    0.6.
     """
     region = PlanarRegion(Box([0, 0], [1, 1])).generated([[0.2, 0.2], [0.8, 0.8]])
     vertices, _, area = region.convex_hull()
@@ -276,7 +423,19 @@ def test_planar_hull_and_fixed_slice_have_literal_measure() -> None:
 
 
 def test_explicit_measure_estimates_preserve_cached_meaning() -> None:
-    """Refinement records work, inputs, and source; it preserves stored scalar meaning."""
+    """Refinement records work, inputs, and source; it preserves stored scalar meaning.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents explicit measure refinement from overwriting the stored scalar measure.
+    """
     region = PlanarRegion(Box([0, 0], [1, 1]), measure_samples=100).generated(
         [[0, 0], [1, 1]], [PlanarCut([0, 0], [1, -1], [1, 1])]
     )
@@ -294,9 +453,20 @@ def test_explicit_measure_estimates_preserve_cached_meaning() -> None:
 def test_zero_and_full_hits_keep_a_positive_width_wilson_interval() -> None:
     """Twenty samples with no hit and with only hits keep the Wilson bound z**2 / (n + z**2).
 
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents zero or full sampled hits from falsely implying certain volume.
+
     With z = 1.959964 for 95 percent, that bound is 3.8415 / 23.8415 = 0.1611. The standard
-    error is zero in both cases, although twenty samples cannot certify an empty or a full box.
-    The cut x >= 0 keeps every sample, so the full region is still sampled.
+    error is zero in both cases, although twenty samples cannot certify an empty or a full
+    box. The cut x >= 0 keeps every sample, so the full region is still sampled.
     """
     domain = Box([0.0], [1.0])
     z_squared = NormalDist().inv_cdf(0.975) ** 2
@@ -323,6 +493,20 @@ def test_uncut_region_measure_is_the_exact_envelope_measure(
 ) -> None:
     """Without cuts the region is its envelope [0.2, 0.8] x [0.1, 0.6], of area 0.3.
 
+    Parameters
+    ----------
+    region_type : type
+        Candidate-region class selected by pytest for the same public behavior.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents uncut envelopes from being estimated instead of measured exactly.
+
     The estimate draws no sample, so its intervals have zero width.
     """
     region = region_type(Box([0.0, 0.0], [1.0, 1.0])).generated([[0.2, 0.1], [0.8, 0.6]])
@@ -336,8 +520,19 @@ def test_uncut_region_measure_is_the_exact_envelope_measure(
 def test_measure_of_a_region_with_many_evidence_rows_stays_available() -> None:
     """20,000 evidence rows ask for 200,000 samples, and the property uses all of them.
 
-    The cut x >= y keeps half of the unit square. The Monte Carlo standard error with 200,000
-    samples is about 0.0011, so the estimate lies well within 0.01 of the area 0.5.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents large evidence sets from making the configured measure unavailable.
+
+    The cut x >= y keeps half of the unit square. The Monte Carlo standard error with
+    200,000 samples is about 0.0011, so the estimate lies well within 0.01 of the area 0.5.
     """
     evidence = np.random.default_rng(5).random((20_000, 2))
     region = PlanarRegion(Box([0, 0], [1, 1])).generated(
@@ -347,7 +542,19 @@ def test_measure_of_a_region_with_many_evidence_rows_stays_available() -> None:
 
 
 def test_redundancy_pruning_preserves_lower_dimensional_geometry() -> None:
-    """Mutually redundant lower bounds cannot both disappear."""
+    """Mutually redundant lower bounds cannot both disappear.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents simultaneous pruning from deleting necessary lower-dimensional bounds.
+    """
     bounds = Box([0.0, 0.0], [1.0, 1.0])
     cuts = (
         PlanarCut(np.zeros(2), np.array([1.0, -1.0]), np.ones(2)),
@@ -365,7 +572,19 @@ def test_redundancy_pruning_preserves_lower_dimensional_geometry() -> None:
 
 
 def test_zero_planar_growth_retains_boundary_diagonal() -> None:
-    """A cut anchored at an outer corner still excludes interior points."""
+    """A cut anchored at an outer corner still excludes interior points.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents zero growth from dropping a boundary-anchored diagonal cut.
+    """
     bounds = Box([0.0, 0.0], [1.0, 1.0])
     cut = PlanarCut(np.zeros(2), np.array([1.0, -1.0]), np.ones(2))
     region = PlanarRegion(bounds).generated(np.array([[0, 0], [1, 1], [1, 0]]), [cut])
@@ -376,7 +595,22 @@ def test_zero_planar_growth_retains_boundary_diagonal() -> None:
 def test_no_cut_region_can_ignore_its_definition_box(
     region_type: type[PlanarRegion] | type[CornerRemovalRegion],
 ) -> None:
-    """Disabling evidence bounds retains the declared outer geometry."""
+    """Disabling evidence bounds retains the declared outer geometry.
+
+    Parameters
+    ----------
+    region_type : type
+        Candidate-region class selected by pytest for the same public behavior.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents disabling evidence bounds from disabling the outer design domain.
+    """
     region = region_type(Box([0.0, 0.0], [1.0, 1.0])).generated([[0.2, 0.2], [0.8, 0.8]])
     assert region.classify([[0.1, 0.1]], include_bounding_box=False).is_inside[0]
     assert not region.classify([[0.1, 0.1]]).is_inside[0]
@@ -386,10 +620,25 @@ def test_no_cut_region_can_ignore_its_definition_box(
 def test_pending_region_can_ignore_its_envelope(
     region_type: type[PlanarRegion] | type[CornerRemovalRegion],
 ) -> None:
-    """A pending region is its envelope [0.4, 0.6]; without the envelope it is the domain [0, 1].
+    """A pending region is its envelope [0.4, 0.6]; without the envelope it is the domain [0,
+    1].
 
-    With ``include_bounding_box=False``, membership tests the domain, also before any
-    evidence exists.
+    Parameters
+    ----------
+    region_type : type
+        Candidate-region class selected by pytest for the same public behavior.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents pending envelopes from ignoring the query's bounding-box switch.
+
+    The query selects the domain when ``include_bounding_box`` is
+    false, also before any evidence exists.
     """
     pending = region_type(Box([0.0], [1.0])).initialize_from_box(Box([0.4], [0.6]))
     assert not pending.classify([[0.2]]).is_inside[0]
@@ -399,8 +648,19 @@ def test_pending_region_can_ignore_its_envelope(
 def test_planar_query_tolerance_is_not_limited_by_the_proposal_box() -> None:
     """The cut x >= 0.5 with query tolerance 0.1 accepts x = 0.45 inside the envelope [0, 1].
 
-    The proposal box [0.5, 1] uses the configured tolerance 0, so membership tests the envelope
-    instead.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents tight proposal bounds from overriding a larger query tolerance.
+
+    The proposal box [0.5, 1] uses the configured tolerance 0, so membership tests the
+    envelope instead.
     """
     bounds = Box([0.0], [1.0])
     region = PlanarRegion(bounds, tolerance=0.0).generated(
@@ -413,7 +673,26 @@ def test_planar_query_tolerance_is_not_limited_by_the_proposal_box() -> None:
 
 @pytest.mark.parametrize("width", [1e-16, 1e-9, 1.0, 1e9])
 def test_halfspace_membership_scales_with_its_coordinates(width: float) -> None:
-    """The plane at half the interval excludes its lower endpoint in every unit."""
+    """The plane at half the interval excludes its lower endpoint in every unit.
+
+    Parameters
+    ----------
+    width : float
+        Finite positive domain width; cases change physical units without changing unit
+        coordinates.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents physical units from changing normalized half-space labels and scores.
+
+    Dividing coordinate differences by the domain width gives the same normalized deficits
+    in every tested physical unit.
+    """
     region = _defined(Box([0], [width]), (PlanarCut([width / 2], [1], [width]),))
     classification = region.classify([[0], [width / 2], [width]], include_bounding_box=False)
     np.testing.assert_array_equal(classification.is_inside, [False, True, True])
@@ -425,8 +704,19 @@ def test_halfspace_membership_scales_with_its_coordinates(width: float) -> None:
 def test_translated_membership_and_query_rows_keep_local_tolerances() -> None:
     """Translation and an unrelated distant row do not relax a plane test.
 
-    A tolerance scaled by the distant coordinate 1e6 would be about 2e-9. It would
-    accept the first row, which lies 1e-9 outside the plane.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents translation or distant query rows from relaxing local plane tolerance.
+
+    A tolerance scaled by the distant coordinate 1e6 would be about 2e-9. It would accept
+    the first row, which lies 1e-9 outside the plane.
     """
     region = PlanarRegion(
         Box([1000, 0], [1001, 1e6]),
@@ -443,6 +733,17 @@ def test_translated_membership_and_query_rows_keep_local_tolerances() -> None:
 def test_each_cut_anchor_is_inside_its_own_half_space() -> None:
     """An anchor lies on its plane, so the region of that one cut contains it.
 
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents projection roundoff from excluding a cut's own anchor.
+
     The threshold form ``anchor @ w - x @ w`` rounds two different dot products. With this
     seeded fixture, that form excluded 40 of the 200 anchors from their own half-spaces.
     """
@@ -455,7 +756,19 @@ def test_each_cut_anchor_is_inside_its_own_half_space() -> None:
 
 
 def test_projection_outside_the_float_range_is_unavailable() -> None:
-    """The difference 1e308 - (-1e308) = 2e308 exceeds the float64 maximum of 1.8e308."""
+    """The difference 1e308 - (-1e308) = 2e308 exceeds the float64 maximum of 1.8e308.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents unrepresentable projections from returning ordinary membership labels.
+    """
     region = PlanarRegion(Box([-1e308], [1e308]), cuts=(PlanarCut([1e308], [1.0], [1.0]),))
     with pytest.raises(GeometryUnavailableError) as unavailable:
         region.classify([[-1e308]], include_bounding_box=False)
@@ -464,7 +777,23 @@ def test_projection_outside_the_float_range_is_unavailable() -> None:
 
 @pytest.mark.parametrize("width", [1e-16, 1e-9, 1.0])
 def test_redundant_cut_preserves_analytic_interval(width: float) -> None:
-    """A plane behind the lower bound cannot inflate or empty the interval."""
+    """A plane behind the lower bound cannot inflate or empty the interval.
+
+    Parameters
+    ----------
+    width : float
+        Finite positive domain width; cases change physical units without changing unit
+        coordinates.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents redundant planes from changing analytic interval endpoints or length.
+    """
     cut = PlanarCut([-width / 2], [1], [width])
     region = _defined(Box([0], [width]), (cut,))
     vertices, _, length = region.convex_hull()
@@ -474,7 +803,19 @@ def test_redundant_cut_preserves_analytic_interval(width: float) -> None:
 
 
 def test_fixed_slice_keeps_small_free_interval_and_plane_tolerance() -> None:
-    """A fixed coordinate near its plane uses plane tolerance, with physical bounds retained."""
+    """A fixed coordinate near its plane uses plane tolerance, with physical bounds retained.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents fixed slices from losing tiny free intervals or plane tolerance.
+    """
     box = Box([0, 0], [1, 1e-9])
     region = _defined(box, (PlanarCut([0.5, 0], [1, 0], [1, 1]),))
     vertices, _, length = region.convex_hull(tolerance=1e-9, fixed_variables=[0.5 - 1e-12, np.nan])
@@ -486,7 +827,19 @@ def test_fixed_slice_keeps_small_free_interval_and_plane_tolerance() -> None:
 
 
 def test_box_redundancy_is_removed_before_intersection_budget() -> None:
-    """Twenty-four redundant cuts leave the six-dimensional unit box volume one."""
+    """Twenty-four redundant cuts leave the six-dimensional unit box volume one.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents box-redundant planes from exhausting the intersection budget.
+    """
     box = Box(np.zeros(6), np.ones(6))
     cuts = tuple(PlanarCut(-np.ones(6), np.arange(1, 7) + index, np.ones(6)) for index in range(24))
     result = _defined(box, cuts).convex_hull_evidence(maximum_candidates=1000)
@@ -499,9 +852,20 @@ def test_box_redundancy_is_removed_before_intersection_budget() -> None:
 def test_unavailable_hull_does_not_mean_empty_geometry() -> None:
     """A hard work cap gives None geometry while membership remains usable.
 
-    Unavailable change evidence reports no change value, so it cannot certify an unchanged region.
-    The cut x + y >= 1 makes the region convex geometry; an uncut region is a box, which two
-    comparisons describe by its endpoints without any reconstruction work.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents work-limited hulls from being reported as empty or unchanged.
+
+    Unavailable change evidence reports no change value, so it cannot certify an unchanged
+    region. The cut x + y >= 1 makes the region convex geometry; an uncut region is a box,
+    which two comparisons describe by its endpoints without any reconstruction work.
     """
     region = _defined(Box([0, 0], [1, 1]), (PlanarCut([0.5, 0.5], [1.0, 1.0], [1.0, 1.0]),))
     result = region.convex_hull_evidence(maximum_candidates=1)
@@ -519,7 +883,19 @@ def test_unavailable_hull_does_not_mean_empty_geometry() -> None:
 
 
 def test_empty_completed_hull_keeps_zero_measure() -> None:
-    """An infeasible half-space is completed empty geometry rather than unavailable work."""
+    """An infeasible half-space is completed empty geometry rather than unavailable work.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents completed empty hulls from being marked unavailable.
+    """
     region = _defined(Box([0], [1]), (PlanarCut([2], [1], [1]),))
     result = region.convex_hull_evidence()
     assert result.complete and result.status == "complete"
@@ -529,7 +905,23 @@ def test_empty_completed_hull_keeps_zero_measure() -> None:
 
 @pytest.mark.parametrize("width", [1e-16, 1.0, 1e9])
 def test_growth_uses_the_same_fraction_in_every_physical_unit(width: float) -> None:
-    """Ten-percent growth moves [.4, .6] to [.3, .7] in every physical unit."""
+    """Ten-percent growth moves [.4, .6] to [.3, .7] in every physical unit.
+
+    Parameters
+    ----------
+    width : float
+        Finite positive domain width; cases change physical units without changing unit
+        coordinates.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents physical units from changing the fraction used for region growth.
+    """
     box = Box([0], [width])
     region = PlanarRegion(box).generated([[0.4 * width], [0.6 * width]])
     expanded = region.expanded(0.1)
@@ -543,6 +935,17 @@ def test_growth_uses_the_same_fraction_in_every_physical_unit(width: float) -> N
 def test_unit_directions_keep_small_and_large_finite_vectors() -> None:
     """Largest-magnitude scaling keeps each nonzero direction without an absolute cutoff.
 
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents overflow or underflow from discarding finite nonzero directions.
+
     The squares of 1e-300 and 1e308 leave the float64 range, but the scaled rows do not.
     """
     np.testing.assert_allclose(
@@ -554,7 +957,22 @@ def test_unit_directions_keep_small_and_large_finite_vectors() -> None:
 
 @pytest.mark.parametrize("normalization", [-1.0, 0.0, 1.0])
 def test_planar_growth_uses_the_accepted_signed_direction(normalization: float) -> None:
-    """Signed and zero-convention scales retain previously accepted points after growth."""
+    """Signed and zero-convention scales retain previously accepted points after growth.
+
+    Parameters
+    ----------
+    normalization : float
+        Signed cut scale, including zero's documented unit-scale convention.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents signed or zero normalization from reversing outward growth.
+    """
     domain = Box([0.0], [1.0])
     cut = PlanarCut([0.5], [1.0], [normalization])
     region = PlanarRegion(domain).generated([[0.0], [0.5], [1.0]], (cut,))
@@ -571,6 +989,20 @@ def test_applied_proposal_removes_exactly_the_rows_of_its_mask(
     region_type: type[PlanarRegion] | type[CornerRemovalRegion],
 ) -> None:
     """Each trial keeps exactly the current members outside its proposal mask.
+
+    Parameters
+    ----------
+    region_type : type
+        Candidate-region class selected by pytest for the same public behavior.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents applied cuts from removing rows outside their reported proposal masks.
 
     The region already holds one cut, so the current members pass an earlier cut. Continuous
     random rows lie off every boundary, so rounding decides no label.
@@ -603,7 +1035,19 @@ def test_applied_proposal_removes_exactly_the_rows_of_its_mask(
 
 
 def test_planar_update_prunes_with_the_exact_half_space_proof() -> None:
-    """Of x >= 0.4 and x >= 0.2, the proof keeps x >= 0.4, not a finite-evidence choice."""
+    """Of x >= 0.4 and x >= 0.2, the proof keeps x >= 0.4, not a finite-evidence choice.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents finite-evidence pruning from dropping the stronger interval bound.
+    """
     domain = Box([0.0], [1.0])
     region = PlanarRegion(domain).generated(domain.as_array())
     updated = region.updated((PlanarCut([0.4], [1.0], [1.0]), PlanarCut([0.2], [1.0], [1.0])))
@@ -615,9 +1059,19 @@ def test_planar_update_prunes_with_the_exact_half_space_proof() -> None:
 def _cut_square() -> tuple[Box, tuple[PlanarCut, ...], PlanarCut]:
     """Return [0, 1]^2, the square [0.2, 0.8]^2 without its corner x + y > 1.4, and a new cut.
 
-    The cuts are x >= 0.2, x <= 0.8, y >= 0.2, y <= 0.8, and x + y <= 1.4. The new cut
-    y <= 0.55 + 0.25 x keeps y <= 0.75 on the square, so it makes y <= 0.8 redundant. The
-    corner cut still removes the segment from (0.68, 0.72) to (0.8, 0.6).
+    No parameters.
+
+    Returns
+    -------
+    tuple
+        Unit domain box, five cuts defining the clipped square, and the added oblique cut
+        that makes its upper-y cut redundant.
+
+    Notes
+    -----
+    The cuts are x >= 0.2, x <= 0.8, y >= 0.2, y <= 0.8, and x + y <= 1.4. The new cut y <=
+    0.55 + 0.25 x keeps y <= 0.75 on the square, so it makes y <= 0.8 redundant. The corner
+    cut still removes the segment from (0.68, 0.72) to (0.8, 0.6).
     """
     ones = np.ones(2)
     square = (
@@ -631,7 +1085,21 @@ def _cut_square() -> tuple[Box, tuple[PlanarCut, ...], PlanarCut]:
 
 
 def _grid(bounds: Box, count: int) -> np.ndarray:
-    """Return a ``count`` by ``count`` grid of rows over two-variable bounds."""
+    """Return a ``count`` by ``count`` grid of rows over two-variable bounds.
+
+    Parameters
+    ----------
+    bounds : Box
+        Finite box defining the controlled design domain.
+    count : int
+        Nonnegative requested row count or positive grid resolution.
+
+    Returns
+    -------
+    numpy.ndarray
+        Finite matrix with shape (count**2, 2) covering both coordinate intervals, including
+        their endpoints.
+    """
     unit = np.stack(np.meshgrid(*[np.linspace(0.0, 1.0, count)] * 2), axis=-1).reshape(-1, 2)
     return bounds.interpolate(unit)
 
@@ -639,10 +1107,21 @@ def _grid(bounds: Box, count: int) -> np.ndarray:
 def test_stored_redundancy_witnesses_keep_the_cuts_of_a_full_check() -> None:
     """An update that reuses witnesses removes only y <= 0.8, as a check without them does.
 
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents reused redundancy witnesses from changing the full proof's result.
+
     Only an update that adds cuts runs the detailed check. A copy of x >= 0.2
     adds no constraint, but it runs the check, which stores one witness per cut. An evidence
-    refresh without cuts keeps the redundant y <= 0.8. The new cut tightens the proposal box to
-    y <= 0.72, at the corner (0.68, 0.72), but every later update keeps the envelope of
+    refresh without cuts keeps the redundant y <= 0.8. The new cut tightens the proposal box
+    to y <= 0.72, at the corner (0.68, 0.72), but every later update keeps the envelope of
     ``checked``, the box [0.2, 0.8]^2 of its inside grid rows.
     """
     bounds, square, new = _cut_square()
@@ -665,6 +1144,17 @@ def test_stored_redundancy_witnesses_keep_the_cuts_of_a_full_check() -> None:
 def test_pruning_witnesses_prove_each_kept_cut_necessary() -> None:
     """Each witness lies on the kept side of the other cuts and outside its own cut.
 
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents invalid witnesses from justifying retention of unnecessary cuts.
+
     The violation of its own cut is the linear-program minimum: 0.2 for each square side,
     0.15 for x + y <= 1.4 at (0.8, 0.75), and 0.4 for the new cut at (0.2, 1.0).
     """
@@ -685,6 +1175,20 @@ def test_pruning_witnesses_prove_each_kept_cut_necessary() -> None:
 def test_supplied_witness_cannot_keep_a_redundant_cut(point: list[float]) -> None:
     """The new cut excludes the point, y <= 0.8 keeps it, or it lies outside the bounds.
 
+    Parameters
+    ----------
+    point : list
+        Finite design vector supplied as a proposed redundancy witness.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents unchecked supplied witnesses from retaining a redundant cut.
+
     None of these points proves that y <= 0.8 is needed, so pruning still removes that cut.
     """
     bounds, square, new = _cut_square()
@@ -696,6 +1200,17 @@ def test_supplied_witness_cannot_keep_a_redundant_cut(point: list[float]) -> Non
 
 def test_planar_trial_copy_skips_the_redundancy_proof_but_keeps_membership() -> None:
     """A trial copy keeps the redundant y <= 0.8; the full update removes it.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents skipped trial proofs from changing membership or measure ranking.
 
     A redundant cut excludes no point, so both regions classify every row and estimate the
     measure alike.
@@ -714,7 +1229,22 @@ def test_planar_trial_copy_skips_the_redundancy_proof_but_keeps_membership() -> 
 
 @pytest.mark.parametrize("factor", [1e-200, 1.0, 1e200])
 def test_planar_pruning_preserves_rescaled_half_space(factor: float) -> None:
-    """Any finite nonzero normal represents the same analytic half-space."""
+    """Any finite nonzero normal represents the same analytic half-space.
+
+    Parameters
+    ----------
+    factor : float
+        Finite scale or growth factor selected by the controlled case.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents normal rescaling from changing the retained half-space during pruning.
+    """
     bounds = Box([0, 0], [1, 1])
     cut = PlanarCut([0.5, 0], [factor, 0], [1, 1])
     reduced, _ = prune_planar_cuts([cut], bounds)
@@ -726,7 +1256,22 @@ def test_planar_pruning_preserves_rescaled_half_space(factor: float) -> None:
 
 @pytest.mark.parametrize("kind", ["planar", "corner"])
 def test_cut_collections_are_independent_geometry_snapshots(kind: str) -> None:
-    """Changing the caller list cannot alter membership or a cached envelope."""
+    """Changing the caller list cannot alter membership or a cached envelope.
+
+    Parameters
+    ----------
+    kind : str
+        Workflow or geometry kind selected by pytest.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents caller-owned cut collections from mutating stored region geometry.
+    """
     bounds = Box([0], [1])
     if kind == "planar":
         cuts = [PlanarCut([0.5], [1], [1])]
@@ -744,9 +1289,24 @@ def test_cut_collections_are_independent_geometry_snapshots(kind: str) -> None:
 
 @pytest.mark.parametrize("region_type", [PlanarRegion, CornerRemovalRegion])
 def test_update_rejects_corrupt_labels_even_when_geometry_owns_membership(
-    region_type: type,
+    region_type: type[PlanarRegion] | type[CornerRemovalRegion],
 ) -> None:
-    """Cut regions validate supplied labels before deriving geometric membership."""
+    """Cut regions validate supplied labels before deriving geometric membership.
+
+    Parameters
+    ----------
+    region_type : type
+        Candidate-region class selected by pytest for the same public behavior.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents geometric membership from hiding malformed supplied evidence labels.
+    """
     with pytest.raises(ValueError, match="is_inside"):
         region_type(Box([0], [1])).update_candidate_space([[0], [1]], [np.nan, 1])
 
@@ -754,8 +1314,19 @@ def test_update_rejects_corrupt_labels_even_when_geometry_owns_membership(
 def test_region_updates_keep_prior_coordinate_extrema_and_all_new_evidence() -> None:
     """Without cuts, every row is inside, so all-row and inside-row extrema coincide.
 
-    The first four earlier rows hold the coordinate minima and maxima 0.1 and 0.9.
-    The rows (0.4, 0.5) and (0.6, 0.5) bound no coordinate, so an update drops them.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents updates from losing prior extrema or retaining obsolete interior rows.
+
+    The first four earlier rows hold the coordinate minima and maxima 0.1 and 0.9. The rows
+    (0.4, 0.5) and (0.6, 0.5) bound no coordinate, so an update drops them.
     """
 
     bounds = Box(np.zeros(2), np.ones(2))
@@ -773,10 +1344,21 @@ def test_region_updates_keep_prior_coordinate_extrema_and_all_new_evidence() -> 
 def test_corner_generation_vectorization_variant_update_and_growth() -> None:
     """Scalar and vectorized calculations remove the same lower-left corner geometry.
 
-    Both false direction flags remove points below the anchor on every coordinate.
-    A larger lower-left removal makes the earlier smaller corner redundant after update.
-    Diagonal growth moves the anchor toward the removed corner.
-    Its displacement on each axis is 0.1 divided by square root two.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents corner vectorization, updates, or growth from changing their geometry.
+
+    Both false direction flags remove points below the anchor on every coordinate. A larger
+    lower-left removal makes the earlier smaller corner redundant after update. Diagonal
+    growth moves the anchor toward the removed corner. Its displacement on each axis is 0.1
+    divided by square root two.
     """
 
     bounds = Box(np.zeros(2), np.ones(2))
@@ -825,8 +1407,19 @@ def test_corner_generation_vectorization_variant_update_and_growth() -> None:
 def test_corner_growth_keeps_prior_coordinate_extrema_and_moved_copies() -> None:
     """Growth by 0.1 moves each row 0.1 away from and toward the centroid (0.5, 0.5).
 
-    The interior rows (0.4, 0.5) and (0.6, 0.5) are replaced by their moved copies
-    (0.3, 0.5), (0.5, 0.5), and (0.7, 0.5). The four extreme rows stay.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents corner growth from losing extrema or retaining unmoved interior rows.
+
+    The interior rows (0.4, 0.5) and (0.6, 0.5) are replaced by their moved copies (0.3,
+    0.5), (0.5, 0.5), and (0.7, 0.5). The four extreme rows stay.
     """
 
     bounds = Box(np.zeros(2), np.ones(2))
@@ -843,7 +1436,19 @@ def test_corner_growth_keeps_prior_coordinate_extrema_and_moved_copies() -> None
 
 
 def test_corner_shape_flag_and_measure_do_not_touch_global_rng() -> None:
-    """Honor anchor-shape policy and isolate stochastic measure estimation."""
+    """Honor anchor-shape policy and isolate stochastic measure estimation.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents shape policy drift or measure estimation from changing global randomness.
+    """
 
     samples = np.array([[0, 0], [0, 1], [1, 0], [1, 1], [0.4, 0.4]], dtype=float)
     cut = CornerCut(np.array([0.4, 0.4]), np.array([False, False]))
@@ -874,8 +1479,19 @@ def test_corner_shape_flag_and_measure_do_not_touch_global_rng() -> None:
 def test_default_corner_cadence_preserves_empty_geometry() -> None:
     """Opposing open orthants covering the interval remain excluded after pruning.
 
-    Nine refreshes without cuts count nine pruning events. The tenth event, an update that adds
-    a copy of x < 0.6, reaches the default cadence and runs the partition proof.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents scheduled corner pruning from reopening an empty region.
+
+    Nine refreshes without cuts count nine pruning events. The tenth event, an update that
+    adds a copy of x < 0.6, reaches the default cadence and runs the partition proof.
     """
     cuts = (CornerCut([0.6], [False]), CornerCut([0.4], [True]))
     region = CornerRemovalRegion(Box([0], [1])).generated([[0], [1]], cuts, envelope=Box([0], [1]))
@@ -892,8 +1508,22 @@ def test_default_corner_cadence_preserves_empty_geometry() -> None:
 def test_corner_proof_preserves_opposing_cuts_and_budgeted_boundary(maximum_cells: int) -> None:
     """A finite proof cannot delete either side of a retained singleton.
 
-    The opposing open orthants x < 0.5 and x > 0.5 leave only the point 0.5. An update adds a
-    copy of x > 0.5, which dominance removes, and runs the proof. A one-cell cap stops the
+    Parameters
+    ----------
+    maximum_cells : int
+        Explicit positive cell cap, chosen to stop or complete the corner partition proof.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents complete or capped corner proofs from deleting a retained singleton.
+
+    The opposing open orthants x < 0.5 and x > 0.5 leave only the point 0.5. An update adds
+    a copy of x > 0.5, which dominance removes, and runs the proof. A one-cell cap stops the
     proof, and a hundred-cell cap completes it; both keep the point.
     """
     cuts = (CornerCut([0.5], [False]), CornerCut([0.5], [True]))
@@ -913,6 +1543,17 @@ def test_corner_proof_preserves_opposing_cuts_and_budgeted_boundary(maximum_cell
 def test_corner_proof_keeps_a_necessary_open_boundary_cut() -> None:
     """The proof keeps x > 0, which leaves only the point 0, and removes the empty x < 0.
 
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents corner proofs from deleting a necessary open-boundary cut.
+
     Finite anchor evidence could miss the retained boundary point. The partition proof
     classifies the knots 0 and 1 and the midpoint 0.5, so it keeps the boundary cut. The cut
     x < 0 removes no domain point, so the proof removes it.
@@ -930,9 +1571,20 @@ def test_corner_proof_keeps_a_necessary_open_boundary_cut() -> None:
 def test_corner_partition_proof_runs_only_at_updates_that_add_cuts() -> None:
     """The orthant x > 0.5, y > 0.5 is covered by x > 0.5, y < 0.8 and x > 0.4, y > 0.7.
 
-    No cut contains another, so only the partition proof can remove the covered cut. A refresh
-    without cuts keeps it. The next update that adds a cut removes it, and the membership of
-    every grid row equals that of the same update without pruning.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents refresh-only updates from running the cut-addition partition proof.
+
+    No cut contains another, so only the partition proof can remove the covered cut. A
+    refresh without cuts keeps it. The next update that adds a cut removes it, and the
+    membership of every grid row equals that of the same update without pruning.
     """
     bounds = Box([0.0, 0.0], [1.0, 1.0])
     first = CornerCut([0.5, 0.8], [True, False])
@@ -957,7 +1609,19 @@ def test_corner_partition_proof_runs_only_at_updates_that_add_cuts() -> None:
 
 
 def test_candidate_region_constructor_options_are_behavioral() -> None:
-    """Candidate-space numerical, growth, scoring, and pruning options are retained."""
+    """Candidate-space numerical, growth, scoring, and pruning options are retained.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents constructor options from becoming unused numerical or growth settings.
+    """
 
     bounds = Box(np.zeros(2), np.ones(2))
     square = np.array([[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]])
@@ -1044,6 +1708,20 @@ def test_update_keeps_the_envelope_and_labels_rows_by_default_membership(
 ) -> None:
     """New rows (0.1, 0.1) and (0.9, 0.9) lie outside the kept envelope [0.4, 0.6]^2.
 
+    Parameters
+    ----------
+    region_type : type
+        Candidate-region class selected by pytest for the same public behavior.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents outside update evidence from widening the retained envelope.
+
     Outside rows cannot widen the region, and every evidence label equals the membership of
     its row, so both rows are labeled outside.
     """
@@ -1070,7 +1748,27 @@ def test_update_keeps_the_envelope_and_labels_rows_by_default_membership(
 def test_generation_without_an_envelope_or_inside_evidence_raises(
     region: PlanarRegion | CornerRemovalRegion, row: list[float], cut: PlanarCut | CornerCut
 ) -> None:
-    """A cut removes the only row, so no evidence defines where the region is."""
+    """A cut removes the only row, so no evidence defines where the region is.
+
+    Parameters
+    ----------
+    region : PlanarRegion | CornerRemovalRegion
+        Controlled planar or corner-removal region whose generation behavior is checked.
+    row : list
+        Finite coordinate row excluded by the supplied cut, leaving no inside envelope
+        evidence.
+    cut : PlanarCut | CornerCut
+        Planar or corner cut that excludes the only supplied evidence row.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents generation from inventing an envelope without inside evidence.
+    """
     with pytest.raises(ValueError, match="envelope or inside evidence"):
         region.generated([row], (cut,))  # type: ignore[arg-type]
 
@@ -1080,6 +1778,20 @@ def test_boundary_limited_growth_keeps_rows_on_their_rays_and_outside_rows_fixed
     region_type: type[PlanarRegion] | type[CornerRemovalRegion],
 ) -> None:
     """Growth 0.5 moves (0.1, 0.4) away from the centroid (0.5, 0.5) until x reaches zero.
+
+    Parameters
+    ----------
+    region_type : type
+        Candidate-region class selected by pytest for the same public behavior.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents clipped growth rays or outside evidence from creating false boundary rows.
 
     The unit direction is (-0.4, -0.1) / sqrt(0.17). The face x = 0 is 0.1 / 0.9701 = 0.1031
     away, so the row stops at (0, 0.4 - 0.1031 * 0.2425) = (0, 0.375) on its ray. The row
@@ -1097,7 +1809,19 @@ def test_boundary_limited_growth_keeps_rows_on_their_rays_and_outside_rows_fixed
 
 
 def test_planar_growth_moves_each_plane_by_the_growth_rate_in_unit_coordinates() -> None:
-    """The cut x + y >= 5.5 in [0, 10] x [0, 1] moves outward by exactly 0.1 in unit coordinates.
+    """The cut x + y >= 5.5 in [0, 10] x [0, 1] moves outward by exactly 0.1 in unit
+    coordinates.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents anisotropic units from changing planar growth's normal displacement.
 
     With u = x / 10 and v = y, the cut is 10 u + v >= 5.5 with normal m = (10, 1). Its unit
     offset 5.5 / |m| = 0.5473 drops to 0.4473, although the cut normalization (1, 1) is not
@@ -1110,7 +1834,19 @@ def test_planar_growth_moves_each_plane_by_the_growth_rate_in_unit_coordinates()
     grown = region.expanded(0.1)
 
     def unit_offset(moved: PlanarCut) -> float:
-        """Return the plane offset along its unit normal in unit-domain coordinates."""
+        """Return the plane offset along its unit normal in unit-domain coordinates.
+
+        Parameters
+        ----------
+        moved : PlanarCut
+            Planar cut whose offset is measured in the captured domain's unit coordinates.
+
+        Returns
+        -------
+        float
+            Signed scalar offset anchor @ normal / norm(normal), after both vectors are
+            expressed in unit-domain coordinates.
+        """
         normal = moved.direction * domain.lengths
         anchor = domain.unit_coordinates(moved.anchor[None, :])[0]
         return float(anchor @ normal / np.linalg.norm(normal))
@@ -1121,6 +1857,17 @@ def test_planar_growth_moves_each_plane_by_the_growth_rate_in_unit_coordinates()
 
 def test_nearly_parallel_cuts_that_bound_a_narrow_strip_are_both_kept() -> None:
     """The cuts x >= 0.5 and x + 4e-11 y >= 0.5 + 4e-11 differ only near y = 0.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents nearly parallel pruning from widening a narrow retained strip.
 
     At y = 0 the second cut requires x >= 0.5 + 4e-11, so it rejects (0.5 + 2e-11, 0), which
     the first cut accepts. Neither cut is implied by the other, so pruning keeps both.
@@ -1139,9 +1886,20 @@ def test_nearly_parallel_cuts_that_bound_a_narrow_strip_are_both_kept() -> None:
 def test_corner_update_detaches_anchors_with_the_spans_of_the_prior_region() -> None:
     """A detach tolerance of 0.02 of the prior unit spans aligns the anchor 0.95 with 0.96.
 
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents new evidence spans from changing prior-region anchor detachment.
+
     The prior inside evidence spans the unit square. The upper-left removal at (0.95, 0.4)
-    therefore moves to (0.96, 0.4) and removes (0.955, 0.9). The inside rows after the update
-    span only 0.05 in x, a span that would not align these anchors.
+    therefore moves to (0.96, 0.4) and removes (0.955, 0.9). The inside rows after the
+    update span only 0.05 in x, a span that would not align these anchors.
     """
     bounds = Box([0.0, 0.0], [1.0, 1.0])
     corners = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
@@ -1158,7 +1916,19 @@ def test_corner_update_detaches_anchors_with_the_spans_of_the_prior_region() -> 
 def test_planar_variant_score_policy_changes_the_score_but_not_the_labels() -> None:
     """At (0.8, 0.8) both cuts x <= 0.6 and y <= 0.6 have deficit 0.2.
 
-    The default variant score is the Euclidean norm sqrt(0.08); the worst-case scorer gives 0.2.
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents variant ranking policies from changing planar membership labels.
+
+    The default variant score is the Euclidean norm sqrt(0.08); the worst-case scorer gives
+    0.2.
     """
     bounds = Box(np.zeros(2), np.ones(2))
     samples = np.array([[0.0, 0.0], [0.5, 0.5], [1.0, 1.0]])

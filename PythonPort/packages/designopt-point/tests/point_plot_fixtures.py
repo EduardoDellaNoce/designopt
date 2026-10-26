@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.point.methods.bayesian_optimization import (
     BayesianIteration,
@@ -40,8 +41,28 @@ from designopt.point.results import (
 def population_stage_result(kind: str, dimension: int = 2) -> PopulationOptimizationResult:
     """Create two explicit transitions with mixed proposal and survivor masks.
 
-    Literal masks distinguish proposed coordinates from the candidates retained by each
-    generation.
+    Parameters
+    ----------
+    kind : str
+        Stage type: differential_evolution, genetic_algorithm, or particle_swarm.
+    dimension : int
+        Positive number of design coordinates; stage drawing tests normally use two
+        or three.
+
+    Returns
+    -------
+    PopulationOptimizationResult
+        Literal population transitions with aligned objective values and survivor
+        evidence.
+
+    Notes
+    -----
+    Literal masks distinguish proposed coordinates from the candidates retained by
+    each generation.
+
+    The masks are literal drawing evidence, not simulated optimizer decisions. The
+    same six members support two distinct transitions and all three supported stage
+    families.
     """
     problem = OptimizationProblem.from_bounds(
         lambda points: np.sum(points**2, axis=1),
@@ -130,9 +151,32 @@ class ControlledSurrogate:
     """Return known prediction values for isolated drawing routine traces."""
 
     def predict(
-        self, points: object, *, uncertainty_kind: str = "response"
+        self, points: ArrayLike, *, uncertainty_kind: str = "response"
     ) -> GaussianProcessPrediction:
-        """Return zero means and unit deviation aligned with query rows."""
+        """Return zero means and unit deviation aligned with query rows.
+
+        Parameters
+        ----------
+        points : ArrayLike
+            Real query rows, converted to a two-dimensional array. Each row receives one
+            predictive mean and deviation.
+        uncertainty_kind : str
+            Prediction uncertainty label forwarded unchanged; response is the default.
+
+        Returns
+        -------
+        GaussianProcessPrediction
+            One zero mean and unit standard deviation per query row, with the requested
+            uncertainty label.
+
+        Notes
+        -----
+        The prediction is deliberately independent of coordinates. Zero mean and unit
+        deviation make acquisition and uncertainty artists independently predictable.
+
+        The literal output is ``GaussianProcessPrediction(np.zeros(query.shape[0]),
+        np.ones(query.shape[0]), uncertainty_kind=uncertainty_kind)``.
+        """
         query = np.atleast_2d(np.asarray(points, dtype=float))
         return GaussianProcessPrediction(
             np.zeros(query.shape[0]), np.ones(query.shape[0]), uncertainty_kind=uncertainty_kind
@@ -140,11 +184,21 @@ class ControlledSurrogate:
 
 
 def bayesian_stage_result() -> BayesianOptimizationResult:
-    """Create initial design of experiments (DOE) and two distinct acquisition/evaluation trace
-    frames.
+    """Create initial design of experiments (DOE) and two distinct
+    acquisition/evaluation trace frames.
 
-    Keep initial samples separate from later evaluations so each acquisition frame has an
-    unambiguous model context.
+    This function takes no arguments.
+
+    Returns
+    -------
+    BayesianOptimizationResult
+        Initial samples and two acquisition/evaluation transitions with their
+        controlled prediction models.
+
+    Notes
+    -----
+    Keep initial samples separate from later evaluations so each acquisition frame
+    has an unambiguous model context.
     """
     problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 0.25) ** 2,
@@ -197,9 +251,28 @@ def bayesian_stage_result() -> BayesianOptimizationResult:
 
 
 def quadratic_problem(dimension: int, *, constrained: bool = False) -> OptimizationProblem:
-    """Return the sum of squares on [-1, 1] per coordinate, starting at 0.8 in each coordinate.
+    """Return the sum of squares on [-1, 1] per coordinate, starting at 0.8 in each
+    coordinate.
 
-    The constrained form adds the inequality x0 + x1 - 0.75 <= 0 and the equality x0 - x1 = 0.
+    Parameters
+    ----------
+    dimension : int
+        Positive number of design coordinates; stage drawing tests normally use two
+        or three.
+    constrained : bool
+        True adds x0 + x1 <= 0.75 and x0 = x1; this form requires at least two
+        coordinates.
+
+    Returns
+    -------
+    OptimizationProblem
+        Controlled problem with the stated objective, coordinate domain, and
+        optional constraints.
+
+    Notes
+    -----
+    The constrained form adds the inequality x0 + x1 - 0.75 <= 0 and the equality x0
+    - x1 = 0.
     """
     constraints = None
     if constrained:
@@ -221,8 +294,26 @@ def gradient_trace_result(
 ) -> GradientOptimizationResult:
     """Return two gradient steps from 0.8 to 0.5 to 0.2 in every coordinate.
 
-    Both records keep the same two-trial line search. With ``unavailable_objective``, the second
-    trial has no objective value, which represents unavailable evidence rather than zero.
+    Parameters
+    ----------
+    dimension : int
+        Positive number of design coordinates; stage drawing tests normally use two
+        or three.
+    unavailable_objective : bool
+        True stores None for the second line-search trial objective to model
+        unavailable evidence.
+
+    Returns
+    -------
+    GradientOptimizationResult
+        Literal gradient history with known designs, objective values, and
+        derivative evidence.
+
+    Notes
+    -----
+    Both records keep the same two-trial line search. With
+    ``unavailable_objective``, the second trial has no objective value, which
+    represents unavailable evidence rather than zero.
     """
     problem = quadratic_problem(dimension)
     initial = np.full(dimension, 0.8)
@@ -285,7 +376,27 @@ def gradient_trace_result(
 
 
 def population_trace_result(dimension: int = 3) -> PopulationOptimizationResult:
-    """Return two generations that halve, then quarter, a literal three-member population."""
+    """Return two generations that halve, then quarter, a literal three-member
+    population.
+
+    Parameters
+    ----------
+    dimension : int
+        Positive number of design coordinates; stage drawing tests normally use two
+        or three.
+
+    Returns
+    -------
+    PopulationOptimizationResult
+        Literal population transitions with aligned objective values and survivor
+        evidence.
+
+    Notes
+    -----
+    The initial three members include the origin. Halving and quartering preserve
+    its objective zero, which makes the incumbent independent of the surrounding
+    population geometry.
+    """
 
     problem = quadratic_problem(dimension)
     initial = np.vstack(
@@ -331,7 +442,22 @@ def population_trace_result(dimension: int = 3) -> PopulationOptimizationResult:
 
 
 def constrained_trace_result() -> GradientOptimizationResult:
-    """Return the path (0.8, 0.8), (0.5, 0.4), (0.2, 0.2) with literal recorded residuals."""
+    """Return the path (0.8, 0.8), (0.5, 0.4), (0.2, 0.2) with literal recorded
+    residuals.
+
+    This function takes no arguments.
+
+    Returns
+    -------
+    GradientOptimizationResult
+        Literal gradient history with known designs, objective values, and
+        derivative evidence.
+
+    Notes
+    -----
+    For x0 + x1 - 0.75 <= 0 and x0 - x1 = 0, the intermediate residuals are (0.15,
+    0.1); the final residuals are (-0.35, 0).
+    """
 
     problem = quadratic_problem(2, constrained=True)
     initial = np.array([0.8, 0.8])
@@ -368,10 +494,21 @@ def constrained_trace_result() -> GradientOptimizationResult:
 
 
 def sparse_gradient_result() -> OptimizationResult:
-    """Return quarter steps toward the origin from (2, 1) with retained iterations 1, 3, and 6.
+    """Return quarter steps toward the origin from (2, 1) with retained iterations 1,
+    3, and 6.
 
-    Each record keeps its own starting point, so a gap in the history does not hide an origin.
-    The last record keeps one backtracking line-search trial.
+    This function takes no arguments.
+
+    Returns
+    -------
+    OptimizationResult
+        Controlled solve result with its returned design, objective, termination
+        status, and available evidence.
+
+    Notes
+    -----
+    Each record keeps its own starting point, so a gap in the history does not hide
+    an origin. The last record keeps one backtracking line-search trial.
     """
     problem = OptimizationProblem.from_bounds(
         lambda points: np.sum(points**2, axis=1), [2.0, 1.0], [-3.0, -3.0], [3.0, 3.0]
@@ -423,7 +560,26 @@ def sparse_gradient_result() -> OptimizationResult:
 
 
 def two_step_result(problem: OptimizationProblem) -> OptimizationResult:
-    """Return two literal records that move the last coordinate to 0.5 without model evaluation."""
+    """Return two literal records that move the last coordinate to 0.5 without model
+    evaluation.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem with at least one coordinate and a nonempty initial design; the
+        fixture reads its first row without model evaluation.
+
+    Returns
+    -------
+    OptimizationResult
+        Controlled solve result with its returned design, objective, termination
+        status, and available evidence.
+
+    Notes
+    -----
+    Objective values 2, 1, and 0.5 are literal drawing evidence. They need not equal
+    the supplied model, which this fixture must not evaluate.
+    """
     start = problem.initial_design[0]
     end = start.copy()
     end[-1] = 0.5
@@ -446,7 +602,26 @@ def two_step_result(problem: OptimizationProblem) -> OptimizationResult:
 
 
 def single_step_result(dimension: int = 1) -> OptimizationResult:
-    """Return one retained step, numbered 5, from 0.5 to 0.25 in every coordinate."""
+    """Return one retained step, numbered 5, from 0.5 to 0.25 in every coordinate.
+
+    Parameters
+    ----------
+    dimension : int
+        Positive number of design coordinates; stage drawing tests normally use two
+        or three.
+
+    Returns
+    -------
+    OptimizationResult
+        Controlled solve result with its returned design, objective, termination
+        status, and available evidence.
+
+    Notes
+    -----
+    The sum-of-squares values are dimension*0.25 initially and dimension*0.0625
+    finally. Retained iteration five represents a thinned history, not one completed
+    iteration.
+    """
     problem = OptimizationProblem.from_bounds(
         lambda points: np.sum(points**2, axis=1),
         np.full(dimension, 0.5),

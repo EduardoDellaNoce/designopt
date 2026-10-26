@@ -32,8 +32,30 @@ from designopt.xray import XRayRenderPolicy, create_xray_gui
 def _selection_samples(box: Box, count: int, rng: np.random.Generator) -> np.ndarray:
     """Return two literal designs inside the three-variable selection box.
 
-    Different coordinate scales expose confusion between full-design order and projection order.
-    The supplied random generator remains unused because these tests control the candidate rows.
+    Parameters
+    ----------
+    box : Box
+        Supplied sampling box, intentionally ignored because this callback returns fixed
+        controlled rows.
+    count : int
+        Requested sample count, ignored because the controlled sampler always returns its
+        two literal rows.
+    rng : np.random.Generator
+        Supplied random generator, intentionally unused by this fixed-row sampler.
+
+    Returns
+    -------
+    np.ndarray
+        The matrix [[0.25,12.5,125],[0.75,17.5,175]].
+
+    Notes
+    -----
+    Different coordinate scales expose confusion between full-design order and projection
+    order. The supplied random generator remains unused because these tests control the
+    candidate rows.
+
+    The sampler ignores box, count, and rng to isolate full-design order from projection
+    order.
     """
     return np.array([[0.25, 12.5, 125.0], [0.75, 17.5, 175.0]])
 
@@ -41,8 +63,23 @@ def _selection_samples(box: Box, count: int, rng: np.random.Generator) -> np.nda
 def _selection_measures(samples: np.ndarray) -> np.ndarray:
     """Return three raw quantities with manually calculable values for each controlled design.
 
-    Scale the first coordinate by eight, the second by two, and shift the third by 100.
-    The first candidate therefore has raw quantities [2, 25, 25].
+    Parameters
+    ----------
+    samples : np.ndarray
+        Finite real design matrix with one sample per row and the enclosing controlled
+        domain's coordinate width.
+
+    Returns
+    -------
+    np.ndarray
+        Three response columns: 8*x0, 2*x1, and x2-100.
+
+    Notes
+    -----
+    Scale the first coordinate by eight, the second by two, and shift the third by 100. The
+    first candidate therefore has raw quantities [2, 25, 25].
+
+    Finite three-column samples give the first literal row measures [2,25,25].
     """
     return np.column_stack((8 * samples[:, 0], 2 * samples[:, 1], samples[:, 2] - 100))
 
@@ -55,7 +92,25 @@ class _SelectionDeficits:
     """
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Return normalized midpoint deficits and a zero-column physical-feasibility array."""
+        """Return normalized midpoint deficits and a zero-column physical-feasibility array.
+
+        Parameters
+        ----------
+        samples : np.ndarray
+            Finite real design matrix with one sample per row and the enclosing controlled
+            domain's coordinate width.
+
+        Returns
+        -------
+        DesignEvaluation
+            Three dimensionless deficit columns and a zero-column physical-feasibility
+            array.
+
+        Notes
+        -----
+        The midpoint [0.5,15,150] and half-widths [0.5,5,50] give the first controlled row
+        deficits -0.5.
+        """
         deficits = (samples - [0.5, 15, 150]) / [0.5, 5, 50]
         return DesignEvaluation(deficits, np.empty((len(samples), 0)))
 
@@ -63,8 +118,25 @@ class _SelectionDeficits:
 def _selection_domain(*, normalized: bool = False) -> XRayDomain:
     """Build one later projection with three named quantities and deliberately different units.
 
-    Raw functions produce physical measures. An evaluate method supplies normalized deficits.
-    Keep the same quantity metadata in both modes to detect physical-unit labels on deficits.
+    Parameters
+    ----------
+    normalized : bool, optional
+        Whether the controlled domain returns normalized deficits instead of raw physical
+        measures.
+
+    Returns
+    -------
+    XRayDomain
+        A three-variable XRayDomain retaining three quantities and only pair (1,2).
+
+    Notes
+    -----
+    Raw functions produce physical measures. An evaluate method supplies normalized
+    deficits. Keep the same quantity metadata in both modes to detect physical-unit labels
+    on deficits.
+
+    Both modes share unit metadata so tests can detect physical units incorrectly attached
+    to dimensionless deficits.
     """
     return XRayDomain(
         _SelectionDeficits() if normalized else _selection_measures,
@@ -87,8 +159,26 @@ def _selection_domain(*, normalized: bool = False) -> XRayDomain:
 def _displayed_selection_value(text: str, name: str) -> float:
     """Read the numerical value associated with a named field in rendered selection text.
 
-    Allow ordinary or scientific notation and optional unit metadata between the label and value.
-    Tests compare numerical meaning without requiring one complete display-format string.
+    Parameters
+    ----------
+    text : str
+        Rendered selection status containing the requested named numeric field.
+    name : str
+        Displayed field label whose numeric value is required, such as Chord or Mass.
+
+    Returns
+    -------
+    float
+        The parsed finite-format decimal or scientific-notation value for name.
+
+    Notes
+    -----
+    Allow ordinary or scientific notation and optional unit metadata between the label and
+    value. Tests compare numerical meaning without requiring one complete display-format
+    string.
+
+    The regular expression allows intervening unit metadata and rejects an absent field with
+    an assertion.
     """
     match = re.search(rf"\b{re.escape(name)}\b[^=]*=\s*([-+0-9.eE]+)", text)
     assert match is not None, f"missing displayed selection value for {name}"
@@ -98,8 +188,20 @@ def _displayed_selection_value(text: str, name: str) -> float:
 def test_later_projection_selection_shows_clicked_coordinates_and_named_raw_units() -> None:
     """A click on dimensions (1, 2) shows their coordinates and physical quantity units.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
     The nearest literal row is [0.25, 12.5, 125]. Its three raw quantities are [2, 25, 25].
-    The status shows two coordinates and two quantities, while the session retains all columns.
+    The status shows two coordinates and two quantities, while the session retains all
+    columns.
+
+    Regression: selection displaying the wrong projection coordinates or raw units.
     """
     controller = create_xray_gui(
         _selection_domain(), show=False, render_policy=XRayRenderPolicy(render_dpi=40)
@@ -135,9 +237,20 @@ def test_later_projection_selection_shows_clicked_coordinates_and_named_raw_unit
 def test_normalized_selection_shows_dimensionless_deficits_and_retains_all_columns() -> None:
     """Named normalized deficits omit physical units and keep all retained quantity columns.
 
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
     Each first-candidate coordinate lies one-quarter interval below the midpoint boundary.
-    Dividing by the half interval width gives deficits -0.5.
-    There is no raw measure metadata, so the status must identify the dimensionless convention.
+    Dividing by the half interval width gives deficits -0.5. There is no raw measure
+    metadata, so the status must identify the dimensionless convention.
+
+    Regression: normalized deficits being labeled with physical units or losing retained columns.
     """
     controller = create_xray_gui(
         _selection_domain(normalized=True),
@@ -170,12 +283,42 @@ def test_normalized_selection_shows_dimensionless_deficits_and_retains_all_colum
 
 
 def test_nearest_selection_retains_raw_quantity_without_new_evaluation() -> None:
-    """Nearest selection exposes cached raw quantities and effective deficits."""
+    """Nearest selection exposes cached raw quantities and effective deficits.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Two zero raw measures under upper limits one normalize to deficits -1.
+
+    Regression: selection reevaluating the model or losing cached raw measures and deficits.
+    """
     domain = mixed_unit_domain()
     evaluated_rows: list[int] = []
 
     def observed_evaluator(samples: np.ndarray) -> np.ndarray:
-        """Record actual model work before returning the controlled raw quantities."""
+        """Record actual model work before returning the controlled raw quantities.
+
+        Parameters
+        ----------
+        samples : np.ndarray
+            Finite real design matrix with one sample per row and the enclosing controlled
+            domain's coordinate width.
+
+        Returns
+        -------
+        np.ndarray
+            A len(samples)-by-two zero response matrix.
+
+        Notes
+        -----
+        The captured count exposes unintended model work during nearest-sample selection.
+        """
         evaluated_rows.append(len(samples))
         return np.zeros((len(samples), 2))
 
@@ -199,14 +342,45 @@ def test_nearest_selection_retains_raw_quantity_without_new_evaluation() -> None
 
 
 def test_returned_selection_and_observer_rows_have_independent_storage() -> None:
-    """Returned-row writes and observer writes cannot alter retained design/quantity evidence."""
+    """Returned-row writes and observer writes cannot alter retained design/quantity evidence.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Retained selection evidence owns its storage. Each returned row and observer delivery
+    needs a separate mutable copy.
+
+    Regression: caller or observer mutations rewriting retained selection evidence.
+    """
     controller = create_xray_gui(
         parameter_domain(), show=False, render_policy=XRayRenderPolicy(render_dpi=40)
     )
     observed: list[np.ndarray] = []
 
     def edit_observer(row: np.ndarray) -> None:
-        """Mutate this observer's row before the next observer receives its copy."""
+        """Mutate this observer's row before the next observer receives its copy.
+
+        Parameters
+        ----------
+        row : np.ndarray
+            Mutable selected design vector delivered to one observer.
+
+        Returns
+        -------
+        None
+            No value is returned. The supplied mutable row is modified in place.
+
+        Notes
+        -----
+        Each observer should receive its own copy, so this mutation must not reach other
+        observers or retained evidence.
+        """
         row[:] = 99
 
     controller.selection_callbacks.extend((edit_observer, observed.append))
@@ -224,7 +398,22 @@ def test_returned_selection_and_observer_rows_have_independent_storage() -> None
 
 
 def test_canvas_selection_rejects_stale_samples_and_refresh_clears_previous_quantities() -> None:
-    """Registered canvas callbacks select current rows and suppress stale observer delivery."""
+    """Registered canvas callbacks select current rows and suppress stale observer delivery.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A parameter edit changes model inputs; refresh must replace both samples and selection
+    state.
+
+    Regression: stale canvas selection or old quantities surviving refresh.
+    """
     controller = create_xray_gui(
         parameter_domain(), show=False, render_policy=XRayRenderPolicy(render_dpi=40)
     )
@@ -258,12 +447,47 @@ def test_canvas_selection_rejects_stale_samples_and_refresh_clears_previous_quan
 
 
 def test_public_selection_is_suppressed_while_update_job_is_active() -> None:
-    """A retained current sample set cannot deliver observers during background replacement."""
+    """A retained current sample set cannot deliver observers during background replacement.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    An update reserves the model and will replace projection evidence. Delivering selections
+    during that interval would expose unstable state.
+
+    Regression: observers receiving samples while background replacement is active.
+    """
     started, release = Event(), Event()
     blocked = False
 
     def measure(samples: np.ndarray, parameters: np.ndarray) -> np.ndarray:
-        """Hold the requested update until the test releases the unchanged numerical model."""
+        """Hold the requested update until the test releases the unchanged numerical model.
+
+        Parameters
+        ----------
+        samples : np.ndarray
+            Finite real design matrix with one sample per row and the enclosing controlled
+            domain's coordinate width.
+        parameters : np.ndarray
+            Shared nonempty real parameter vector; the first entry supplies the controlled
+            raw response.
+
+        Returns
+        -------
+        np.ndarray
+            One raw response column equal to the first parameter for every sample.
+
+        Notes
+        -----
+        Captured events control concurrency; an unreleased call raises after five seconds
+        rather than hanging the suite.
+        """
         if blocked:
             started.set()
             if not release.wait(5):

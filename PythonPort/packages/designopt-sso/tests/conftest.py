@@ -20,6 +20,8 @@ import pytest
 def close_figures_created_by_the_test() -> Iterator[None]:
     """Close the Matplotlib figures that the current test opened, after success or failure.
 
+    No inputs.
+
     Yields
     ------
     None

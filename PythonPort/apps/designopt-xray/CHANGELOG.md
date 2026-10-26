@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Performance: building or rebuilding the window controls requests one figure draw instead of one per range
+  slider. Under a noninteractive canvas (Agg), a 6-variable window builds in 1.4 s instead of 2.6 s, and a control
+  rebuild takes 0.55 s instead of 2.8 s. Rendered output and slider callbacks do not change. (audit relevance review
+  PERF-03)
+
 - Performance: `XRayController.save` renders the figure once at `export_dpi`. It writes that render as
   `projections.png` and crops each `plot_axis_x-*_y-*.png` image from it. Before, `projections.png` and every
   projection image rendered the whole figure again. In the `xray_session` example (10 projections at 300 dpi),

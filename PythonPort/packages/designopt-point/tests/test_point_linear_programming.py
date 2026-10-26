@@ -22,7 +22,21 @@ from designopt.point.results import OptimizationStatus
 def test_linear_program_honors_constant_bounds_and_inequality() -> None:
     """Check bounded linear programming (LP) results.
 
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
     The coefficient interface returns the known optimum and slacks.
+
+    For 3 - x - 2*y with x + y <= 2 and nonnegative coordinates, spending the entire
+    row allowance on y gives (0, 2) and objective -1.
+
+    Regression: Prevent backend conversion from dropping constants, bounds, or inequalities.
     """
 
     program = LinearProgram(
@@ -40,7 +54,22 @@ def test_linear_program_honors_constant_bounds_and_inequality() -> None:
 
 
 def test_linear_program_reports_infeasible_model() -> None:
-    """Contradictory linear constraints map to the common infeasible state."""
+    """Contradictory linear constraints map to the common infeasible state.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The lower bound x >= 0 contradicts x <= -1. The adapter must preserve that
+    mathematical infeasibility in the common status.
+
+    Regression: Prevent contradictory linear rows from returning successful termination.
+    """
 
     program = LinearProgram(
         linear=np.array([1.0]),
@@ -57,8 +86,19 @@ def test_linear_program_reports_infeasible_model() -> None:
 def test_free_unbounded_lp_retains_its_status() -> None:
     """Missing solver candidates use a finite diagnostic anchor.
 
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
     HiGHS reports one status for the whole solve, so both simplex phase statuses are
     unavailable (None) rather than derived from that one status.
+
+    Regression: Prevent missing candidates from losing unbounded status or inventing phases.
     """
     result = solve_linear_program(LinearProgram(np.array([1.0]), 0.0, Bounds([-np.inf], [np.inf])))
     assert result.status is OptimizationStatus.UNBOUNDED
@@ -69,10 +109,23 @@ def test_free_unbounded_lp_retains_its_status() -> None:
 
 
 def test_highs_and_simplex_report_slack_in_one_layout() -> None:
-    """Both LP solvers return slack [b - A @ x, x - lower, upper - x] at the same optimum.
+    """Both linear program (LP) solvers return slack [b - A @ x, x - lower, upper - x]
+    at the same optimum.
 
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
     Minimizing 3 - x - 2*y with x + y <= 2, 0 <= x <= 2, and y >= 0 gives (0, 2).
-    The slack is 0 for the row, (0, 2) above the lower bounds, and (2, inf) below the upper bounds.
+    The slack is 0 for the row, (0, 2) above the lower bounds, and (2, inf) below
+    the upper bounds.
+
+    Regression: Prevent backend-dependent slack ordering or signs at the same optimum.
     """
     program = LinearProgram(
         linear=np.array([-1.0, -2.0]),
@@ -100,9 +153,21 @@ def test_highs_and_simplex_report_slack_in_one_layout() -> None:
 def test_highs_and_simplex_accept_the_same_free_coordinates() -> None:
     """Lower bounds of -inf make both coordinates free; both solvers reach (-3, 1).
 
-    Minimizing x - y with -x <= 3, x <= 2, and y <= 1 gives x = -3 at the row and y = 1 at the
-    upper bound. The simplex writes each coordinate as the difference of two nonnegative parts.
-    Its result uses the caller's coordinates, with the slack entry x - lower = inf.
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Minimizing x - y with -x <= 3, x <= 2, and y <= 1 gives x = -3 at the row and y
+    = 1 at the upper bound. The simplex writes each coordinate as the difference of
+    two nonnegative parts. Its result uses the caller's coordinates, with the slack
+    entry x - lower = inf.
+
+    Regression: Prevent free-coordinate conversion from changing solutions or bound slacks.
     """
     program = LinearProgram(
         linear=np.array([1.0, -1.0]),
@@ -130,7 +195,22 @@ def test_highs_and_simplex_accept_the_same_free_coordinates() -> None:
 
 
 def test_lp_backend_controls_solve_literal_problem() -> None:
-    """Scoped HiGHS controls retain a known coefficient optimum."""
+    """Scoped HiGHS controls retain a known coefficient optimum.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Minimizing -x on [0, 2] selects the upper endpoint two. Backend controls may
+    change the solve path but not this analytic optimum.
+
+    Regression: Prevent explicit HiGHS controls from breaking a bounded coefficient solve.
+    """
     program = LinearProgram(linear=np.array([-1.0]), constant=0.0, bounds=Bounds([0], [2]))
     result = solve_linear_program(
         program,
@@ -144,7 +224,23 @@ def test_lp_backend_controls_solve_literal_problem() -> None:
 
 
 def test_program_coefficients_are_independent_of_caller_mutation() -> None:
-    """Coefficient models own read-only copies of every retained numerical array."""
+    """Coefficient models own read-only copies of every retained numerical array.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The program retains copies because its coefficients define an immutable
+    mathematical model. Later caller edits must not change which endpoint minimizes
+    that model.
+
+    Regression: Prevent caller mutations from changing retained coefficients or solutions.
+    """
     linear = np.array([1.0])
     matrix = np.array([[1.0]])
     program = LinearProgram(
@@ -178,7 +274,26 @@ def test_program_coefficients_are_independent_of_caller_mutation() -> None:
 
 @pytest.mark.parametrize("quadratic", [False, True])
 def test_program_adapter_retains_objective_and_affine_feasibility(quadratic: bool) -> None:
-    """Replay sees the same inequality/equality evidence as the coefficient model."""
+    """Replay sees the same inequality/equality evidence as the coefficient model.
+
+    Parameters
+    ----------
+    quadratic : bool
+        True adds the identity quadratic term; False tests the linear program
+        adapter. Cases: ``False``, ``True``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Affine feasibility is g <= 0 and h = 0. Quadratic replay adds 0.5*x.T*x while
+    preserving the same inequality and equality rows.
+
+    Regression: Prevent program replay from changing objective values or affine feasibility.
+    """
     kwargs = dict(
         linear=np.array([-1.0, 0.0]),
         constant=2.0,
