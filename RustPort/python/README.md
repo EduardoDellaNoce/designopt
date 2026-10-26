@@ -580,7 +580,7 @@ Workbook input and output preserve values rather than formulas, formatting, macr
 
 Build and install the wheel in an isolated environment.
 From the repository root, run `python -m unittest discover -s RustPort/python/tests -v`.
-Keep behavior output separate from build and static-check output under `artifacts`.
+Keep behavior output separate from build and static-check output under `.artifacts`.
 `qualification/check_sources.py --output PATH` checks discovered annotations and documentation without Git metadata.
 It writes the current component source inventory to the selected evidence path.
 

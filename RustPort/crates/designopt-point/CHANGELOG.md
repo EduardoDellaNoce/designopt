@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Report failed elastic SLP subproblems as `NumericalError` while retaining the complete inner result.
+  Preserve the last accepted observation and keep inner work limits separate from the outer evaluation budget.
+- Include bound-width coordinate scales in simplex final primal-feasibility allowances.
+  Reject material narrow-interval violations and accept residuals within a wide-coordinate allowance.
+  Preserve pivot decisions, exact recession checks, conservative nonfinite checks, and QP qualification.
+  This cross-language tolerance agreement permits larger absolute residuals on wider domains.
+  It does not bound native tableau rounding.
+  Apply the same allowance to actual linear callback residuals. Narrow-domain residuals that previously passed can now reject an optimum.
+  Exclude unrelated zero-coefficient coordinates from row normalization to prevent extreme scales from hiding a violation.
+
 - Add `EvaluationCounts::named_counts` for a shared allocation-free projection of actual and unavailable counters.
 - Own constrained callback applicability in `ConstrainedCallbacks::supports_control`.
   Keep host error messages, callback admission, and numerical behavior unchanged.

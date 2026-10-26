@@ -878,7 +878,7 @@ pub struct ConstrainedOptimizationResult {
     pub curvature_modification_count: usize,
     /// Largest SQP diagonal shift.
     pub maximum_curvature_shift: f64,
-    /// Failed SQP computation, retained without treating its work limit as an outer budget stop.
+    /// Failed SLP or SQP computation, retained without treating its work limit as an outer budget stop.
     pub subproblem_failure: Option<ProgramResult>,
     /// Failed MMA approximation with its final numerical evidence.
     pub mma_subproblem_failure: Option<MmaSubproblemResult>,
@@ -3580,7 +3580,9 @@ fn linear_violation(value: &ModelPoint, derivative: &ModelDerivatives, step: &Ar
         .sum()
 }
 
-/// Run elastic SLP with feasibility steering and actual/predicted merit-ratio acceptance.
+/// Run elastic sequential linear programming (SLP) with feasibility steering and actual/predicted merit-ratio acceptance.
+/// Use physical callbacks and finite move boxes inside the supplied point bounds.
+/// Return the accepted endpoint and retain any failed elastic LP with an outer NumericalError status.
 fn slp_impl(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
@@ -3678,8 +3680,10 @@ fn slp_impl(
                 &mut calls,
             )?;
             let Some(mut candidate) = candidate else {
-                status = result.status;
-                failed = Some(result);
+                // Elastic slacks ensure feasibility; finite moves bound its minimum.
+                // An inner work limit is a step-computation failure, not an outer budget stop.
+                status = OptimizationStatus::NumericalError;
+                failed = Some((iteration, result));
                 break 'outer;
             };
             let mut result = result;
@@ -3694,8 +3698,8 @@ fn slp_impl(
                     &mut calls,
                 )?;
                 let Some(best) = best else {
-                    status = best_result.status;
-                    failed = Some(best_result);
+                    status = OptimizationStatus::NumericalError;
+                    failed = Some((iteration, best_result));
                     break 'outer;
                 };
                 let best_violation = linear_violation(value, &derivative, &best);
@@ -3726,8 +3730,8 @@ fn slp_impl(
                         &mut calls,
                     )?;
                     let Some(next) = next else {
-                        status = r.status;
-                        failed = Some(r);
+                        status = OptimizationStatus::NumericalError;
+                        failed = Some((iteration, r));
                         break 'outer;
                     };
                     candidate = next;
@@ -3896,7 +3900,16 @@ fn slp_impl(
     result.initial_objective_value = initial_objective;
     result.objective_value = result.objective_value.or(initial_objective);
     result.stationarity_threshold = threshold;
-    result.subproblem_failure = failed;
+    if let Some((iteration, failure)) = failed {
+        if result.status == OptimizationStatus::NumericalError {
+            result.message = format!(
+                "SLP subproblem failed at iteration {iteration}: {}: {}",
+                failure.status.as_str(),
+                failure.message
+            );
+        }
+        result.subproblem_failure = Some(failure);
+    }
     Ok(result)
 }
 
@@ -4547,6 +4560,9 @@ fn sqp_impl(
 /// Feasibility steering increases exact-penalty weights when the current design is infeasible.
 /// Actual/predicted merit ratios adapt finite move boxes. A final feasible-direction LP qualifies convergence.
 /// Infinite global bounds are valid when relative moves or a custom callback produce a finite move box.
+/// A failed elastic LP returns NumericalError at the last accepted design.
+/// Its finite move box bounds the minimum, and nonnegative slack variables ensure feasibility.
+/// The result's subproblem_failure retains the failed LP status and message, including independent work limits.
 pub fn sequential_linear_programming(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,

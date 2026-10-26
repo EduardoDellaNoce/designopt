@@ -526,6 +526,6 @@ Empty sample populations retain NaN ratios. Membership arrays need not form mutu
 ## Qualification
 
 Run `cargo test -p designopt-core` from `RustPort` with the toolchain environment in `../../PORTING.md`.
-Behavior tests live in `tests`. Historical result logs live under `artifacts/2026-10-22_rust-port/core`.
-Continuation checks live under `artifacts/2026-10-22_rust-parity-continuation/core`.
+Behavior tests live in `tests`. Historical result logs live under `.artifacts/2026-10-22_rust-port/core`.
+Continuation checks live under `.artifacts/2026-10-22_rust-parity-continuation/core`.
 This crate does not yet claim full PythonPort feature parity.

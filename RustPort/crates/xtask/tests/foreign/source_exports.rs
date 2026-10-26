@@ -27,7 +27,7 @@ impl Fixture {
             .unwrap_or_else(env::temp_dir);
         let output = target
             .ancestors()
-            .find(|path| path.file_name().is_some_and(|name| name == "artifacts"))
+            .find(|path| path.file_name().is_some_and(|name| name == ".artifacts"))
             .unwrap_or(&target);
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -115,7 +115,7 @@ impl Fixture {
                 .canonicalize()
                 .expect("workspace path"),
             &self.inventory,
-            &self.root.join("artifacts/source-snapshot"),
+            &self.root.join(".artifacts/source-snapshot"),
         )
     }
 }

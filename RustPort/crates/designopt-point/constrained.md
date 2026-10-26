@@ -194,6 +194,15 @@ At an infeasible design, SLP also solves a violation-only LP.
 It raises the weight by ten, at most ten times, until restoration and merit decrease are sufficient.
 This feasibility steering permits progress through infeasible physical endpoints.
 
+A failed elastic LP stops SLP with `NumericalError` at the last accepted design.
+This rule includes the merit LP, violation-only LP, and reweighted merit LPs.
+Nonnegative slack variables make each model feasible. Finite move bounds keep its minimum bounded.
+A failed solve therefore indicates a step-computation failure, including an inner pivot or evaluation limit.
+It does not exhaust the outer physical callback budget.
+`subproblem_failure` retains the complete failed `ProgramResult`, including its own status and message.
+The outer message identifies the failed iteration and inner status.
+Accepted observations, completed history, and physical callback counts retain their usual meaning.
+
 SLP accepts an actual/predicted merit-reduction ratio of at least `0.1`.
 It expands the move allowance at ratios of at least `0.75`.
 It contracts the allowance at ratios below `0.25`.

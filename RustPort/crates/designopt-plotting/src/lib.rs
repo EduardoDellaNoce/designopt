@@ -43,6 +43,7 @@ pub use scene::{
     Camera3d, Label3d, Line3d, Point3d, Scene3d, Triangle3d, isosurface_scene, scene3d_svg,
 };
 use std::fmt::Write;
+use std::io::Write as _;
 pub use truss_diagnostic::{TrussData, TrussPlotOptions, truss_diagnostic_svg};
 
 /// Linear Cartesian plot appearance and resource limits.
@@ -119,10 +120,30 @@ pub struct SvgPlot {
 }
 
 impl SvgPlot {
-    /// Write SVG text to a caller-owned path. Parent directories must already exist.
+    /// Publish the complete SVG text at a caller-owned path. Parent directories must already exist.
+    /// Return an error if temporary writing or publication fails. Handled failures preserve the old destination.
+    /// Write a unique temporary sibling first, then replace the destination directory entry.
+    /// An existing symbolic link is replaced; its target is unchanged. Failed temporary files are removed on drop.
+    /// This does not provide crash durability or coordinate concurrent writers.
     pub fn write(&self, path: impl AsRef<std::path::Path>) -> Result<()> {
-        std::fs::write(path, &self.svg)
-            .map_err(|e| DesignOptError::Io(format!("write SVG plot: {e}")))
+        let path = path.as_ref();
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        // A sibling uses the same filesystem. Creating it never creates a missing parent directory.
+        let mut temporary = tempfile::Builder::new()
+            .prefix(".designopt-svg-")
+            .tempfile_in(parent)
+            .map_err(|error| DesignOptError::Io(format!("stage SVG plot: {error}")))?;
+        temporary
+            .write_all(self.svg.as_bytes())
+            .map_err(|error| DesignOptError::Io(format!("write SVG plot: {error}")))?;
+        // Publish only completed bytes. A persistence error still owns and removes the temporary file.
+        temporary
+            .persist(path)
+            .map(|_| ())
+            .map_err(|error| DesignOptError::Io(format!("publish SVG plot: {error}")))
     }
 }
 

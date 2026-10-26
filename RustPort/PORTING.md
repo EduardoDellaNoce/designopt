@@ -55,10 +55,10 @@ Do not add stubs that report unsupported methods as successful implementations.
 
 Rust executables are in `C:\Users\del\.cargo\bin`; prepend this folder to the process PATH.
 Set `CARGO_HOME` to the repository root's ignored `.cargo-home` while fetching and building here.
-Set `CARGO_TARGET_DIR` to the repository's `artifacts/2026-10-22_rust-port/build` folder.
+Set `CARGO_TARGET_DIR` to the repository's `.artifacts/2026-10-22_rust-port/build` folder.
 The installed stable compiler is Rust 1.99.1 for `x86_64-pc-windows-msvc`.
 Visual C++ Build Tools are installed. Do not install or modify system toolchains.
-Store test output in your own subfolder of `artifacts/2026-10-22_rust-port`.
+Store test output in your own subfolder of `.artifacts/2026-10-22_rust-port`.
 Do not run workspace-wide formatting while other agents are editing files.
 Create complete new modules before exporting them from `lib.rs`.
 Prepare new crates outside the workspace glob before moving their complete source into `crates`.

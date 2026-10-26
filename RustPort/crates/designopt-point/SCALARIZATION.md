@@ -59,6 +59,6 @@ Optional selected-term diagnostics do not change numerical acceptance or scores.
 
 Use the installed compiler and repository Cargo paths from `../../PORTING.md`.
 Run `cargo test --offline --manifest-path RustPort/Cargo.toml -p designopt-point --test scalarization_behavior` from the repository root.
-Keep behavior, static, and documentation results separate under `artifacts/2026-10-22_rust-port/point`.
+Keep behavior, static, and documentation results separate under `.artifacts/2026-10-22_rust-port/point`.
 
 Copyright 2026 Eduardo Rodrigues Della Noce. SPDX-License-Identifier: MIT OR Apache-2.0.

@@ -342,7 +342,7 @@ Use a compiler that supports the selected standard. Release qualification used M
 From the repository root on Windows:
 
 ```powershell
-$designoptCmakeRoot = Join-Path $PWD ('artifacts/' + (Get-Date -Format 'yyyy-MM-dd-HH-mm-ss') + '_cpp-standards-qualification')
+$designoptCmakeRoot = Join-Path $PWD ('.artifacts/' + (Get-Date -Format 'yyyy-MM-dd-HH-mm-ss') + '_cpp-standards-qualification')
 foreach ($designoptStandard in @(17, 20)) {
     $designoptCmakeOutput = Join-Path $designoptCmakeRoot "cpp$designoptStandard"
     New-Item -ItemType Directory -Path $designoptCmakeOutput -ErrorAction Stop | Out-Null
@@ -383,7 +383,7 @@ These commands prepare separate object and executable outputs in a dated artifac
 ```powershell
 $designoptCpp = Join-Path $PWD 'RustPort/cpp'
 $designoptNative = Join-Path $PWD 'RustPort/target/release'
-$designoptOutput = Join-Path $PWD ('artifacts/' + (Get-Date -Format 'yyyy-MM-dd-HH-mm-ss') + '_cpp-qualification')
+$designoptOutput = Join-Path $PWD ('.artifacts/' + (Get-Date -Format 'yyyy-MM-dd-HH-mm-ss') + '_cpp-qualification')
 New-Item -ItemType Directory -Path $designoptOutput | Out-Null
 $designoptFlags = @('/nologo', '/std:c++17', '/W4', '/permissive-', '/EHsc', '/utf-8',
     "/I$designoptCpp/include", "/I$PWD/RustPort/crates/designopt-capi/include")

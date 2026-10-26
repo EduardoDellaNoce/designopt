@@ -554,6 +554,7 @@ dependencies = [
  "designopt-core",
  "ndarray",
  "quick-xml 0.39.4",
+ "tempfile",
 ]
 
 [[package]]

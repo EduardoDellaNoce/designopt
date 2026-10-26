@@ -163,6 +163,100 @@ fn dependent_equalities_do_not_prevent_linear_feasibility() {
     assert!(result.phase_one_iterations > 0);
 }
 
+/// Reject a tiny-box candidate that violates an original row by a material fraction of the coordinate width.
+/// Inputs are equality and inequality versions of an impossible one-variable model on [0, 1e-12].
+/// Return no value. Assertions require failed final feasibility after bound restoration.
+#[test]
+fn simplex_final_feasibility_rejects_violations_relative_to_a_narrow_coordinate() {
+    let width = 1e-12;
+    for equality in [false, true] {
+        let mut program = LinearProgram::new(
+            array![0.0],
+            ProgramBounds::new(array![0.0], array![width]).unwrap(),
+        )
+        .unwrap();
+        program.constraints = if equality {
+            LinearConstraints::new(
+                ndarray::Array2::zeros((0, 1)),
+                array![],
+                array![[1.0]],
+                array![2.0 * width],
+            )
+        } else {
+            LinearConstraints::new(
+                array![[-1.0]],
+                array![-2.0 * width],
+                ndarray::Array2::zeros((0, 1)),
+                array![],
+            )
+        }
+        .unwrap();
+        let options = SimplexOptions::default();
+        let result = solve_linear_program(&program, &options).unwrap();
+        assert!(!result.success, "equality={equality}: {result:?}");
+        assert_eq!(
+            result.feasible,
+            Some(false),
+            "equality={equality}: {result:?}"
+        );
+        assert!(result.evidence.primal_residual > options.feasibility_tolerance);
+    }
+}
+
+/// Accept equation rounding that lies within the coordinate-width allowance.
+/// Input is the zero-objective equation 49*x=1 on [0,100], with a 1e-18 feasibility tolerance.
+/// Return no value. Assertions require the rounded equation to pass final numerical feasibility.
+#[test]
+fn simplex_final_feasibility_accepts_row_roundoff_within_the_coordinate_scale() {
+    let mut program = LinearProgram::new(
+        array![0.0],
+        ProgramBounds::new(array![0.0], array![100.0]).unwrap(),
+    )
+    .unwrap();
+    program.constraints = LinearConstraints::new(
+        ndarray::Array2::zeros((0, 1)),
+        array![],
+        array![[49.0]],
+        array![1.0],
+    )
+    .unwrap();
+    let options = SimplexOptions {
+        feasibility_tolerance: 1e-18,
+        ..SimplexOptions::default()
+    };
+    let result = solve_linear_program(&program, &options).unwrap();
+    let residual = (49.0 * result.point[0] - 1.0).abs();
+    assert!(residual > options.feasibility_tolerance);
+    assert!(result.success, "{}: {:?}", result.message, result.evidence);
+    assert_eq!(result.feasible, Some(true));
+    assert!(result.evidence.primal_residual <= options.feasibility_tolerance);
+}
+
+/// Keep a finite feasible origin qualified when coordinate-scale sums exceed the floating-point range.
+/// Input is the zero objective with x1+x2<=1 on [-1e308,1e308]^2.
+/// Return no value. Assertions require finite primal evidence and an optimal feasible result.
+#[test]
+fn simplex_final_feasibility_normalizes_huge_finite_coordinate_allowances() {
+    let mut program = LinearProgram::new(
+        array![0.0, 0.0],
+        ProgramBounds::new(array![-1e308, -1e308], array![1e308, 1e308]).unwrap(),
+    )
+    .unwrap();
+    program.constraints = LinearConstraints::new(
+        array![[1.0, 1.0]],
+        array![1.0],
+        ndarray::Array2::zeros((0, 2)),
+        array![],
+    )
+    .unwrap();
+    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    assert!(result.success, "{}: {:?}", result.message, result.evidence);
+    assert_eq!(result.status, OptimizationStatus::Optimal);
+    assert_eq!(result.feasible, Some(true));
+    assert_eq!(result.point, array![0.0, 0.0]);
+    assert!(result.evidence.primal_residual.is_finite());
+}
+
 /// Require a separating certificate for inconsistent affine rows and an improving ray for unbounded rows.
 #[test]
 fn linear_infeasible_and_unbounded_outcomes_are_distinct() {

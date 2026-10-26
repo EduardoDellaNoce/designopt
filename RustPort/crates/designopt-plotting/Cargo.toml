@@ -9,6 +9,7 @@ authors.workspace = true
 [dependencies]
 designopt-core = { path = "../designopt-core" }
 ndarray.workspace = true
+tempfile = "3"
 
 [dev-dependencies]
 quick-xml = "0.39"

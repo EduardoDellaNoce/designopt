@@ -191,6 +191,112 @@ fn callback_candidate_qualification_rejects_a_false_model_optimum_and_counts_its
     }
 }
 
+/// Apply the same coordinate-scale allowance to the recovered linear model and the real affine callback.
+/// Input is the zero objective with 49*x=1 on [0,100], using a 1e-18 feasibility tolerance.
+/// Return no value. Assertions require agreement despite a nonzero represented equation residual.
+#[test]
+fn linear_callback_final_feasibility_matches_simplex_coordinate_scale() {
+    let mut objective = |points: ArrayView2<'_, f64>| -> Result<FunctionEvaluation> {
+        Ok(FunctionEvaluation::single(Array2::zeros((
+            points.nrows(),
+            1,
+        ))))
+    };
+    let mut constraints = |points: ArrayView2<'_, f64>| -> Result<FunctionEvaluation> {
+        Ok(FunctionEvaluation {
+            values: vec![
+                Array2::zeros((points.nrows(), 0)),
+                points.mapv(|x| 49.0 * x - 1.0),
+            ],
+            metadata: BTreeMap::new(),
+        })
+    };
+    let bounds = ProgramBounds::new(array![0.0], array![100.0]).unwrap();
+    let options = SimplexOptions {
+        feasibility_tolerance: 1e-18,
+        ..SimplexOptions::default()
+    };
+    let result = solve_linear_program_callbacks(
+        &mut objective,
+        Some(&mut constraints),
+        array![50.0].view(),
+        &bounds,
+        &CallbackProgramOptions::default(),
+        &options,
+    )
+    .unwrap();
+    let solution = result.solver_result.unwrap();
+    let qualification = result.final_qualification.unwrap();
+    assert!(qualification.equality[0].abs() > options.feasibility_tolerance);
+    assert!(qualification.feasible, "{qualification:?}");
+    assert!(
+        solution.success,
+        "{}: {:?}",
+        solution.message, solution.evidence
+    );
+    assert_eq!(solution.feasible, Some(true));
+    assert_eq!(qualification.counts.rows, 1);
+    assert_eq!(qualification.counts.batches, 1);
+}
+
+/// Reject a material callback residual when an unrelated coordinate has extreme finite bounds.
+/// Input uses x0 in [-MAX,MAX], x1 in [0,1e-8], and the recovered equation 1e8*x1=0.5.
+/// A quadratic callback term vanishes at the recovery probes and adds 1e-8 at the model solution.
+/// Return no value. Assertions require the final callback check to withdraw success and feasibility.
+#[test]
+fn unrelated_extreme_bounds_cannot_hide_a_linear_callback_violation() {
+    let width = 1e-8;
+    let mut objective = |points: ArrayView2<'_, f64>| -> Result<FunctionEvaluation> {
+        Ok(FunctionEvaluation::single(Array2::zeros((
+            points.nrows(),
+            1,
+        ))))
+    };
+    let mut constraints = |points: ArrayView2<'_, f64>| -> Result<FunctionEvaluation> {
+        let equality = Array2::from_shape_fn((points.nrows(), 1), |(i, _)| {
+            let coordinate = points[(i, 1)] / width;
+            let departure = (coordinate - 0.125) * (coordinate - 0.25) / (0.375 * 0.25);
+            1e8 * points[(i, 1)] - 0.5 + 1e-8 * departure
+        });
+        Ok(FunctionEvaluation {
+            values: vec![Array2::zeros((points.nrows(), 0)), equality],
+            metadata: BTreeMap::new(),
+        })
+    };
+    let bounds = ProgramBounds::new(array![-f64::MAX, 0.0], array![f64::MAX, width]).unwrap();
+    let callback_options = CallbackProgramOptions {
+        probes: CoefficientProbeOptions {
+            center: Some(array![0.0, width / 8.0]),
+            scale: Some(array![1.0, width / 8.0]),
+            ..Default::default()
+        },
+        validate_model: false,
+        ..Default::default()
+    };
+    let options = SimplexOptions::default();
+    let result = solve_linear_program_callbacks(
+        &mut objective,
+        Some(&mut constraints),
+        array![0.0, width / 8.0].view(),
+        &bounds,
+        &callback_options,
+        &options,
+    )
+    .unwrap();
+    let solution = result.solver_result.unwrap();
+    let qualification = result.final_qualification.unwrap();
+    let allowance = options.feasibility_tolerance * (0.5 + 1e8 * (solution.point[1].abs() + width));
+    assert!((qualification.equality[0] - 1e-8).abs() < 1e-15);
+    assert!(qualification.equality[0].abs() > allowance);
+    assert!(!qualification.feasible, "{qualification:?}");
+    assert!(!solution.success);
+    assert_eq!(solution.feasible, Some(false));
+    assert_eq!(
+        solution.status,
+        designopt_point::OptimizationStatus::Infeasible
+    );
+}
+
 /// A callback-program tolerance of zero is invalid even when sampled validation is disabled.
 #[test]
 fn callback_validation_controls_fail_before_model_work() {

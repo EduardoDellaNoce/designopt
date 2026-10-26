@@ -24,7 +24,7 @@ Use the existing compiler described in [the porting contract](../../PORTING.md#l
 $repo = (Get-Location).Path
 $env:PATH = 'C:\Users\del\.cargo\bin;' + $env:PATH
 $env:CARGO_HOME = Join-Path $repo '.cargo-home'
-$env:CARGO_TARGET_DIR = Join-Path $repo 'artifacts/2026-10-22_rust-port/build'
+$env:CARGO_TARGET_DIR = Join-Path $repo '.artifacts/2026-10-22_rust-port/build'
 cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin tutorial_01_system_mapping
 ```
 
@@ -39,7 +39,7 @@ This option saves self-contained scalable vector graphics (SVG) files without op
 For example:
 
 ```powershell
-cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin tutorial_02_box_solution_space -- --diagnostics --output artifacts/2026-10-22_rust-port/examples/my-box
+cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin tutorial_02_box_solution_space -- --diagnostics --output .artifacts/2026-10-22_rust-port/examples/my-box
 ```
 
 Ordinary SVG lesson files overwrite the same named plot in the chosen output directory.
@@ -304,7 +304,7 @@ Reducing an evaluation budget, candidate pool, or measure sample count can chang
 ## Local verification
 
 Keep behavior tests, static checks, and package qualification separate.
-Store logs and generated output under the ignored `artifacts/2026-10-22_rust-port/examples` directory.
+Store logs and generated output under the ignored `.artifacts/2026-10-22_rust-port/examples` directory.
 From the repository root, with the environment above:
 
 ```powershell
@@ -321,7 +321,7 @@ Run a representative analytic path:
 cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin tutorial_01_system_mapping
 cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin tutorial_06_point_optimization
 cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin application_truss
-cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin application_xray -- --output artifacts/2026-10-22_rust-port/examples/my-xray
+cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin application_xray -- --output .artifacts/2026-10-22_rust-port/examples/my-xray
 ```
 
 Do not enable the optional X-Ray GUI feature during automated qualification.

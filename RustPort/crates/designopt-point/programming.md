@@ -151,7 +151,10 @@ Solver statuses and certificates concern that recovered model. They do not estab
 Recovery counts and validation counts remain separate, with both actual design rows and callback batch calls.
 The coefficient solver itself performs no original callback calls.
 After a solve, the wrapper observes the real constraint callback once at the returned candidate.
-The residual allowance is `tolerance * (1 + abs(rhs) + abs(matrix) * abs(point))`.
+Linear callback qualification uses the same coordinate-scale row allowance as native simplex.
+Its allowance is `tolerance * (abs(rhs) + abs(matrix) * (abs(point) + coordinate_scale))`.
+Quadratic callback qualification retains `tolerance * (1 + abs(rhs) + abs(matrix) * abs(point))`.
+The linear check normalizes row and coordinate terms before summation, as the native simplex check does.
 Changed output widths, row counts, or NaN residuals remain callback errors.
 A violated callback withdraws feasibility and success. An `Optimal` candidate becomes `Infeasible`.
 `final_qualification` retains those actual residuals and its one-row, one-batch work count.
@@ -222,6 +225,28 @@ A zero limit is valid. It can return an already qualified basis without taking a
 Otherwise, it returns `MaxIterations` when another pivot is required.
 `phase_one_iterations` includes artificial-basis cleanup.
 `phase_one_objective` stores the final artificial-variable sum when Phase I was required.
+
+Final finite-point feasibility includes a coordinate scale `s[j]` for each variable.
+Use the positive finite bound width. If finite endpoint subtraction overflows, use the maximum endpoint magnitude.
+Use one for fixed or unbounded coordinates.
+Each affine row uses the allowance `t * (abs(rhs) + sum(abs(A[j]) * (abs(x[j]) + s[j])))`.
+Each finite bound uses `t * (s[j] + abs(bound[j]) + abs(x[j]))`.
+Here `t` is `feasibility_tolerance`. Equality residuals use absolute values; inequalities use positive violations.
+These scales define a unit-consistent tolerance agreement with the Python simplex.
+They do not bound native tableau rounding error.
+Native split-variable columns remain in caller units. Only constraint rows receive maximum-magnitude normalization.
+Wide intervals make final qualification more permissive. Narrow intervals make it stricter than the previous unit-floor rule.
+A wide interval can therefore accept a physical residual larger than native rounding error.
+This agreement changes finite-point qualification without changing pivot decisions or endpoint restoration.
+The native linear solver and its linear callback check share the same allowance calculation.
+They normalize row coefficients and coordinate terms before multiplying and summing them.
+This keeps the comparison finite when an unnormalized allowance would overflow.
+An infinite allowance never acts as proof of feasibility. Nonfinite candidates and row values remain unqualified.
+
+Downstream linear consumers inherit this tolerance agreement.
+These include sequential linear programming elastic subproblems, feasible-direction stationarity subproblems, and region geometry and cut lifecycle solves.
+Quadratic feasibility preparation also uses the linear solver, so its preparation success gate changes indirectly.
+The restored quadratic candidate still passes the unchanged quadratic endpoint checks.
 
 Positive artificial mass alone does not trigger an infeasible result.
 The solver also checks a numerical separating certificate.
@@ -373,7 +398,8 @@ Retained working-set history uses the compact finite-bound layout instead.
 `KktEvidence` stores Karush-Kuhn-Tucker residuals.
 These combine primal feasibility, gradient balance, multiplier signs, and complementary slackness.
 Complementary slackness requires each multiplier times its unused inequality allowance to vanish.
-Residuals divide by one plus the magnitudes of their defining terms.
+Quadratic primal residuals and all optimality residuals divide by one plus their defining term magnitudes.
+Simplex primal residuals use the coordinate-scale allowances described under Native two-phase simplex.
 The feasibility and optimality tolerances therefore qualify relative original-model evidence.
 Bound residuals scale both finite operands before subtraction and addition.
 This prevents large finite violations from disappearing through an infinite denominator or a discarded NaN.
@@ -482,13 +508,16 @@ Constraint row scaling does not eliminate the need for meaningful variable units
 
 Focused behavioral tests reside in `tests/programming_behavior.rs` and `tests/least_squares_behavior.rs`.
 They cover analytic optima, multiplier signs, dependent equations, phase-I infeasibility, and recession rays.
+Simplex cases also reject material narrow-interval violations and accept row rounding within a wide coordinate allowance.
+They retain feasible finite candidates when coordinate allowance sums exceed the floating-point range.
+Callback cases check that native and observed linear residuals use the same coordinate-scale allowance.
 They also cover degeneracy, tiny positive curvature, rank-deficient residuals, hard budgets, and false-success prevention.
 Audit regressions cover fixed bounds near 1e308, unresolved positive curvature, and represented small Newton steps.
 They also cover nearly dependent equality/inequality rows and valid exact affine recession directions in both solvers.
 Contradictory affine rows test that approximate feasible origins never establish unboundedness in either solver.
-Local qualification logs reside under `artifacts/2026-10-22_rust-port/programming` at the repository root.
-Continuation callback recovery checks reside under `artifacts/2026-10-22_rust-parity-continuation/programming`.
-Reviewed geometry and severe-scale arithmetic repairs use `artifacts/2026-10-22_rust-parity-continuation/programming-p2-repairs`.
+Local qualification logs reside under `.artifacts/2026-10-22_rust-port/programming` at the repository root.
+Continuation callback recovery checks reside under `.artifacts/2026-10-22_rust-parity-continuation/programming`.
+Reviewed geometry and severe-scale arithmetic repairs use `.artifacts/2026-10-22_rust-parity-continuation/programming-p2-repairs`.
 
 ## Change record — 22 October 2026
 

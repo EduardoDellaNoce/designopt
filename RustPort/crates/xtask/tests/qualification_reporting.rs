@@ -21,7 +21,7 @@ impl Fixture {
         // Keep nested linker paths short without changing any system long-path setting.
         let output = target
             .ancestors()
-            .find(|path| path.file_name().is_some_and(|name| name == "artifacts"))
+            .find(|path| path.file_name().is_some_and(|name| name == ".artifacts"))
             .unwrap_or(&target);
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -33,7 +33,7 @@ impl Fixture {
             std::thread::current().id()
         ));
         fs::create_dir_all(root.join("RustPort")).expect("create test workspace");
-        fs::create_dir(root.join("artifacts")).expect("create artifact root");
+        fs::create_dir(root.join(".artifacts")).expect("create artifact root");
         fs::write(
             root.join("RustPort/Cargo.toml"),
             "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n",
@@ -64,7 +64,7 @@ impl Fixture {
             .arg("--manifest-path")
             .arg(self.root.join("RustPort/Cargo.toml"))
             .arg("--artifacts")
-            .arg(self.root.join("artifacts").join(folder))
+            .arg(self.root.join(".artifacts").join(folder))
             .arg("--offline")
             .arg("--cargo")
             .arg(env!("CARGO"))
@@ -79,7 +79,7 @@ impl Fixture {
         serde_json::from_slice(
             &fs::read(
                 self.root
-                    .join("artifacts")
+                    .join(".artifacts")
                     .join(folder)
                     .join("results.json"),
             )
@@ -178,7 +178,7 @@ fn explicit_target_directory_receives_cargo_products_and_is_reported() {
         "/// Report successful headless execution.\nfn main() { println!(\"target override binary ran\"); }\n",
     )
     .expect("write headless fixture binary");
-    let target = fixture.root.join("artifacts/short-build");
+    let target = fixture.root.join(".artifacts/short-build");
     let output = fixture.execute(
         "test",
         "target-override",
@@ -213,7 +213,7 @@ fn explicit_target_directory_receives_cargo_products_and_is_reported() {
     assert!(
         !fixture
             .root
-            .join("artifacts/target-override/build")
+            .join(".artifacts/target-override/build")
             .exists(),
         "the default directory must remain unused"
     );

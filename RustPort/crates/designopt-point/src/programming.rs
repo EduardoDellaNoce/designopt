@@ -237,7 +237,7 @@ pub struct SimplexOptions {
     pub max_iterations: usize,
     /// Pivot selection policy. Dantzig is the default; Bland limits exact-arithmetic cycling.
     pub pivot_rule: PivotRule,
-    /// Positive relative tolerance for original-coordinate constraint residuals.
+    /// Positive relative tolerance for original-coordinate residuals, including bound-width coordinate scales.
     pub feasibility_tolerance: f64,
     /// Positive relative tolerance for dual feasibility, stationarity, and the objective gap.
     pub optimality_tolerance: f64,
@@ -321,6 +321,7 @@ impl ActiveSetOptions {
 #[derive(Clone, Debug)]
 pub struct KktEvidence {
     /// Maximum relative equality violation, positive inequality violation, or bound violation.
+    /// Simplex includes bound-width coordinate scales. Quadratic qualification retains its unit floor.
     pub primal_residual: f64,
     /// Relative infinity norm of `gradient + Aᵀλ + Eᵀν - lower + upper`.
     pub stationarity_residual: Option<f64>,
@@ -482,6 +483,12 @@ enum PhaseEnd {
 /// Dantzig selects the largest improving reduced cost. Optional Bland selection limits exact-arithmetic cycling.
 /// Independent original-coordinate residuals qualify every claimed optimum or recession ray.
 /// Finite-point optimality and Phase-I separating checks use the supplied numerical tolerances.
+/// Final row allowances are `t * (abs(b) + abs(A) * (abs(x) + s))`.
+/// Bound allowances are `t * (s + abs(bound) + abs(x))`.
+/// Coordinate scale `s` is the positive finite bound width, or the maximum endpoint magnitude after width overflow.
+/// Fixed or unbounded coordinates use one.
+/// These scales define cross-language tolerance agreement, rather than a native tableau rounding bound.
+/// Native split columns stay in caller units. Wide bounds loosen qualification; narrow bounds tighten it.
 /// Unboundedness requires an exactly feasible returned origin and exact original-row recession signs.
 /// Unsafe products or an approximate origin leave unboundedness unclassified.
 pub fn solve_linear_program(
@@ -1794,6 +1801,135 @@ fn objective_value(
     value.is_finite().then_some(value)
 }
 
+/// Return positive coordinate scales for ordered program bounds, including outward infinite endpoints.
+/// Use positive finite widths, maximum endpoint magnitudes after width overflow, or one for fixed and unbounded coordinates.
+fn simplex_coordinate_scales(bounds: &ProgramBounds) -> Array1<f64> {
+    Array1::from_iter((0..bounds.lower.len()).map(|j| {
+        let lower = bounds.lower[j];
+        let upper = bounds.upper[j];
+        let width = upper - lower;
+        if width.is_finite() && width > 0.0 {
+            width
+        } else if lower.is_finite() && upper.is_finite() && !width.is_finite() {
+            lower.abs().max(upper.abs())
+        } else {
+            1.0
+        }
+    }))
+}
+
+/// Normalize a finite affine row's coordinate-scale allowance before multiplying and summing its terms.
+/// Supply matching finite coefficients, a finite right-hand side and point, and positive finite coordinate scales.
+/// Return the coefficient divisor, coordinate divisor, and the allowance divided by both divisors.
+/// Each normalized term stays bounded even when the unnormalized allowance exceeds the floating-point range.
+/// Only nonzero row columns set the coordinate divisor, so unrelated coordinate scales cannot erase a residual.
+/// Native simplex and its linear callback check use these same terms.
+fn simplex_row_allowance(
+    row: ArrayView1<'_, f64>,
+    rhs: f64,
+    point: &Array1<f64>,
+    coordinate_scale: &Array1<f64>,
+) -> (f64, f64, f64) {
+    let row_scale = row
+        .iter()
+        .map(|value| value.abs())
+        .fold(rhs.abs(), f64::max);
+    let row_scale = if row_scale > 0.0 { row_scale } else { 1.0 };
+    let point_scale = (0..point.len())
+        .filter(|&j| row[j] != 0.0)
+        .map(|j| point[j].abs().max(coordinate_scale[j]))
+        .fold(1.0_f64, f64::max);
+    let allowance = (rhs.abs() / row_scale) / point_scale
+        + (0..point.len())
+            .filter(|&j| row[j] != 0.0)
+            .map(|j| {
+                (row[j].abs() / row_scale)
+                    * (point[j].abs() / point_scale + coordinate_scale[j] / point_scale)
+            })
+            .sum::<f64>();
+    (row_scale, point_scale, allowance)
+}
+
+/// Qualify a finite simplex candidate against affine rows and bounds in caller coordinates.
+///
+/// Inputs are matching finite affine coefficients and ordered bounds, including outward infinities.
+/// Return the largest violation divided by its arithmetic and coordinate scale.
+/// Nonfinite candidates or row values return infinity. An exact zero row contributes zero.
+/// Coordinate scales use positive finite bound widths, maximum endpoint magnitudes after width overflow, or one otherwise.
+/// Row scales are `abs(rhs) + abs(A) * (abs(x) + coordinate_scale)`.
+/// Bound scales are `coordinate_scale + abs(bound) + abs(x)`.
+/// Normalize row allowances before sums and bound operands before subtraction to preserve finite extreme-scale checks.
+/// This simplex-only rule keeps quadratic qualification and exact recession checks independent.
+fn simplex_primal_residual(
+    x: &Array1<f64>,
+    constraints: &LinearConstraints,
+    bounds: &ProgramBounds,
+) -> f64 {
+    if x.iter().any(|v| !v.is_finite()) {
+        return f64::INFINITY;
+    }
+    let coordinate_scale = simplex_coordinate_scales(bounds);
+    let mut maximum = 0.0_f64;
+    for (matrix, rhs, equality) in [
+        (
+            &constraints.inequality_matrix,
+            &constraints.inequality_rhs,
+            false,
+        ),
+        (
+            &constraints.equality_matrix,
+            &constraints.equality_rhs,
+            true,
+        ),
+    ] {
+        for i in 0..rhs.len() {
+            let value: f64 = (0..x.len()).map(|j| matrix[(i, j)] * x[j]).sum();
+            if !value.is_finite() {
+                return f64::INFINITY;
+            }
+            let (row_scale, point_scale, allowance) =
+                simplex_row_allowance(matrix.row(i), rhs[i], x, &coordinate_scale);
+            let difference = value - rhs[i];
+            let difference = if difference.is_finite() {
+                (difference / row_scale) / point_scale
+            } else {
+                (value / row_scale) / point_scale - (rhs[i] / row_scale) / point_scale
+            };
+            let residual = if equality {
+                difference.abs()
+            } else {
+                difference.max(0.0)
+            };
+            if !residual.is_finite() || !allowance.is_finite() {
+                return f64::INFINITY;
+            }
+            if allowance > 0.0 {
+                maximum = maximum.max(residual / allowance);
+            } else if residual > 0.0 {
+                return f64::INFINITY;
+            }
+        }
+    }
+    for j in 0..x.len() {
+        for (bound, lower) in [(bounds.lower[j], true), (bounds.upper[j], false)] {
+            if !bound.is_finite() {
+                continue;
+            }
+            let scale = coordinate_scale[j].max(bound.abs()).max(x[j].abs());
+            let value = x[j] / scale;
+            let endpoint = bound / scale;
+            let residual = if lower {
+                (endpoint - value).max(0.0)
+            } else {
+                (value - endpoint).max(0.0)
+            };
+            let allowance = coordinate_scale[j] / scale + endpoint.abs() + value.abs();
+            maximum = maximum.max(residual / allowance);
+        }
+    }
+    maximum
+}
+
 /// Calculate relative positive violations without treating overflow or NaN as feasibility.
 fn primal_residual(
     x: &Array1<f64>,
@@ -1874,6 +2010,7 @@ fn restore_bound_roundoff(point: &mut Array1<f64>, bounds: &ProgramBounds, toler
 }
 
 /// Independently reconstruct KKT residuals and a convex tangent lower bound in original units.
+/// Linear models use simplex coordinate scales. Quadratic models retain the unit-floor primal rule.
 fn kkt_evidence(
     x: &Array1<f64>,
     linear: &Array1<f64>,
@@ -1999,7 +2136,11 @@ fn kkt_evidence(
             .chain(scales.iter())
             .all(|v| v.is_finite());
     KktEvidence {
-        primal_residual: primal_residual(x, constraints, bounds),
+        primal_residual: if q.is_some() {
+            primal_residual(x, constraints, bounds)
+        } else {
+            simplex_primal_residual(x, constraints, bounds)
+        },
         stationarity_residual: finite.then_some(stationarity),
         dual_residual: finite.then_some(dual),
         complementarity_residual: finite.then_some(complementarity),
@@ -2720,6 +2861,7 @@ pub fn recover_quadratic_program(
 /// Return all callback evidence and a native result, or no solver result when sampled validation rejects the model.
 /// The returned optimum and certificates concern the recovered coefficient model, not a proven callback identity.
 /// One final constraint callback checks the returned design. Its residuals and all actual callback counts are retained.
+/// That linear callback check uses the same coordinate-scale allowance as native simplex.
 /// A violated callback withdraws success and feasibility, and changes an optimal status to infeasible.
 pub fn solve_linear_program_callbacks(
     objective: &mut dyn CoefficientFunction,
@@ -2755,6 +2897,7 @@ pub fn solve_linear_program_callbacks(
             result,
             &recovery.program.constraints,
             solver_options.feasibility_tolerance,
+            Some(bounds),
         )?),
         _ => None,
     };
@@ -2815,6 +2958,7 @@ pub fn solve_quadratic_program_callbacks(
             result,
             &recovery.program.constraints,
             solver_options.feasibility_tolerance,
+            None,
         )?),
         _ => None,
     };
@@ -2832,11 +2976,13 @@ pub fn solve_quadratic_program_callbacks(
 
 /// Observe one returned candidate with the real constraint callback and retain its scaled verdict.
 /// Reject changed groups, widths, row counts, or NaN. Infinite residuals retain their physical meaning.
+/// Optional simplex bounds select the shared linear coordinate-scale allowance. None keeps the quadratic unit-floor rule.
 fn qualify_callback_candidate(
     function: &mut dyn CoefficientFunction,
     result: &mut ProgramResult,
     model: &LinearConstraints,
     tolerance: f64,
+    simplex_bounds: Option<&ProgramBounds>,
 ) -> Result<CallbackProgramQualification> {
     let points = result.point.clone().insert_axis(Axis(0));
     let observed = function.evaluate(points.view())?;
@@ -2855,7 +3001,9 @@ fn qualify_callback_candidate(
     }
     let inequality = observed.values[0].row(0).to_owned();
     let equality = observed.values[1].row(0).to_owned();
-    let mut feasible = true;
+    let coordinate_scale = simplex_bounds.map(simplex_coordinate_scales);
+    let mut feasible =
+        coordinate_scale.is_none() || result.point.iter().all(|value| value.is_finite());
     for (values, matrix, rhs, is_equality) in [
         (
             &inequality,
@@ -2876,6 +3024,13 @@ fn qualify_callback_candidate(
             }
             if !residual.is_finite() {
                 feasible = false;
+                continue;
+            }
+            if let Some(coordinate_scale) = &coordinate_scale {
+                let (row_scale, point_scale, allowance) =
+                    simplex_row_allowance(matrix.row(i), rhs[i], &result.point, coordinate_scale);
+                let relative_residual = ((residual / row_scale) / point_scale) / allowance;
+                feasible &= relative_residual.is_finite() && relative_residual <= tolerance;
                 continue;
             }
             // Divide both sides of r <= tol*(1+|b|+|A|*|x|) before multiplying large terms.

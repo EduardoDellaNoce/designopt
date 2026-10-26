@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Document that staged SVG files retain owner-only permissions (0600) on Unix.
+  Replacement does not preserve the previous destination's permissions.
+
+### SVG file publication
+
+- Write SVG files through a unique temporary sibling and publish completed bytes with `tempfile`.
+  Handled write or publication failures preserve the previous destination. Temporary files are removed on drop.
+- Keep the existing parent-directory requirement and add no fixed output-size cap.
+  Replacement changes the directory entry, including symbolic links; linked targets remain unchanged.
+  This does not provide crash durability or coordinate concurrent writers.
+
 ### Candidate slices and display controls
 
 - Add candidate-region slice planning and detached one-, two-, and three-dimensional geometry.

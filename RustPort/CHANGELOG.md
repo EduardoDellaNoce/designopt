@@ -11,6 +11,21 @@
 
 ## Unreleased
 
+### Latest dev-del behavior and folder alignment
+
+- Store local qualification output under `.artifacts` and reports under `.agent-docs`.
+  Update qualification tools, generated-source exclusions, tests, and documented commands together.
+- Report failed elastic SLP subproblems as `NumericalError`.
+  Retain the complete failed LP, its original status, and the last accepted physical observation.
+  Keep inner solver limits separate from the outer evaluation budget.
+- Include bound-width coordinate scales in simplex final primal-feasibility allowances.
+  Preserve pivot decisions, exact recession checks, conservative nonfinite checks, and QP qualification.
+  This tolerance agreement permits larger absolute residuals on wider domains; it does not bound native rounding.
+  Use the same rule for linear callback qualification and exclude unrelated zero-coefficient coordinates from row normalization.
+- Stage SVG output beside its destination before replacing an existing file.
+  Preserve rendering and require an existing parent directory.
+  On Unix, the published temporary file keeps its owner-only mode; destination permissions are not preserved.
+
 ### Shared native workflow contracts
 
 - Own scoring and SSO policy names, constrained callback applicability, and named evaluation counters in native types.

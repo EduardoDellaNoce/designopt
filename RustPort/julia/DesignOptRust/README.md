@@ -382,12 +382,12 @@ Missing files fail the full suite with their family names.
 
 Run the full package suite from the repository root using a fresh artifact copy.
 Pkg can create or update Project.toml and Manifest.toml during resolution.
-The following command keeps those writes and qualification logs inside artifacts.
+The following command keeps those writes and qualification logs inside .artifacts.
 It restores both environment variables after success or failure.
 
 ~~~powershell
 $juliaQualificationName = [DateTime]::Now.ToString('yyyy-MM-dd-HH-mm-ss') + '_julia-package-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
-$juliaQualificationRoot = Join-Path (Join-Path (Get-Location).Path 'artifacts') $juliaQualificationName
+$juliaQualificationRoot = Join-Path (Join-Path (Get-Location).Path '.artifacts') $juliaQualificationName
 New-Item -ItemType Directory -Path $juliaQualificationRoot -ErrorAction Stop | Out-Null
 $juliaPackageCopy = Join-Path $juliaQualificationRoot 'DesignOptRust'
 Copy-Item -LiteralPath 'RustPort/julia/DesignOptRust' -Destination $juliaPackageCopy -Recurse -ErrorAction Stop

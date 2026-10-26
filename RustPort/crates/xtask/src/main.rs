@@ -26,7 +26,7 @@ Commands:
   all             Run test, static, and package lanes separately, in that order.
 
 Options:
-  --artifacts PATH     Required new folder beneath the repository artifacts folder.
+  --artifacts PATH     Required new folder beneath the repository .artifacts folder.
   --manifest-path PATH Workspace Cargo.toml (default: this source workspace).
   --target-dir PATH    Explicit Cargo build directory; useful for short snapshot paths.
   --package NAME       Select an exact workspace package; repeat for more packages.
@@ -277,7 +277,7 @@ fn run(mut options: Options) -> Result<bool, String> {
         .ok_or("workspace has no repository parent")?
         .to_path_buf();
     // The workspace location supplies paths. Git metadata is neither read nor required.
-    let artifact_root = repository.join("artifacts");
+    let artifact_root = repository.join(".artifacts");
     fs::create_dir_all(&artifact_root).map_err(io_error)?;
     let artifact_root = artifact_root.canonicalize().map_err(io_error)?;
     let requested = if options.artifacts.is_absolute() {
@@ -287,7 +287,7 @@ fn run(mut options: Options) -> Result<bool, String> {
             .map_err(io_error)?
             .join(&options.artifacts)
     };
-    // Canonicalize the parent before writing. This also rejects symlinks outside artifacts.
+    // Canonicalize the parent before writing. This also rejects symlinks outside .artifacts.
     let name = requested
         .file_name()
         .ok_or("result folder needs a final directory name")?;

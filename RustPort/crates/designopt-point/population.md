@@ -708,7 +708,7 @@ Run the owned component suites with the installed compiler:
 ```powershell
 $env:PATH = 'C:\Users\del\.cargo\bin;' + $env:PATH
 $env:CARGO_HOME = Join-Path (Get-Location) '.cargo-home'
-$env:CARGO_TARGET_DIR = Join-Path (Get-Location) 'artifacts/2026-10-22_rust-port/build'
+$env:CARGO_TARGET_DIR = Join-Path (Get-Location) '.artifacts/2026-10-22_rust-port/build'
 cargo test --offline --manifest-path RustPort/Cargo.toml -p designopt-point --test population_behavior --test population_domain_behavior --test population_remaining_domain_behavior --test benchmark_behavior
 ```
 

@@ -410,7 +410,7 @@ fn discover_sources(directory: &Path, sources: &mut BTreeSet<PathBuf>) -> Result
             ));
         }
         if kind.is_dir() {
-            if !["target", "artifacts", ".git"]
+            if !["target", ".artifacts", ".git"]
                 .iter()
                 .any(|name| entry.file_name() == *name)
             {

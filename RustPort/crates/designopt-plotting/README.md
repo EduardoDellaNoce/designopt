@@ -8,6 +8,13 @@ Numerical rendering functions accept `&PlotOptions` and return `designopt_core::
 Geometry extraction functions return inspectable numerical data before rendering.
 `SvgPlot { svg, plotted, skipped }` contains the document and numerical item counts.
 Use `plot.write(path)` to save it. The destination directory must already exist.
+The writer completes a unique temporary file beside the destination, then replaces the destination directory entry.
+Handled write or publication failures preserve the previous destination. Temporary files are removed on drop.
+There is no fixed output-size cap. File-system capacity and supported path operations still apply.
+Replacement changes the directory entry: an existing symbolic link is replaced, and its target remains unchanged.
+This single-file publication does not provide crash durability or coordinate concurrent writers.
+On Unix, the published file keeps the temporary file's owner-only mode (0600).
+Replacement does not preserve the previous destination's permissions.
 Counts describe emitted finite data, including data outside explicit axes.
 Explicit axes clip the data group. They do not change the input data.
 `skipped` counts omitted nonfinite items. Invalid dimensions and limits return errors.

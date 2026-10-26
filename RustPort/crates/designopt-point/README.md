@@ -340,7 +340,7 @@ Mesh convergence also requires an unsuccessful complete poll, even when the init
 Use the installed Rust compiler and the environment in `../../PORTING.md`.
 Run `cargo test --manifest-path RustPort/Cargo.toml -p designopt-point` from the repository root.
 Run the native workflow with `cargo run --manifest-path RustPort/Cargo.toml -p designopt-point --example bounded_quadratic`.
-Store behavior output separately from static-check and package output under `artifacts/2026-10-22_rust-port/point`.
+Store behavior output separately from static-check and package output under `.artifacts/2026-10-22_rust-port/point`.
 
 Copyright 2026 Eduardo Rodrigues Della Noce. SPDX-License-Identifier: MIT OR Apache-2.0.
 

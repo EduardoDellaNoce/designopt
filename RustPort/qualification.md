@@ -14,10 +14,10 @@ They change the current process environment only.
 ```powershell
 $env:PATH = 'C:\Users\del\.cargo\bin;' + $env:PATH
 $env:CARGO_HOME = Join-Path $PWD '.cargo-home'
-$env:CARGO_TARGET_DIR = Join-Path $PWD 'artifacts/2026-10-22_rust-port/build'
+$env:CARGO_TARGET_DIR = Join-Path $PWD '.artifacts/2026-10-22_rust-port/build'
 cargo build --manifest-path RustPort/Cargo.toml --package xtask
 if ($LASTEXITCODE -ne 0) { throw 'xtask build failed.' }
-$qaLaunch = Join-Path $PWD ('artifacts/' + (Get-Date -Format 'yyyy-MM-dd-HH-mm-ss') + '_qualification-runner')
+$qaLaunch = Join-Path $PWD ('.artifacts/' + (Get-Date -Format 'yyyy-MM-dd-HH-mm-ss') + '_qualification-runner')
 New-Item -ItemType Directory -Path $qaLaunch | Out-Null
 $qa = Join-Path $qaLaunch 'xtask.exe'
 Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'debug/xtask.exe') -Destination $qa
@@ -34,14 +34,14 @@ Wait for the copied launcher to exit before replacing or removing that launcher 
 ## Run separate check groups
 
 Use a new result directory for each invocation.
-The parent directory must exist beneath this repository's `artifacts` directory.
+The parent directory must exist beneath this repository's `.artifacts` directory.
 An existing result directory is an error. Earlier evidence remains intact.
 
 ```powershell
-& $qa inventory --artifacts artifacts/2026-10-22_native-inventory
-& $qa test --artifacts artifacts/2026-10-22_native-tests
-& $qa static --artifacts artifacts/2026-10-22_native-static
-& $qa package --artifacts artifacts/2026-10-22_native-package
+& $qa inventory --artifacts .artifacts/2026-10-22_native-inventory
+& $qa test --artifacts .artifacts/2026-10-22_native-tests
+& $qa static --artifacts .artifacts/2026-10-22_native-static
+& $qa package --artifacts .artifacts/2026-10-22_native-package
 ```
 
 `all` runs behavior tests, static checks, and package qualification in separate groups.
@@ -52,9 +52,9 @@ Use it after the current workspace reaches a coherent checkpoint.
 Select a package during parallel implementation to avoid unrelated builds.
 
 ```powershell
-& $qa test --package designopt-core --artifacts artifacts/2026-10-22_core-tests
-& $qa test --package designopt-examples --artifacts artifacts/2026-10-22_native-lessons
-& $qa all --continue-all --artifacts artifacts/2026-10-22_native-qualification
+& $qa test --package designopt-core --artifacts .artifacts/2026-10-22_core-tests
+& $qa test --package designopt-examples --artifacts .artifacts/2026-10-22_native-lessons
+& $qa all --continue-all --artifacts .artifacts/2026-10-22_native-qualification
 ```
 
 Default behavior stops command execution after the first failure.
@@ -84,15 +84,15 @@ Use a short target path for deeply nested source snapshots on Windows.
 Some Microsoft linker paths fail before Cargo can create an executable.
 Run these commands after other Cargo commands using this target have finished:
 Set `$snapshotManifest` to the extracted workspace manifest first.
-Set `$snapshotResults` to a new folder beneath that snapshot's `artifacts` folder.
+Set `$snapshotResults` to a new folder beneath that snapshot's `.artifacts` folder.
 
 ```powershell
-$shortTarget = Join-Path $PWD 'artifacts/2026-10-22_rust-port/snapshot-build'
+$shortTarget = Join-Path $PWD '.artifacts/2026-10-22_rust-port/snapshot-build'
 & $qa test --manifest-path $snapshotManifest --artifacts $snapshotResults --target-dir $shortTarget --offline
 ```
 
 The explicit target can be reused for sequential checks.
-Keep it beneath `artifacts`. Do not share a locked target with a parent Cargo process.
+Keep it beneath `.artifacts`. Do not share a locked target with a parent Cargo process.
 
 ## Current source selection
 
@@ -143,10 +143,10 @@ Numerical native packages therefore qualify without loading the optional Python 
 Optional lanes require explicit commands:
 
 ```powershell
-& $qa test --lane python --artifacts artifacts/2026-10-22_python-rust-tests
-& $qa static --lane python --artifacts artifacts/2026-10-22_python-rust-static
-& $qa all --lane gui --artifacts artifacts/2026-10-22_gui-rust-qualification
-& $qa all --lane development --artifacts artifacts/2026-10-22_development-qualification
+& $qa test --lane python --artifacts .artifacts/2026-10-22_python-rust-tests
+& $qa static --lane python --artifacts .artifacts/2026-10-22_python-rust-static
+& $qa all --lane gui --artifacts .artifacts/2026-10-22_gui-rust-qualification
+& $qa all --lane development --artifacts .artifacts/2026-10-22_development-qualification
 ```
 
 The runner enables the matching `python` or `gui` package feature when present.
@@ -168,11 +168,11 @@ Use the explicit `foreign` lane for `designopt-bridge` and `designopt-capi`.
 All five commands accept this lane:
 
 ```powershell
-& $qa inventory --lane foreign --artifacts artifacts/2026-10-25_foreign-inventory
-& $qa test --lane foreign --artifacts artifacts/2026-10-25_foreign-rust-tests
-& $qa static --lane foreign --artifacts artifacts/2026-10-25_foreign-rust-static
-& $qa package --lane foreign --artifacts artifacts/2026-10-25_foreign-rust-package
-& $qa all --lane foreign --continue-all --artifacts artifacts/2026-10-25_foreign-rust-all
+& $qa inventory --lane foreign --artifacts .artifacts/2026-10-25_foreign-inventory
+& $qa test --lane foreign --artifacts .artifacts/2026-10-25_foreign-rust-tests
+& $qa static --lane foreign --artifacts .artifacts/2026-10-25_foreign-rust-static
+& $qa package --lane foreign --artifacts .artifacts/2026-10-25_foreign-rust-package
+& $qa all --lane foreign --continue-all --artifacts .artifacts/2026-10-25_foreign-rust-all
 ```
 
 Use a fresh result directory for each invocation.

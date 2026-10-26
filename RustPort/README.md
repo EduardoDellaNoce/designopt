@@ -138,7 +138,7 @@ cargo clippy --all-targets -- -D warnings
 ```
 
 Use the [local qualification guide](qualification.md) for separate behavior, static, package, Python, and GUI checks.
-Qualification results belong under the repository's ignored `artifacts` directory.
+Qualification results belong under the repository's ignored `.artifacts` directory.
 The native examples need no Python environment. The X-Ray desktop interface is an explicit optional feature.
 
 ## Python interfaces
