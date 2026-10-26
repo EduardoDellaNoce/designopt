@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Documentation: the README limits its finite-response statement to performance values and the physical-feasibility
+  values other than the structural-rejection column, which holds `-inf` for an evaluated design. (DTX-R1-08)
+
 - Breaking change: a finite nonpositive radius, thickness, modulus, density, or yield strength rejects only its row
   (`+inf` performance and structural-rejection deficit) instead of raising for the whole batch. NaN or infinity still
   raises. Reason: a box corner on a zero bound must not abort a solution-space run.

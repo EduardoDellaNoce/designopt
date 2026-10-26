@@ -153,7 +153,9 @@ Its last column is the structural-rejection value `-inf` of an evaluated design.
 
 ## Response signals
 
-Every returned response of an evaluated design is finite: it cannot contain NaN or infinity.
+Every performance value of an evaluated design is finite: it cannot contain NaN or infinity.
+Every physical-feasibility value is finite too, except the structural-rejection column.
+An evaluated design holds the acceptance marker `-inf` in that column.
 A design that the model cannot evaluate has `+inf` in every performance column and in its structural-rejection column.
 This value is a model rejection signal. The other rows of the batch remain usable.
 
