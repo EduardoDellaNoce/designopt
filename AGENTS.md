@@ -43,6 +43,7 @@ Make every report and question self-contained, with enough context for the user 
   - a quick description of what it does;
   - the input and output domain of its numerical methods, when applicable; 
   - and what its inputs and outputs are (including optional ones);
+  Test functions should additionally specify what regression they protect against.
   Follow language-specific guidance on how to do so. 
 - Update CHANGELOG for behavior changes and new features or options.
 
