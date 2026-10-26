@@ -129,9 +129,15 @@ including the numeric suffix of a repeated heading, because the repository is ho
 GitLab lowercases the heading, removes characters other than letters, digits, underscores, hyphens, and spaces,
 replaces each space with a hyphen, and merges repeated hyphens. For example, `Inputs & outputs` becomes `#inputs-outputs`.
 
-Record component changes under `## Unreleased` in the owning `packages/<distribution>/CHANGELOG.md`.
-Record app changes in `apps/designopt-xray/CHANGELOG.md`.
-The root `CHANGELOG.md` records workspace tooling, qualification policy, example, and umbrella changes.
+Each component owns `packages/<distribution>/CHANGELOG.md`, and the app owns `apps/designopt-xray/CHANGELOG.md`.
+The root `CHANGELOG.md` covers the umbrella, the examples, and the workspace tooling.
+
+Before the first release of a distribution, its changelog holds one release summary under `## Unreleased`.
+Do not add per-change entries to it. Such an entry compares with an earlier state, and no user had that state.
+The summary states what the first release contains: main capabilities, entry points, optional extras, and important limits.
+When a change adds, removes, or changes one of these items, update the summary in the same change.
+
+After the first release, record each change under `## Unreleased` in the owning changelog.
 For a contract change, state the old behavior, the new behavior, and the reason.
 Call out tightened validation explicitly, even when no compatibility shim is appropriate.
 
@@ -259,10 +265,10 @@ A package index does not permit replacing an existing version file with differen
 ### Set a version
 
 The workspace has no release-preparation or publication script before its first release.
-Keep pending notes under `## Unreleased` in the selected project's changelog.
+Keep the release summary or the pending notes under `## Unreleased` in the selected project's changelog.
 To set a version, run `uv version --package <distribution> <version> --no-sync`.
 It writes `[project].version` in that distribution's `pyproject.toml` and refreshes `uv.lock`.
-For a non-development version, move the `Unreleased` notes under a dated `## <version> - <date>` heading.
+For a non-development version, move the `Unreleased` summary or notes under a dated `## <version> - <date>` heading.
 The metadata stage of the package checks requires canonical PEP 440 versions and a changelog that begins with `## Unreleased`.
 Candidate packaging generates the citation version from the umbrella metadata.
 
