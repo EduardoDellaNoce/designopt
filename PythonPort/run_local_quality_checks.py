@@ -3,7 +3,7 @@
 Run each static checker on the current source, so uncommitted changes are included.
 Each checker runs in its own process tree. Its output appears on the console while it runs
 and is also saved in ``logs/<check>.log`` below the artifact folder. The default artifact
-folder is a new ``artifacts/YYYY-MM-DD-HH-MM-SS_local-quality`` folder for each run. The
+folder is a new ``.artifacts/YYYY-MM-DD-HH-MM-SS_local-quality`` folder for each run. The
 first failing check stops the run. ``local-quality-report.json`` records each outcome and
 its duration. These checks do not run the behavior tests; run ``run_all_tests.py``
 separately.
@@ -52,7 +52,7 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help=(
             "Folder for the report and the check logs "
-            "(default: a new artifacts/YYYY-MM-DD-HH-MM-SS_local-quality folder)."
+            "(default: a new .artifacts/YYYY-MM-DD-HH-MM-SS_local-quality folder)."
         ),
     )
     return parser

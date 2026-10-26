@@ -1103,9 +1103,9 @@ Connecting archive points does not certify a continuous frontier or feasible int
 From `PythonPort`, run the behavioral tests and executable method examples:
 
 ```powershell
-python run_all_tests.py packages/designopt-point/tests --fail-on-skips --junit-file artifacts/point-tests.xml
+python run_all_tests.py packages/designopt-point/tests --fail-on-skips --junit-file .artifacts/point-tests.xml
 python -m pytest --doctest-modules packages/designopt-point/src/designopt/point/methods -p no:cacheprovider
 ```
 
 Run workspace qualification with `run_local_quality_checks.py` and the existing specialized local test groups.
-Store generated check reports below `artifacts`.
+Store generated check reports below `.artifacts`.

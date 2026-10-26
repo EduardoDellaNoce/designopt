@@ -152,7 +152,7 @@ uv run python run_local_quality_checks.py
 uv run python run_all_tests.py --fail-on-skips
 ```
 
-Each run writes its reports to a new folder `artifacts/YYYY-MM-DD-HH-MM-SS_<lane>/`, named by its start time and lane.
+Each run writes its reports to a new folder `.artifacts/YYYY-MM-DD-HH-MM-SS_<lane>/`, named by its start time and lane.
 A run never reuses or mixes the outputs of an earlier run.
 
 The static quality command never calls the behavior test runner.
@@ -162,7 +162,7 @@ The repository policy checks build inputs and Markdown links.
 The import source check confirms that import-linter reads this workspace.
 Run static checks first for earlier source diagnostics.
 Each checker runs in its own process tree, described below. Its output appears on the console while it runs
-and is also saved in `logs/<check>.log` in the `artifacts/YYYY-MM-DD-HH-MM-SS_local-quality/` folder.
+and is also saved in `logs/<check>.log` in the `.artifacts/YYYY-MM-DD-HH-MM-SS_local-quality/` folder.
 The static report `local-quality-report.json` in the same folder records each outcome and its duration.
 It states `scope=static-quality` and `behavior_tests_run=false`.
 Pass a folder as the first argument to choose another report folder.
@@ -183,7 +183,7 @@ By default, the runner stops a selected suite after 1,800 seconds.
 Use `--timeout-seconds <positive-seconds>` to set another operational deadline.
 At the deadline, it kills the tree and returns exit code `124`.
 The deadline bounds the run; it does not assess algorithm speed or numerical quality.
-The runner writes the duration of each test file to `test-timing.json` in a new `artifacts/YYYY-MM-DD-HH-MM-SS_tests/` folder
+The runner writes the duration of each test file to `test-timing.json` in a new `.artifacts/YYYY-MM-DD-HH-MM-SS_tests/` folder
 and prints the ten slowest files. Strict runs also write `junit.xml` there, a JUnit test-outcome report.
 Use `--timing-file <path>` and `--junit-file <path>` to choose other files.
 A file duration is the sum of the setup, call, and teardown durations that pytest reports for its tests.
@@ -206,7 +206,7 @@ Explain justified local static-analysis exceptions beside the affected code.
 
 All runners inspect files directly and need neither Git nor Git repository metadata. They accept uncommitted work.
 The [filesystem source policy](tooling/repository.py) excludes generated output, caches, and environments.
-Inspect the generated reports below ignored `artifacts` folders.
+Inspect the generated reports below ignored `.artifacts` folders.
 
 Nox provides dedicated local sessions: `quality`, `tests`, `slow`, `base_install`, `isolated`, `package`, and `examples`.
 Support sessions include `matrix`, `dependencies-minimum`, `dependencies-latest`, and `security`.
@@ -285,7 +285,7 @@ A timed-out stage returns exit code `124`, and a command that cannot start retur
 A failed process cleanup is an infrastructure failure of the tooling, not a failure of the candidate; the run then stops.
 An incomplete stage log is also an infrastructure failure: a failed log write, or output that does not end within
 10 seconds after the stage. A closed console does not stop the copy into the log.
-The default artifact folder is a new `artifacts/YYYY-MM-DD-HH-MM-SS_pre-release/`.
+The default artifact folder is a new `.artifacts/YYYY-MM-DD-HH-MM-SS_pre-release/`.
 It keeps `pre-release-report.json`, the stage logs, the tested archives in `distributions/`,
 and the tested lock at `qualification-inputs/uv.lock`.
 The report field `package_checks_passed` is true only when every required stage passed

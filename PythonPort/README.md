@@ -214,7 +214,7 @@ uv run python run_local_quality_checks.py
 uv run python run_all_tests.py --fail-on-skips
 ```
 
-Each run keeps its reports in a new `artifacts/YYYY-MM-DD-HH-MM-SS_<lane>/` folder.
+Each run keeps its reports in a new `.artifacts/YYYY-MM-DD-HH-MM-SS_<lane>/` folder.
 [CONTRIBUTING.md](CONTRIBUTING.md) explains component ownership, test rules, local checks, and the release process.
 [SECURITY.md](SECURITY.md) explains vulnerability reporting and trust boundaries.
 

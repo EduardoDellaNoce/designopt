@@ -2,7 +2,7 @@
 
 Each controlled suite has its own root ``conftest.py`` that loads the strict-skip policy, as
 ``PythonPort/conftest.py`` does. Each runner call names its timing and JUnit files below the
-test's temporary folder, so no run writes into the workspace ``artifacts`` folder.
+test's temporary folder, so no run writes into the workspace ``.artifacts`` folder.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

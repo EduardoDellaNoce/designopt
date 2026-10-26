@@ -58,7 +58,7 @@ def test_source_selection_excludes_local_outputs(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "input.txt").write_text("source bytes", encoding="utf-8")
-    for directory in ("artifacts", "RESULTS", ".venv", ".git", "__pycache__", ".nox"):
+    for directory in (".artifacts", "artifacts", "RESULTS", ".venv", ".git", "__pycache__", ".nox"):
         (workspace / directory).mkdir()
         (workspace / directory / "output.txt").write_text("local state", encoding="utf-8")
     assert _selected(workspace) == {"input.txt"}
@@ -95,7 +95,7 @@ def test_source_selection_preserves_authored_hidden_files_and_resources(tmp_path
         "src/example/site/style.css",
         "tests/resources/fixture.tar.gz",
         "tests/resources/example.whl",
-        "tests/resources/artifacts/value.txt",
+        "tests/resources/.artifacts/value.txt",
     }
     for relative in resources:
         path = workspace / relative

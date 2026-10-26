@@ -176,7 +176,9 @@ def test_documentation_scan_accepts_a_relative_root(tmp_path: Path) -> None:
         check_python_markdown_local_links_and_anchors_resolve(relative)
 
 
-@pytest.mark.parametrize("generated", ("build", "reports", "RESULTS", "env", "venv", "artifacts"))
+@pytest.mark.parametrize(
+    "generated", ("build", "reports", "RESULTS", "env", "venv", ".artifacts", "artifacts")
+)
 def test_documentation_scan_excludes_generated_output(tmp_path: Path, generated: str) -> None:
     """Ignore links in recognized generated output folders.
 

@@ -31,6 +31,31 @@ from tooling.workspace import discover_workspace
 Executor = checks.StageExecutor
 
 
+@pytest.mark.parametrize("lane", ("tests", "local-quality", "pre-release"))
+def test_default_run_folder_uses_hidden_output_root(tmp_path: Path, lane: str) -> None:
+    """Select a dated folder below .artifacts for each local check lane.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Controlled workspace root. The test creates no output folder.
+    lane : str
+        Local check lane whose default run folder is requested.
+
+    Returns
+    -------
+    None
+        Assertions report whether the default uses the renamed output folder.
+
+    Notes
+    -----
+    Regression: local check defaults recreating the old artifacts folder.
+    """
+    folder = checks.dated_artifact_root(lane, tmp_path)
+    assert folder.parent == tmp_path / ".artifacts"
+    assert folder.name.endswith(f"_{lane}")
+
+
 def _executor(return_codes: dict[str, int] | None = None, *, archives: bool = True) -> Executor:
     """Return a stage executor that writes a log and returns a controlled status.
 
@@ -282,7 +307,7 @@ def test_cleanup_failure_cannot_leave_a_passed_package_report(
 
     storage = _storage_with_failed_cleanup(tmp_path / "execution")
     monkeypatch.setattr(checks, "qualification_storage", storage)
-    artifacts = tmp_path / "artifacts"
+    artifacts = tmp_path / ".artifacts"
     with pytest.raises(PermissionError, match="controlled cleanup failure"):
         checks.main(["--artifact-root", str(artifacts)], stage_executor=_executor())
     report = _report(artifacts)
@@ -345,7 +370,7 @@ def test_cleanup_failure_after_an_interrupted_stage_records_both_failures(
 
     storage = _storage_with_failed_cleanup(tmp_path / "execution")
     monkeypatch.setattr(checks, "qualification_storage", storage)
-    artifacts = tmp_path / "artifacts"
+    artifacts = tmp_path / ".artifacts"
     with pytest.raises(PermissionError, match="controlled cleanup failure"):
         checks.main(["--artifact-root", str(artifacts)], stage_executor=interrupted)
     report = _report(artifacts)

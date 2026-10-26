@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Local tests, static checks, and package checks now use `.artifacts` instead of `artifacts` for default run folders.
+  Source selection, Ruff, and Git exclude `.artifacts`. Earlier output folders remain excluded.
 - Test functions and fixtures follow the source documentation rules. Each test states the regression it prevents.
   Ruff now checks documentation presence in tests and `conftest.py` files.
 - Geometry tests compare four region measures with their analytic values. The earlier Boolean expressions accepted any nonzero value.
@@ -180,7 +182,7 @@
   file, so a standalone run of its tests also closes figures. The fixture replaces ten per-file copies: five
   `owned_figures` fixtures in the point plot tests and five similar fixtures in the core, SSO, and surrogate plot tests.
 - Run folders: each run of `run_all_tests.py`, `run_local_quality_checks.py`, and `run_pre_release_checks.py` now
-  writes to a new folder `artifacts/YYYY-MM-DD-HH-MM-SS_<lane>/` (lanes `tests`, `local-quality`, `pre-release`),
+  writes to a new folder `.artifacts/YYYY-MM-DD-HH-MM-SS_<lane>/` (lanes `tests`, `local-quality`, `pre-release`),
   created with `exist_ok=False`. Before, the static checks reused `artifacts/local-quality`, so logs of an earlier run
   stayed beside new ones; the test timing went to `artifacts/test-timing.json`; and the strict JUnit report went to a
   temporary folder that was deleted after the run. Strict test runs now keep `junit.xml` beside `test-timing.json`.
@@ -244,7 +246,7 @@
   from the `dev` group. The six component projects set `[tool.hatch.build] ignore-vcs = true`, so a `.gitignore` rule
   cannot drop a source subpackage named, for example, `lib` or `target` from their archives; their target lists name
   every input. `PythonPort/.gitignore` is reduced to anchored workspace outputs (`/.venv/`, `/.nox/`, `/dist/`,
-  `/build/`, `/site/`, `/artifacts/`, `/.env`); the repository-root `.gitignore` still covers caches.
+  `/build/`, `/site/`, `/.artifacts/`, `/artifacts/`, `/.env`); the repository-root `.gitignore` still covers caches.
 - SciPy: the core, point, SSO, surrogate, and truss distributions now require `scipy>=1.12,<2` (before:
   `>=1.11.4`). SciPy 1.12 added the `intermediate_result` callback form to differential evolution; with this floor, the
   point SciPy adapters can read the backend's recorded observations without a version branch. `uv.lock` records the
@@ -282,7 +284,7 @@
   The Bandit scan now also covers `noxfile.py` and `conftest.py`. With file or folder arguments, the command scans
   only those paths and does not run the dependency audit.
 - Test timing: `run_all_tests.py` records the duration of each test file in `--timing-file`
-  (default `artifacts/test-timing.json`) and prints the ten slowest files.
+  (default `.artifacts/YYYY-MM-DD-HH-MM-SS_tests/test-timing.json`) and prints the ten slowest files.
   Retired measurements: session and per-file collection time, setup, call, and teardown phase sums, per-test and
   per-file wall spans, per-test timing rows, subtest outcome counts, the runner phase and overhead tables, the child
   process overhead, and the timing files `local-quality-timing.json` and `pre-release-timing.json`.

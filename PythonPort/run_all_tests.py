@@ -13,7 +13,7 @@ qualification.
 
 The run records the duration of each test file in ``--timing-file`` and prints the slowest
 files. Strict runs also write a JUnit report, an Extensible Markup Language (XML) file of
-test outcomes. By default both files go to a new ``artifacts/YYYY-MM-DD-HH-MM-SS_tests``
+test outcomes. By default both files go to a new ``.artifacts/YYYY-MM-DD-HH-MM-SS_tests``
 folder, so each run keeps its own evidence. Optional coverage reports measure the
 exercised source without a pass or fail threshold. ``--sample-profile`` samples the Python
 stack of the test process and writes where the time goes (see ``tooling.sampling_profile``);
@@ -55,7 +55,7 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help=(
             "Write JUnit XML to this path (default for strict runs: junit.xml in a new "
-            "artifacts/YYYY-MM-DD-HH-MM-SS_tests folder)."
+            ".artifacts/YYYY-MM-DD-HH-MM-SS_tests folder)."
         ),
     )
     parser.add_argument(
@@ -63,7 +63,7 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help=(
             "Write the duration of each test file as JSON (default: test-timing.json in a new "
-            "artifacts/YYYY-MM-DD-HH-MM-SS_tests folder)."
+            ".artifacts/YYYY-MM-DD-HH-MM-SS_tests folder)."
         ),
     )
     parser.add_argument(
@@ -137,7 +137,7 @@ def _select_outputs(options: argparse.Namespace, strict: bool) -> None:
 
     Notes
     -----
-    A default path lies in a new ``artifacts/YYYY-MM-DD-HH-MM-SS_tests`` folder, created
+    A default path lies in a new ``.artifacts/YYYY-MM-DD-HH-MM-SS_tests`` folder, created
     with ``exist_ok=False`` so that two runs never share one folder. The folder is created
     only when a default path is used, so explicit paths leave the workspace unchanged.
     """
