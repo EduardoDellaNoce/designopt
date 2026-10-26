@@ -98,7 +98,11 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
             if getattr(self, name) is not None and not callable(getattr(self, name)):
                 raise TypeError(f"{name} must be callable or None.")
         if self.history_limit is not None:
-            validate_integer(self.history_limit, "history_limit", minimum=0)
+            object.__setattr__(
+                self,
+                "history_limit",
+                validate_integer(self.history_limit, "history_limit", minimum=0),
+            )
         if not isinstance(self.retain_backend_result, bool):
             raise TypeError("retain_backend_result must be a boolean.")
         ImmutableArrayRecord.__post_init__(self)
@@ -156,7 +160,11 @@ class ScipyDifferentialEvolutionOptions(ImmutableArrayRecord):
         if not isinstance(workers, int) or isinstance(workers, bool) or workers != 1:
             raise ValueError("workers must be 1; parallel callback accounting is unsupported.")
         if self.history_limit is not None:
-            validate_integer(self.history_limit, "history_limit", minimum=0)
+            object.__setattr__(
+                self,
+                "history_limit",
+                validate_integer(self.history_limit, "history_limit", minimum=0),
+            )
         if not isinstance(self.retain_backend_result, bool):
             raise TypeError("retain_backend_result must be a boolean.")
         ImmutableArrayRecord.__post_init__(self)

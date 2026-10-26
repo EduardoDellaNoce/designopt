@@ -4,6 +4,7 @@ Each boundary receives one complex128 array whose conversion to float would drop
 part; every boundary calls the same core rule, whose own tests cover the other complex forms.
 Real object arrays exercise accepted inputs and the meanings of infinite or unavailable values.
 Analytic optima check that validation preserves valid numerical behavior.
+Narrow NumPy integer work limits must keep their loop counts after normalization.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -44,6 +45,10 @@ from designopt.point.line_search import (
     backtracking_search,
 )
 from designopt.point.methods.bayesian_optimization import BayesianOptions
+from designopt.point.methods.differential_evolution import (
+    DifferentialEvolutionOptions,
+    differential_evolution,
+)
 from designopt.point.methods.gauss_newton import gauss_newton
 from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
 from designopt.point.methods.modified_newton import modified_newton
@@ -62,7 +67,7 @@ from designopt.point.problem import (
     OptimizationProblem,
 )
 from designopt.point.program_models import LinearProgram, QuadraticProgram
-from designopt.point.results import ObjectiveEvaluation
+from designopt.point.results import ObjectiveEvaluation, OptimizationStatus
 from designopt.point.workflow_dispatch import solve
 from designopt.point.workflow_mapping import optimize_performance_score
 
@@ -1066,6 +1071,45 @@ def test_scalar_option_conversion_keeps_a_real_infinite_sentinel() -> None:
     assert np.isneginf(options.objective_threshold)
     with pytest.raises(ValueError, match="objective_threshold"):
         SamplingOptions(objective_threshold=np.array([np.nan], dtype=object))
+
+
+def test_narrow_numpy_integer_limits_keep_their_loop_counts() -> None:
+    """An ``int8`` work limit at its maximum, 127, runs the loops of the built-in integer 127.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    In ``int8`` arithmetic, 127 + 1 wraps to -128. A solver that kept the NumPy integer and
+    computed ``max_iterations + 1`` would run no loop. Backtracking on x**2 from x = 1 along -1
+    accepts the unit step at its first trial, because it reaches the minimizer x = 0. A stop
+    callback that always returns True ends differential evolution after one generation.
+
+    Regression: Prevent fixed-width integer overflow from skipping solver or line-search loops.
+    """
+    limit = np.int8(127)
+    search = backtracking_search(
+        lambda point: float(point[0] ** 2),
+        [1.0],
+        [-1.0],
+        1.0,
+        directional_derivative=-2.0,
+        options=BacktrackingOptions(max_iterations=limit),
+    )
+    assert search.converged
+    result = differential_evolution(
+        _problem(),
+        options=DifferentialEvolutionOptions(
+            max_iterations=limit, population_size=4, rng=7, stop_callback=lambda record: True
+        ),
+    )
+    assert result.n_iterations == 1
+    assert result.status is OptimizationStatus.STOPPED
 
 
 def test_real_object_least_squares_attains_the_analytic_minimum() -> None:

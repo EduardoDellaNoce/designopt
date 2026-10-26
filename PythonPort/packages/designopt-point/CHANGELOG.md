@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fix: option records store a NumPy integer in an `int` or `int | None` field as the equal built-in `int`
+  (`_normalize_real_fields`, `FeasibleStartOptions`, `LPBackendOptions`, `EvaluationBudget`, and the SciPy adapter
+  options). Before, `max_iterations=np.int8(127)` overflowed in `max_iterations + 1`, so differential evolution ran no
+  generation and backtracking made no trial. (audit relevance review PY-2)
+
 - Behavior change and new option: `method_of_moving_asymptotes` uses the approximation coefficients of Svanberg
   (2007), `p = (U - x)**2 * (1.001 * max(df, 0) + 0.001 * max(-df, 0) + raa0 / w)` and
   `q = (x - L)**2 * (0.001 * max(df, 0) + 1.001 * max(-df, 0) + raa0 / w)`, instead of the 1987 form with `p` or `q`

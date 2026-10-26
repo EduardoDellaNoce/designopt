@@ -123,7 +123,11 @@ class LPBackendOptions(ImmutableArrayRecord):
         keeps solver configuration errors separate from optimization termination.
         """
         if self.max_iterations is not None:
-            validate_integer(self.max_iterations, "max_iterations", minimum=0)
+            object.__setattr__(
+                self,
+                "max_iterations",
+                validate_integer(self.max_iterations, "max_iterations", minimum=0),
+            )
         if self.method not in {"highs", "highs-ds", "highs-ipm"}:
             raise ValueError("method must select a HiGHS backend")
         if not isinstance(self.backend_options, Mapping):

@@ -146,9 +146,15 @@ class FeasibleStartOptions(ImmutableArrayRecord):
         budget. Recovery uses its own settings while the enclosing workflow can impose a total
         row cap.
         """
-        validate_integer(self.continuous_max_iterations, "continuous_max_iterations", minimum=0)
-        validate_integer(self.integer_max_iterations, "integer_max_iterations", minimum=0)
-        validate_integer(self.integer_population_size, "integer_population_size", minimum=1)
+        # Store built-in integers: later arithmetic on a narrow NumPy integer can overflow.
+        for name, minimum in (
+            ("continuous_max_iterations", 0),
+            ("integer_max_iterations", 0),
+            ("integer_population_size", 1),
+        ):
+            object.__setattr__(
+                self, name, validate_integer(getattr(self, name), name, minimum=minimum)
+            )
         if not isinstance(self.integer_polish, bool):
             raise TypeError("integer_polish must be a boolean.")
         _validate_rng(self.rng)
