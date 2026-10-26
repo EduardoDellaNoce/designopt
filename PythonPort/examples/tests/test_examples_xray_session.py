@@ -134,6 +134,42 @@ def test_export_run_raises_the_model_error_instead_of_returning(
     assert list(tmp_path.iterdir()) == []
 
 
+def test_export_run_returns_a_folder_with_the_evaluated_projections(tmp_path: Path) -> None:
+    """A successful export run returns its new folder, whose archive holds the session rows.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The script delegates the export to the X-Ray controller. The returned folder must lie in
+    the requested directory, and each archived projection must keep the samples and deficits of
+    the returned session in the same row order.
+
+    Regression: the example export route losing its folder or misaligning exported rows.
+    """
+    result = example.run(save_directory=tmp_path, rng=np.random.default_rng(1))
+    assert result.saved_directory is not None
+    assert result.saved_directory.parent == tmp_path
+    assert (result.saved_directory / "results.csv").is_file()
+    with np.load(result.saved_directory / "data.npz") as archive:
+        for index, projection in enumerate(result.session.projections):
+            np.testing.assert_array_equal(
+                archive[f"projection_{index}_samples"], projection.samples
+            )
+            np.testing.assert_array_equal(
+                archive[f"projection_{index}_performance_deficit"],
+                projection.performance_deficit,
+            )
+
+
 @pytest.mark.slow
 def test_optimize_updates_the_retained_solution_box() -> None:
     """Requesting optimization retains a box Solution Space Optimization (SSO) trace.
