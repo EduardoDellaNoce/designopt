@@ -5,8 +5,8 @@ Five Python-local catalogue convex hulls determine component feasibility scores.
 Each evaluation checks the catalogue files and reads a file only when it is new or changed.
 An alternate data folder can replace them.
 Importing the module reads no catalogue files.
-Catalogue redistribution rights remain unresolved. The adjacent provenance record preserves the
-source and release restrictions independently of this code's license.
+Catalogue redistribution rights remain unresolved. The README in ``data/quadrotor_catalogues``
+states the data source and the release restrictions, which this code's license does not change.
 
 A convex hull is the smallest convex region containing the catalogue points.
 Facet inequalities classify designs relative to its flat boundary faces.

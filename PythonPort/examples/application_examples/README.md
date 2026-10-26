@@ -124,9 +124,9 @@ The snapshots preserve the original catalogue values and the shared 13-variable 
 Python runtime distributions exclude these source-example inputs.
 
 The snapshots derive from imported commercial-component data whose
-redistribution rights remain unresolved. Their
-[provenance record](data/quadrotor_catalogues/provenance.json) retains the file
-hashes. Public release is blocked until rights are resolved or
+redistribution rights remain unresolved. The catalogue README states their
+[source and redistribution rights](data/quadrotor_catalogues/README.md#source-and-redistribution-rights).
+Public release is blocked until rights are resolved or
 an approved replacement is supplied; the Python code's license does not grant
 rights in these data.
 
