@@ -17,6 +17,12 @@
   states it. A failed export keeps the previous bytes; individual animation
   frames are replaced as one set. (audit relevance review PY-3)
 
+- Behavior change and new record: a failed elastic LP stops `sequential_linear_programming` with `NUMERICAL_ERROR`
+  and the message `SLP subproblem failed at iteration k: <LP status>: <LP message>`.
+  Before, the LP status passed through, so an LP pivot limit reported `MAX_ITERATIONS` with `budget_exhausted=True`.
+  The new `SlpResult.subproblem_failure` keeps the failed LP result, as
+  `SqpResult.subproblem_failure` does. (audit relevance review CONS-3)
+
 - Behavior change and new option: `method_of_moving_asymptotes` uses the approximation coefficients of Svanberg
   (2007), `p = (U - x)**2 * (1.001 * max(df, 0) + 0.001 * max(-df, 0) + raa0 / w)` and
   `q = (x - L)**2 * (0.001 * max(df, 0) + 1.001 * max(-df, 0) + raa0 / w)`, instead of the 1987 form with `p` or `q`

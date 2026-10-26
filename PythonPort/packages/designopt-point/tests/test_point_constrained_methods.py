@@ -60,6 +60,7 @@ from designopt.point.methods.sequential_quadratic_programming import (
     SqpOptions,
     sequential_quadratic_programming,
 )
+from designopt.point.methods.simplex import SimplexOptions
 from designopt.point.methods.steepest_descent import steepest_descent
 from designopt.point.options import LocalOptions
 from designopt.point.problem import (
@@ -1886,6 +1887,44 @@ def test_slp_impossible_constraint_stops_infeasible_at_a_zero_step() -> None:
     assert result.status == OptimizationStatus.INFEASIBLE
     assert not result.success
     assert_allclose(result.point, [0.0], atol=1e-12)
+
+
+def test_slp_inner_pivot_limit_is_a_subproblem_failure() -> None:
+    """An LP pivot limit stops SLP with NUMERICAL_ERROR, not with an outer iteration limit.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Zero simplex pivots cannot solve the first elastic LP, so the run stops before any outer
+    iteration completes. The LP limit is not an SLP budget stop, so ``budget_exhausted`` stays
+    False. The result keeps the failed LP with its own MAX_ITERATIONS status.
+
+    Regression: Prevent an inner LP pivot limit from becoming the outer MAX_ITERATIONS status.
+    """
+
+    problem = OptimizationProblem.from_bounds(
+        lambda points: (points[:, 0] - 2.0) ** 2,
+        np.array([0.0]),
+        np.array([-3.0]),
+        np.array([3.0]),
+        constraints=NonlinearConstraints(inequality=lambda points: points[:, :1] - 1.0),
+    )
+    result = sequential_linear_programming(
+        problem,
+        options=SlpOptions(max_iterations=5, simplex_options=SimplexOptions(max_iterations=0)),
+    )
+    assert result.status is OptimizationStatus.NUMERICAL_ERROR
+    assert not result.budget_exhausted
+    assert result.n_iterations == 0
+    assert result.subproblem_failure is not None
+    assert result.subproblem_failure.status is OptimizationStatus.MAX_ITERATIONS
+    assert result.message.startswith("SLP subproblem failed at iteration 1: max_iterations: ")
 
 
 @pytest.mark.parametrize(

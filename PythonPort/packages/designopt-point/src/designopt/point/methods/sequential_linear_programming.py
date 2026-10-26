@@ -43,8 +43,11 @@ This is the l1 exact penalty function. Inequalities use ``c(x) <= 0``, equalitie
    ``optimality_tolerance * max(1, first slope of the run)``. A smaller slope means the design
    is stationary at the resolution of the move limit: take a zero step. Otherwise stop with
    NO_FEASIBLE_STEP at the last accepted design.
-7. If an LP subproblem does not report an optimum, stop with its status at the last accepted
-   design.
+7. If an LP subproblem does not report an optimum, stop with NUMERICAL_ERROR at the last
+   accepted design. The elastic LP is always feasible and bounded
+   in its finite move box, so its failure, for example its pivot limit, is a failure of the step
+   computation. It is not an SLP budget stop. ``SlpResult.subproblem_failure`` keeps the failed
+   LP result with its own status.
 8. Apply the stopping rule. Convergence also requires feasibility of the original constraints.
    A zero step that does not converge would repeat at the same design, so the run stops: with
    INFEASIBLE when the stopping rule passed at an infeasible design, else with
@@ -105,7 +108,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -301,6 +304,20 @@ class SlpIteration(ConstrainedIteration):
     subproblem_result: OptimizationResult
 
 
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class SlpResult(ConstrainedOptimizationResult):
+    """Constrained result with the subproblem-failure evidence of SLP.
+
+    Attributes
+    ----------
+    subproblem_failure : OptimizationResult | None
+        Result of the elastic LP that failed and stopped the run, with its own status and
+        message; None when no subproblem failed. The run status is then NUMERICAL_ERROR.
+    """
+
+    subproblem_failure: OptimizationResult | None = None
+
+
 LinearSubproblemSolver = Callable[[LinearProgram], OptimizationResult]
 """Elastic LP solver ``(linear_program) -> OptimizationResult``.
 
@@ -323,7 +340,7 @@ def sequential_linear_programming(
     jacobian_function: JacobianFunction | None = None,
     linear_solver: LinearSubproblemSolver | None = None,
     convergence_function: ConstraintConvergence | None = None,
-) -> ConstrainedOptimizationResult:
+) -> SlpResult:
     """Minimize a constrained objective with steered l1 exact-penalty SLP.
 
     Use one continuous initial design and finite or outward infinite bounds. In each iteration,
@@ -379,13 +396,14 @@ def sequential_linear_programming(
 
     Returns
     -------
-    ConstrainedOptimizationResult
+    SlpResult
         Final design, objective, constraint residuals, status, evaluation counts, and the
         retained :class:`SlpIteration` records. ``counts.subproblems`` counts every LP, including
         steering LPs. Status: CONVERGED (stopping rule and feasibility, then the final
         stationarity check; STALLED when that check fails), NO_FEASIBLE_STEP (no descent at the
         smallest move limit, or a non-converging zero step), INFEASIBLE (the stopping rule passed
-        at an infeasible design), the LP status of a failed subproblem, STOPPED,
+        at an infeasible design), NUMERICAL_ERROR (an LP subproblem failed; its result is in
+        ``subproblem_failure``), STOPPED,
         MAX_ITERATIONS, or MAX_EVALUATIONS (the evaluation budget denied a batch, also one of
         the stationarity check). A budget stop keeps the last accepted design. A denied initial
         objective batch gives the initial design, a NaN objective, and
@@ -413,7 +431,7 @@ def sequential_linear_programming(
         # The start has no complete evaluation, so no step is taken. A denied objective batch
         # leaves the objective NaN. A denied constraint batch keeps the observed objective,
         # because the budget already charged that row; the residuals stay unavailable.
-        return _constrained_result(
+        unevaluated = _constrained_result(
             problem,
             current,
             initial_objective_value,
@@ -424,6 +442,13 @@ def sequential_linear_programming(
             _budget_message(error),
             evaluator,
         )
+        return SlpResult(
+            **{
+                item.name: getattr(unevaluated, item.name)
+                for item in fields(unevaluated)
+                if item.init
+            }
+        )
     current_objective_value = initial_objective_value
     move_limit = options.move_limit
     penalty_weight = options.initial_penalty_weight
@@ -432,6 +457,7 @@ def sequential_linear_programming(
     history: list[ConstrainedIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
+    subproblem_failure: OptimizationResult | None = None
 
     def solve_elastic(program: LinearProgram) -> OptimizationResult:
         """Count and solve one elastic LP with the configured solver."""
@@ -545,10 +571,16 @@ def sequential_linear_programming(
                     no_descent = not zero_step
                     break
 
-            # 7. A failed subproblem keeps the last accepted design and stops.
+            # 7. A failed subproblem keeps the last accepted design and stops. The elastic LP is
+            # always feasible and bounded, so its failure is a failure of the step computation,
+            # not an SLP budget stop. The failed LP result keeps its own status.
             if merit_step.step is None:
-                status = merit_step.result.status
-                message = "SLP subproblem failed: " + merit_step.result.message
+                status = OptimizationStatus.NUMERICAL_ERROR
+                message = (
+                    f"SLP subproblem failed at iteration {iteration}: "
+                    f"{merit_step.result.status.value}: {merit_step.result.message}"
+                )
+                subproblem_failure = merit_step.result
                 break
             if no_descent:
                 status = OptimizationStatus.NO_FEASIBLE_STEP
@@ -629,7 +661,7 @@ def sequential_linear_programming(
         # A budget stop keeps the last accepted design, its residuals, and its history.
         status = OptimizationStatus.MAX_EVALUATIONS
         message = _budget_message(error)
-    return _constrained_result(
+    result = _constrained_result(
         problem,
         current,
         current_objective_value,
@@ -644,6 +676,10 @@ def sequential_linear_programming(
         derivative_policy=options.derivative_policy,
         stationarity=options.stationarity,
         initial_gradient=initial_gradient,
+    )
+    return SlpResult(
+        **{item.name: getattr(result, item.name) for item in fields(result) if item.init},
+        subproblem_failure=subproblem_failure,
     )
 
 

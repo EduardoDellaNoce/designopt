@@ -150,6 +150,7 @@ from designopt.point.methods.sampling_optimization import (
 from designopt.point.methods.sequential_linear_programming import (
     SlpIteration,
     SlpOptions,
+    SlpResult,
     absolute_move_limits,
     relative_move_limits,
     sequential_linear_programming,
@@ -282,6 +283,7 @@ __all__ = [
     "SimplexOptions",
     "SlpIteration",
     "SlpOptions",
+    "SlpResult",
     "SolverSpec",
     "SqpIteration",
     "SqpOptions",

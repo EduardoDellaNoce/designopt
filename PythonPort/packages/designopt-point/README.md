@@ -283,7 +283,8 @@ Its merit is `f + nu * (sum(max(c, 0)) + sum(|h|))`. Each iteration solves the e
 At an infeasible design, the penalty weight nu (from `initial_penalty_weight=1`) is multiplied by ten, at most ten times per subproblem, until the step makes enough linearized feasibility progress.
 A trial is accepted when the ratio of actual to predicted merit decrease is at least 0.1; the move limit (dimensionless, initial and largest `move_limit=0.5`) is multiplied by `move_limit_update=0.5` when the ratio is below 0.25 and divided by it when the ratio is at least 0.75.
 A rejected trial shrinks the move box and solves again. Below `minimum_move_limit=1e-6`, a slope test with `optimality_tolerance=1e-6` decides between a zero step (stationary at that resolution) and `NO_FEASIBLE_STEP`.
-A zero step that does not converge stops the run: with `INFEASIBLE` when the stopping rule passed at an infeasible design, else with `NO_FEASIBLE_STEP`. A failed LP stops the run with its status.
+A zero step that does not converge stops the run: with `INFEASIBLE` when the stopping rule passed at an infeasible design, else with `NO_FEASIBLE_STEP`.
+The elastic LP is always feasible and bounded in its finite move box. A failed LP, such as one that reaches its pivot limit, therefore stops the run with `NUMERICAL_ERROR` and the message `SLP subproblem failed at iteration k: <LP status>: <LP message>`. An LP limit is not an SLP budget stop, so `budget_exhausted` stays `False`. `SlpResult.subproblem_failure` keeps the failed LP result.
 Each `SlpIteration` keeps the move limit, penalty weight, predicted and actual merit decrease, rejected trials, step, and LP result. The ratio test costs one model evaluation per trial; the steering LPs cost none.
 `relative_move_limits` scales the move limit by `max(|x_i|, 1)`; `absolute_move_limits` scales it by the design-box width `upper_i - lower_i`. For `x = 5` in `[2, 8]` with move limit `0.1`, the absolute box is `[4.4, 5.6]`.
 
