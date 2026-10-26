@@ -648,6 +648,44 @@ def test_facet_membership_is_translation_invariant_in_local_units() -> None:
         assert_array_equal(labels, [True, True, False])
 
 
+def test_facet_membership_does_not_depend_on_array_memory_layout() -> None:
+    """Check row-major and column-major copies of the same data give the same facet results.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The query lies within rounding distance of 17 facets in 16 coordinates. Its automatic
+    allowance sums 16 products. A NumPy sum adds contiguous values pairwise but strided values
+    one after another, and here the two sums give allowances that differ by a factor of two.
+    The facet code must fix one summation order, so the label and the score are properties of
+    the values, not of the memory layout.
+
+    Regression: A column-major input layout must not move a boundary query outside the hull.
+    """
+    references = np.zeros((17, 16))
+    normals = np.ones((17, 16))
+    queries = np.full((31, 16), 2.0**-57)
+    queries[:, 0] = 0.5 - 12 * 2.0**-54
+    queries[:, 1] = -0.5 - 5 * 2.0**-53
+    expected_labels, expected_score = is_in_convex_hull_with_facet_normal(
+        references, normals, queries
+    )
+    for facet_order, query_order in (("F", "C"), ("C", "F"), ("F", "F")):
+        labels, score = is_in_convex_hull_with_facet_normal(
+            np.asarray(references, order=facet_order),
+            np.asarray(normals, order=facet_order),
+            np.asarray(queries, order=query_order),
+        )
+        assert_array_equal(labels, expected_labels)
+        assert_array_equal(score, expected_score)
+
+
 def test_explicit_facet_tolerance_does_not_need_the_automatic_allowance() -> None:
     """Check explicit facet tolerance does not need the automatic allowance.
 

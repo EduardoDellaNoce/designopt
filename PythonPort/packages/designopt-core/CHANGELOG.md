@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Performance: convex-hull facet scoring (`ConvexPolytope.classify` and `facet_deficits`,
+  `is_in_convex_hull_with_facet_normal`, and hull facet offsets) loops over the coordinates for all facets of a block
+  of query rows at once, instead of over facets and coordinates. Blocks hold about 65,536 differences (at least one query row). For
+  row-major (C-ordered) query arrays, projections, rounding allowances, and error messages are bit-identical. The
+  allowance now stores its products in row-major order before it sums them, so it no longer depends on the memory
+  layout of the inputs; before, a column-major query array with 8 or more coordinates used another summation order,
+  which could move a query within rounding distance of a facet across the boundary. The `uav_seed_search` example
+  runs in about 7.5 s instead of about 26 s. (audit relevance review PERF-01)
+
 - Fix: `clone_configuration` copies each field of a structured array that holds objects by the clone rules of plain
   containers. Before, such an array went through `snapshot_value`, which rebuilt a dictionary subclass in an object
   field as a read-only base mapping; a `CallableMapping` with that parameter then returned 2 instead of 20 after
