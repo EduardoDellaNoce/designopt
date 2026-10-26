@@ -330,10 +330,11 @@ def clone_configuration[T](value: T) -> T:
     Copy only the exact container types that :func:`capture_configuration` reads: ``dict``,
     ``list``, ``tuple``, ``types.MappingProxyType``, the core read-only mapping, and plain
     ``numpy.ndarray``. An object array (data type ``object``) copies each element by these
-    same rules. A subclass of these types, such as a dictionary subclass that overrides
-    item access or a named tuple, is borrowed. Rebuilding it as its base type would remove its
-    overridden behavior and change the inputs that a model receives. A copy keeps the concrete
-    container type, so a capture of the clone equals a capture of the original.
+    same rules. A structured array (named fields in each element) that holds objects copies
+    each field array by these same rules. A subclass of these types, such as a dictionary
+    subclass that overrides item access or a named tuple, is borrowed. Rebuilding it as its base
+    type would remove its overridden behavior and change the inputs that a model receives. A copy
+    keeps the concrete container type, so a capture of the clone equals a capture of the original.
     Borrow opaque collaborators so their overridden behavior remains intact. Their hidden
     state remains unverifiable. Container values deeper than 16 levels remain borrowed and
     unverifiable.
@@ -357,7 +358,8 @@ def _clone(value: object, depth: int) -> object:
         Exact-class declared clone; a copied ``dict``, ``list``, ``tuple``,
         ``MappingProxyType``, or core read-only mapping of the same concrete type; or an
         independent read-only copy of a plain NumPy array. An object array (data type
-        ``object``) copies each element by these same rules. Every other value, including a
+        ``object``) copies each element by these same rules, and a structured array that holds
+        objects copies each named field by these same rules. Every other value, including a
         subclass of a supported container, is the same borrowed object.
 
     Raises
@@ -401,6 +403,14 @@ def _clone(value: object, depth: int) -> object:
             copied_array[index] = _clone(value[index], depth + 1)
         copied_array.setflags(write=False)
         return copied_array
+    if type(value) is np.ndarray and value.dtype.names is not None and value.dtype.hasobject:
+        # A structured array stores named fields. Copy each field array by these same rules,
+        # so an object field keeps the exact element types, as in the object-array branch.
+        copied_record = np.array(value, copy=True)
+        for name in value.dtype.names:
+            copied_record[name] = _clone(value[name], depth + 1)
+        copied_record.setflags(write=False)
+        return copied_record
     if type(value) is np.ndarray:
         return snapshot_value(value)
     return value

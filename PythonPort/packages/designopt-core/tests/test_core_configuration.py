@@ -1013,6 +1013,30 @@ def _object_array(item: _ScaledGains) -> np.ndarray:
     return array
 
 
+def _structured_array(item: _ScaledGains) -> np.ndarray:
+    """Store an item unchanged in the object field of a one-element structured array.
+
+    Parameters
+    ----------
+    item : _ScaledGains
+        Controlled gain-mapping instance to store in the ``payload`` field.
+
+    Returns
+    -------
+    numpy.ndarray
+        Shape-(1,) structured array with one object field, ``payload``, that retains item
+        identity.
+
+    Notes
+    -----
+    A structured array stores named fields in each element. Its data type is not ``object``, so
+    it reaches a different clone branch than a plain object array.
+    """
+    array = np.empty(1, dtype=[("payload", np.object_)])
+    array["payload"][0] = item
+    return array
+
+
 @pytest.mark.parametrize(
     ("parameters", "read_gain"),
     [
@@ -1020,8 +1044,18 @@ def _object_array(item: _ScaledGains) -> np.ndarray:
         (_Gain(20.0), lambda values: values.gain),
         (MappingProxyType({"gain": 20.0}), lambda values: values["gain"]),
         (_object_array(_ScaledGains(gain=2.0)), lambda values: values[0]["gain"]),
+        (
+            _structured_array(_ScaledGains(gain=2.0)),
+            lambda values: values["payload"][0]["gain"],
+        ),
     ],
-    ids=["dict-subclass", "named-tuple", "mapping-proxy", "object-array-element"],
+    ids=[
+        "dict-subclass",
+        "named-tuple",
+        "mapping-proxy",
+        "object-array-element",
+        "structured-object-field",
+    ],
 )
 def test_clone_keeps_the_response_and_captured_inputs_of_parameter_containers(
     parameters: _GainContainer, read_gain: Callable[[_GainContainer], float]
@@ -1045,9 +1079,9 @@ def test_clone_keeps_the_response_and_captured_inputs_of_parameter_containers(
     Each container gives the gain 20, so the design x = 1 has the response 20.
 
     A clone that rebuilt the dictionary subclass as a plain dictionary would return 2, also when the
-    subclass is an element of an object array. A plain tuple has no ``gain`` field. A capture of the
-    clone must equal a capture of the original, so a result computed on the clone is not reported as
-    stale.
+    subclass is an element of an object array or of a structured-array field. A plain tuple has no
+    ``gain`` field. A capture of the clone must equal a capture of the original, so a result
+    computed on the clone is not reported as stale.
 
     Regression: Container clones must keep behavior and captured input meaning.
     """

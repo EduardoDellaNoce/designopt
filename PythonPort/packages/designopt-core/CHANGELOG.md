@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fix: `clone_configuration` copies each field of a structured array that holds objects by the clone rules of plain
+  containers. Before, such an array went through `snapshot_value`, which rebuilt a dictionary subclass in an object
+  field as a read-only base mapping; a `CallableMapping` with that parameter then returned 2 instead of 20 after
+  cloning. (audit relevance review PY-1)
+
 - Behavior change and performance: `DeficitConversionPolicy` validates and prepares every setting at construction. A lower
   limit of `+inf`, an upper limit of `-inf`, and two vector settings with different entry counts now raise `ValueError` when
   the policy is built, with the messages of `measure_to_deficit`; before, they raised at the first `convert`. Without
