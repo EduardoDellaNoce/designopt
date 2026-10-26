@@ -1260,6 +1260,36 @@ def test_reader_closes_workbook_after_success(tmp_path: Path) -> None:
     assert workbook.closed
 
 
+def test_supplied_loader_complex_cell_becomes_unavailable(tmp_path: Path) -> None:
+    """Check a ``numpy.complex64`` cell from a supplied loader becomes NaN without a warning.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for fixture files and generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    ``float(numpy.complex64(1 + 2j))`` gives 1.0 and drops ``2j`` with a ``ComplexWarning``.
+    A Python ``complex`` cell already gives NaN, so every complex form must give the same
+    unavailable marker.
+
+    Regression: A complex64 cell must not become the real number 1.0.
+    """
+    workbook = _ClosingWorkbook([_RowsWorksheet((("x",), (np.complex64(1 + 2j),)))])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", np.exceptions.ComplexWarning)
+        data = read_workbook_model_data(
+            tmp_path / "model.xlsx", has_header=True, workbook_loader=_workbook_loader(workbook)
+        )
+    assert np.isnan(data.design_samples[0, 0])
+
+
 @pytest.mark.parametrize(
     ("worksheets", "options", "token"),
     [

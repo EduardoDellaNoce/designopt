@@ -6,6 +6,9 @@
   containers. Before, such an array went through `snapshot_value`, which rebuilt a dictionary subclass in an object
   field as a read-only base mapping; a `CallableMapping` with that parameter then returned 2 instead of 20 after
   cloning. (audit relevance review PY-1)
+- Behavior change: `read_workbook_model_data` gives NaN for every complex cell value that a supplied loader returns.
+  Before, `numpy.complex64(1 + 2j)` became 1.0 with a `ComplexWarning`, while Python `complex` and
+  `numpy.complex128` already gave NaN. (audit relevance review PY-6)
 
 - Behavior change and performance: `DeficitConversionPolicy` validates and prepares every setting at construction. A lower
   limit of `+inf`, an upper limit of `-inf`, and two vector settings with different entry counts now raise `ValueError` when
