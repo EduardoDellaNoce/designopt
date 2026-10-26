@@ -48,10 +48,10 @@ Make every report and question self-contained, with enough context for the user 
 
 # Reports
 
-When you consider writing a report (when making a plan, or after an audit, or after long-running work, among others), write that as html inside a subfolder in the `.agent-doc` folder. Make it dark mode friendly and easy to navigate and parse.
+When you consider writing a report (when making a plan, or after an audit, or after long-running work, among others), write that as html inside a subfolder in the `.agent-docs` folder. Make it dark mode friendly and easy to navigate and parse.
 Make sure no folder with the same name is present. The naming scheme for the folder is `YYYY-MM-DD-<three-digit-index>_descriptive-name`, where `<three-digit-index>` is dependent on how many other folders were created in the same day (the first one should be 001, the second 002, and so on). 
-If the report references data or files present in `artifacts`, copy those to the report folder. Reference those copies instead. If you use links to files, use relative links so that they work even if the folder is moved.
-Unless the user explicitly says otherwise, do not read files in `.agent-doc` you (or a subagent) did not write yourself.
+If the report references data or files present in `.artifacts`, copy those to the report folder. Reference those copies instead. If you use links to files, use relative links so that they work even if the folder is moved.
+Unless the user explicitly says otherwise, do not read files in `.agent-docs` you (or a subagent) did not write yourself.
 
 # Tests
 
@@ -71,7 +71,7 @@ Keep tests to a minimum. Their goal is to increase confidence in changing code s
 
 - Do all project quality assurance and CI-equivalent qualification locally.
   Use the applicable local tests for specialized checks.
-  Keep the results of these checks in the ignored `artifacts` directory. Create a folder and store results there. The naming scheme for the folder is`YYYY-MM-DD<-HH-MM-SS>_descriptive-name` (the hour/minute/second part is optional, signaled by the <>). 
+  Keep the results of these checks in the ignored `.artifacts` directory. Create a folder and store results there. The naming scheme for the folder is`YYYY-MM-DD<-HH-MM-SS>_descriptive-name` (the hour/minute/second part is optional, signaled by the <>). 
 - Keep behavior tests, static checks, and package qualification separate.
 - Ordinary source checks must work without Git metadata.
 - Calculate current source inventories and dependency relationships automatically. 

@@ -2,7 +2,9 @@
 # Results folders
 RESULTS/
 # Separate local test, static quality, performance, and package qualification reports
-artifacts/
+.artifacts/
+# Separate reports
+.agent-docs/
 
 # Python caches (stored temporary data), isolated package environments, builds, and generated reports
 __pycache__/
