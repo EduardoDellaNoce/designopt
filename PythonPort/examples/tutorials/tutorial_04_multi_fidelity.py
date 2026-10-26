@@ -14,11 +14,14 @@ from functools import partial
 import numpy as np
 
 from designopt.core import DesignEvaluation
+from designopt.core.arrays import FloatArray
 from designopt.sso import MappingEvaluator, MultiFidelityEvaluator, score_threshold_decision
 
 
 def run() -> DesignEvaluation:
     """Return corrected evaluations for three two-variable designs.
+
+    No inputs.
 
     The approximate model underestimates squared radius by ten percent.
     Send samples with performance scores within 0.15 of the feasibility boundary to the exact model.
@@ -40,12 +43,53 @@ def run() -> DesignEvaluation:
     The evaluator calls the decision as ``decision(samples, low_evaluation)``.
     ``functools.partial`` binds the threshold option to the built-in decision.
     """
+
+    def approximate_radius(designs: FloatArray) -> FloatArray:
+        """Return 90 percent of squared radius as an (n_samples, 1) performance matrix.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Finite real design matrix of shape (n_samples, 2), one design per row.
+
+        Returns
+        -------
+        FloatArray
+            90 percent of squared radius as an (n_samples, 1) performance matrix.
+
+        Notes
+        -----
+        This controlled ten-percent underprediction can misclassify designs near the
+        unit-circle boundary.
+        """
+        return (0.9 * np.sum(designs**2, axis=1))[:, None]
+
     low = MappingEvaluator(
-        lambda designs: (0.9 * np.sum(designs**2, axis=1))[:, None],
+        approximate_radius,
         performance_upper=1.0,
     )
+
+    def exact_radius(designs: FloatArray) -> FloatArray:
+        """Return squared radius as an (n_samples, 1) raw-performance matrix.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Finite real design matrix of shape (n_samples, 2), one design per row.
+
+        Returns
+        -------
+        FloatArray
+            squared radius as an (n_samples, 1) raw-performance matrix.
+
+        Notes
+        -----
+        Summing squared coordinates gives squared Euclidean distance from the origin.
+        """
+        return np.sum(designs**2, axis=1, keepdims=True)
+
     high = MappingEvaluator(
-        lambda designs: np.sum(designs**2, axis=1, keepdims=True),
+        exact_radius,
         performance_upper=1.0,
     )
     evaluator = MultiFidelityEvaluator(

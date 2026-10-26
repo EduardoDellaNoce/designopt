@@ -41,7 +41,20 @@ class EvaluatorAdapter:
     required method and attribute interface) name."""
 
     def evaluate(self, samples: FloatArray, /) -> DesignEvaluation:
-        """Return one performance value and no physical constraints for each input row."""
+        """Return one performance value and no physical constraints for each input row.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Real floating design matrix of shape (n_samples, n_variables), with at least one
+            column.
+
+        Returns
+        -------
+        DesignEvaluation
+            Evaluation with samples[:, :1] as one deficit column and an (n_samples, 0)
+            physical-constraint matrix.
+        """
         return DesignEvaluation(samples[:, :1], np.empty((len(samples), 0)))
 
 
@@ -49,7 +62,20 @@ class MappingAdapter:
     """Accept a numeric design batch through the public positional-only interface."""
 
     def response(self, samples: FloatArray, /) -> MappingResult:
-        """Return the first input column as one scalar performance measure per row."""
+        """Return the first input column as one scalar performance measure per row.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Real floating design matrix of shape (n_samples, n_variables), with at least one
+            column.
+
+        Returns
+        -------
+        MappingResult
+            Mapping result containing the first input column as an (n_samples, 1) raw-measure
+            matrix.
+        """
         return MappingResult(samples[:, :1])
 
 
@@ -57,7 +83,20 @@ class TupleEvaluatorAdapter:
     """Return the tuple form ``(performance_deficit, physical_feasibility_deficit)``."""
 
     def evaluate(self, samples: FloatArray, /) -> tuple[FloatArray, None]:
-        """Return one performance deficit per row and no physical-feasibility group."""
+        """Return one performance deficit per row and no physical-feasibility group.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Real floating design matrix of shape (n_samples, n_variables), with at least one
+            column.
+
+        Returns
+        -------
+        tuple[FloatArray, None]
+            First input column as an (n_samples, 1) deficit matrix, and None for unavailable
+            physical constraints.
+        """
         return samples[:, :1], None
 
 
@@ -65,7 +104,20 @@ class ArrayMappingAdapter:
     """Return a bare performance array, which is the performance group alone."""
 
     def response(self, samples: FloatArray, /) -> FloatArray:
-        """Return the first input column as one scalar performance measure per row."""
+        """Return the first input column as one scalar performance measure per row.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Real floating design matrix of shape (n_samples, n_variables), with at least one
+            column.
+
+        Returns
+        -------
+        FloatArray
+            First-column array view of shape (n_samples, 1). The type fixture does not copy or
+            validate it.
+        """
         return samples[:, :1]
 
 
@@ -73,7 +125,19 @@ class FunctionalAdapter:
     """Accept a batch of callable designs through the public positional-only interface."""
 
     def response(self, samples: FunctionalDesignBatch, /) -> MappingResult:
-        """Return one performance measure for each callable design."""
+        """Return one performance measure for each callable design.
+
+        Parameters
+        ----------
+        samples : FunctionalDesignBatch
+            Batch of callable designs. This fixture reads only its length, without evaluating
+            the callables.
+
+        Returns
+        -------
+        MappingResult
+            Mapping result with an (n_samples, 1) raw-measure matrix of ones.
+        """
         return MappingResult(np.ones((len(samples), 1)))
 
 

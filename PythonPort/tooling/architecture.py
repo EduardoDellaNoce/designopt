@@ -38,6 +38,11 @@ def _check_source_locations(projects: Sequence[WorkspaceProject]) -> None:
         Buildable workspace projects with their declared import roots, such as
         ``designopt.core``.
 
+    Returns
+    -------
+    None
+        No return value.
+
     Raises
     ------
     ValueError

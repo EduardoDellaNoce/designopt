@@ -17,6 +17,8 @@ from designopt.sso import BatchCase, BatchResult, run_batch
 def run() -> BatchResult:
     """Return sample means for two sample-count cases with paired initial random draws.
 
+    No inputs.
+
     The large case inherits small's options and overrides number_samples from 50 to 200.
     run_batch gives every case a copy of one generator built from the seed rng=11, so the
     first 50 normal draws match.

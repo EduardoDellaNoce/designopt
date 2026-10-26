@@ -64,7 +64,12 @@ class _SwitchableDeficits(RadialDeficits):
         Returns
         -------
         DesignEvaluation
-            The radial DesignEvaluation, or RuntimeError when fail is true.
+            The radial DesignEvaluation when fail is False.
+
+        Raises
+        ------
+        RuntimeError
+            If fail is True.
 
         Notes
         -----

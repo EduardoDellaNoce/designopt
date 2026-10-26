@@ -16,6 +16,7 @@ import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.patches import Circle
 
+from designopt.core.arrays import FloatArray
 from designopt.core.geometry import Box
 from designopt.sso import BoxOptimizationResult, BoxSsoOptions, MappingEvaluator, optimize_box
 from designopt.sso.plotting import plot_box
@@ -110,8 +111,28 @@ def run(*, figure_path: str | Path | None = None) -> BoxOptimizationResult:
     :func:`sampled_purity`.
     """
     radius = 1.0
+
+    def squared_radius(designs: FloatArray) -> FloatArray:
+        """Return squared radius as an (n_samples, 1) raw-performance matrix.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Finite real design matrix of shape (n_samples, 2), one design per row.
+
+        Returns
+        -------
+        FloatArray
+            squared radius as an (n_samples, 1) raw-performance matrix.
+
+        Notes
+        -----
+        Summing squared coordinates gives squared Euclidean distance from the origin.
+        """
+        return np.sum(designs**2, axis=1, keepdims=True)
+
     evaluator = MappingEvaluator(
-        lambda designs: np.sum(designs**2, axis=1, keepdims=True),
+        squared_radius,
         performance_upper=radius**2,
     )
     design_space = Box(np.array([-1.5, -1.5]), np.array([1.5, 1.5]))

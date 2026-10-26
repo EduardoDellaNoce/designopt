@@ -41,7 +41,16 @@ PYTHON_ROOT = Path(__file__).resolve().parent
 
 
 def _parser() -> argparse.ArgumentParser:
-    """Build the command-line parser for local quality checks and their reports."""
+    """Build the command-line parser for local quality checks and their reports.
+
+    No inputs.
+
+    Returns
+    -------
+    argparse.ArgumentParser
+        Argument parser for the runner's documented options. Construction does not parse
+        arguments or start subprocesses.
+    """
 
     parser = argparse.ArgumentParser(
         description="Run DesignOpt static checks. Run run_all_tests.py separately."
@@ -61,8 +70,16 @@ def _parser() -> argparse.ArgumentParser:
 def quality_commands() -> tuple[StageDefinition, ...]:
     """Return static source checks, with inexpensive checks before type analysis.
 
+    No inputs.
+
     Every check reads its configured scope in the current workspace.
     Behavior tests run only through run_all_tests.py or the Nox tests session.
+
+    Returns
+    -------
+    tuple[StageDefinition, ...]
+        Ordered checker definitions and deadlines. This function constructs commands without
+        running them.
     """
 
     console = Path(sys.executable).with_name(
@@ -102,7 +119,8 @@ def main(
     Parameters
     ----------
     argv : sequence of str or None, optional
-        Command-line arguments. The positional argument selects the artifact directory.
+        Command-line arguments without the executable name. None reads sys.argv[1:].
+        The positional argument selects the artifact directory.
     stage_executor : StageExecutor or None, optional
         Function that runs one check. None runs the real checkers; tests supply controlled
         outcomes instead.

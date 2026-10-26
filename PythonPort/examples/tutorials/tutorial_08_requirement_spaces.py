@@ -18,6 +18,8 @@ from designopt.core.evaluation import RequirementSpace, requirement_space_labels
 def run() -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """Return acceptable and useful labels for every performance-feasibility combination.
 
+    No inputs.
+
     Apply each Omega rule to the same four controlled designs.
     The shared inputs make changes in label-combination policy directly visible.
 

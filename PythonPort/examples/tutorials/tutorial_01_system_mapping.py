@@ -48,6 +48,8 @@ def euclidean_distance(designs: FloatArray, target: FloatArray) -> FloatArray:
 def run() -> FloatArray:
     """Return distances for three designs through the standard mapping interface.
 
+    No inputs.
+
     CallableMapping passes one shared target vector when parameter_mode is single.
     The response retains one performance column for all three rows.
 

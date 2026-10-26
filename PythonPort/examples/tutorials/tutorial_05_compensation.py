@@ -11,11 +11,14 @@ from __future__ import annotations
 import numpy as np
 
 from designopt.core import DesignEvaluation
+from designopt.core.arrays import FloatArray
 from designopt.sso import CompensationEvaluationOutput, CompensationEvaluator, MappingEvaluator
 
 
 def run() -> DesignEvaluation:
     """Optimize ``b`` for four fixed values of ``a`` and return their deficits.
+
+    No inputs.
 
     Search ``b`` within ``[0, 1]`` for each fixed ``a``.
     Accept squared error ``(a + b - 1)**2 <= 0.01`` around the target ``a + b = 1``.
@@ -42,8 +45,27 @@ def run() -> DesignEvaluation:
     ``[max(0, 0.9 - a), min(1, 1.1 - a)]`` satisfies the requirement.
     """
 
+    def compensation_error(designs: FloatArray) -> FloatArray:
+        """Return (a + b - 1)**2 as an (n_samples, 1) raw-performance matrix.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Finite real matrix of shape (n_samples, 2), containing fixed a then optimized b.
+
+        Returns
+        -------
+        FloatArray
+            (a + b - 1)**2 as an (n_samples, 1) raw-performance matrix.
+
+        Notes
+        -----
+        Values at most 0.01 satisfy the demonstration's compensation band.
+        """
+        return (designs[:, 0] + designs[:, 1] - 1.0)[:, None] ** 2
+
     base_evaluator = MappingEvaluator(
-        lambda designs: (designs[:, 0] + designs[:, 1] - 1.0)[:, None] ** 2,
+        compensation_error,
         performance_upper=1e-2,
     )
     evaluator = CompensationEvaluator(

@@ -24,6 +24,15 @@ class QualificationSkips:
     """Record skipped tests and reject qualification runs with incomplete test execution."""
 
     def __init__(self) -> None:
+        """Initialize empty records for skipped tests and executed test identifiers.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         self.skipped: list[str] = []
         self.executed: set[str] = set()
 
@@ -32,6 +41,16 @@ class QualificationSkips:
 
         A setup prerequisite can skip a test before its body runs.
         A call-phase report shows body execution; a skip still prevents strict success.
+
+        Parameters
+        ----------
+        report : pytest.TestReport
+            Pytest setup, call, or teardown outcome for one test.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         if report.skipped:
             self.skipped.append(report.nodeid)
@@ -42,6 +61,16 @@ class QualificationSkips:
         """Record modules skipped during test collection, before their tests can run.
 
         Collection discovers test modules and test functions before executing them.
+
+        Parameters
+        ----------
+        report : pytest.CollectReport
+            Pytest module or collector outcome. A skip records its node identifier.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         if report.skipped:
             self.skipped.append(report.nodeid)
@@ -52,6 +81,16 @@ class QualificationSkips:
         Preserve an existing execution error so the original failure remains visible.
         Collection-only runs discover tests without producing call-phase outcomes.
         Require those outcomes for each selected test in a strict behavior run.
+
+        Parameters
+        ----------
+        session : pytest.Session
+            Finished pytest session. Its exitstatus can change to TESTS_FAILED.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         if self.skipped:
             if session.exitstatus in {pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED}:
@@ -67,7 +106,18 @@ class QualificationSkips:
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    """Register the command-line option that requires complete selected-test execution."""
+    """Register the command-line option that requires complete selected-test execution.
+
+    Parameters
+    ----------
+    parser : pytest.Parser
+        Pytest command-line parser receiving the --fail-on-skips option.
+
+    Returns
+    -------
+    None
+        No return value.
+    """
     parser.addoption(
         "--fail-on-skips",
         action="store_true",
@@ -82,6 +132,17 @@ def pytest_configure(config: pytest.Config) -> None:
 
     A pytest plugin adds test-run behavior through functions called by pytest. This
     plugin enforces complete test execution.
+
+    Parameters
+    ----------
+    config : pytest.Config
+        Active pytest configuration containing the --fail-on-skips setting and plugin
+        manager.
+
+    Returns
+    -------
+    None
+        No return value.
     """
     if config.getoption("--fail-on-skips") or os.environ.get("DESIGNOPT_QUALIFICATION") == "1":
         config.pluginmanager.register(QualificationSkips())

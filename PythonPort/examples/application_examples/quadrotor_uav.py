@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from designopt.core.arrays import ImmutableArrayRecord, as_float_array, as_samples
 from designopt.core.geometry import is_in_convex_hull_with_facet_normal
@@ -131,7 +131,7 @@ class IndividualDesignResult(ImmutableArrayRecord):
     physical_feasibility: FloatArray
 
 
-def motor_cost(designs: object) -> FloatArray:
+def motor_cost(designs: ArrayLike) -> FloatArray:
     """Estimate one motor's cost from its speed constant.
 
     Use the empirical power-law fit.
@@ -165,7 +165,7 @@ def motor_cost(designs: object) -> FloatArray:
     return 1.5922e5 * speed_constant**-1.3409 + 578.5293 * speed_constant**-0.4142
 
 
-def frame_cost(designs: object) -> FloatArray:
+def frame_cost(designs: ArrayLike) -> FloatArray:
     """Estimate one frame's cost from its size.
 
     Use the empirical quadratic fit.
@@ -196,7 +196,7 @@ def frame_cost(designs: object) -> FloatArray:
     return 2.7722 * size**2 + 18.553
 
 
-def esc_cost(designs: object) -> FloatArray:
+def esc_cost(designs: ArrayLike) -> FloatArray:
     """Estimate one electronic speed controller (ESC) cost from its current rating.
 
     Use the empirical exponential fit.
@@ -229,7 +229,7 @@ def esc_cost(designs: object) -> FloatArray:
     return 54.4346 * np.exp(0.0177 * current)
 
 
-def battery_cost(designs: object) -> FloatArray:
+def battery_cost(designs: ArrayLike) -> FloatArray:
     """Estimate one battery's cost from its capacity.
 
     Use the empirical linear fit.
@@ -262,7 +262,7 @@ def battery_cost(designs: object) -> FloatArray:
     return 0.0255 * capacity + 16.5971
 
 
-def propeller_cost(designs: object) -> FloatArray:
+def propeller_cost(designs: ArrayLike) -> FloatArray:
     """Estimate one propeller's cost from its diameter.
 
     Use the empirical exponential fit for a four-propeller set, then divide by four.
@@ -297,7 +297,7 @@ def propeller_cost(designs: object) -> FloatArray:
 
 def component_physical_feasibility(
     component: ComponentName,
-    designs: object,
+    designs: ArrayLike,
     *,
     data_folder: Path | None = None,
 ) -> FloatArray:
@@ -360,7 +360,7 @@ def component_physical_feasibility(
 
 
 def quadrotor_uav_model(
-    designs: object,
+    designs: ArrayLike,
     payload_mass: float,
     *,
     feasibility_data_folder: Path | None = None,
@@ -553,7 +553,7 @@ def quadrotor_uav_model(
 
 
 def drone_individual_design_model(
-    designs: object,
+    designs: ArrayLike,
     *,
     payload_mass: float,
     number_units: int,
@@ -644,6 +644,8 @@ def drone_individual_design_model(
 def reference_design() -> FloatArray:
     """Return the reference design as one 13-column row.
 
+    No inputs.
+
     Use the units and component column order documented by quadrotor_uav_model.
 
     Returns
@@ -661,6 +663,8 @@ def reference_design() -> FloatArray:
 
 def run() -> QuadrotorResult:
     """Evaluate the reference unmanned aerial vehicle (UAV) with a 200-gram payload.
+
+    No inputs.
 
     Return its performance and catalogue-hull scores using the default Python-local catalogue files.
 
@@ -808,7 +812,7 @@ def _read_hull(
     return points, normals
 
 
-def _component_samples(value: object, width: int, name: str) -> FloatArray:
+def _component_samples(value: ArrayLike, width: int, name: str) -> FloatArray:
     """Convert input to a finite, strictly positive component design matrix.
 
     Require the specified number of columns.
@@ -816,7 +820,7 @@ def _component_samples(value: object, width: int, name: str) -> FloatArray:
 
     Parameters
     ----------
-    value : object
+    value : ArrayLike
         Value coercible to a floating-point array.
     width : int
         Required number of component-variable columns.

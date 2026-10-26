@@ -95,9 +95,20 @@ class BenchmarkStatistics(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Check sample dimensions against the benchmark before copying its arrays into the result.
 
+        No explicit inputs.
+
+        Read benchmark_key, design_samples, output_values, is_within_desired_limits, and
+        per_output from the new record. The benchmark registry determines the required
+        matrix widths.
+
         Require one label per sample and one statistics record per output.
         Independent read-only arrays prevent later source-array edits from changing the
         retained results.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Raises
         ------

@@ -29,6 +29,8 @@ from designopt.truss import (
 def run() -> TrussResult:
     """Solve a stable planar three-bar truss under a downward point load.
 
+    No inputs.
+
     The bottom bar joins the supports at (0, 0) m and (1, 0) m. Two inclined bars join the
     supports to the apex at (0.5, 0.75) m. Every bar has a ``1e-4 m²`` area and a 210
     gigapascal (GPa) Young's modulus. A 10 kilonewton (kN) load acts downward at the apex.

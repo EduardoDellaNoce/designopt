@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import importlib
 import re
-from collections.abc import Callable
-from typing import Any, cast
+from typing import cast
 
 import numpy as np
 
+from designopt.core import DesignEvaluator
 from designopt.core.arrays import as_integer_array
+from designopt.core.mapping import SystemFunction
 
 _INVALID_FILENAME_CHARACTERS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -76,7 +77,7 @@ def _filename_component(name: str) -> str:
     return component[:80] or "variable"
 
 
-def _import_evaluator(reference: str) -> Callable[..., Any]:
+def _import_evaluator(reference: str) -> DesignEvaluator | SystemFunction:
     """Import the evaluator identified by ``module:attribute``.
 
     A callable is a function or an object that accepts function-call syntax; objects provide
@@ -95,6 +96,8 @@ def _import_evaluator(reference: str) -> Callable[..., Any]:
     -------
     callable or evaluator object
         Imported target that passed the check above.
+        Import-time checks do not establish its numerical input/output contract.
+        The domain checks that contract when it evaluates a design batch.
 
     Raises
     ------
@@ -118,4 +121,4 @@ def _import_evaluator(reference: str) -> Callable[..., Any]:
         and not hasattr(evaluator, "response")
     ):
         raise ValueError(f"{reference} is neither callable nor an evaluator object")
-    return cast(Callable[..., Any], evaluator)
+    return cast(DesignEvaluator | SystemFunction, evaluator)

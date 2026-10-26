@@ -78,6 +78,8 @@ class CompensationModeResult(ImmutableArrayRecord):
     def satisfying_fraction(self) -> float:
         """Return the observed fraction with a found satisfying compensation.
 
+        No explicit inputs.
+
         Returns
         -------
         float
@@ -274,6 +276,11 @@ def print_compensation_summary(results: Sequence[CompensationBenchmarkResult]) -
     ----------
     results : sequence of CompensationBenchmarkResult
         Output of :func:`run_compensation_sweep`.
+
+    Returns
+    -------
+    None
+        No return value.
     """
 
     for result in results:
@@ -288,9 +295,25 @@ def print_compensation_summary(results: Sequence[CompensationBenchmarkResult]) -
 
 
 if __name__ == "__main__":
-    sweep_results = run_compensation_sweep(
-        progress=lambda key, mode, repetition: print(
-            f"Starting {key}: {mode}, repetition {repetition}", flush=True
-        )
-    )
+
+    def print_compensation_progress(key: str, mode: str, repetition: int) -> None:
+        """Print the benchmark, compensation mode, and repetition before that run starts.
+
+        Parameters
+        ----------
+        key : str
+            Selected benchmark registry key.
+        mode : str
+            Compensation policy name: ModeA or ModeB.
+        repetition : int
+            One-based repetition number reported by the study.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        return print(f"Starting {key}: {mode}, repetition {repetition}", flush=True)
+
+    sweep_results = run_compensation_sweep(progress=print_compensation_progress)
     print_compensation_summary(sweep_results)

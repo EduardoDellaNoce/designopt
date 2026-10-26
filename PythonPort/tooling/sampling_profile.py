@@ -105,6 +105,15 @@ class StackSampler:
     """
 
     def __init__(self) -> None:
+        """Initialize empty wall-time totals and a stopped sampler for the main thread.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         self.inclusive: dict[FunctionKey, float] = defaultdict(float)
         self.self_time: dict[FunctionKey, float] = defaultdict(float)
         self.owned: dict[FunctionKey, float] = defaultdict(float)
@@ -121,6 +130,13 @@ class StackSampler:
 
     def start(self) -> None:
         """Shorten the interpreter switch interval and start the sampling thread.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Raises
         ------
@@ -140,7 +156,14 @@ class StackSampler:
     def stop(self) -> None:
         """Stop the sampling thread, wait until it ends, and release the switch interval.
 
+        No explicit inputs.
+
         A sampler that is not running is left unchanged, so a second call does nothing.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         if not self._running:
             return
@@ -150,7 +173,15 @@ class StackSampler:
         _restore_switch_interval()
 
     def _run(self) -> None:
-        """Take one sample per interval until :meth:`stop` is called."""
+        """Take one sample per interval until :meth:`stop` is called.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         last = time.perf_counter()
         while not self._stop.wait(INTERVAL_SECONDS):
             frame = sys._current_frames().get(self._main)
@@ -168,6 +199,18 @@ class StackSampler:
             Innermost frame of the sampled stack.
         weight : float
             Wall time since the previous sample, in seconds.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        Use a nonnegative finite weight in seconds. Inclusive totals count a recursive
+        function once per sample. Self time belongs to the innermost frame. Owned time belongs
+        to the first frame whose filename names a DesignOpt source tree. These sampled wall
+        times estimate cost; they do not count calls or qualify numerical accuracy.
         """
         self.total += weight
         self.samples += 1
@@ -190,6 +233,8 @@ class StackSampler:
 
     def report(self) -> SamplingReport:
         """Return the ranked totals as a JSON-ready mapping.
+
+        No explicit inputs.
 
         Returns
         -------
@@ -225,7 +270,20 @@ class StackSampler:
 
 
 def _shorten_switch_interval() -> None:
-    """Set the short switch interval for one more running sampler; save the first former value."""
+    """Set the short switch interval for one more running sampler; save the first former value.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A lock protects the shared sampler count. Only the first active sampler changes the
+    interpreter interval; each successful acquisition requires a matching restoration.
+    """
     global _running_samplers, _former_switch_interval
     with _SWITCH_LOCK:
         if _running_samplers == 0:
@@ -235,7 +293,22 @@ def _shorten_switch_interval() -> None:
 
 
 def _restore_switch_interval() -> None:
-    """Release one running sampler; the last one restores the saved switch interval."""
+    """Release one running sampler; the last one restores the saved switch interval.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    CPython stores this interval in whole microseconds. Adding half a microsecond before
+    conversion avoids truncating a saved floating value to the preceding microsecond.
+    The last active sampler therefore restores the saved representable interval.
+    Call once for each successful acquisition by _shorten_switch_interval.
+    """
     global _running_samplers
     with _SWITCH_LOCK:
         _running_samplers -= 1
@@ -246,7 +319,19 @@ def _restore_switch_interval() -> None:
 
 
 def _stack_keys(frame: FrameType) -> Iterator[FunctionKey]:
-    """Yield the function key of each frame from the innermost frame outward."""
+    """Yield the function key of each frame from the innermost frame outward.
+
+    Parameters
+    ----------
+    frame : FrameType
+        Innermost live Python frame of the sampled stack.
+
+    Yields
+    ------
+    FunctionKey
+        Function keys (filename, first source line, qualified name), from the supplied frame
+        to its callers.
+    """
     current: FrameType | None = frame
     while current is not None:
         code = current.f_code
@@ -255,17 +340,73 @@ def _stack_keys(frame: FrameType) -> Iterator[FunctionKey]:
 
 
 def _is_owned(filename: str) -> bool:
-    """Return whether a source file lies in a DesignOpt source tree, not in its tests."""
+    """Return whether a source file lies in a DesignOpt source tree, not in its tests.
+
+    Parameters
+    ----------
+    filename : str
+        Frame filename. Backslashes are normalized before the source-path substring check.
+
+    Returns
+    -------
+    bool
+        True when the path contains /src/designopt/. The test is textual and does not
+        inspect the filesystem.
+    """
     return "/src/designopt/" in filename.replace("\\", "/")
 
 
 def _ranked[K](totals: dict[K, float], count: int) -> list[tuple[K, float]]:
-    """Return the ``count`` largest totals, largest first."""
-    return sorted(totals.items(), key=lambda item: -item[1])[:count]
+    """Return the ``count`` largest totals, largest first.
+
+    Parameters
+    ----------
+    totals : dict[K, float]
+        Accumulated time in seconds for each hashable key.
+    count : int
+        Nonnegative maximum number of ranked items.
+
+    Returns
+    -------
+    list[tuple[K, float]]
+        Key/time pairs in descending time order, truncated to count items. Equal totals keep
+        insertion order.
+    """
+
+    def descending_total(item: tuple[K, float]) -> float:
+        """Return negative wall time so ascending sort lists the largest sampled totals first.
+
+        Parameters
+        ----------
+        item : tuple[K, float]
+            Hashable function or label key and its accumulated wall time in seconds.
+
+        Returns
+        -------
+        float
+            negative wall time so ascending sort lists the largest sampled totals first.
+        """
+        return -item[1]
+
+    return sorted(totals.items(), key=descending_total)[:count]
 
 
 def _rows(totals: dict[FunctionKey, float], count: int) -> list[ReportRow]:
-    """Return the ``count`` largest function totals as report rows."""
+    """Return the ``count`` largest function totals as report rows.
+
+    Parameters
+    ----------
+    totals : dict[FunctionKey, float]
+        Seconds per function key (filename, first source line, qualified name).
+    count : int
+        Nonnegative maximum number of function records.
+
+    Returns
+    -------
+    list[ReportRow]
+        Ranked records with seconds rounded to four decimal places and function, file, and
+        line fields.
+    """
     return [
         {"seconds": round(seconds, 4), "function": name, "file": file, "line": line}
         for (file, line, name), seconds in _ranked(totals, count)
@@ -281,6 +422,11 @@ def write_report(sampler: StackSampler, output: Path) -> None:
         Stopped sampler.
     output : pathlib.Path
         Destination file.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------
@@ -301,16 +447,49 @@ class SessionProfile:
     """
 
     def __init__(self, output: Path) -> None:
+        """Store the report destination and create a sampler for this pytest session.
+
+        Parameters
+        ----------
+        output : Path
+            JSON sampling-report destination written when the session finishes.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         self.output = output
         self.sampler = StackSampler()
 
     def pytest_sessionstart(self) -> None:
-        """Start sampling."""
+        """Start sampling.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         self.sampler.start()
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_protocol(self, item: pytest.Item) -> Iterator[None]:
-        """Charge the samples taken while a test runs to its node identifier."""
+        """Charge the samples taken while a test runs to its node identifier.
+
+        Parameters
+        ----------
+        item : pytest.Item
+            Selected pytest item whose node identifier labels samples until its protocol
+            finishes.
+
+        Yields
+        ------
+        None
+            Control to pytest for setup, body, and teardown. The prior outside-tests label is
+            restored afterward.
+        """
         self.sampler.label = item.nodeid
         try:
             return (yield)
@@ -318,7 +497,15 @@ class SessionProfile:
             self.sampler.label = "<outside tests>"
 
     def pytest_sessionfinish(self) -> None:
-        """Stop sampling and write the report. A write failure prints a message only."""
+        """Stop sampling and write the report. A write failure prints a message only.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         self.sampler.stop()
         try:
             write_report(self.sampler, self.output)
@@ -326,7 +513,19 @@ class SessionProfile:
             print(f"Sampling profile was not saved: {error}")
 
     def pytest_terminal_summary(self, terminalreporter: pytest.TerminalReporter) -> None:
-        """Print the DesignOpt functions with the most owned time."""
+        """Print the DesignOpt functions with the most owned time.
+
+        Parameters
+        ----------
+        terminalreporter : pytest.TerminalReporter
+            Pytest terminal writer receiving the most costly owned-function totals and report
+            path.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         terminalreporter.section("sampled DesignOpt functions with the most time")
         for (file, line, name), seconds in _ranked(self.sampler.owned, OWNED_FUNCTIONS_SHOWN):
             terminalreporter.write_line(f"{seconds:9.2f} s  {name}  {Path(file).name}:{line}")
@@ -334,7 +533,18 @@ class SessionProfile:
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    """Register the option that names the sampling profile file."""
+    """Register the option that names the sampling profile file.
+
+    Parameters
+    ----------
+    parser : pytest.Parser
+        Pytest command-line parser receiving the --designopt-sample-profile option.
+
+    Returns
+    -------
+    None
+        No return value.
+    """
     parser.addoption(
         "--designopt-sample-profile",
         type=Path,
@@ -343,7 +553,19 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Sample the session when the profile option is given."""
+    """Sample the session when the profile option is given.
+
+    Parameters
+    ----------
+    config : pytest.Config
+        Active pytest configuration containing the --designopt-sample-profile setting and
+        plugin manager.
+
+    Returns
+    -------
+    None
+        No return value.
+    """
     output = config.getoption("--designopt-sample-profile")
     if output is not None:
         profile = SessionProfile(output)

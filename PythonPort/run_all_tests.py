@@ -40,7 +40,16 @@ PYTHON_ROOT = Path(__file__).resolve().parent
 
 
 def _parser() -> argparse.ArgumentParser:
-    """Build the command-line parser for local test and coverage selection."""
+    """Build the command-line parser for local test and coverage selection.
+
+    No inputs.
+
+    Returns
+    -------
+    argparse.ArgumentParser
+        Argument parser for the runner's documented options. Construction does not parse
+        arguments or start subprocesses.
+    """
 
     parser = argparse.ArgumentParser(
         description="Run the strict DesignOpt workspace tests locally.",
@@ -111,7 +120,18 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _prepare_parent(path: Path) -> Path:
-    """Create the output parent directory and return the absolute output path."""
+    """Create the output parent directory and return the absolute output path.
+
+    Parameters
+    ----------
+    path : Path
+        Desired output-file path. Missing parents are created recursively.
+
+    Returns
+    -------
+    Path
+        Resolved absolute output-file path. The file itself is not created.
+    """
 
     absolute = path.resolve()
     absolute.parent.mkdir(parents=True, exist_ok=True)
@@ -128,6 +148,11 @@ def _select_outputs(options: argparse.Namespace, strict: bool) -> None:
         ``--junit-file``, ``junit_file`` is also set.
     strict : bool
         Whether the run is strict. Strict runs always write a JUnit report.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------
@@ -152,7 +177,18 @@ def _select_outputs(options: argparse.Namespace, strict: bool) -> None:
 
 
 def _coverage_requested(options: argparse.Namespace) -> bool:
-    """Return whether any parsed option requests coverage measurement or reporting."""
+    """Return whether any parsed option requests coverage measurement or reporting.
+
+    Parameters
+    ----------
+    options : argparse.Namespace
+        Parsed coverage, coverage_html, and coverage_xml runner options.
+
+    Returns
+    -------
+    bool
+        True when measurement or either optional coverage report was requested.
+    """
 
     return bool(
         options.coverage or options.coverage_html is not None or options.coverage_xml is not None
@@ -166,6 +202,20 @@ def _pytest_environment(options: argparse.Namespace, base_temp: Path) -> dict[st
     Diagnostic runs keep ambient settings for deliberate local selections.
     The root ``conftest.py`` selects the Agg plotting backend, so tests run without a display.
     Coverage data goes beside the first requested report: XML, HTML, JUnit, or timing.
+
+    Parameters
+    ----------
+    options : argparse.Namespace
+        Parsed runner options after _select_outputs resolves the timing and default report
+        paths.
+    base_temp : Path
+        Private temporary directory for this run's files and caches.
+
+    Returns
+    -------
+    dict[str, str]
+        Complete child environment, with private caches and optional coverage-data location.
+        Strict runs remove ambient test selectors; diagnostic runs retain them.
     """
 
     environment: dict[str, str]
@@ -200,6 +250,20 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
     Extensible Markup Language (XML). The root ``conftest.py`` registers the skip policy,
     which defines ``--fail-on-skips``; the timing and profile plugins are registered here, so
     they also work in strict runs, which remove ambient pytest options.
+
+    Parameters
+    ----------
+    options : argparse.Namespace
+        Parsed runner options after _select_outputs resolves the timing and default report
+        paths.
+    base_temp : Path
+        Private temporary directory for this run's files and caches.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Executable and pytest argument tokens for the selected tests, plugins, and reports.
+        Report parent directories are prepared, but pytest does not start here.
     """
 
     command = [

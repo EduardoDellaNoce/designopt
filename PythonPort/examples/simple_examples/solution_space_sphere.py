@@ -13,6 +13,7 @@ import logging
 
 import numpy as np
 
+from designopt.core.arrays import FloatArray
 from designopt.core.geometry import Box
 from designopt.sso import (
     BoxSsoOptions,
@@ -25,6 +26,8 @@ from designopt.sso import (
 
 def run() -> tuple[Box, SolutionSpacePurityEstimate]:
     """Search for a box inside the unit sphere and validate it with independent samples.
+
+    No inputs.
 
     Squared distance from the origin defines acceptable designs by ``sum(x**2) <= 1``.
     Solution Space Optimization (SSO) searches inside ``[-1.25, 1.25] ** 3``.
@@ -48,8 +51,27 @@ def run() -> tuple[Box, SolutionSpacePurityEstimate]:
     much the estimate can vary with a finite number of samples.
     """
 
+    def squared_radius(designs: FloatArray) -> FloatArray:
+        """Return squared radius as an (n_samples, 1) raw-performance matrix.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Finite real design matrix of shape (n_samples, n_variables), one design per row.
+
+        Returns
+        -------
+        FloatArray
+            squared radius as an (n_samples, 1) raw-performance matrix.
+
+        Notes
+        -----
+        Summing squared coordinates gives squared Euclidean distance from the origin.
+        """
+        return np.sum(designs**2, axis=1, keepdims=True)
+
     evaluator = MappingEvaluator(
-        lambda designs: np.sum(designs**2, axis=1, keepdims=True),
+        squared_radius,
         performance_upper=1.0,
     )
     design_space = Box(np.full(3, -1.25), np.full(3, 1.25))

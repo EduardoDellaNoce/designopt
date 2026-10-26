@@ -69,6 +69,17 @@ def excluded_source_name(name: str) -> bool:
     Authored hidden files and archive resources are included.
     Exclude bytecode and installed package metadata at every depth.
     Project-level output names are handled separately to preserve source namespaces.
+
+    Parameters
+    ----------
+    name : str
+        One file or directory basename, compared case-sensitively with the exclusion policy.
+
+    Returns
+    -------
+    bool
+        True for cache, bytecode, installed metadata, or version-control names; False for
+        other names.
     """
     return name in EXCLUDED_SOURCE_NAMES or name.endswith(
         (".pyc", ".pyo", ".egg-info", ".dist-info")
@@ -109,7 +120,22 @@ def workspace_source_files(workspace: Path) -> tuple[Path, ...]:
     selected: list[Path] = []
 
     def visit(directory: Path, *, owned_source: bool = False) -> None:
-        """Walk one contained directory after applying local-state exclusions."""
+        """Walk one contained directory after applying local-state exclusions.
+
+        Parameters
+        ----------
+        directory : Path
+            Contained directory to scan. Selected paths accumulate in the enclosing selected
+            list.
+        owned_source : bool, optional
+            Whether this directory is inside project src or tests. False applies
+            output/environment exclusions.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         project_root = directory == root or (directory / "pyproject.toml").is_file()
         for entry in sorted(directory.iterdir()):
             relative = entry.relative_to(root)
@@ -137,7 +163,23 @@ def workspace_source_files(workspace: Path) -> tuple[Path, ...]:
                 raise ValueError(f"Candidate source is not a regular file: {relative}")
 
     visit(root)
-    return tuple(sorted(selected, key=lambda path: path.relative_to(root).as_posix()))
+
+    def relative_source_path(path: Path) -> str:
+        """Return a forward-slash relative source path for stable inventory ordering.
+
+        Parameters
+        ----------
+        path : Path
+            Selected source file contained in the enclosing resolved workspace root.
+
+        Returns
+        -------
+        str
+            a forward-slash relative source path for stable inventory ordering.
+        """
+        return path.relative_to(root).as_posix()
+
+    return tuple(sorted(selected, key=relative_source_path))
 
 
 def copy_workspace_source(workspace: Path, destination: Path) -> Path:
@@ -145,6 +187,19 @@ def copy_workspace_source(workspace: Path, destination: Path) -> Path:
 
     Use the selection of ``workspace_source_files``. Preserve relative paths and file metadata.
     Require a fresh destination so existing files cannot become untested candidate inputs.
+
+    Parameters
+    ----------
+    workspace : Path
+        Existing authored workspace root. Source selection does not require Git metadata.
+    destination : Path
+        Fresh destination outside workspace. Existing destinations are rejected.
+
+    Returns
+    -------
+    Path
+        The supplied destination path after all selected files and their metadata are
+        copied.
     """
     root = workspace.resolve(strict=True)
     sources = workspace_source_files(root)

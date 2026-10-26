@@ -56,7 +56,18 @@ class XRayRenderPolicy:
     controls_height_inches: float = 3.2
 
     def __post_init__(self) -> None:
-        """Reject a resolution or physical size that is not a positive finite number."""
+        """Reject a resolution or physical size that is not a positive finite number.
+
+        No explicit inputs.
+
+        Read render_dpi, export_dpi, panel_width_inches, panel_height_inches, and
+        controls_height_inches from the new record. All must be positive finite scalars.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         for name in (
             "render_dpi",
             "export_dpi",
@@ -155,6 +166,11 @@ class XRayRenderPlan:
         The inputs are the record fields. Return None. Raise ValueError if ``panels`` is not
         a nonnegative integer, a dimension or ``dpi`` is not positive and finite, or
         ``raster_bytes`` is not a positive integer.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         if isinstance(self.panels, bool) or not isinstance(self.panels, int) or self.panels < 0:
             raise ValueError("panels must be a nonnegative integer")

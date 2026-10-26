@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from typing import cast
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 from scipy.integrate import trapezoid
 from scipy.interpolate import PchipInterpolator
 
@@ -83,7 +83,9 @@ class ContinuousAreaSearch(ImmutableArrayRecord):
     validation: SolutionSpacePurityEstimate | None
 
 
-def two_bar_continuous_area_stiffness(designs: object, system_parameters: object) -> FloatArray:
+def two_bar_continuous_area_stiffness(
+    designs: ArrayLike, system_parameters: ArrayLike
+) -> FloatArray:
     """Return the total axial stiffness of two parallel bars with sampled area distributions.
 
     Each bar has a cross-sectional area that varies along its length and a constant Young's
@@ -272,7 +274,21 @@ def run(
     parameters = np.array([1.0, 1.0, 45e9, 45e9, float(interpolation_points)])
 
     def stiffness(designs: FloatArray) -> FloatArray:
-        """Return the stiffness of each design as one performance column."""
+        """Return the stiffness of each design as one performance column.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Positive finite area matrix of shape (n_samples, 2 * divisions), one row per two-bar
+            design.
+
+        Returns
+        -------
+        FloatArray
+            Total parallel stiffness as an (n_samples, 1) performance matrix, in newtons per
+            metre.
+            The captured system parameters set bar lengths, moduli, and integration-point count.
+        """
         return two_bar_continuous_area_stiffness(designs, parameters)[:, None]
 
     initial_stiffness = float(stiffness(initial[None, :])[0, 0])
@@ -291,7 +307,16 @@ def run(
     validation_count = int(validation_samples)
 
     def validation_generator() -> np.random.Generator:
-        """Return a new validation generator with the same seed for every method."""
+        """Return a new validation generator with the same seed for every method.
+
+        No inputs.
+
+        Returns
+        -------
+        np.random.Generator
+            Fresh generator seeded with (seed + 104729) % 2**32.
+            Each method receives equal validation draws independently of its search generator.
+        """
         return np.random.default_rng((seed + 104729) % 2**32)
 
     box = optimize_box(
@@ -409,7 +434,20 @@ def _bar_stiffness(
 
 
 def _normalized(measure: float | None, volume: float) -> float | None:
-    """Divide a returned measure by the design-space volume, keeping ``None`` as unavailable."""
+    """Divide a returned measure by the design-space volume, keeping ``None`` as unavailable.
+
+    Parameters
+    ----------
+    measure : float | None
+        Nonnegative region measure, or None when the geometry cannot supply a measure.
+    volume : float
+        Positive finite design-space volume in the same dimensional units.
+
+    Returns
+    -------
+    float | None
+        Dimensionless measure/volume ratio, or None when measure is unavailable.
+    """
     return None if measure is None else float(measure) / volume
 
 

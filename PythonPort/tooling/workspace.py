@@ -75,6 +75,18 @@ def _import_roots(project: Path, *, development: bool) -> tuple[str, ...]:
     A namespace package can combine package portions from separate directories without a
     common __init__.py file.
     Import roots are the top-level names used to import those packages.
+
+    Parameters
+    ----------
+    project : Path
+        Workspace project directory containing source packages or development modules.
+    development : bool
+        True scans the project directory. False scans its src directory.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Sorted import-root names. Missing source directories produce an empty tuple.
     """
     source = project if development else project / "src"
     if not source.is_dir():

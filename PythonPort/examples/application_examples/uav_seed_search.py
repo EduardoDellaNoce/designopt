@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from designopt.core import DesignEvaluation, DesignEvaluator, coerce_evaluation
 from designopt.core.arrays import ImmutableArrayRecord, as_float_array, as_samples
@@ -163,7 +163,7 @@ type SeedRepairFunction = Callable[
     [DesignEvaluator, FloatArray, FloatArray, FloatArray], SeedRepair
 ]
 #: Start sampler: ``sampler(lower, upper, count)`` returns start rows inside the bounds.
-type StartSampler = Callable[[FloatArray, FloatArray, int], object]
+type StartSampler = Callable[[FloatArray, FloatArray, int], ArrayLike]
 
 
 def uav_problem(*, battery_voltage: float = 24.0) -> UavProblem:
@@ -285,7 +285,21 @@ def uav_variant_evaluator(
     payload = float(problem.payloads[variant])
 
     def responses(designs: FloatArray) -> tuple[FloatArray, FloatArray]:
-        """Return the quadrotor performance measures and catalogue-hull scores."""
+        """Return the quadrotor performance measures and catalogue-hull scores.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Finite real quadrotor design matrix of shape (n_samples, 13), in quadrotor_uav_model
+            column order.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Performance matrix of shape (n_samples, 5) and catalogue-hull scores of shape
+            (n_samples, 5).
+            The captured product determines payload, supply voltage, and catalogue-data folder.
+        """
         result = quadrotor_uav_model(
             designs,
             payload,
@@ -446,7 +460,21 @@ def repair_seed(
     last_deficit: list[FloatArray] = []
 
     def deficits(scaled: FloatArray) -> FloatArray:
-        """Return the bridged deficits of one scaled row, reusing an identical last row."""
+        """Return the bridged deficits of one scaled row, reusing an identical last row.
+
+        Parameters
+        ----------
+        scaled : FloatArray
+            One design vector of shape (d,) in normalized box coordinates, normally in [0, 1].
+
+        Returns
+        -------
+        FloatArray
+            One-dimensional performance and physical deficit vector for the reconstructed
+            physical design.
+            An identical last input reuses the last array. Infinite rejection signals are
+            bridged to finite values for the repair solver.
+        """
         if last_row and np.array_equal(last_row[0], scaled):
             return last_deficit[0]
         # coerce_evaluation converts every documented evaluator result form to DesignEvaluation.
@@ -458,11 +486,37 @@ def repair_seed(
         return deficit
 
     def largest_deficit(points: FloatArray) -> FloatArray:
-        """Return the objective ``s``, the last coordinate of each scaled row."""
+        """Return the objective ``s``, the last coordinate of each scaled row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Scaled candidate matrix of shape (n_samples, d + 1). Its final coordinate is the
+            auxiliary scalar s.
+
+        Returns
+        -------
+        FloatArray
+            Final coordinate s for each row, with shape (n_samples,).
+            The phase I problem minimizes this upper bound on all bridged deficits.
+        """
         return points[:, -1]
 
     def margin_constraints(points: FloatArray) -> FloatArray:
-        """Return ``g_i(x) - s`` for each scaled row; nonpositive values are feasible."""
+        """Return ``g_i(x) - s`` for each scaled row; nonpositive values are feasible.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Scaled candidate matrix of shape (n_samples, d + 1), including the final auxiliary
+            scalar s.
+
+        Returns
+        -------
+        FloatArray
+            Inequality matrix of shape (n_samples, n_deficits), with entries g_i(x) - s.
+            Nonpositive entries make s an upper bound on each reconstructed design's deficit.
+        """
         return np.vstack([deficits(point[:dimension]) - point[-1] for point in points])
 
     # Step 1: scale the start to [0, 1] and set s to its largest deficit.
@@ -486,12 +540,12 @@ def repair_seed(
 
 def uav_seed_search(
     evaluator: DesignEvaluator,
-    lower: object,
-    upper: object,
+    lower: ArrayLike,
+    upper: ArrayLike,
     *,
     maximum_attempts: int,
     number_seeds: int,
-    initial_samples: object | None = None,
+    initial_samples: ArrayLike | None = None,
     sampler: StartSampler | None = None,
     repair: SeedRepairFunction | None = None,
 ) -> UavSeedSearchResult:
@@ -719,6 +773,27 @@ def _keep_best(
     is false for both ``+inf`` and NaN; without it, ``max`` would ignore a NaN and give it
     violation zero. The violation is ``max(0, largest deficit)``, so every qualified design has
     violation zero and the first one is kept.
+
+    Parameters
+    ----------
+    candidate : FloatArray
+        Current evaluated design vector of shape (d,), in physical coordinates.
+    accepted : bool
+        Whether the independent design check qualified candidate.
+    residual : FloatArray | None
+        One-dimensional bridged deficit vector, or None when preliminary checks rejected the
+        design.
+    best : FloatArray | None
+        Previously retained design vector, or None when no usable design has been retained.
+    best_violation : float
+        Nonnegative retained max(0, largest deficit), initially positive infinity.
+
+    Returns
+    -------
+    tuple[FloatArray | None, float]
+        Retained design and its violation. A strict improvement copies candidate; ties keep
+        the earlier design.
+        Unavailable residuals and nonfinite rejected evaluations keep the prior pair.
     """
 
     if residual is None or (not accepted and not np.all(residual < np.inf)):
@@ -729,14 +804,31 @@ def _keep_best(
     return best, best_violation
 
 
-def _bounds(lower: object, upper: object) -> tuple[FloatArray, FloatArray]:
-    """Validate finite one-dimensional design bounds with ``lower < upper``.
+def _bounds(lower: ArrayLike, upper: ArrayLike) -> tuple[FloatArray, FloatArray]:
+    """Flatten and validate finite design bounds with lower < upper in every coordinate.
+
+    Parameters
+    ----------
+    lower : object
+        Real array-like lower bounds, flattened to a nonempty vector of length d.
+    upper : object
+        Real array-like upper bounds, flattened to the same length, finite and strictly
+        above lower.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray]
+        Finite floating lower and upper vectors, each with shape (d,).
+        Input dimensions are flattened; this helper does not require an initially
+        one-dimensional array.
 
     Raises
     ------
     ValueError
-        If the bounds are not finite real vectors of equal nonzero length with
-        ``lower < upper`` in every coordinate.
+        If numeric text cannot be converted, flattened bounds have unequal or zero
+        length, values are complex or nonfinite, or strict ordering fails.
+    TypeError
+        If a supplied value does not support numeric conversion.
     """
 
     lower_bound = as_float_array(lower, name="lower").reshape(-1)
@@ -754,7 +846,21 @@ def _bounds(lower: object, upper: object) -> tuple[FloatArray, FloatArray]:
 
 
 def _is_integer(value: object, minimum: int) -> bool:
-    """Return True for an integer (not a Boolean) of at least ``minimum``."""
+    """Return True for an integer (not a Boolean) of at least ``minimum``.
+
+    Parameters
+    ----------
+    value : object
+        Candidate Python value. Python and NumPy integers are recognized; Boolean values are
+        rejected.
+    minimum : int
+        Inclusive integer lower bound used in the comparison.
+
+    Returns
+    -------
+    bool
+        True only for a recognized non-Boolean integer at least minimum.
+    """
     return (
         not isinstance(value, bool)
         and isinstance(value, (int, np.integer))

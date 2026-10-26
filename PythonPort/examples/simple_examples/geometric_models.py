@@ -10,6 +10,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import (
     FloatArray,
@@ -19,8 +20,8 @@ from designopt.core.geometry import ellipse_2d
 
 
 def two_ellipses_requirement_space(
-    designs: object,
-    system_parameters: object | None = None,
+    designs: ArrayLike,
+    system_parameters: ArrayLike | None = None,
 ) -> tuple[FloatArray, FloatArray]:
     """Return performance and physical-feasibility scores from two overlapping ellipses.
 
@@ -78,7 +79,7 @@ def two_ellipses_requirement_space(
     return np.asarray(performance, dtype=np.float64), np.asarray(feasibility, dtype=np.float64)
 
 
-def distance_to_centers(designs: object, centers: object | None = None) -> FloatArray:
+def distance_to_centers(designs: ArrayLike, centers: ArrayLike | None = None) -> FloatArray:
     """Return every design's Euclidean distance to every reference center.
 
     Subtract each center from each design and take the vector norm.

@@ -144,8 +144,28 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
     }:
         raise ValueError("family must name a supported objective family.")
     if family.startswith("rosenbrock"):
+
+        def rosenbrock_inequality(points: FloatArray) -> FloatArray:
+            """Return x0 - 0.5 as an (n_samples, 1) inequality matrix.
+
+            Parameters
+            ----------
+            points : FloatArray
+                Finite real design matrix of shape (n_samples, 2), one design per row.
+
+            Returns
+            -------
+            FloatArray
+                x0 - 0.5 as an (n_samples, 1) inequality matrix.
+
+            Notes
+            -----
+            Nonpositive residuals enforce x0 <= 0.5.
+            """
+            return points[:, [0]] - 0.5
+
         constraints = (
-            NonlinearConstraints(inequality=lambda points: points[:, [0]] - 0.5)
+            NonlinearConstraints(inequality=rosenbrock_inequality)
             if family.endswith("constrained")
             else None
         )
@@ -158,10 +178,28 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
             name=family,
         )
     if family.startswith("himmelblau"):
+
+        def himmelblau_inequalities(points: FloatArray) -> FloatArray:
+            """Return [x0, x1 - 2] as an (n_samples, 2) inequality matrix.
+
+            Parameters
+            ----------
+            points : FloatArray
+                Finite real design matrix of shape (n_samples, 2), one design per row.
+
+            Returns
+            -------
+            FloatArray
+                [x0, x1 - 2] as an (n_samples, 2) inequality matrix.
+
+            Notes
+            -----
+            Nonpositive residuals enforce x0 <= 0 and x1 <= 2.
+            """
+            return np.column_stack((points[:, 0], points[:, 1] - 2.0))
+
         constraints = (
-            NonlinearConstraints(
-                inequality=lambda points: np.column_stack((points[:, 0], points[:, 1] - 2.0))
-            )
+            NonlinearConstraints(inequality=himmelblau_inequalities)
             if family.endswith("constrained")
             else None
         )
@@ -185,6 +223,8 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
 
 def run() -> OptimizationResult:
     """Minimize bounded Rosenbrock and print the final local-search outcome.
+
+    No inputs.
 
     A quasi-Newton method approximates curvature from successive gradient changes.
     Return its final design, termination information, evaluation counts, and retained iterations.
@@ -213,6 +253,8 @@ def run() -> OptimizationResult:
 def run_constrained_workflows() -> tuple[SequentialOptimizationResult, OptimizationResult]:
     """Return a sequential constrained search and a mixed-integer genetic-algorithm result.
 
+    No inputs.
+
     Search a quadratic objective with pattern search, then refine the search result with SciPy
     Sequential Least Squares Programming (SLSQP) through the ``refinement`` option of ``solve``.
     Both phases recover a feasible start and return the best retained feasible design.
@@ -233,14 +275,46 @@ def run_constrained_workflows() -> tuple[SequentialOptimizationResult, Optimizat
     are not recommendations for production optimization.
     """
 
+    def constrained_bowl(points: FloatArray) -> FloatArray:
+        """Return squared distance to [0.25, 0.25] as an (n_samples,) objective vector.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design matrix of shape (n_samples, 2), one design per row.
+
+        Returns
+        -------
+        FloatArray
+            squared distance to [0.25, 0.25] as an (n_samples,) objective vector.
+        """
+        return (points[:, 0] - 0.25) ** 2 + (points[:, 1] - 0.25) ** 2
+
+    def bowl_inequality(points: FloatArray) -> FloatArray:
+        """Return x0 + x1 - 0.75 as an (n_samples, 1) inequality matrix.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design matrix of shape (n_samples, 2), one design per row.
+
+        Returns
+        -------
+        FloatArray
+            x0 + x1 - 0.75 as an (n_samples, 1) inequality matrix.
+
+        Notes
+        -----
+        Nonpositive residuals retain designs at or below the diagonal constraint line.
+        """
+        return points[:, [0]] + points[:, [1]] - 0.75
+
     constrained = OptimizationProblem.from_bounds(
-        objective=lambda points: (points[:, 0] - 0.25) ** 2 + (points[:, 1] - 0.25) ** 2,
+        objective=constrained_bowl,
         initial_design=np.array([0.9, 0.9]),
         lower=np.zeros(2),
         upper=np.ones(2),
-        constraints=NonlinearConstraints(
-            inequality=lambda points: points[:, [0]] + points[:, [1]] - 0.75
-        ),
+        constraints=NonlinearConstraints(inequality=bowl_inequality),
         name="constrained_bowl",
     )
     hybrid = solve(
@@ -256,8 +330,27 @@ def run_constrained_workflows() -> tuple[SequentialOptimizationResult, Optimizat
     if not isinstance(hybrid, SequentialOptimizationResult):
         raise TypeError("a refinement phase must return SequentialOptimizationResult")
 
+    def mixed_integer_bowl(points: FloatArray) -> FloatArray:
+        """Return squared distance to [2, 0.2] as an (n_samples,) objective vector.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design matrix of shape (n_samples, 2), one design per row.
+
+        Returns
+        -------
+        FloatArray
+            squared distance to [2, 0.2] as an (n_samples,) objective vector.
+
+        Notes
+        -----
+        The solver separately enforces integrality of the first coordinate.
+        """
+        return (points[:, 0] - 2.0) ** 2 + (points[:, 1] - 0.2) ** 2
+
     mixed_integer = OptimizationProblem.from_bounds(
-        objective=lambda points: (points[:, 0] - 2.0) ** 2 + (points[:, 1] - 0.2) ** 2,
+        objective=mixed_integer_bowl,
         initial_design=np.array([0.0, 0.8]),
         lower=np.array([0.0, 0.0]),
         upper=np.array([4.0, 1.0]),

@@ -54,6 +54,8 @@ class CheckedRegion(ImmutableArrayRecord):
 def _point_problem() -> OptimizationProblem:
     """Create a dimensionless quadratic objective with ``x+y <= 1`` and bounds ``[0,2]^2``.
 
+    No inputs.
+
     Squared distance to ``[1, 1]`` measures the objective.
     The constraint places the optimum at ``[0.5, 0.5]``.
 
@@ -64,19 +66,54 @@ def _point_problem() -> OptimizationProblem:
         The work budget permits 400 callback rows in total, objective and constraint rows
         together.
     """
+
+    def point_objective(designs: FloatArray) -> FloatArray:
+        """Return squared distance to [1, 1] as an (n_samples,) objective vector.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Finite real design matrix of shape (n_samples, 2), one design per row.
+
+        Returns
+        -------
+        FloatArray
+            squared distance to [1, 1] as an (n_samples,) objective vector.
+        """
+        return np.sum((designs - 1.0) ** 2, axis=1)
+
+    def point_inequality(designs: FloatArray) -> FloatArray:
+        """Return x0 + x1 - 1 as an (n_samples, 1) inequality matrix.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Finite real design matrix of shape (n_samples, 2), one design per row.
+
+        Returns
+        -------
+        FloatArray
+            x0 + x1 - 1 as an (n_samples, 1) inequality matrix.
+
+        Notes
+        -----
+        Nonpositive residuals enforce the half-plane x0 + x1 <= 1.
+        """
+        return np.sum(designs, axis=1, keepdims=True) - 1.0
+
     return OptimizationProblem(
-        objective=lambda designs: np.sum((designs - 1.0) ** 2, axis=1),
+        objective=point_objective,
         initial_design=np.array([[0.25, 0.25]]),
         bounds=Bounds(np.zeros(2), np.full(2, 2.0)),
-        constraints=NonlinearConstraints(
-            inequality=lambda designs: np.sum(designs, axis=1, keepdims=True) - 1.0
-        ),
+        constraints=NonlinearConstraints(inequality=point_inequality),
         evaluation_budget=EvaluationBudget(total=400),
     )
 
 
 def run_point() -> OptimizationResult:
     """Solve the constrained quadratic and reject an unsuccessful or infeasible result.
+
+    No inputs.
 
     Squared distance to ``[1, 1]``, residual ``x+y-1 <= 0``, and bounds ``[0, 2]^2``
     give the analytic optimum ``[0.5, 0.5]`` with objective 0.5.
@@ -114,6 +151,8 @@ def run_point() -> OptimizationResult:
 
 def run_budget_limited_point() -> OptimizationResult:
     """Return the feasible initial design after a one-row objective budget ends pattern search.
+
+    No inputs.
 
     The retained point is [0.25,0.25] with objective 1.125 and status MAX_EVALUATIONS.
     This feasible incumbent is the best evaluated design so far. It does not establish an optimum.
@@ -186,9 +225,27 @@ def run_region(
     ):
         raise ValueError("validation_samples must be a positive integer")
     domain = Box(np.full(2, -1.25), np.full(2, 1.25))
-    evaluator = MappingEvaluator(
-        lambda designs: np.sum(designs**2, axis=1, keepdims=True), performance_upper=1.0
-    )
+
+    def squared_radius(designs: FloatArray) -> FloatArray:
+        """Return squared radius as an (n_samples, 1) raw-performance matrix.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Finite real design matrix of shape (n_samples, 2), one design per row.
+
+        Returns
+        -------
+        FloatArray
+            squared radius as an (n_samples, 1) raw-performance matrix.
+
+        Notes
+        -----
+        Summing squared coordinates gives squared Euclidean distance from the origin.
+        """
+        return np.sum(designs**2, axis=1, keepdims=True)
+
+    evaluator = MappingEvaluator(squared_radius, performance_upper=1.0)
     result = optimize_box(
         evaluator,
         np.zeros(2),

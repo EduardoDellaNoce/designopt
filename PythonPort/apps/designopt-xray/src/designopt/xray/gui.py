@@ -29,10 +29,11 @@ import matplotlib.image as mpimg
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
-from matplotlib.backend_bases import Event, MouseEvent, TimerBase
+from matplotlib.backend_bases import Event, FigureManagerBase, MouseEvent, TimerBase
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
+from matplotlib.text import Text
 from matplotlib.widgets import Button, CheckButtons, RangeSlider, TextBox
 
 from designopt.sso.models import ProjectionEvaluation
@@ -245,7 +246,7 @@ class XRayController:
     last_error: Exception | None = field(init=False, default=None)
     # Window state that only the controller methods use.
     _figure: Figure | None = field(init=False, default=None, repr=False)
-    _status_artist: object | None = field(init=False, default=None, repr=False)
+    _status_artist: Text | None = field(init=False, default=None, repr=False)
     _boundary_lines: dict[Line2D, _Boundary] = field(init=False, default_factory=dict, repr=False)
     _boundary_patches: dict[Rectangle, _Boundary] = field(
         init=False, default_factory=dict, repr=False
@@ -272,6 +273,16 @@ class XRayController:
 
     def __post_init__(self) -> None:
         """Validate domain state, claim the session, build controls, and evaluate projections.
+
+        No explicit inputs.
+
+        Read the domain, runtime, rng, selection callbacks, job service, render policy, and
+        synchronous_initial fields documented by XRayController.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Raises
         ------
@@ -331,6 +342,8 @@ class XRayController:
     def figure(self) -> Figure:
         """Return the main figure owned by this controller.
 
+        No explicit inputs.
+
         Returns
         -------
         matplotlib.figure.Figure
@@ -357,6 +370,8 @@ class XRayController:
     def active_job(self) -> XRayJobHandle | None:
         """Return the active background-job handle, or None.
 
+        No explicit inputs.
+
         The handle identifies the queue messages that this controller can apply.
 
         Returns
@@ -370,6 +385,8 @@ class XRayController:
     @property
     def ready(self) -> bool:
         """Return whether current projection evidence is ready for use.
+
+        No explicit inputs.
 
         Require an open controller, no active job, nonempty projections, a figure that shows
         those projections, and producing inputs that match the current inputs.
@@ -401,6 +418,8 @@ class XRayController:
 
     def _figure_shows_retained_projections(self) -> bool:
         """Return whether the last complete redraw shows the session's projection result.
+
+        No explicit inputs.
 
         Returns
         -------
@@ -525,9 +544,16 @@ class XRayController:
     def optimize(self) -> None:
         """Run box Solution Space Optimization (SSO), update sliders, and evaluate projections.
 
+        No explicit inputs.
+
         Optimization changes the session's solution box. The method stores a failure in
         :attr:`last_error` and shows it in the status area instead of raising it, which keeps
         the graphical user interface (GUI) available for correction.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Raises
         ------
@@ -566,6 +592,11 @@ class XRayController:
             New finite solution-box bounds with ``lower <= upper``, inside the variable's
             design-space interval. Domain validation enforces these conditions.
 
+        Returns
+        -------
+        None
+            No return value.
+
         Raises
         ------
         TypeError
@@ -595,6 +626,11 @@ class XRayController:
         lower, upper : float
             New finite outer design-space bounds. They must continue to contain the current
             solution interval.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Raises
         ------
@@ -638,6 +674,11 @@ class XRayController:
             uses unbounded effective limits, so its stored limits take effect only when it
             becomes active.
 
+        Returns
+        -------
+        None
+            No return value.
+
         Raises
         ------
         TypeError
@@ -676,6 +717,11 @@ class XRayController:
         active : bool
             Whether this requirement participates in goodness classification.
 
+        Returns
+        -------
+        None
+            No return value.
+
         Raises
         ------
         TypeError
@@ -709,6 +755,11 @@ class XRayController:
             Zero-based design-parameter index.
         value : float
             Finite replacement parameter value passed to subsequent mapping calls.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Raises
         ------
@@ -917,11 +968,18 @@ class XRayController:
     def discard_optimization(self) -> None:
         """Discard previous optimizer evidence without changing manual bounds or samples.
 
+        No explicit inputs.
+
         If a job is active, retain all evidence and report in the status area that the caller
         must wait. Otherwise clear the optimization result and its producing metadata, then
         redraw the cached projections. Projection freshness remains independent: removing a
         historical optimizer result permits a combined export only when the retained
         projections themselves are current.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         if self.active_job is not None:
             self._set_status("Wait for the active job before discarding optimization", error=True)
@@ -932,6 +990,13 @@ class XRayController:
 
     def _admit_save_canvases(self) -> None:
         """Validate the size and resolution of every export image of a save before writing.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Raises
         ------
@@ -977,6 +1042,11 @@ class XRayController:
         ----------
         folder : pathlib.Path
             Existing staging folder that receives the images.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Raises
         ------
@@ -1067,6 +1137,11 @@ class XRayController:
         block : bool or None, optional
             Value forwarded to :func:`matplotlib.pyplot.show`. ``None`` lets
             Matplotlib choose from the current interactive mode and rendering implementation.
+
+        Returns
+        -------
+        None
+            No return value.
         """
 
         plt.show(block=block)
@@ -1084,6 +1159,11 @@ class XRayController:
         wait : bool | None, default=None
             True waits until the worker returns, False does not wait, and None waits at most
             until the job deadline.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Notes
         -----
@@ -1125,11 +1205,24 @@ class XRayController:
         """Release an already-closing window without waiting on user functions.
 
         Matplotlib calls this handler with the close event, which it does not use.
+
+        Parameters
+        ----------
+        _event : Event
+            Unused Matplotlib close event. The handler closes controller ownership without
+            waiting.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         self.close(wait=False)
 
     def cancel_background_job(self) -> bool:
         """Request cancellation of the active projection or optimization job.
+
+        No explicit inputs.
 
         Returns
         -------
@@ -1153,6 +1246,8 @@ class XRayController:
     def _child_rng(self) -> np.random.Generator:
         """Create the random generator of one model computation from a child seed.
 
+        No explicit inputs.
+
         A seed is an integer that fixes the start state of a random generator, so the same
         seed gives the same random draws.
 
@@ -1175,10 +1270,17 @@ class XRayController:
     def _require_no_active_job(self) -> None:
         """Raise RuntimeError while a background job evaluates the model.
 
+        No explicit inputs.
+
         The worker evaluates a copy of the inputs with the same model object. A synchronous
         evaluation at the same time would call that model from two threads, and an input
         edit would make the running job obsolete. Widgets are disabled during a job for the
         same reason.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         if self._active_job is not None:
             raise RuntimeError(
@@ -1197,6 +1299,11 @@ class XRayController:
         ----------
         kind : XRayJobKind
             ``PROJECTION_EVALUATION`` or ``OPTIMIZATION``.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         if self._active_job is not None or self._closed:
             return
@@ -1222,10 +1329,17 @@ class XRayController:
     def poll_jobs(self) -> None:
         """Read worker events and apply them on the controller thread.
 
+        No explicit inputs.
+
         Ignore events for other jobs. Show progress events in the status area. After a final
         event, restore the controls and apply its outcome: a cancellation shows a status, a
         timeout or a failure is stored in :attr:`last_error`, and a completed result is
         committed. An interactive canvas calls this method on a timer.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Raises
         ------
@@ -1293,6 +1407,11 @@ class XRayController:
         result : XRayProjectionResult | XRayOptimizationResult
             Completed worker result whose producing domain matches the current domain.
 
+        Returns
+        -------
+        None
+            No return value.
+
         Raises
         ------
         ValueError
@@ -1313,6 +1432,17 @@ class XRayController:
         ``active=True`` enables the sliders, the requirement checkboxes, and every button
         except Cancel; ``active=False`` disables them. The Cancel button always takes the
         opposite state, so it works only while a job runs.
+
+        Parameters
+        ----------
+        active : bool
+            True enables model-edit controls and disables Cancel. False applies the opposite
+            state.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         for slider in self.sliders:
             slider.set_active(active)
@@ -1324,10 +1454,17 @@ class XRayController:
     def _build_figure(self) -> None:
         """Create projection axes, status text, controls, and input-event callbacks.
 
+        No explicit inputs.
+
         Use ``domain.desired_pairs`` and the maximum plots per row to size the grid. Hide
         unused cells. Validate the render plan before figure creation. The controller keeps
         every figure and axes reference. A callback is a function that Matplotlib calls when
         an input event, such as a mouse press, occurs.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Raises
         ------
@@ -1387,6 +1524,8 @@ class XRayController:
     def _admit_canvas(self) -> XRayRenderPlan:
         """Validate the current canvas size and resolution before drawing.
 
+        No explicit inputs.
+
         Build a render plan from inches and dots per inch (DPI) with ``render_policy``. Store
         the validated plan in :attr:`last_render_plan`.
 
@@ -1409,7 +1548,7 @@ class XRayController:
         )
         return self.last_render_plan
 
-    def _place_on_monitor(self, manager: object) -> None:
+    def _place_on_monitor(self, manager: FigureManagerBase) -> None:
         """Move the window to the configured monitor when the window exposes screen information.
 
         Use the available geometry of monitor ``domain.monitor`` (one-based), or of the last
@@ -1418,9 +1557,14 @@ class XRayController:
 
         Parameters
         ----------
-        manager : object
+        manager : FigureManagerBase
             Matplotlib figure manager. Only a manager whose ``window`` has a Qt-style
             ``windowHandle`` method is moved.
+
+        Returns
+        -------
+        None
+            No return value.
         """
 
         window = getattr(manager, "window", None)
@@ -1450,6 +1594,11 @@ class XRayController:
         ----------
         control_height : float
             Fraction of figure height reserved beneath the projection grid.
+
+        Returns
+        -------
+        None
+            No return value.
         """
 
         start = self._variable_page * 6
@@ -1485,12 +1634,28 @@ class XRayController:
         self.sliders = tuple(sliders)
 
         button_y = control_height - 0.045
+
+        def cancel_event(event: Event) -> bool:
+            """Request cancellation and return whether an unfinished job received the request.
+
+            Parameters
+            ----------
+            event : Event
+                Matplotlib button event accepted by the callback contract but otherwise unused.
+
+            Returns
+            -------
+            bool
+                Request cancellation and return whether an unfinished job received the request.
+            """
+            return self.cancel_background_job()
+
         for index, (name, label, callback) in enumerate(
             (
                 ("update", "Update plot", self._on_update),
                 ("optimize", "Optimize", self._on_optimize),
                 ("save", "Save", self._on_save),
-                ("cancel", "Cancel", lambda event: self.cancel_background_job()),
+                ("cancel", "Cancel", cancel_event),
             )
         ):
             axes = self.figure.add_axes((0.60 + index * 0.095, button_y, 0.085, 0.04))
@@ -1513,12 +1678,73 @@ class XRayController:
             for label_artist in self.qoi_checkboxes.labels:
                 label_artist.set_fontsize(9)
             self.qoi_checkboxes.on_clicked(self._on_qoi_toggle)
+
+        def open_design_editor_event(event: Event) -> Figure:
+            """Open and return the controller-owned Design editor figure.
+
+            Parameters
+            ----------
+            event : Event
+                Matplotlib button event accepted by the callback contract but otherwise unused.
+
+            Returns
+            -------
+            Figure
+                Open and return the controller-owned Design editor figure.
+            """
+            return self.open_editor()
+
+        def page_variables_event(event: Event) -> None:
+            """Advance the variable-control page when the controller has no active job.
+
+            Parameters
+            ----------
+            event : Event
+                Matplotlib button event accepted by the callback contract but otherwise unused.
+
+            Returns
+            -------
+            None
+                No return value.
+            """
+            return self._page_controls(True)
+
+        def page_quantities_event(event: Event) -> None:
+            """Advance the quantity-of-interest page when the controller has no active job.
+
+            Parameters
+            ----------
+            event : Event
+                Matplotlib button event accepted by the callback contract but otherwise unused.
+
+            Returns
+            -------
+            None
+                No return value.
+            """
+            return self._page_controls(False)
+
+        def discard_optimization_event(event: Event) -> None:
+            """Discard retained optimization evidence while keeping the current solution box.
+
+            Parameters
+            ----------
+            event : Event
+                Matplotlib button event accepted by the callback contract but otherwise unused.
+
+            Returns
+            -------
+            None
+                No return value.
+            """
+            return self.discard_optimization()
+
         for index, (name, label, editor_callback) in enumerate(
             (
-                ("edit", "Edit [E]", lambda event: self.open_editor()),
-                ("variables", "Variables >", lambda event: self._page_controls(True)),
-                ("quantities", "QoIs >", lambda event: self._page_controls(False)),
-                ("discard_optimization", "Discard opt.", lambda event: self.discard_optimization()),
+                ("edit", "Edit [E]", open_design_editor_event),
+                ("variables", "Variables >", page_variables_event),
+                ("quantities", "QoIs >", page_quantities_event),
+                ("discard_optimization", "Discard opt.", discard_optimization_event),
             )
         ):
             axis = self.figure.add_axes((0.55 + index * 0.11, 0.005, 0.105, 0.035))
@@ -1533,9 +1759,16 @@ class XRayController:
     def _rebuild_controls(self) -> None:
         """Retire current widget events and recreate controls from current domain records.
 
+        No explicit inputs.
+
         Disconnect each widget before removing its axes. New sliders use the updated design-space
         interval, and checkboxes use the current requirement flags. Retirement prevents removed
         controls from retaining canvas events across design edits or page changes.
+
+        Returns
+        -------
+        None
+            No return value.
         """
 
         for slider in self.sliders:
@@ -1565,6 +1798,11 @@ class XRayController:
         projection : ProjectionEvaluation
             Retained projection: samples, labels, model rejections, and the one-based
             ``requirement_violated`` index of each bad row.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Notes
         -----
@@ -1611,6 +1849,18 @@ class XRayController:
 
         ``axes`` shows the design-variable ``pair`` (x index, y index). Its limits are the
         design-space intervals of these variables.
+
+        Parameters
+        ----------
+        axes : Axes
+            Projection axes whose limits, labels, and aspect are updated.
+        pair : tuple[int, int]
+            Zero-based horizontal and vertical design-variable indices.
+
+        Returns
+        -------
+        None
+            No return value.
         """
 
         x, y = pair
@@ -1643,6 +1893,11 @@ class XRayController:
             Projection axes that receive the lines and rectangles.
         pair : tuple[int, int]
             Zero-based design-variable indices on the horizontal and vertical axes.
+
+        Returns
+        -------
+        None
+            No return value.
         """
 
         x, y = pair
@@ -1693,6 +1948,11 @@ class XRayController:
             Variable, end, and orientation of the bound.
         position : float
             Bound value in the variable's design units.
+
+        Returns
+        -------
+        None
+            No return value.
         """
 
         x_lower, x_upper = axes.get_xlim()
@@ -1741,6 +2001,11 @@ class XRayController:
             Zero-based design-variable index bound to the slider.
         values : tuple[float, float]
             New lower and upper solution bounds from the slider.
+
+        Returns
+        -------
+        None
+            No return value.
         """
 
         if self._closed or not self._slider_callback_enabled:
@@ -1764,6 +2029,17 @@ class XRayController:
         unambiguous. Then queue evaluation for the revised active requirements. ``label`` is
         the clicked label from Matplotlib; None, a closed controller, or an active job ignores
         the click.
+
+        Parameters
+        ----------
+        label : str | None
+            Clicked requirement label. None ignores the callback; checkbox positions identify
+            duplicate labels.
+
+        Returns
+        -------
+        None
+            No return value.
         """
 
         if self._closed or label is None or self._active_job is not None:
@@ -1781,17 +2057,53 @@ class XRayController:
         self._start_job(XRayJobKind.PROJECTION_EVALUATION)
 
     def _on_update(self, _event: Event) -> None:
-        """Handle the update button by evaluating and redrawing projections."""
+        """Handle the update button by evaluating and redrawing projections.
+
+        Parameters
+        ----------
+        _event : Event
+            Unused Matplotlib button event. The controller state determines the requested
+            action.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
 
         self._start_job(XRayJobKind.PROJECTION_EVALUATION)
 
     def _on_optimize(self, _event: Event) -> None:
-        """Handle the optimize button by running the controller optimization."""
+        """Handle the optimize button by running the controller optimization.
+
+        Parameters
+        ----------
+        _event : Event
+            Unused Matplotlib button event. The controller state determines the requested
+            action.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
 
         self._start_job(XRayJobKind.OPTIMIZATION)
 
     def _on_save(self, _event: Event) -> None:
-        """Handle the Save button and retain write errors in the graphical user interface (GUI)."""
+        """Handle the Save button and retain write errors in the graphical user interface (GUI).
+
+        Parameters
+        ----------
+        _event : Event
+            Unused Matplotlib button event. The controller state determines the requested
+            action.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
 
         if self._closed:
             return
@@ -1811,6 +2123,11 @@ class XRayController:
         ----------
         event : matplotlib.backend_bases.MouseEvent
             Mouse press with the clicked axes and data coordinates.
+
+        Returns
+        -------
+        None
+            No return value.
         """
 
         if (
@@ -1843,7 +2160,24 @@ class XRayController:
                 _Boundary(pair[1], False, False),
             ),
         )
-        distance, boundary = min(candidates, key=lambda item: item[0])
+
+        def boundary_distance(item: tuple[float, _Boundary]) -> float:
+            """Return the normalized distance used to select the nearest solution boundary.
+
+            Parameters
+            ----------
+            item : tuple[float, _Boundary]
+                Normalized nonnegative cursor distance and the associated solution-bound
+                identity.
+
+            Returns
+            -------
+            float
+                the normalized distance used to select the nearest solution boundary.
+            """
+            return item[0]
+
+        distance, boundary = min(candidates, key=boundary_distance)
         if distance <= 1:
             self._active_drag = boundary
             self._drag_axes = event.inaxes
@@ -1857,6 +2191,16 @@ class XRayController:
         Apply the symmetric rule to an upper bound. These limits preserve interval ordering and
         containment while the pointer moves. Motion redraws geometry; release requests model
         work. ``event`` is the mouse motion; motion outside the drag axes is ignored.
+
+        Parameters
+        ----------
+        event : MouseEvent
+            Mouse-motion event. Data coordinates are used only inside the original drag axes.
+
+        Returns
+        -------
+        None
+            No return value.
         """
 
         boundary = self._active_drag
@@ -1876,7 +2220,19 @@ class XRayController:
         self._update_boundary_positions()
 
     def _on_mouse_release(self, _event: MouseEvent) -> None:
-        """Finish an active drag and refresh classifications for the new box."""
+        """Finish an active drag and refresh classifications for the new box.
+
+        Parameters
+        ----------
+        _event : MouseEvent
+            Unused mouse-release event. An active drag triggers a projection refresh regardless
+            of release coordinates.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
 
         if self._active_drag is not None:
             self._active_drag = None
@@ -1886,8 +2242,15 @@ class XRayController:
     def _sync_sliders(self) -> None:
         """Copy current-page solution bounds into sliders without repeating domain edits.
 
+        No explicit inputs.
+
         Disable the controller's slider-edit callback during synchronization and restore it in
         finally. Slider events can still occur, but the guard prevents recursive bound updates.
+
+        Returns
+        -------
+        None
+            No return value.
         """
 
         self._slider_callback_enabled = False
@@ -1904,9 +2267,16 @@ class XRayController:
     def _update_boundary_positions(self) -> None:
         """Move registered lines and selection patches to current domain bounds without sampling.
 
+        No explicit inputs.
+
         Each boundary record identifies its variable, endpoint, and orientation. Shared-variable
         projections therefore move together. Recenter patches using their existing width or height
         so the visible selection area follows its line.
+
+        Returns
+        -------
+        None
+            No return value.
         """
 
         for line, boundary in self._boundary_lines.items():
@@ -1929,16 +2299,35 @@ class XRayController:
         """Render status text in the normal or error color.
 
         ``message`` replaces the status text. ``error=True`` draws it in the error color.
+
+        Parameters
+        ----------
+        message : str
+            Replacement status text.
+        error : bool, optional
+            True uses the error color; False uses the ordinary status color.
+
+        Returns
+        -------
+        None
+            No return value.
         """
 
-        artist = cast(Any, self._status_artist)
+        artist = cast(Text, self._status_artist)
         artist.set_text(message)
         artist.set_color("C3" if error else "black")
 
     def _sync_qoi_checkboxes(self) -> None:
         """Copy domain requirement flags into the visible quantity-of-interest (QoI) checkboxes.
 
+        No explicit inputs.
+
         Disable widget events during synchronization to prevent recursive edits.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         if self.qoi_checkboxes is None:
             return
@@ -1964,6 +2353,17 @@ class XRayController:
         widgets. Paging changes presentation only; domain records and numerical evidence
         remain. ``variables=True`` pages the design variables; False pages the quantities of
         interest.
+
+        Parameters
+        ----------
+        variables : bool
+            True pages the design-variable controls. False pages the quantity-of-interest
+            controls.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         if self._active_job is not None:
             return
@@ -1986,6 +2386,17 @@ class XRayController:
         cancels. Escape requests cancellation even during an active job. Other commands wait
         for an idle controller so they cannot mix numerical input edits with isolated worker
         evidence. Numeric editor entry uses a separate TextBox keyboard handler.
+
+        Parameters
+        ----------
+        event : Event
+            Matplotlib key event. Missing or unrecognized key values leave the controller
+            unchanged.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         key = getattr(event, "key", None)
         if key == "escape":
@@ -2104,7 +2515,23 @@ class XRayController:
             next_button = Button(
                 figure.add_axes((0.78, 0.9, 0.19, 0.065)), f"Page {page + 1}/{total_pages} >"
             )
-            next_button.on_clicked(lambda event: self.open_editor(kind, (page + 1) % total_pages))
+
+            def next_editor_page_event(event: Event) -> Figure:
+                """Open and return the next editor page, wrapping within the captured page count.
+
+                Parameters
+                ----------
+                event : Event
+                    Matplotlib button event accepted by the callback contract but otherwise unused.
+
+                Returns
+                -------
+                Figure
+                    Open and return the next editor page, wrapping within the captured page count.
+                """
+                return self.open_editor(kind, (page + 1) % total_pages)
+
+            next_button.on_clicked(next_editor_page_event)
             self._editor_buttons.append(next_button)
         for offset, (item, row_values) in enumerate(zip(records, values, strict=True)):
             row = page * 6 + offset
@@ -2136,11 +2563,37 @@ class XRayController:
         return figure
 
     def _open_editor_event(self, kind: str, event: Event) -> None:
-        """Open the ``kind`` editor page in response to a button event; ``event`` is unused."""
+        """Open the ``kind`` editor page in response to a button event; ``event`` is unused.
+
+        Parameters
+        ----------
+        kind : str
+            Editor group: Design, QoI, Parameters, or Output.
+        event : Event
+            Unused Matplotlib button event.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         self.open_editor(kind)
 
     def _apply_editor_event(self, row: int, event: Event) -> None:
-        """Apply editor row ``row`` in response to its button event; ``event`` is unused."""
+        """Apply editor row ``row`` in response to its button event; ``event`` is unused.
+
+        Parameters
+        ----------
+        row : int
+            Zero-based record index across editor pages.
+        event : Event
+            Unused Matplotlib Apply-button event.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         self._apply_editor_row(row)
 
     def _on_editor_key(self, event: Event) -> None:
@@ -2149,6 +2602,17 @@ class XRayController:
         Keys: ``alt+d``, ``alt+q``, ``alt+p``, and ``alt+o`` open an editor page, ``tab`` and
         ``shift+tab`` move the focus, ``ctrl+enter`` applies the focused row, and ``escape``
         closes the editor window.
+
+        Parameters
+        ----------
+        event : Event
+            Matplotlib key event. Missing or unrecognized key values leave the controller
+            unchanged.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         key = getattr(event, "key", None)
         if key in {"alt+d", "alt+q", "alt+p", "alt+o"}:
@@ -2189,6 +2653,11 @@ class XRayController:
         ----------
         row : int
             Zero-based record index of the row to apply, counted over all pages.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         if self._active_job is not None:
             self._set_status("Wait for the active job before editing", error=True)
@@ -2407,6 +2876,18 @@ def _variable_label(name: str | None, unit: str) -> str:
 
     Return ``"name [unit]"``, or only the name when ``unit`` is empty. A None name gives an
     empty name part.
+
+    Parameters
+    ----------
+    name : str | None
+        Optional display name. None supplies an empty name part.
+    unit : str
+        Unit text. Empty text omits the unit suffix.
+
+    Returns
+    -------
+    str
+        Display name followed by a bracketed unit when unit is nonempty.
     """
 
     label = "" if name is None else name

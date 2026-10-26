@@ -25,7 +25,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 from scipy.interpolate import PchipInterpolator
 from scipy.optimize import brentq
 
@@ -63,6 +63,8 @@ class BrachistochroneSolution(ImmutableArrayRecord):
     @property
     def travel_time(self) -> float:
         """Return the formula-based frictionless travel time under gravity.
+
+        No explicit inputs.
 
         Returns
         -------
@@ -212,8 +214,8 @@ def _angle_minus_sine(angle: float | FloatArray) -> FloatArray:
 
 
 def brachistochrone_endpoint_error(
-    radius_angle: object,
-    distance_xy: object,
+    radius_angle: ArrayLike,
+    distance_xy: ArrayLike,
 ) -> FloatArray:
     """Compute signed cycloid endpoint residuals for a nonlinear solver.
 
@@ -376,7 +378,7 @@ def solve_brachistochrone(
 
 def bead_slide_time(
     curves: Sequence[Curve],
-    system_parameters: object,
+    system_parameters: ArrayLike,
 ) -> FloatArray:
     """Estimate descent time along each supplied height curve.
 
@@ -446,7 +448,7 @@ def bead_slide_time(
     return result
 
 
-def car_crash_2d(designs: object, system_parameters: object) -> FloatArray:
+def car_crash_2d(designs: ArrayLike, system_parameters: ArrayLike) -> FloatArray:
     """Return signed energy balance, peak acceleration, and deformation order.
 
     Two structures absorb energy with constant collapse forces ``F1`` and ``F2`` over critical
@@ -527,7 +529,7 @@ def car_crash_2d(designs: object, system_parameters: object) -> FloatArray:
     return _car_crash_outputs(force_1, force_2, mass, displacement_1, displacement_2, speed)
 
 
-def car_crash_5d(designs: object, initial_vehicle_speed: float) -> FloatArray:
+def car_crash_5d(designs: ArrayLike, initial_vehicle_speed: float) -> FloatArray:
     """Return crash measures for variable forces, vehicle mass, and deformation distances.
 
     Use the same constant-force energy, peak-acceleration, and deformation-order equations as
@@ -592,7 +594,7 @@ def car_crash_5d(designs: object, initial_vehicle_speed: float) -> FloatArray:
 
 
 def car_crash_feasible_geometry(
-    system_parameters: object,
+    system_parameters: ArrayLike,
     maximum_acceleration: float,
 ) -> CrashFeasibleGeometry:
     """Return the feasible force polygon and the largest feasible box of the two-variable crash.
@@ -766,7 +768,7 @@ def _car_crash_outputs(
 
 
 def _samples(
-    value: object,
+    value: ArrayLike,
     *,
     width: int | None = None,
     name: str,
@@ -778,7 +780,7 @@ def _samples(
 
     Parameters
     ----------
-    value : object
+    value : ArrayLike
         Value coercible to a floating-point NumPy array.
     width : int or None, optional
         Required number of columns, or ``None`` to accept any matrix width.
@@ -810,14 +812,14 @@ def _samples(
     return samples
 
 
-def _vector(value: object, *, size: int, name: str) -> FloatArray:
+def _vector(value: ArrayLike, *, size: int, name: str) -> FloatArray:
     """Convert input to a finite vector with the specified number of entries.
 
     Use the shared vector validator, then check the required length.
 
     Parameters
     ----------
-    value : object
+    value : ArrayLike
         Input convertible to a real-valued floating-point vector.
     size : int
         Required number of entries.

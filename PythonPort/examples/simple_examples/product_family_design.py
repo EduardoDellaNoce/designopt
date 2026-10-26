@@ -55,6 +55,8 @@ def sharing_cost(design: np.ndarray, assignment: AssignmentScheme) -> float:
 def run() -> tuple[BoxGrouping, BoxExhaustiveResult]:
     """Return heuristic interval grouping and exhaustive product-family optimization results.
 
+    No inputs.
+
     Three products have one-dimensional feasible intervals: ``[0, 1]``, ``[0.5, 1.5]``,
     and ``[2, 3]``. Products can share a component value where their intervals intersect.
     The heuristic proposes compatible groups.

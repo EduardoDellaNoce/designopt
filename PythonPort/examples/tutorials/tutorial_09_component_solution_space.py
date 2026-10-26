@@ -19,6 +19,7 @@ from typing import cast
 import numpy as np
 from matplotlib.figure import Figure
 
+from designopt.core.arrays import FloatArray
 from designopt.core.geometry import Box
 from designopt.sso import (
     CandidateRegion,
@@ -136,8 +137,29 @@ def run(*, figure_path: str | Path | None = None) -> ComponentOptimizationResult
     Compare the region measures with the analytic interval lengths 2 and 1, and check the
     combined designs with :func:`sampled_purity`.
     """
+
+    def component_measures(designs: FloatArray) -> FloatArray:
+        """Return [x0**2, x1**2] as an (n_samples, 2) performance matrix.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Finite real design matrix of shape (n_samples, 2), one design per row.
+
+        Returns
+        -------
+        FloatArray
+            [x0**2, x1**2] as an (n_samples, 2) performance matrix.
+
+        Notes
+        -----
+        Each response depends on one component, so the exact acceptable product has
+        separable interval bounds.
+        """
+        return np.column_stack((designs[:, 0] ** 2, designs[:, 1] ** 2))
+
     evaluator = MappingEvaluator(
-        lambda designs: np.column_stack((designs[:, 0] ** 2, designs[:, 1] ** 2)),
+        component_measures,
         performance_upper=np.array([1.0, 0.25]),
     )
     domain = Box(np.array([-2.0, -1.0]), np.array([2.0, 1.0]))

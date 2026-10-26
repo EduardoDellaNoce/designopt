@@ -57,6 +57,8 @@ DEFAULT_BUDGETS: tuple[int, ...] = (10, 15, 20, 30)
 def _fixed_family_gaussian_process() -> GaussianProcessSurrogate:
     """Return the unfitted GP of this study: one fixed kernel and basis family.
 
+    No inputs.
+
     Returns
     -------
     GaussianProcessSurrogate
@@ -330,14 +332,48 @@ def _active_learning_curve(
         completed_rounds = 0
 
         def report_round(_record: ActiveLearningIteration) -> None:
-            """Count completed acquisition rounds while the learner is still running."""
+            """Count completed acquisition rounds while the learner is still running.
+
+            Parameters
+            ----------
+            _record : ActiveLearningIteration
+                Completed active-learning iteration accepted by the callback contract but otherwise
+                unused.
+
+            Returns
+            -------
+            None
+                No return value.
+            """
             nonlocal completed_rounds
             completed_rounds += 1
             progress("active-round", completed_rounds)
 
         training_options["trace_sink"] = report_round
+
+    def fixed_family_factory(**_options: object) -> GaussianProcessSurrogate:
+        """Return a fresh unfitted Gaussian process with the study's fixed families.
+
+        Parameters
+        ----------
+        **_options : object
+            Unused learner-supplied factory options. Arbitrary values are accepted by this
+            fixed-policy adapter.
+
+        Returns
+        -------
+        GaussianProcessSurrogate
+            a fresh unfitted Gaussian process with the study's fixed kernel and basis
+            families.
+
+        Notes
+        -----
+        Ignoring factory options preserves this study's explicit model-family policy.
+        """
+        return _fixed_family_gaussian_process()
+
     result = training_function(
-        lambda **_options: _fixed_family_gaussian_process(),
+        fixed_family_factory,
         entry.function,
         initial_design,
         lower_bounds=entry.design_space_lower_bound,
@@ -494,6 +530,11 @@ def print_surrogate_summary(results: Sequence[BenchmarkSurrogateResult]) -> None
     ----------
     results : sequence of BenchmarkSurrogateResult
         Output of :func:`run_surrogate_sweep`.
+
+    Returns
+    -------
+    None
+        No return value.
     """
 
     for result in results:
@@ -518,7 +559,25 @@ def print_surrogate_summary(results: Sequence[BenchmarkSurrogateResult]) -> None
 
 
 if __name__ == "__main__":
-    sweep_results = run_surrogate_sweep(
-        progress=lambda key, stage, count: print(f"{key}: {stage}, count={count}", flush=True)
-    )
+
+    def print_surrogate_progress(key: str, stage: str, count: int) -> None:
+        """Print one surrogate-study progress update immediately.
+
+        Parameters
+        ----------
+        key : str
+            Selected benchmark registry key.
+        stage : str
+            Progress stage label supplied by the study.
+        count : int
+            Completed stage count, in the units identified by stage.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        return print(f"{key}: {stage}, count={count}", flush=True)
+
+    sweep_results = run_surrogate_sweep(progress=print_surrogate_progress)
     print_surrogate_summary(sweep_results)

@@ -20,6 +20,7 @@ from typing import cast
 import matplotlib.pyplot as plt
 import numpy as np
 
+from designopt.core.arrays import FloatArray
 from designopt.point.least_squares import LeastSquaresProblem
 from designopt.point.methods.augmented_lagrangian import (
     AugmentedLagrangianIteration,
@@ -118,8 +119,28 @@ def run(*, figure_folder: str | Path | None = None) -> dict[str, OptimizationRes
     local minimum that can attract a purely local search.
     The surrogate views need ``retain_surrogates=True``, the default of ``BayesianOptions``.
     """
+
+    def bounded_objective(points: FloatArray) -> FloatArray:
+        """Return squared distance to [0.25, -0.5] as an (n_samples,) objective vector.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design matrix of shape (n_samples, 2), one design per row.
+
+        Returns
+        -------
+        FloatArray
+            squared distance to [0.25, -0.5] as an (n_samples,) objective vector.
+
+        Notes
+        -----
+        The sum of squared coordinate errors is nonnegative and vanishes only at that center.
+        """
+        return np.sum((points - [0.25, -0.5]) ** 2, axis=1)
+
     box_problem = OptimizationProblem.from_bounds(
-        objective=lambda points: np.sum((points - [0.25, -0.5]) ** 2, axis=1),
+        objective=bounded_objective,
         initial_design=[1.5, 1.5],
         lower=[-2.0, -2.0],
         upper=[2.0, 2.0],
@@ -131,24 +152,82 @@ def run(*, figure_folder: str | Path | None = None) -> dict[str, OptimizationRes
         box_problem,
         options=CovarianceMatrixAdaptationOptions(rng=8),
     )
+
     # The original objective is retained separately from each augmented objective.
+    def equality_objective(points: FloatArray) -> FloatArray:
+        """Return (x - 2)**2 as an (n_samples,) objective vector.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design matrix of shape (n_samples, 1).
+
+        Returns
+        -------
+        FloatArray
+            (x - 2)**2 as an (n_samples,) objective vector.
+
+        Notes
+        -----
+        The independent equality constraint fixes x at one, away from this objective's minimum.
+        """
+        return (points[:, 0] - 2.0) ** 2
+
+    def unit_equality(points: FloatArray) -> FloatArray:
+        """Return x - 1 as an (n_samples, 1) equality-residual matrix.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design matrix of shape (n_samples, 1).
+
+        Returns
+        -------
+        FloatArray
+            x - 1 as an (n_samples, 1) equality-residual matrix.
+
+        Notes
+        -----
+        A zero residual fixes each design coordinate at one.
+        """
+        return points[:, :1] - 1.0
+
     constrained_problem = OptimizationProblem.from_bounds(
-        objective=lambda points: (points[:, 0] - 2.0) ** 2,
+        objective=equality_objective,
         initial_design=[0.0],
         lower=[-3.0],
         upper=[3.0],
-        constraints=NonlinearConstraints(equality=lambda points: points[:, :1] - 1.0),
+        constraints=NonlinearConstraints(equality=unit_equality),
     )
     constrained = augmented_lagrangian(constrained_problem)
     evolution_stages = differential_evolution(
         box_problem,
         options=DifferentialEvolutionOptions(population_size=12, max_iterations=30, rng=5),
     )
+
     # The Forrester et al. (2008) function; a fine grid locates its minimum at 0.7572.
+    def forrester_objective(points: FloatArray) -> FloatArray:
+        """Return Forrester objective values as an (n_samples,) vector.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design matrix of shape (n_samples, 1), with coordinates in [0, 1].
+
+        Returns
+        -------
+        FloatArray
+            Forrester objective values as an (n_samples,) vector.
+
+        Notes
+        -----
+        Its oscillation creates distinct local and global minima for the Bayesian-search
+        demonstration.
+        """
+        return (6.0 * points[:, 0] - 2.0) ** 2 * np.sin(12.0 * points[:, 0] - 4.0)
+
     line_problem = OptimizationProblem.from_bounds(
-        objective=lambda points: (
-            (6.0 * points[:, 0] - 2.0) ** 2 * np.sin(12.0 * points[:, 0] - 4.0)
-        ),
+        objective=forrester_objective,
         initial_design=[0.5],
         lower=[0.0],
         upper=[1.0],
@@ -159,14 +238,52 @@ def run(*, figure_folder: str | Path | None = None) -> dict[str, OptimizationRes
     )
 
     # Each row is a parameter set; each residual column corresponds to a datum.
-    observations = np.array([1.0, 3.0, 5.0])
-    observation_times = np.array([0.0, 1.0, 2.0])
+    observations: FloatArray = np.array([1.0, 3.0, 5.0])
+    observation_times: FloatArray = np.array([0.0, 1.0, 2.0])
+
+    def line_residuals(parameters: FloatArray) -> FloatArray:
+        """Return predicted-minus-observed line residuals with shape (n_samples, 3).
+
+        Parameters
+        ----------
+        parameters : FloatArray
+            Finite real matrix of shape (n_samples, 2), containing slope then intercept.
+
+        Returns
+        -------
+        FloatArray
+            predicted-minus-observed line residuals with shape (n_samples, 3).
+
+        Notes
+        -----
+        The captured three times and observations define y = 2*t + 1.
+        """
+        return parameters[:, :1] * observation_times + parameters[:, 1:] - observations
+
+    def line_jacobian(point: FloatArray) -> FloatArray:
+        """Return the line-residual Jacobian with shape (3, 2).
+
+        Parameters
+        ----------
+        point : FloatArray
+            Finite real slope/intercept vector of shape (2,). Its value does not affect this
+            linear Jacobian.
+
+        Returns
+        -------
+        FloatArray
+            the line-residual Jacobian with shape (3, 2).
+
+        Notes
+        -----
+        Columns contain derivatives with respect to slope and intercept: time and one.
+        """
+        return np.column_stack((observation_times, np.ones(3)))
+
     residual_problem = LeastSquaresProblem(
-        residual=lambda parameters: (
-            parameters[:, :1] * observation_times + parameters[:, 1:] - observations
-        ),
+        residual=line_residuals,
         initial_design=np.array([0.0, 0.0]),
-        jacobian=lambda point: np.column_stack((observation_times, np.ones(3))),
+        jacobian=line_jacobian,
     )
     gauss = gauss_newton(residual_problem)
     damped = levenberg_marquardt(residual_problem)

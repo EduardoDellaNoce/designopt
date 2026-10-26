@@ -132,6 +132,20 @@ def matching_artifact_pairs(filenames: Iterable[str], projects: Iterable[str]) -
     Different projects can use independent versions.
     Return false for duplicate archive kinds, foreign projects, or version mismatches.
     Group archives by normalized project name so unrelated files cannot complete a pair.
+
+    Parameters
+    ----------
+    filenames : Iterable[str]
+        Archive basenames to check. Unsupported names make the result False.
+    projects : Iterable[str]
+        Normalized distribution names required in the archive set.
+
+    Returns
+    -------
+    bool
+        True only for one wheel and one source archive of equal version per selected
+        project.
+        An empty project set passes only when the archive set is also empty.
     """
     required_projects = set(projects)
     try:
