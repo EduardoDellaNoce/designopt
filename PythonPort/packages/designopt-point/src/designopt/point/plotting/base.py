@@ -362,6 +362,36 @@ class PlotOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
+def _savefig_keywords(options: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Copy stored save options into plain dictionaries for ``Figure.savefig``.
+
+    Parameters
+    ----------
+    options : Mapping[str, Any] | None
+        Save options of an option record, or None for no options. Nested mappings can be
+        read-only mappings.
+
+    Returns
+    -------
+    dict[str, Any]
+        New dictionary of the options. Each nested mapping, at any depth, becomes a new
+        ``dict``. Other values are the same objects.
+
+    Notes
+    -----
+    Option records store nested mappings as read-only snapshots, so later caller edits cannot
+    change them. Matplotlib needs plain dictionaries for some nested options: for example, the
+    PNG writer calls ``pil_kwargs.copy()``. A new dictionary per call satisfies Matplotlib and
+    keeps the stored snapshot unchanged.
+    """
+    if options is None:
+        return {}
+    return {
+        key: _savefig_keywords(value) if isinstance(value, Mapping) else value
+        for key, value in options.items()
+    }
+
+
 def _close_new_figures_on_error[**P, T](function: Callable[P, T]) -> Callable[P, T]:
     """Release only figures allocated by a failed plotting operation.
 
@@ -964,9 +994,7 @@ def _finalize_plot(
             target = target / default_filename
         # Render into a temporary sibling first; a failed export keeps the previous bytes.
         with staged_output_files((target,)) as (staged,):
-            result.figure.savefig(
-                staged, **({} if options.save_options is None else options.save_options)
-            )
+            result.figure.savefig(staged, **_savefig_keywords(options.save_options))
         if options.close_after_saving:
             plt.close(result.figure)
     return result

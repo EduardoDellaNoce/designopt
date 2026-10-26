@@ -33,7 +33,7 @@ from designopt.core.arrays import ImmutableArrayRecord
 from designopt.core.io.outputs import staged_output_files
 from designopt.point.problem import _as_real_scalar
 
-from .base import _close_new_figures_on_error
+from .base import _close_new_figures_on_error, _savefig_keywords
 
 
 @dataclass(frozen=True, slots=True)
@@ -535,10 +535,10 @@ def plot_create_gif_video_slider(
                 controller.set_frame(frame)
                 figure.savefig(
                     staged,
-                    **cast(
-                        dict[str, Any],
-                        {"dpi": configuration.dpi, **dict(configuration.frame_save_options or {})},
-                    ),
+                    **{
+                        "dpi": configuration.dpi,
+                        **_savefig_keywords(configuration.frame_save_options),
+                    },
                 )
         controller.set_frame(initial_frame)
     if configuration.save_path is not None:

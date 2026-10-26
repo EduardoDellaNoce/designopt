@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix: `PlotOptions.save_options` and `AnimationOptions.frame_save_options` pass nested mappings to `Figure.savefig`
+  as plain dictionaries. Before, the read-only snapshot of a nested option such as `pil_kwargs` made the PNG writer
+  raise `AttributeError` on `pil_kwargs.copy()`. The stored option snapshots do not change.
+
 - Fix: option records store a NumPy integer in an `int` or `int | None` field as the equal built-in `int`
   (`_normalize_real_fields`, `FeasibleStartOptions`, `LPBackendOptions`, `EvaluationBudget`, and the SciPy adapter
   options). Before, `max_iterations=np.int8(127)` overflowed in `max_iterations + 1`, so differential evolution ran no

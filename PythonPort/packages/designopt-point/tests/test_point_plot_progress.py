@@ -992,6 +992,44 @@ def test_plot_export_replaces_a_file_and_keeps_it_after_a_failed_export() -> Non
         assert target.read_bytes().startswith(b"\x89PNG")
 
 
+def test_nested_save_options_reach_the_png_writer() -> None:
+    """A nested ``pil_kwargs`` save option exports the figure instead of raising.
+
+    Regression: Read-only nested save options must not break ``Figure.savefig``.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    ``PlotOptions`` stores nested mappings as read-only snapshots. The PNG writer copies
+    ``pil_kwargs`` with ``dict.copy``, so the export must pass a plain dictionary.
+    """
+
+    problem = OptimizationProblem.from_bounds(
+        lambda points: points[:, 0] ** 2,
+        np.array([1.0]),
+        np.array([-2.0]),
+        np.array([2.0]),
+    )
+    result = steepest_descent(problem, options=LocalOptions(max_iterations=1))
+    with TemporaryDirectory() as folder:
+        target = Path(folder, "objective_progress.png")
+        plot_objective_value_progress_nd(
+            result,
+            plot_options=PlotOptions(
+                save_path=target,
+                close_after_saving=True,
+                save_options={"pil_kwargs": {"compress_level": 1}},
+            ),
+        )
+        assert target.read_bytes().startswith(b"\x89PNG")
+
+
 def test_gradient_arrows_start_at_actual_sparse_step_origin() -> None:
     """The sixth step starts at [.5,.25], independently of retained step three.
 
