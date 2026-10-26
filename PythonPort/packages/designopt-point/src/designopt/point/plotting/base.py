@@ -30,6 +30,7 @@ from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designopt.core.arrays import ImmutableArrayRecord, as_float_array
+from designopt.core.io.outputs import staged_output_files
 from designopt.point.problem import _as_real_scalar, normalize_constraint_matrix
 from designopt.point.results import (
     OptimizationResult,
@@ -275,7 +276,8 @@ class PlotOptions(ImmutableArrayRecord):
     save_path : str | Path | None
         Destination for the saved figure; a suffix-less path is treated as a
         folder receiving the plotting function's default filename. Not
-        saved when ``None``.
+        saved when ``None``. An existing file at the destination is replaced. A failed export keeps
+        ``save_print_figure`` replaces it. A failed export keeps the previous file bytes.
     close_after_saving : bool
         Whether the figure is closed immediately after being saved.
     figure_options : Mapping[str, Any] | None
@@ -307,6 +309,9 @@ class PlotOptions(ImmutableArrayRecord):
     -----
     Options apply to the returned figure and its axes.
     A save path without a suffix receives the plot function's default filename.
+    The export renders into a temporary file beside the destination and then replaces the
+    destination (:func:`designopt.core.io.outputs.staged_output_files`). This staged replacement
+    keeps the previous bytes when rendering or replacement fails.
     """
 
     save_path: str | Path | None = None
@@ -894,7 +899,8 @@ def _finalize_plot(
 
     Apply styles to this figure, its data axes, and existing line artists.
     Require a supplied save resolution to be ``"figure"`` or finite and positive.
-    If a save path is supplied, create its directory and export the figure.
+    If a save path is supplied, create its directory and export the figure. The export replaces
+    an existing file through a staged temporary file, so a failed export keeps the previous bytes.
     Close the figure only when saving occurred and the close option is enabled.
 
     Parameters
@@ -956,10 +962,11 @@ def _finalize_plot(
         target = Path(options.save_path)
         if target.suffix == "":
             target = target / default_filename
-        target.parent.mkdir(parents=True, exist_ok=True)
-        result.figure.savefig(
-            target, **({} if options.save_options is None else options.save_options)
-        )
+        # Render into a temporary sibling first; a failed export keeps the previous bytes.
+        with staged_output_files((target,)) as (staged,):
+            result.figure.savefig(
+                staged, **({} if options.save_options is None else options.save_options)
+            )
         if options.close_after_saving:
             plt.close(result.figure)
     return result

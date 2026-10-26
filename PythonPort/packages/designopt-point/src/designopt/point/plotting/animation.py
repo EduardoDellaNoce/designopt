@@ -30,6 +30,7 @@ from matplotlib.figure import Figure
 from matplotlib.widgets import Slider
 
 from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.io.outputs import staged_output_files
 from designopt.point.problem import _as_real_scalar
 
 from .base import _close_new_figures_on_error
@@ -118,7 +119,8 @@ class AnimationOptions(ImmutableArrayRecord):
         Do not save when the value is ``None``.
     individual_frames_path : str | Path | None
         Destination folder for individually exported frame images; frames
-        are not exported when ``None``.
+        are not exported when ``None``. Existing frame files with the same names are replaced
+        as one set: a failed export keeps every previous frame file.
     selected_frames : tuple[int, ...] | None
         Zero-based (first index is 0) frame indices to export individually, or ``None`` to
         export every frame.
@@ -522,16 +524,22 @@ def plot_create_gif_video_slider(
     controller.set_frame(initial_frame)
     if configuration.individual_frames_path is not None:
         folder = Path(configuration.individual_frames_path)
-        folder.mkdir(parents=True, exist_ok=True)
-        for frame in export_frames:
-            controller.set_frame(frame)
-            figure.savefig(
-                folder / configuration.frame_filename.format(frame=frame),
-                **cast(
-                    dict[str, Any],
-                    {"dpi": configuration.dpi, **dict(configuration.frame_save_options or {})},
-                ),
-            )
+        # A repeated selected frame names the same image, so write each frame once.
+        image_frames = tuple(dict.fromkeys(export_frames))
+        destinations = tuple(
+            folder / configuration.frame_filename.format(frame=frame) for frame in image_frames
+        )
+        # Stage every frame first, so a failed export replaces no previous frame file.
+        with staged_output_files(destinations) as staged_frames:
+            for frame, staged in zip(image_frames, staged_frames, strict=True):
+                controller.set_frame(frame)
+                figure.savefig(
+                    staged,
+                    **cast(
+                        dict[str, Any],
+                        {"dpi": configuration.dpi, **dict(configuration.frame_save_options or {})},
+                    ),
+                )
         controller.set_frame(initial_frame)
     if configuration.save_path is not None:
         controller.save(configuration.save_path)

@@ -7,6 +7,12 @@
   options). Before, `max_iterations=np.int8(127)` overflowed in `max_iterations + 1`, so differential evolution ran no
   generation and backtracking made no trial. (audit relevance review PY-2)
 
+- Behavior change: point plot exports (`PlotOptions.save_path`, `plot_bayesian` `save_folder`, and
+  `AnimationOptions.individual_frames_path`) render into a temporary sibling file and then replace the destination
+  through `designopt.core.io.outputs.staged_output_files`. An existing file is still replaced, and the help now
+  states it. A failed export keeps the previous bytes; individual animation
+  frames are replaced as one set. (audit relevance review PY-3)
+
 - Behavior change and new option: `method_of_moving_asymptotes` uses the approximation coefficients of Svanberg
   (2007), `p = (U - x)**2 * (1.001 * max(df, 0) + 0.001 * max(-df, 0) + raa0 / w)` and
   `q = (x - L)**2 * (0.001 * max(df, 0) + 1.001 * max(-df, 0) + raa0 / w)`, instead of the 1987 form with `p` or `q`

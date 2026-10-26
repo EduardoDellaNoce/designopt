@@ -945,6 +945,53 @@ def test_high_level_plot_options_style_save_and_close_locally() -> None:
         assert not plt.fignum_exists(plotted.figure.number)
 
 
+def test_plot_export_replaces_a_file_and_keeps_it_after_a_failed_export() -> None:
+    """A save path replaces an existing image, and a failed export keeps the previous bytes.
+
+    Regression: A failed point plot export must not destroy the file at its destination.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A resolution of 1e-9 dots per inch gives a zero-pixel image, so the PNG writer raises
+    ValueError after it has started to write its file. The export renders into a temporary sibling
+    file, so the destination keeps its sentinel bytes and no temporary file remains. A later valid
+    export replaces the sentinel with a PNG image.
+    """
+
+    problem = OptimizationProblem.from_bounds(
+        lambda points: points[:, 0] ** 2,
+        np.array([1.0]),
+        np.array([-2.0]),
+        np.array([2.0]),
+    )
+    result = steepest_descent(problem, options=LocalOptions(max_iterations=1))
+    with TemporaryDirectory() as folder:
+        target = Path(folder, "objective_progress.png")
+        target.write_bytes(b"previous image")
+        with pytest.raises(ValueError, match="empty image"):
+            plot_objective_value_progress_nd(
+                result,
+                plot_options=PlotOptions(
+                    save_path=target,
+                    close_after_saving=True,
+                    save_options={"dpi": 1e-9},
+                ),
+            )
+        assert target.read_bytes() == b"previous image"
+        assert list(Path(folder).iterdir()) == [target]
+        plot_objective_value_progress_nd(
+            result, plot_options=PlotOptions(save_path=target, close_after_saving=True)
+        )
+        assert target.read_bytes().startswith(b"\x89PNG")
+
+
 def test_gradient_arrows_start_at_actual_sparse_step_origin() -> None:
     """The sixth step starts at [.5,.25], independently of retained step three.
 
