@@ -20,6 +20,8 @@ Always write in plain technical English, leaning toward Simplified Technical Eng
 - Use short, direct sentences, preferably 20 words or fewer.
 - Use active voice and direct commands for instructions. Give one instruction per sentence.
 - Use declarative statements for explanations.
+  Describe behavior and theory with declarative statements, not commands.
+  Use commands only for actions that the reader or caller must take.
 - Prefer concrete technical subjects.
 - Use simple, precise words. Avoid idioms and vague wording.
 - Use consistent terminology. Use the same technical term for the same concept throughout. Keep technical terms that improve precision.
@@ -90,6 +92,14 @@ Keep tests to a minimum. Their goal is to increase confidence in changing code s
 - A performance improvement can change solution quality. State that tradeoff explicitly.
   Do not silently replace a more thorough default with a cheaper search policy.
 - Indent each level with four spaces in every function, including local and test functions. Do not use tabs.
+
+# Terminology
+
+- It is "solution spaces" and "physical feasibility" (no hyphen). "Solution-compensation spaces" has the one hyphen.
+- A good design meets all performance requirements. "Good" means only this. "Bad" means at least one performance requirement is violated.
+- A physically feasible design meets all physical feasibility requirements. A physically infeasible design violates at least one.
+- A valid design is good and physically feasible.
+- In solution-compensation spaces, the A-space holds the early-decision variables and the B-space holds the late-decision (compensation) variables. Always name them either A-space and B-space.
 
 
 # Python-specific Instructions
