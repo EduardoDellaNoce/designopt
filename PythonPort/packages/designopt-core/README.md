@@ -500,9 +500,11 @@ If recovery also fails, an exception group lists the retained backups for manual
 The contract does not provide process-crash recovery, reader isolation, or locks.
 `save_figure`, `save_print_figure`, and `save_gif_video_3d_azimuth_rotation` use this contract for their output sets.
 Caller-supplied figures remain open.
-After a failed export, `save_print_figure` restores figure size, background color, and properties selected through `figure_options`.
+After a failed export, `save_print_figure` restores changed, readable, settable figure properties.
+Resolution is restored before physical size. Layout aliases restore the saved engine and its settings.
 It does not store a graphical window position, so supported window movement can remain.
 Rotation export restores the original camera view.
+Its GIF writer stores all frames before writing, so `maximum_frame_count` bounds memory use.
 Matplotlib's `savefig_options` override basic export defaults, including dots per inch (DPI).
 The export functions write no reopenable figure files and change no global graphics defaults. Export portable formats instead.
 These are renderer, content type, page layout, paper-position mode, EPS language level, EPS preview, EPS color space, and the `eps-b&w` format.
