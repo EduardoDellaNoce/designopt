@@ -28,7 +28,7 @@ from .animation import (
     SliderOptions,
     plot_create_gif_video_slider,
 )
-from .base import PlotOptions, PlotResult, ProgressStyleOptions
+from .base import PlotOptions, PlotResult, ProgressStyleOptions, plot_constraint_boundaries_2d
 from .bayesian import plot_bayesian, plot_bayesian_progress_1d
 from .gradient import (
     plot_gradients,
@@ -55,6 +55,7 @@ __all__ = [
     "animate_population",
     "plot_bayesian",
     "plot_bayesian_progress_1d",
+    "plot_constraint_boundaries_2d",
     "plot_constraint_optimization_progress",
     "plot_create_gif_video_slider",
     "plot_gradients",

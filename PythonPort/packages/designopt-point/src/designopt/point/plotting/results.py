@@ -37,7 +37,6 @@ from .base import (
     _finite_limits,
     _history_renderer,
     _objective_grid,
-    _plot_constraint_boundaries,
     _plot_contour,
     _plot_history,
     _plot_objective,
@@ -45,6 +44,7 @@ from .base import (
     _set_grid,
     _target_axes,
     _variable_names,
+    plot_constraint_boundaries_2d,
 )
 
 
@@ -115,13 +115,11 @@ def plot_results(
         axis.plot(history[:, 0], history[:, 1], marker="o")
         if result.problem.has_constraints:
             points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
-            _plot_constraint_boundaries(
+            plot_constraint_boundaries_2d(
                 axis,
                 x_grid,
                 y_grid,
-                _constraint_grids(result, points, None),
-                {"colors": "tab:red"},
-                {"colors": "tab:blue"},
+                *_constraint_grids(result, points, None),
             )
         axis.set_xlabel(names[0])
         axis.set_ylabel(names[1])
@@ -355,15 +353,15 @@ def plot_point_optimization_results(
                 figure.colorbar(contour, ax=axis, label="Objective")
             if has_constraints:
                 grid_points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
-                _plot_constraint_boundaries(
+                plot_constraint_boundaries_2d(
                     axis,
                     x_grid,
                     y_grid,
-                    _constraint_grids(result, grid_points, constraint_function),
-                    _artist_options(
+                    *_constraint_grids(result, grid_points, constraint_function),
+                    inequality_options=_artist_options(
                         {"colors": "tab:red", "linewidths": 2.0}, styles.inequality_constraint
                     ),
-                    _artist_options(
+                    equality_options=_artist_options(
                         {"colors": "tab:blue", "linewidths": 2.0}, styles.equality_constraint
                     ),
                 )

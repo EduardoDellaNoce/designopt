@@ -22,6 +22,7 @@ from matplotlib.collections import PathCollection, PolyCollection
 from matplotlib.colors import to_rgba
 from matplotlib.contour import QuadContourSet
 from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
 from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.random import default_rng
@@ -63,6 +64,7 @@ from designopt.point.plotting import (
     PlotResult,
     ProgressStyleOptions,
     plot_bayesian,
+    plot_constraint_boundaries_2d,
     plot_gradients,
     plot_line_search,
     plot_point_line_search_progress,
@@ -1549,3 +1551,103 @@ def test_hidden_pareto_population_keeps_sorted_archive_front() -> None:
     )
     np.testing.assert_allclose(plotted.axes[0].lines[0].get_xdata(), [0.25, 0.75], atol=1e-12)
     np.testing.assert_allclose(plotted.axes[0].lines[0].get_ydata(), [0.75, 0.25], atol=1e-12)
+
+
+def test_public_constraint_boundaries_return_labeled_geometry_in_given_axes() -> None:
+    """Return the two inequality lines and one equality diagonal without replacing axes content.
+
+    No inputs. Return None. This test protects the public helper's geometry, labels, styles,
+    returned handles, and caller-owned axes. A nonsquare grid detects incorrect row ordering.
+    """
+    _, axis = plt.subplots()
+    existing_line = axis.plot([-2.0, 2.0], [1.5, 1.5])[0]
+    _, other_axis = plt.subplots()
+    x_grid, y_grid = np.meshgrid(np.linspace(-2.0, 2.0, 7), np.linspace(-1.0, 1.0, 5))
+    inequality, equality = plot_constraint_boundaries_2d(
+        axis,
+        x_grid,
+        y_grid,
+        np.column_stack((x_grid.ravel() - 0.25, y_grid.ravel() + 0.5)),
+        x_grid.ravel() - y_grid.ravel(),
+    )
+
+    assert len(inequality) == 2
+    assert len(equality) == 1
+    assert [handle.get_label() for handle in inequality] == [
+        "Inequality Constraint 1",
+        "Inequality Constraint 2",
+    ]
+    assert equality[0].get_label() == "Equality Constraint 1"
+    for handle, coordinate, expected in ((inequality[0], 0, 0.25), (inequality[1], 1, -0.5)):
+        vertices = np.vstack([path.vertices for path in handle.get_paths() if path.vertices.size])
+        assert_allclose(vertices[:, coordinate], expected, atol=1e-12)
+        assert handle.axes is axis
+        assert handle.get_gid() == "OptimizationInequalityConstraintBoundary"
+        assert_allclose(handle.get_edgecolors(), [to_rgba("tab:red")], atol=1e-12)
+        assert_allclose(handle.get_linewidths(), [2.0], atol=1e-12)
+    vertices = np.vstack([path.vertices for path in equality[0].get_paths() if path.vertices.size])
+    assert_allclose(vertices[:, 0] - vertices[:, 1], 0.0, atol=1e-12)
+    assert equality[0].get_gid() == "OptimizationEqualityConstraintBoundary"
+    assert_allclose(equality[0].get_edgecolors(), [to_rgba("tab:blue")], atol=1e-12)
+    assert existing_line in axis.lines
+    assert not other_axis.collections
+    assert plt.gca() is other_axis
+
+
+def test_public_constraint_boundaries_accept_absent_constraint_kinds() -> None:
+    """Return empty handle tuples for absent constraints, including an equality-only plot.
+
+    No inputs. Return None. This test protects the empty-input convention and prevents
+    requiring an inequality merely to draw an equality boundary.
+    """
+    _, axis = plt.subplots()
+    x_grid, y_grid = np.meshgrid([-1.0, 0.0, 1.0], [-1.0, 1.0])
+    assert plot_constraint_boundaries_2d(axis, x_grid, y_grid, [], None) == ((), ())
+    inequality, equality = plot_constraint_boundaries_2d(
+        axis, x_grid, y_grid, equality_values=x_grid.ravel()
+    )
+    assert inequality == ()
+    assert len(equality) == 1
+    assert equality[0].get_label() == "Equality Constraint 1"
+
+
+def test_public_constraint_boundaries_reject_misaligned_values_before_drawing() -> None:
+    """Reject residual rows that cannot be assigned to the supplied coordinate grid.
+
+    No inputs. Return None. This test prevents a malformed constraint array from drawing
+    a boundary at unrelated coordinates or partially changing the caller's axes.
+    """
+    _, axis = plt.subplots()
+    x_grid, y_grid = np.meshgrid([-1.0, 0.0, 1.0], [-1.0, 1.0])
+    with pytest.raises(ValueError):
+        plot_constraint_boundaries_2d(axis, x_grid, y_grid, np.ones((5, 1)))
+    assert not axis.collections
+
+
+def test_legend_style_keeps_explicit_custom_symbol_labels() -> None:
+    """Keep legend colors aligned with line styles and respect explicit custom symbols.
+
+    No inputs. Return None. This test prevents preserving contour legend symbols from
+    replacing the labels of explicit caller-supplied symbols or retaining obsolete line colors.
+    """
+    styled = plot_point_optimization_results(
+        single_step_result(),
+        show_contour=False,
+        show_surface=False,
+        plot_options=PlotOptions(
+            line_options={"color": "purple"}, legend_options={"loc": "upper right"}
+        ),
+    )
+    styled_legend = styled.axes[0].get_legend()
+    assert styled_legend is not None
+    assert_allclose(to_rgba(styled_legend.get_lines()[0].get_color()), to_rgba("purple"))
+    symbol = Line2D([], [], label="Custom evidence")
+    plotted = plot_point_optimization_results(
+        single_step_result(),
+        show_contour=False,
+        show_surface=False,
+        plot_options=PlotOptions(legend_options={"handles": [symbol]}),
+    )
+    legend = plotted.axes[0].get_legend()
+    assert legend is not None
+    assert [text.get_text() for text in legend.get_texts()] == ["Custom evidence"]

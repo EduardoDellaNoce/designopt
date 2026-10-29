@@ -21,6 +21,7 @@ import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection, PathCollection
+from matplotlib.contour import QuadContourSet
 from matplotlib.lines import Line2D
 
 from designopt.point.results import (
@@ -42,13 +43,13 @@ from .base import (
     _finalize_plot,
     _history_renderer,
     _objective_grid,
-    _plot_constraint_boundaries,
     _plot_contour,
     _plot_history,
     _population_iterations,
     _set_design_axis_limits,
     _set_grid,
     _variable_names,
+    plot_constraint_boundaries_2d,
 )
 
 
@@ -413,7 +414,8 @@ def plot_constraint_optimization_progress(
     show_contour : bool
         Whether to draw the objective contour background.
     show_constraint_boundaries : bool
-        Draw zero contours for every nonlinear inequality and equality residual.
+        Draw zero contours for every inequality and equality residual through
+        ``plot_constraint_boundaries_2d``. Boundaries receive numbered labels by constraint kind.
     contour_levels : int | Sequence[float]
         Positive number of contour levels, or the level values in increasing order, as
         Matplotlib ``contour`` accepts them.
@@ -428,7 +430,7 @@ def plot_constraint_optimization_progress(
         Normalize the lower-corner-to-second-retained-point direction, then stretch its components
         by these spans.
     include_legend : bool
-        Whether to add a legend for labeled artists.
+        Whether to add a legend for labeled artists, including each constraint boundary.
     style_options : ProgressStyleOptions | None
         Per-artist overrides for contour, path, point, and constraint artists.
     animate : bool
@@ -501,16 +503,18 @@ def plot_constraint_optimization_progress(
             levels=contour_levels,
             **_artist_options({}, styles.contour),
         )
+    boundary_handles: tuple[QuadContourSet, ...] = ()
     if show_constraint_boundaries and result.problem.has_constraints:
         points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
-        _plot_constraint_boundaries(
+        inequality_handles, equality_handles = plot_constraint_boundaries_2d(
             spatial_axis,
             x_grid,
             y_grid,
-            _constraint_grids(result, points, None),
-            _artist_options({"colors": "tab:red", "linewidths": 2.0}, styles.inequality_constraint),
-            _artist_options({"colors": "tab:blue", "linewidths": 2.0}, styles.equality_constraint),
+            *_constraint_grids(result, points, None),
+            inequality_options=styles.inequality_constraint,
+            equality_options=styles.equality_constraint,
         )
+        boundary_handles = (*inequality_handles, *equality_handles)
     path = result.point_history
     initial = spatial_axis.scatter(
         path[0, 0],
@@ -545,7 +549,7 @@ def plot_constraint_optimization_progress(
     reference = path[min(1, path.shape[0] - 1)] - lower
     reference_norm = float(np.linalg.norm(reference))
     direction = np.zeros(2) if reference_norm == 0.0 else reference / reference_norm
-    spatial_axis.quiver(
+    reference_arrow = spatial_axis.quiver(
         start[0],
         start[1],
         *(arrow_scale * span * direction),
@@ -560,8 +564,16 @@ def plot_constraint_optimization_progress(
     if use_design_space_as_axis_limits:
         _set_design_axis_limits(spatial_axis, result, 0, 1)
     _set_grid(spatial_axis, True)
+    legend_handles: list[Artist] = []
     if include_legend:
-        spatial_axis.legend()
+        # Matplotlib contour sets need their own legend symbols.
+        for boundary in boundary_handles:
+            symbols, _ = boundary.legend_elements()
+            for symbol in symbols:
+                symbol.set_label(boundary.get_label())
+            legend_handles.extend(symbols)
+        legend_handles.extend((initial, intermediate, final, path_line, reference_arrow))
+        spatial_axis.legend(handles=legend_handles)
 
     objective_values = result.objective_history
     iteration_coordinates = np.asarray([0, *(item.iteration for item in result.history)])
@@ -595,7 +607,12 @@ def plot_constraint_optimization_progress(
     figure.suptitle(optimization_method or "Constrained optimization")
     figure.tight_layout()
     if not animate:
-        return _finalize_plot(PlotResult(figure, axes), plot_options, "constraint_progress.png")
+        return _finalize_plot(
+            PlotResult(figure, axes),
+            plot_options,
+            "constraint_progress.png",
+            legend_handles={spatial_axis: legend_handles} if include_legend else None,
+        )
 
     def update(frame: int) -> tuple[Artist, ...]:
         """Draw the recorded data for one animation frame.
