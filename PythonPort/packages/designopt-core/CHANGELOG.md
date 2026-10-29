@@ -23,6 +23,7 @@ This distribution is the shared foundation of the DesignOpt family. Import it th
 - Plotting (`designopt.core.plotting`): figure export, color palettes, and marching-tetrahedra level sets.
   The functions format only the supplied figure or axes.
   A failed print export restores changed, readable, settable figure properties, including layout state.
+  Tol palette tables keep each qualitative name beside its hexadecimal color value.
 - Optional extras: `io` (OpenPyXL and defusedxml for Excel workbooks), `colors` (cmocean palettes), and `all`.
 - Requirements: Python 3.12 to 3.14, NumPy, SciPy 1.12 or later, Matplotlib 3.11 or later, and Pillow.
 - Limits: the supported numeric domain is ordinary engineering magnitudes in double precision.
