@@ -28,5 +28,6 @@ This distribution is the shared foundation of the DesignOpt family. Import it th
 - Requirements: Python 3.12 to 3.14, NumPy, SciPy 1.12 or later, Matplotlib 3.11 or later, and Pillow.
 - Limits: the supported numeric domain is ordinary engineering magnitudes in double precision.
   Runge-Kutta integration uses the supplied time intervals without adaptive error control.
+  `derivative_with_low_pass_filter` names its initial interpolation degree `startup_polynomial_degree`.
 
 The [README](README.md) states each contract, its theory, and its limits.

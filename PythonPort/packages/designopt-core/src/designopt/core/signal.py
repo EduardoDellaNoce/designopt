@@ -307,7 +307,7 @@ def derivative_with_low_pass_filter(
     time_values: object,
     filter_time_constant: float = 0.01,
     *,
-    first_value_approximation_order: int = 3,
+    startup_polynomial_degree: int = 3,
     time_constant_policy: TimeConstantPolicy = "clamp",
     initial_derivative: float | None = None,
     continuation: FilterState | None = None,
@@ -323,8 +323,9 @@ def derivative_with_low_pass_filter(
     filter_time_constant : float, default=0.01
         Positive finite time constant. A continuation keeps its saved constant after this
         supplied value passes validation.
-    first_value_approximation_order : int, default=3
-        Positive startup finite-difference order, limited by the available sample count.
+    startup_polynomial_degree : int, default=3
+        Positive degree of the polynomial used to estimate the initial derivative.
+        The available sample count limits the degree.
     time_constant_policy : {"clamp", "error"}, default="clamp"
         Raise a new run's time constant to the largest interval, or reject that adjustment.
         A continued run rejects intervals larger than its saved constant.
@@ -356,7 +357,7 @@ def derivative_with_low_pass_filter(
     time_values: object,
     filter_time_constant: float = 0.01,
     *,
-    first_value_approximation_order: int = 3,
+    startup_polynomial_degree: int = 3,
     time_constant_policy: TimeConstantPolicy = "clamp",
     initial_derivative: float | None = None,
     continuation: FilterState | None = None,
@@ -372,8 +373,9 @@ def derivative_with_low_pass_filter(
     filter_time_constant : float, default=0.01
         Positive finite time constant. A continuation keeps its saved constant after this
         supplied value passes validation.
-    first_value_approximation_order : int, default=3
-        Positive startup finite-difference order, limited by the available sample count.
+    startup_polynomial_degree : int, default=3
+        Positive degree of the polynomial used to estimate the initial derivative.
+        The available sample count limits the degree.
     time_constant_policy : {"clamp", "error"}, default="clamp"
         Raise a new run's time constant to the largest interval, or reject that adjustment.
         A continued run rejects intervals larger than its saved constant.
@@ -404,7 +406,7 @@ def derivative_with_low_pass_filter(
     time_values: object,
     filter_time_constant: float = 0.01,
     *,
-    first_value_approximation_order: int = 3,
+    startup_polynomial_degree: int = 3,
     time_constant_policy: TimeConstantPolicy = "clamp",
     initial_derivative: float | None = None,
     continuation: FilterState | None = None,
@@ -430,9 +432,9 @@ def derivative_with_low_pass_filter(
         Positive time constant. Under the ``"clamp"`` policy, it is raised to at least the
         largest time step. A continuation keeps its saved constant after this value passes
         positive-finite validation.
-    first_value_approximation_order : int, default=3
-        Positive forward-difference order for the initial derivative, limited automatically
-        by the available sample count.
+    startup_polynomial_degree : int, default=3
+        Positive degree of the polynomial used to estimate the initial derivative.
+        The available sample count limits the degree to at most ``n_samples - 1``.
     time_constant_policy : {"clamp", "error"}, default="clamp"
         Response to a requested constant below the largest sample interval: ``"clamp"``
         raises it to that interval, and ``"error"`` raises ValueError.
@@ -458,7 +460,7 @@ def derivative_with_low_pass_filter(
     TypeError
         If ``continuation`` is not a FilterState or None, or ``return_state`` is not Boolean.
     ValueError
-        If ``first_value_approximation_order`` is not a positive integer,
+        If ``startup_polynomial_degree`` is not a positive integer,
         ``filter_time_constant`` is not positive and finite, the signal and times are invalid,
         ``time_constant_policy`` is unknown, ``initial_derivative`` is not a finite real
         scalar, the ``"error"`` policy rejects the requested constant, the continued times do
@@ -490,8 +492,8 @@ def derivative_with_low_pass_filter(
     """
 
     signal, times = _signal_and_times(function_values, time_values)
-    if not isinstance(first_value_approximation_order, int) or first_value_approximation_order < 1:
-        raise ValueError("first_value_approximation_order must be positive")
+    if not isinstance(startup_polynomial_degree, int) or startup_polynomial_degree < 1:
+        raise ValueError("startup_polynomial_degree must be positive")
     if not np.isfinite(filter_time_constant) or filter_time_constant <= 0.0:
         raise ValueError("filter_time_constant must be positive and finite")
     start = (
@@ -513,7 +515,7 @@ def derivative_with_low_pass_filter(
         elif start is not None:
             result[0] = start
         else:
-            order = min(first_value_approximation_order, signal.size - 1)
+            order = min(startup_polynomial_degree, signal.size - 1)
             start_values = signal[: order + 1]
             start_step = float(times[order] - times[0])
             coordinates = (times[: order + 1] - times[0]) / start_step
