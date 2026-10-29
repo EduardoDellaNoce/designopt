@@ -508,6 +508,8 @@ The export functions write no reopenable figure files and change no global graph
 These are renderer, content type, page layout, paper-position mode, EPS language level, EPS preview, EPS color space, and the `eps-b&w` format.
 
 `RunArchive` creates a unique results folder below `root/RESULTS`, copies selected input files, and can capture console output.
+Pass `results_folder=path` for a direct destination: `path/folder_name/timestamp`.
+An example can enable this option without copying source files by leaving `archive_files` empty.
 `RESULTS` and its category folder must be ordinary directories below the resolved root. A symbolic link or Windows junction at either level raises `ValueError` before anything is written through it.
 Archive requests are relative paths resolved inside the search roots; links that leave a root are rejected.
 An archive update also rejects destination collisions and any link or Windows reparse point inside the archived `Files` tree.

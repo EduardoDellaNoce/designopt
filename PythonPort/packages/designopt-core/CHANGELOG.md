@@ -19,6 +19,7 @@ This distribution is the shared foundation of the DesignOpt family. Import it th
   Each sampler takes an explicit `rng` and optional proposal or step budgets. `copy_generator` copies a generator with its seed sequence.
 - Records and files: immutable result records, staged file output that restores prior files after a handled failure,
   `RunArchive` result folders, workbook readers, a spreadsheet literal parser, and `InputLimits` for untrusted files.
+  `RunArchive.results_folder` selects a direct results parent without inserting a `RESULTS` directory.
 - Plotting (`designopt.core.plotting`): figure export, color palettes, and marching-tetrahedra level sets.
   The functions format only the supplied figure or axes.
 - Optional extras: `io` (OpenPyXL and defusedxml for Excel workbooks), `colors` (cmocean palettes), and `all`.

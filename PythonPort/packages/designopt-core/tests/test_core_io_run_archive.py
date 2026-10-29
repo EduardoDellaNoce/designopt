@@ -155,6 +155,44 @@ def test_run_directory_creation_preserves_existing_collisions(tmp_path: Path) ->
     assert second.is_dir()
 
 
+def test_direct_results_folder_records_console_and_cleans_failed_entry(tmp_path: Path) -> None:
+    """Check explicit result destinations and failed-entry cleanup.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned directory for the run folders and console log.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Regression: An explicit destination must receive the named run hierarchy directly.
+    A rejected archive-input path must remove its new run without removing a completed run.
+    """
+    results_folder = tmp_path / "studies"
+    with RunArchive("lesson", results_folder=results_folder) as archive:
+        assert archive.path is not None
+        path = archive.path
+        assert path.parent == results_folder / "lesson"
+        print("direct destination marker")
+    assert "direct destination marker" in (path / "Console Output.txt").read_text(encoding="utf-8")
+    failed = RunArchive(
+        "lesson",
+        results_folder=results_folder,
+        root=tmp_path,
+        archive_files=("../outside-input.txt",),
+    )
+    with pytest.raises(ValueError):
+        failed.__enter__()
+    assert failed.path is None
+    assert list((results_folder / "lesson").iterdir()) == [path]
+    assert not (results_folder / "RESULTS").exists()
+
+
 def test_run_directory_creation_is_atomic_under_concurrency(tmp_path: Path) -> None:
     """Check run directory creation is atomic under concurrency.
 

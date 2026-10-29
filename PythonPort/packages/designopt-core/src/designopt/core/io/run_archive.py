@@ -536,9 +536,12 @@ class RunArchive:
     Parameters
     ----------
     folder_name : str
-        Portable single directory name below ``root/RESULTS``.
+        Portable single directory name below the selected results parent.
     root : pathlib.Path, default=Path.cwd()
         Root under which the result hierarchy is created.
+    results_folder : pathlib.Path or None, optional
+        Direct parent of the named result hierarchy. None uses ``root/RESULTS``.
+        An explicit folder gives ``results_folder/folder_name/timestamp``.
     archive_files : tuple of path_like, optional
         Relative files copied into the run's ``Files`` folder on entry.
     search_folders : tuple of path_like, optional
@@ -568,7 +571,7 @@ class RunArchive:
         If an active instance is entered again, or console-capture contexts exit out of order.
     TypeError, ValueError
         If entry configuration, resource evidence, or archive inputs are invalid, or a
-        ``RESULTS`` level is a symbolic link or a Windows junction (see
+        named hierarchy level is a symbolic link or a Windows junction (see
         :func:`create_run_directory`).
     OSError
         If creating files, copying inputs, or opening logging streams fails.
@@ -590,6 +593,7 @@ class RunArchive:
     input_limits: InputLimits | None = None
     work_estimates: Mapping[str, int | float] = field(default_factory=dict)
     capture_console: bool = True
+    results_folder: Path | None = None
     path: Path | None = field(init=False, default=None)
     _handler: logging.FileHandler | None = field(init=False, default=None, repr=False)
     _console_stream: TextIO | None = field(init=False, default=None, repr=False)
@@ -625,7 +629,10 @@ class RunArchive:
         if self._active:
             raise RuntimeError("RunArchive instance is already active")
         resource_evidence = _resource_evidence_text(self.input_limits, self.work_estimates)
-        self.path = create_run_directory(self.root, self.folder_name)
+        self.path = create_run_directory(
+            self.root, self.folder_name, results_folder=self.results_folder
+        )
+        run_parent = self.path.parent.resolve(strict=True)
         self._active = True
         try:
             if self.archive_files:
@@ -658,7 +665,7 @@ class RunArchive:
                 self._release_stream_lock()
                 self._active = False
                 assert self.path is not None
-                _remove_failed_run_directory(self.path)
+                _remove_failed_run_directory(self.path, run_parent)
                 self.path = None
             raise
         return self
@@ -857,13 +864,15 @@ def _resource_evidence_text(
     return json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
 
-def _remove_failed_run_directory(path: Path) -> None:
+def _remove_failed_run_directory(path: Path, expected_parent: Path) -> None:
     """After context entry fails, remove the new run directory created by that entry.
 
     Parameters
     ----------
     path : pathlib.Path
         Run directory that the failed entry created. A missing path is ignored.
+    expected_parent : pathlib.Path
+        Resolved parent recorded immediately after creating the run directory.
 
     Returns
     -------
@@ -873,19 +882,29 @@ def _remove_failed_run_directory(path: Path) -> None:
     Raises
     ------
     RuntimeError
-        If the resolved path is not a directory two levels below a ``RESULTS`` folder. This
-        guard keeps the recursive removal away from any other directory.
+        If the run path is redirected or its resolved parent changed. This guard limits
+        recursive removal to the directory created by this entry.
     """
 
     if not path.exists():
         return
     resolved = path.resolve(strict=True)
-    if resolved.parent.parent.name != "RESULTS" or not resolved.is_dir():
-        raise RuntimeError("refusing to clean a failed run directory outside RESULTS")
+    if (
+        path.is_symlink()
+        or path.is_junction()
+        or resolved.parent != expected_parent
+        or not resolved.is_dir()
+    ):
+        raise RuntimeError("refusing to clean a failed run directory outside its recorded parent")
     shutil.rmtree(resolved)
 
 
-def create_run_directory(root: Path | str, folder_name: str) -> Path:
+def create_run_directory(
+    root: Path | str,
+    folder_name: str,
+    *,
+    results_folder: Path | str | None = None,
+) -> Path:
     """Create a unique timestamped result directory under the supplied root.
 
     A single operating-system directory-creation operation and numbered suffixes prevent
@@ -897,6 +916,8 @@ def create_run_directory(root: Path | str, folder_name: str) -> Path:
         Parent of the ``RESULTS`` hierarchy.
     folder_name : str
         Portable single path component.
+    results_folder : path_like or None, optional
+        Direct results parent. None uses ``root/RESULTS``.
 
     Returns
     -------
@@ -906,36 +927,38 @@ def create_run_directory(root: Path | str, folder_name: str) -> Path:
     Raises
     ------
     ValueError
-        If folder_name is not one portable directory component, or if ``RESULTS`` or
-        ``RESULTS/folder_name`` is a symbolic link or a Windows junction.
+        If folder_name is not one portable directory component, or a hierarchy level below
+        the resolved results parent is a symbolic link or a Windows junction.
     OSError
         If filesystem directory creation fails.
 
     Notes
     -----
-    Returns ``root/RESULTS/folder_name/timestamp``. Existing timestamps receive ``_001``,
+    Returns ``root/RESULTS/folder_name/timestamp`` by default. An explicit results folder
+    gives ``results_folder/folder_name/timestamp``. Existing timestamps receive ``_001``,
     ``_002``, and subsequent collision suffixes.
 
     The root is resolved first and created if it is missing, so a link in the root path is
-    accepted. Each later level is checked and then created or reused one at a time. A level
+    accepted. An explicit results folder is resolved in the same way. Each later level is
+    checked and then created or reused one at a time. A level
     that is a symbolic link or a Windows junction, a directory redirection, raises
     ``ValueError`` before anything is written through it, also when the link target is
     missing. This keeps every created directory inside the resolved root. It also matches
-    the cleanup rule of a failed :class:`RunArchive` entry, which removes only a run directory
-    below a ``RESULTS`` folder.
+    the cleanup rule of a failed :class:`RunArchive` entry, which checks its recorded parent.
     """
 
     _validate_folder_name(folder_name)
-    parent = Path(root).resolve()
+    parent = Path(root if results_folder is None else results_folder).resolve()
     parent.mkdir(parents=True, exist_ok=True)
-    for component in ("RESULTS", folder_name):
+    components = ("RESULTS", folder_name) if results_folder is None else (folder_name,)
+    for component in components:
         parent = parent / component
         # Check before mkdir: mkdir(exist_ok=True) silently reuses a link to a directory and
         # raises FileExistsError for a link whose target is missing.
         if parent.is_symlink() or parent.is_junction():
             raise ValueError(
                 f"run directory level {parent} is a link to {parent.resolve()}; "
-                "use a root whose RESULTS hierarchy contains no links"
+                "use a result hierarchy without links"
             )
         parent.mkdir(exist_ok=True)
     base = parent / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
