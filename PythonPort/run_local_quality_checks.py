@@ -4,7 +4,8 @@ Run each static checker on the current source, so uncommitted changes are includ
 Each checker runs in its own process tree. Its output appears on the console while it runs
 and is also saved in ``logs/<check>.log`` below the artifact folder. The default artifact
 folder is a new ``.artifacts/YYYY-MM-DD-HH-MM-SS_local-quality`` folder for each run. The
-first failing check stops the run. ``local-quality-report.json`` records each outcome and
+first failing check stops the run. The runner prints its artifact folder before the checks.
+``local-quality-report.json`` records each outcome and
 its duration. These checks do not run the behavior tests; run ``run_all_tests.py``
 separately.
 
@@ -149,6 +150,7 @@ def main(
     except FileExistsError:
         print(f"Run folder {artifact_root} already exists; start the run again.", file=sys.stderr)
         return 2
+    print(f"Artifacts: {artifact_root}", flush=True)
     execute = run_stage if stage_executor is None else stage_executor
     results: list[StageResult] = []
     return_code = 1
@@ -183,6 +185,7 @@ def main(
             "scope": "static-quality",
             "behavior_tests_run": False,
             "workspace": str(PYTHON_ROOT),
+            "artifact_root": str(artifact_root),
             "source_selection": "Each checker uses its current workspace configuration.",
             "required_follow_up": "Run run_all_tests.py --fail-on-skips separately before review.",
         }

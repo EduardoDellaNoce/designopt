@@ -23,6 +23,8 @@ Each component distribution and the X-Ray application has its own changelog:
   `--release-support` adds the security, Python runtime, and dependency-range stages.
 - Nox sessions call the same runners, so each check has one definition.
 - Each run writes its reports to a new `.artifacts/YYYY-MM-DD-HH-MM-SS_<lane>/` folder. The checks need no Git metadata.
+  The runners print report paths before checks start. Static-quality reports also record their artifact folder.
+  Test-folder discovery skips generated results, reports, and artifacts folders in any letter case.
 - Requirements: Python 3.12 to 3.14. `uv.lock` records one exact development environment.
 - Limits: no package index is selected, so the workspace has no publication step.
   The quadrotor catalogue snapshots in `examples/` have unresolved redistribution rights. Runtime distributions exclude them.

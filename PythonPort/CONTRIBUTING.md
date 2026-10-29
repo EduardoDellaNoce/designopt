@@ -160,6 +160,7 @@ uv run python run_all_tests.py --fail-on-skips
 
 Each run writes its reports to a new folder `.artifacts/YYYY-MM-DD-HH-MM-SS_<lane>/`, named by its start time and lane.
 A run never reuses or mixes the outputs of an earlier run.
+The runners print their report paths before the checks start.
 
 The static quality command never calls the behavior test runner.
 It runs Ruff, the repository policy check, mypy, the import source check, and import-linter.
@@ -174,6 +175,8 @@ It states `scope=static-quality` and `behavior_tests_run=false`.
 Pass a folder as the first argument to choose another report folder.
 
 `run_all_tests.py` discovers behavior tests and supports focused paths and `--markers` selections.
+Folder discovery skips generated `RESULTS`, `reports`, and `artifacts` folders in any letter case.
+It also keeps pytest's default exclusions, such as hidden folders, build output, and virtual environments.
 The ordinary suite excludes tests marked `slow`. Slow tests start fresh processes, for example to import each
 public package for the first time or to run a complete example script.
 Run them with `uv run nox -s slow` or `uv run python run_all_tests.py --markers slow --fail-on-skips`.
