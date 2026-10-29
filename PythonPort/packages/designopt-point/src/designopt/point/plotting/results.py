@@ -4,6 +4,8 @@ Dashboards combine recorded designs and objective values with optional callback 
 Display limits and normalization can use observed data when problem bounds are infinite.
 Pareto plots show designs whose objective vectors are not dominated by other archived designs.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -137,7 +139,7 @@ def plot_point_optimization_results(
     show_surface: bool = True,
     show_surface_scatter: bool = False,
     show_constraints: bool = True,
-    constraints: Callable[[np.ndarray], object] | None = None,
+    constraint_function: Callable[[np.ndarray], object] | None = None,
     contour_levels: int | Sequence[float] = 10,
     contour_resolution: int = 100,
     contour_use_design_space_limits: bool = True,
@@ -167,7 +169,7 @@ def plot_point_optimization_results(
         Overlay sampled objective-history points on the surface panel.
     show_constraints : bool
         Draw zero-level constraint boundaries on the two-dimensional contour panel.
-    constraints : Callable[[np.ndarray], object] | None
+    constraint_function : Callable[[np.ndarray], object] | None
         Callback returning inequalities or an ``(inequality, equality)`` pair. Use the problem
         constraints when omitted.
     contour_levels : int | Sequence[float]
@@ -231,7 +233,7 @@ def plot_point_optimization_results(
     if not np.isfinite(gradient_arrow_scale) or gradient_arrow_scale < 0.0:
         raise ValueError("gradient_arrow_scale must be finite and nonnegative.")
     has_constraints = show_constraints and (
-        constraints is not None or result.problem.has_constraints
+        constraint_function is not None or result.problem.has_constraints
     )
     history = result.point_history
     names = _variable_names(dimension, design_variable_names)
@@ -357,7 +359,7 @@ def plot_point_optimization_results(
                     axis,
                     x_grid,
                     y_grid,
-                    _constraint_grids(result, grid_points, constraints),
+                    _constraint_grids(result, grid_points, constraint_function),
                     _artist_options(
                         {"colors": "tab:red", "linewidths": 2.0}, styles.inequality_constraint
                     ),

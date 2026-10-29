@@ -2,7 +2,7 @@
 
 Fit Gaussian-process (GP) models to selected benchmarks as training sample counts increase.
 Random models use nested prefixes of one sample set.
-Active learning adds points selected for Gaussian misclassification acquisition.
+Active learning adds points selected by the Gaussian straddle heuristic.
 Both policies start from the same initial designs and use the same independent Monte Carlo
 test set. A seed, the initial value of a random generator, makes these designs repeatable.
 Classify predicted means against the benchmark limits and record the disagreement fraction.
@@ -31,17 +31,20 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 
 import numpy as np
 
 from designopt.core.arrays import ImmutableArrayRecord, as_float_array
+from designopt.core.io import RunArchive
 from designopt.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
 from designopt.surrogate.active_learning import (
     ActiveLearningIteration,
     ActiveLearningResult,
-    gaussian_misclassification_acquisition,
+    gaussian_straddle_acquisition,
     train_active,
 )
 from designopt.surrogate.gaussian_process import GaussianProcessSurrogate
@@ -118,7 +121,7 @@ class BenchmarkSurrogateResult(ImmutableArrayRecord):
     random_gp : tuple of ConvergencePoint
         Error rate as a function of training-set size for uniform random sampling.
     active_learning : tuple of ConvergencePoint
-        Error rate as a function of training-set size for Gaussian-misclassification
+        Error rate as a function of training-set size for Gaussian-straddle
         active learning.
     """
 
@@ -381,7 +384,7 @@ def _active_learning_curve(
         lower_limits=entry.desired_output_lower_limit,
         upper_limits=entry.desired_output_upper_limit,
         iterations=max_budget - n_initial,
-        acquisition_function=gaussian_misclassification_acquisition,
+        acquisition_function=gaussian_straddle_acquisition,
         rng=rng,
         **training_options,
     )
@@ -415,6 +418,7 @@ def run_surrogate_sweep(
     seed: int = 13,
     active_learning_function: Callable[..., ActiveLearningResult] = train_active,
     progress: Callable[[str, str, int], None] | None = None,
+    results_folder: str | Path | None = None,
 ) -> tuple[BenchmarkSurrogateResult, ...]:
     """Return random-sampling and active-learning error curves for each benchmark.
 
@@ -425,6 +429,9 @@ def run_surrogate_sweep(
 
     Parameters
     ----------
+    results_folder : str or pathlib.Path, optional
+        Parent of a new timestamped run folder with a console log. No files are
+        written by this option when omitted. Source files are never copied.
     benchmark_keys : sequence of str, default=DEFAULT_BENCHMARK_KEYS
         Keys in the stored benchmark list to sweep; each must have a single desired-output limit.
     budgets : sequence of int, default=DEFAULT_BUDGETS
@@ -464,63 +471,72 @@ def run_surrogate_sweep(
     random validation designs.
     A seed sets the initial random-generator state for reproducible design selection.
     """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive(
+            "benchmarking_surrogate_run_surrogate_sweep", results_folder=Path(results_folder)
+        )
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}", flush=True)
 
-    if (
-        isinstance(n_test_samples, bool)
-        or not isinstance(n_test_samples, (int, np.integer))
-        or n_test_samples < 1
-    ):
-        raise ValueError("n_test_samples must be a positive integer.")
-    if (
-        not budgets
-        or any(
-            isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1
-            for value in budgets
-        )
-        or len(set(budgets)) != len(budgets)
-    ):
-        raise ValueError("budgets must be nonempty distinct positive integers.")
-    ordered_budgets = tuple(sorted(budgets))
-    results: list[BenchmarkSurrogateResult] = []
-    for key in benchmark_keys:
-        entry = BENCHMARK_REGISTRY[key]
-        lower_bounds = entry.design_space_lower_bound
-        upper_bounds = entry.design_space_upper_bound
-        lower_limits = entry.desired_output_lower_limit
-        upper_limits = entry.desired_output_upper_limit
-        if lower_limits.shape != (1,):
-            raise ValueError(f"benchmark {key!r} must have exactly one desired-output limit")
+        if (
+            isinstance(n_test_samples, bool)
+            or not isinstance(n_test_samples, (int, np.integer))
+            or n_test_samples < 1
+        ):
+            raise ValueError("n_test_samples must be a positive integer.")
+        if (
+            not budgets
+            or any(
+                isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1
+                for value in budgets
+            )
+            or len(set(budgets)) != len(budgets)
+        ):
+            raise ValueError("budgets must be nonempty distinct positive integers.")
+        ordered_budgets = tuple(sorted(budgets))
+        results: list[BenchmarkSurrogateResult] = []
+        for key in benchmark_keys:
+            entry = BENCHMARK_REGISTRY[key]
+            lower_bounds = entry.design_space_lower_bound
+            upper_bounds = entry.design_space_upper_bound
+            lower_limits = entry.desired_output_lower_limit
+            upper_limits = entry.desired_output_upper_limit
+            if lower_limits.shape != (1,):
+                raise ValueError(f"benchmark {key!r} must have exactly one desired-output limit")
 
-        rng = np.random.default_rng(seed)
-        test_points = rng.uniform(
-            lower_bounds, upper_bounds, size=(n_test_samples, lower_bounds.size)
-        )
-        test_measure = as_float_array(entry.function(test_points), name="benchmark output")
-        if test_measure.ndim == 1:
-            test_measure = test_measure[:, None]
-        test_labels = _classify(test_measure, lower_limits, upper_limits)
+            rng = np.random.default_rng(seed)
+            test_points = rng.uniform(
+                lower_bounds, upper_bounds, size=(n_test_samples, lower_bounds.size)
+            )
+            test_measure = as_float_array(entry.function(test_points), name="benchmark output")
+            if test_measure.ndim == 1:
+                test_measure = test_measure[:, None]
+            test_labels = _classify(test_measure, lower_limits, upper_limits)
 
-        curve_options = _CurveOptions(entry, ordered_budgets)
-        curve_progress = None if progress is None else partial(progress, key)
-        random_curve = _random_gp_curve(
-            options=curve_options,
-            test_points=test_points,
-            test_labels=test_labels,
-            rng=np.random.default_rng(seed + 1),
-            progress=curve_progress,
-        )
-        active_curve = _active_learning_curve(
-            options=curve_options,
-            test_points=test_points,
-            test_labels=test_labels,
-            rng=np.random.default_rng(seed + 1),
-            training_function=active_learning_function,
-            progress=curve_progress,
-        )
-        results.append(
-            BenchmarkSurrogateResult(key, entry.display_name, random_curve, active_curve)
-        )
-    return tuple(results)
+            curve_options = _CurveOptions(entry, ordered_budgets)
+            curve_progress = None if progress is None else partial(progress, key)
+            random_curve = _random_gp_curve(
+                options=curve_options,
+                test_points=test_points,
+                test_labels=test_labels,
+                rng=np.random.default_rng(seed + 1),
+                progress=curve_progress,
+            )
+            active_curve = _active_learning_curve(
+                options=curve_options,
+                test_points=test_points,
+                test_labels=test_labels,
+                rng=np.random.default_rng(seed + 1),
+                training_function=active_learning_function,
+                progress=curve_progress,
+            )
+            results.append(
+                BenchmarkSurrogateResult(key, entry.display_name, random_curve, active_curve)
+            )
+        return tuple(results)
 
 
 def print_surrogate_summary(results: Sequence[BenchmarkSurrogateResult]) -> None:

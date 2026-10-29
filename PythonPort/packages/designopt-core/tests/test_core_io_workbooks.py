@@ -1091,7 +1091,7 @@ def test_quantity_columns_preserve_requested_order(tmp_path: Path) -> None:
     Notes
     -----
     Selecting columns two then zero gives measure names C, A and leaves column B as the design
-    channel.
+    output.
 
     Regression: Quantity-column selection must preserve the caller's requested order.
     """
@@ -1227,7 +1227,7 @@ def test_out_of_range_quantity_column_is_rejected(tmp_path: Path) -> None:
     -----
     A two-column workbook has indices zero and one; index two is outside its domain.
 
-    Regression: Out-of-range quantity selectors must fail instead of silently dropping a channel.
+    Regression: Out-of-range quantity selectors must fail instead of silently dropping an output.
     """
     path = _write_workbook(tmp_path / "model.xlsx", [(("A", "B"), (1, 2))])
     with pytest.raises(ValueError, match="quantity_columns"):

@@ -92,6 +92,8 @@ True
 >>> bool(np.all(problem.bounds.contains(acquisition_step.candidate_points)))
 True
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -752,7 +754,7 @@ def bayesian_optimization(
         except EvaluationBudgetExceededError as error:
             status = OptimizationStatus.MAX_EVALUATIONS
             budget_message = (
-                f"The evaluation budget denied a {error.channel} batch of "
+                f"The evaluation budget denied a {error.callback_kind} batch of "
                 f"{error.requested_rows} rows during the acquisition search."
             )
             break
@@ -816,7 +818,7 @@ def bayesian_optimization(
         except EvaluationBudgetExceededError as error:
             status = OptimizationStatus.MAX_EVALUATIONS
             budget_message = (
-                f"The evaluation budget denied a {error.channel} batch of "
+                f"The evaluation budget denied a {error.callback_kind} batch of "
                 f"{error.requested_rows} rows of the selected candidates."
             )
             break
@@ -2350,7 +2352,7 @@ def _denied_initial_bayesian_result(
     planned_points : FloatArray
         Planned initial designs that were not evaluated, shape (n_initial, n_variables).
     error : EvaluationBudgetExceededError
-        Budget denial of the initial batch; its channel names the denied callback kind.
+        Budget denial of the initial batch, including the type of the denied callback.
     options : BayesianOptions
         Options of the run, for the recorded threshold and tolerance.
     initial_rng_state : Mapping[str, Any]
@@ -2369,7 +2371,7 @@ def _denied_initial_bayesian_result(
         status=OptimizationStatus.MAX_EVALUATIONS,
         success=False,
         useful_completion=False,
-        message=f"The evaluation budget denied the initial {error.channel} batch.",
+        message=f"The evaluation budget denied the initial {error.callback_kind} batch.",
         n_iterations=0,
         counts=EvaluationCounts(),
         initial_point=planned_points[0].copy(),

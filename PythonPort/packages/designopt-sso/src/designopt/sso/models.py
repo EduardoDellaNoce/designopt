@@ -34,7 +34,6 @@ from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, I
 from designopt.core.geometry import Box
 
 from .geometry_policy import GeometryEvidence, GeometryWorkPolicy
-from .model_work import ModelWorkPolicy, ModelWorkSummary
 
 if TYPE_CHECKING:
     from ._component_regions import ShapeSamplingControls
@@ -508,9 +507,9 @@ class ProjectionEvaluation(ImmutableArrayRecord):
     score : FloatArray
         One ranking score or one score per row.
     is_good : np.ndarray
-        One Boolean state or one Boolean classification per sample row.
+        True for each row that meets all active performance requirements.
     is_feasible : np.ndarray
-        One Boolean state or one Boolean classification per sample row.
+        True for each row that meets all physical feasibility requirements.
     requirement_violated : np.ndarray
         One-based performance-requirement index for a performance-bad,
         non-model-rejected row. Zero means no selected performance violation.
@@ -525,17 +524,21 @@ class ProjectionEvaluation(ImmutableArrayRecord):
         Raw evaluator deficits of each row, or None when unavailable. An inactive
         performance column keeps its numerical margin here; ``performance_active`` decides
         only the labels, scores, and violation indices.
-    evaluator_output : object or None
+    evaluation_metadata : object or None
         Evaluator metadata of the projection, or None when unavailable.
     performance_active : np.ndarray of bool or None
         One entry per performance-deficit column. True marks a column that takes part in
         the labels, scores, and violation indices. None means this evidence is unavailable.
-        Every physical-feasibility column always takes part in the feasibility label.
+        Every physical feasibility column always takes part in the feasibility label.
     samples_are_projected : bool
         True when ``samples`` holds only the two displayed coordinates.
     model_rejected : np.ndarray of bool or None
         Explicit model rejection for each row. None means this evidence is unavailable.
         Rejected rows have no ordinary violation category, even when requirements are inactive.
+    physical_feasibility_required : bool or None
+        Whether the originating evaluator has physical feasibility requirement columns.
+        This remains available when compact storage omits deficit arrays. None means the
+        evaluator's requirement layout is unavailable.
     """
 
     dimensions: tuple[int, int]
@@ -550,10 +553,11 @@ class ProjectionEvaluation(ImmutableArrayRecord):
     physical_feasibility_measure: FloatArray | None = None
     performance_deficit: FloatArray | None = None
     physical_feasibility_deficit: FloatArray | None = None
-    evaluator_output: object | None = None
+    evaluation_metadata: object | None = None
     performance_active: np.ndarray | None = None
     samples_are_projected: bool = False
     model_rejected: np.ndarray | None = None
+    physical_feasibility_required: bool | None = None
 
 
 class OptimizationPhase(StrEnum):
@@ -842,7 +846,7 @@ class SsoIterationRecord(ImmutableArrayRecord):
     number_good_designs : int
         Number of evaluated rows labeled good.
     number_physically_feasible_designs : int
-        Number of rows satisfying physical-feasibility requirements.
+        Number of rows satisfying physical feasibility requirements.
     number_acceptable_and_useful_designs : int
         Number of rows that are both acceptable and useful.
     number_acceptable_designs : int
@@ -851,19 +855,22 @@ class SsoIterationRecord(ImmutableArrayRecord):
     number_useful_designs : int
         Number of rows satisfying usefulness requirements.
     measure_before_trim : float
-        Candidate-space measure immediately before trimming.
+        Candidate-space measure immediately before trimming. Box runs use the sampled
+        useful fraction, as the solution space measure defines it.
     measure_after_trim : float
-        Candidate-space measure immediately after trimming.
+        Candidate-space measure immediately after trimming. Box trimming uses the viable
+        fraction: rows that are acceptable and useful among retained inside rows. Leanness
+        remeasures its result with the useful fraction among inside rows.
     purity : float
         Fraction of evaluated points carrying the target label.
     evaluated_samples : FloatArray | None
         Evaluated designs with shape ``(n_samples, n_variables)``, or ``None``
         when sample retention is disabled.
     evaluation : DesignEvaluation | None
-        Aligned performance and physical-feasibility deficits and the evaluator output,
+        Aligned performance and physical feasibility deficits and the evaluation metadata,
         retained by ``save_evaluation``.
-    evaluation_output : object | None
-        Raw evaluator output retained for this iteration, or ``None`` when disabled.
+    evaluation_metadata : object | None
+        Evaluator metadata retained for this iteration, or ``None`` when disabled.
     design_score : FloatArray | None
         Ranking scores with shape ``(n_samples,)``. Ordinary scores are finite;
         positive infinity denotes model rejection. ``None`` means not retained.
@@ -899,7 +906,7 @@ class SsoIterationRecord(ImmutableArrayRecord):
     purity: float
     evaluated_samples: FloatArray | None = None
     evaluation: DesignEvaluation | None = None
-    evaluation_output: object | None = None
+    evaluation_metadata: object | None = None
     design_score: FloatArray | None = None
     is_good_performance: BoolArray | None = None
     is_physically_feasible: BoolArray | None = None
@@ -1058,9 +1065,6 @@ class SsoOptimizationResult(ImmutableArrayRecord):
         call, ``designopt.core.sampling.copy_generator(rng)``, or with the same integer seed.
     iterations : tuple[SsoIterationRecord, ...]
         Chronological read-only optimization iteration records.
-    model_work : ModelWorkSummary
-        Actual underlying-model row totals for the operation, separately from logical
-        evaluated-design counts and optional retained evaluator output.
     has_useful_retained_evidence : bool, default=False
         True when the returned region, after final leanness, still contains at least one
         evaluated row of the latest accepted evidence that is acceptable and useful. Such a
@@ -1081,7 +1085,6 @@ class SsoOptimizationResult(ImmutableArrayRecord):
     options: CommonSsoOptions
     initial_rng_state: Mapping[str, Any]
     iterations: tuple[SsoIterationRecord, ...]
-    model_work: ModelWorkSummary = field(default_factory=ModelWorkSummary, kw_only=True)
     has_useful_retained_evidence: bool = field(default=False, kw_only=True)
 
 
@@ -1112,8 +1115,8 @@ class SsoTerminationReason(StrEnum):
     4. ``exploration-converged``: exploration met its convergence criterion in a run
        without a consolidation phase. With a consolidation phase, consolidation decides
        the status.
-    5. ``work-limit`` and ``geometry-unavailable``: a work budget stopped the run (model
-       rows, sampler proposals or batches, trimming passes, or geometry work), or a
+    5. ``work-limit`` and ``geometry-unavailable``: a work budget stopped the run (sampler
+       proposals or batches, trimming passes, or geometry work), or a
        trimming search was incomplete. ``geometry-unavailable`` means that requested growth,
        trimming, or leanness arithmetic could not preserve representable geometry; safe
        available work is retained. The reason that stopped the run comes first. An
@@ -1342,10 +1345,6 @@ class CommonSsoOptions:
     performance_scoring, physical_scoring : DeficitScoringPolicy
         Read-only performance and physical-deficit ranking policies. Satisfaction labels are derived
         directly from deficits, independently of configured function score signs.
-    model_work : ModelWorkPolicy
-        Hard cap on the actual underlying-model rows of the whole run, including the rows of
-        nested evaluator calls. An evaluator's own ``model_work`` cap limits only each of its
-        calls. Logical design budgets remain separate; the default sets no cap.
     trimming_order : TrimmingOrderMode
         Ordering used to propose exclusions. The default, ``BOTH``, evaluates
         independently stable ascending and descending score orders. Equal scores
@@ -1417,7 +1416,7 @@ class CommonSsoOptions:
     Retention flags deliberately default to false to keep traces compact.
     Each retention flag retains one record field. ``save_evaluation`` retains the
     complete :class:`~designopt.core.DesignEvaluation`, the only record of the raw deficits,
-    and also fills ``evaluation_output``.
+    and also fills ``evaluation_metadata``.
 
     A run writes live progress records to the ``designopt.sso.box`` or
     ``designopt.sso.component`` logger while it works. Each iteration writes its label counts
@@ -1465,7 +1464,6 @@ class CommonSsoOptions:
     maximum_trimming_passes: int | None = None
     performance_scoring: DeficitScoringPolicy = field(default_factory=DeficitScoringPolicy)
     physical_scoring: DeficitScoringPolicy = field(default_factory=DeficitScoringPolicy)
-    model_work: ModelWorkPolicy = field(default_factory=ModelWorkPolicy)
     maximum_exploration_iterations: int | None = None
     maximum_consolidation_iterations: int | None = None
     fixed_exploration_iterations: bool = True
@@ -1475,7 +1473,7 @@ class CommonSsoOptions:
     trimming_orderer: TrimmingOrderStrategy | None = None
     # Retention controls; each one retains one iteration-record field.
     save_evaluated_samples: bool = False
-    save_evaluation_output: bool = False
+    save_evaluation_metadata: bool = False
     save_design_score: bool = False
     save_is_good_performance: bool = False
     save_is_physically_feasible: bool = False
@@ -1490,8 +1488,8 @@ class CommonSsoOptions:
 
         No call-time inputs.
 
-        Read shared solution-space optimization controls from this record. Scoring
-        and model-work values have their policy types. Growth rates and factors are
+        Read shared solution space optimization controls from this record. Scoring
+        settings have their policy types. Growth rates and factors are
         finite and nonnegative; ordered minima cannot exceed maxima. Purity and
         accepted-fraction thresholds lie in [0, 1], with stricter adaptive-growth
         endpoints. Optional work caps are nonnegative integers; trimming caps are
@@ -1506,8 +1504,6 @@ class CommonSsoOptions:
         for name in ("performance_scoring", "physical_scoring"):
             if not isinstance(getattr(self, name), DeficitScoringPolicy):
                 raise TypeError(f"{name} must be DeficitScoringPolicy")
-        if not isinstance(self.model_work, ModelWorkPolicy):
-            raise TypeError("model_work must be ModelWorkPolicy")
         object.__setattr__(
             self,
             "requirement_space",
@@ -1579,7 +1575,7 @@ class CommonSsoOptions:
             "fixed_exploration_iterations",
             "fixed_consolidation_iterations",
             "save_evaluated_samples",
-            "save_evaluation_output",
+            "save_evaluation_metadata",
             "save_design_score",
             "save_is_good_performance",
             "save_is_physically_feasible",
@@ -1721,8 +1717,11 @@ class BoxSsoOptions(CommonSsoOptions):
         Removal-order and anchor search policy. See :class:`TrimmingPasses`
         for the distinct box/component shortcuts and work-versus-geometry tradeoff.
     measure : Callable[[Box, float], float] | None
-        Function that receives the candidate box and useful-sample fraction, then returns its finite
-        nonnegative measure.
+        Function that receives a candidate box and a fraction in [0, 1], then returns its
+        finite nonnegative measure. Ordinary box measurement uses the useful fraction.
+        Trimming ranks candidate cuts with the viable fraction: acceptable and useful rows
+        among the rows inside each candidate. This ranking favored better trimmed boxes
+        in practical studies. Leanness remeasures with the useful fraction inside its box.
     sampler : Callable[[Box, int, np.random.Generator], FloatArray] | None
         Optional box sampler returning ``(n_samples, n_variables)`` designs;
         ``None`` selects uniform sampling.
@@ -1764,7 +1763,7 @@ class BoxSsoOptions(CommonSsoOptions):
         No call-time inputs.
 
         Read box-optimization controls from this record. Validate counts, schedules,
-        flags, callbacks, stopping tolerances, and the model-work policy in their class
+        flags, callbacks, and stopping tolerances in their class
         domains. Normalize enum choices and immutable schedules before optimization starts.
         These checks validate configuration, not the feasibility of an optimized box.
 

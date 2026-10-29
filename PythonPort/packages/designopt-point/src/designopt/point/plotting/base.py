@@ -8,6 +8,8 @@ recorded histories. Display limits never change the optimization bounds.
 A Matplotlib artist is a drawable object, such as a line, marker collection, or text label.
 Axes define a plot's coordinate system inside a figure.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """

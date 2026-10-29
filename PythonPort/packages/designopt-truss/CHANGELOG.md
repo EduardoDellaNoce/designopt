@@ -15,7 +15,7 @@ This distribution provides truss analysis, plotting, and parametric design model
 - Prepared geometry: pass a `TrussGeometry` to `analyze_truss` to reuse lengths, directions, and assembly indices when materials or loads change.
 - Parametric application models: `evaluate_truss_bar_properties`, `evaluate_truss_bar_properties_fixed_material`,
   and `evaluate_movable_node_truss` return a `designopt.core.mapping.MappingResult`
-  with performance and physical-feasibility groups.
+  with performance and physical feasibility groups.
   `two_bar_definition` and `truss_performance_names` define a two-bar case and the names of its output columns.
 - Row-level rejection signals: a design that the model cannot evaluate gets `+inf` performance and a `+inf` structural-rejection deficit.
   The other rows of the batch remain usable.

@@ -4,6 +4,8 @@ Analytic one-variable problems give known starts, minima, and feasible candidate
 Feasible-start recovery, best-feasible selection, refinement, and logging keep each phase result.
 Returned designs pass an independent final check of bounds, residuals, and integer coordinates.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """

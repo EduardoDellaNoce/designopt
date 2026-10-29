@@ -24,7 +24,7 @@ from numpy.testing import assert_allclose
 from numpy.typing import ArrayLike
 
 from designopt.core import DesignEvaluation, DesignEvaluator
-from designopt.sso import MappingEvaluationOutput
+from designopt.sso import MappingEvaluationMetadata
 from examples.application_examples.quadrotor_uav import (
     QuadrotorResult,
     QuadrotorSpeedDiagnostics,
@@ -695,7 +695,7 @@ class _HalfSquareEvaluator:
         performance = np.column_stack(
             (designs[:, 0] - 0.5, np.full(count, -1.0), designs[:, 1] - 0.5)
         )
-        output = MappingEvaluationOutput(
+        output = MappingEvaluationMetadata(
             np.full((count, 1), 2.0), np.empty((count, 0)), None, np.ones(1), np.ones(0)
         )
         return DesignEvaluation(performance, np.full((count, 1), -1.0), output)
@@ -724,7 +724,7 @@ def test_thrust_bridge_raises_only_positive_speed_deficits() -> None:
     evaluation = DesignEvaluation(
         np.array([[0.0, -np.inf, 0.3], [0.0, -np.inf, -0.2], [0.0, -np.inf, 0.3]]),
         np.array([[np.inf], [-1.0], [-2.0]]),
-        MappingEvaluationOutput(
+        MappingEvaluationMetadata(
             np.array([[0.5], [0.5], [1.2]]), np.empty((count, 0)), None, np.ones(1), np.ones(0)
         ),
     )

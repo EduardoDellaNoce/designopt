@@ -19,7 +19,7 @@ Evaluators and mappings return the result forms of the [core result contract](..
 Importing `designopt.sso` imports every listed name directly. This is an eager import, and it does not import Matplotlib.
 Python imports a package before its submodules, so an import of any `designopt.sso` submodule, such as `designopt.sso.xray`, also runs this eager import.
 Import plots from `designopt.sso.plotting` and `designopt.sso.batch_plotting`, and the Box X-Ray engine from `designopt.sso.xray`.
-`ModelWorkPolicy` and its records are defined in `designopt.sso.model_work`, and `GeometryWorkPolicy` in `designopt.sso.geometry_policy`; the package root also lists them.
+`GeometryWorkPolicy` is defined in `designopt.sso.geometry_policy`; the package root also lists it.
 
 ## Method: grow and trim a box of acceptable designs
 
@@ -177,7 +177,7 @@ A row is selected when the decision selects it or when any of its low-fidelity d
 `+inf` is the rejection signal of an evaluator: the row has no usable estimate, for example outside the trusted range of a `FastForwardEvaluator`.
 Such a row gives no evidence about the system, so the high-fidelity model decides it.
 This rule can add high-fidelity model rows beyond the rows that the decision selects.
-`MultiFidelityOutput.is_uncertain` marks every row that high fidelity evaluated.
+`MultiFidelityEvaluationMetadata.is_uncertain` marks every row that high fidelity evaluated.
 An empty batch calls the low-fidelity model with zero rows and calls neither the decision nor the high-fidelity model.
 Unused high-fidelity metadata remains `None`.
 
@@ -228,25 +228,15 @@ A custom optimizer must accept these two keywords. `optimizer_options` cannot co
 The evaluator evaluates every returned design again through `evaluate_b_space`, so a returned deficit always comes from the base evaluator.
 A repeatable design that the optimizer already evaluated through `evaluate_b_space` reuses that evaluation without new model work.
 
-### Model work
+### Evaluation cost diagnostics
 
-Logical SSO budgets count requested designs. A composite evaluator can run several model rows for one requested design.
-`ModelWorkPolicy(maximum_rows=...)` caps the actual model rows of one operation.
-These rows include low- and high-fidelity rows and the initial, solver, and verification trials of compensation.
-An operation is an optimizer run, one `evaluate()` call of a composite evaluator, or one `evaluate(..., model_work=...)` call.
-Each operation counts its own rows, and every model row also counts in each enclosing operation.
-Each cap limits only its own operation:
-
-- `CommonSsoOptions.model_work` limits the whole run, including the rows of nested evaluator calls.
-- The `model_work` of a `MultiFidelityEvaluator` or `CompensationEvaluator` limits each of its `evaluate()` calls. Inside a run, every call starts its own count.
-- `evaluate(..., model_work=...)` limits that call.
-
-For example, `MultiFidelityEvaluator(..., model_work=ModelWorkPolicy(8))` in a run with 4-row batches uses at most 8 rows in each call, so its cap never stops the run; only `CommonSsoOptions.model_work` limits the whole run.
-An optimizer run inside an evaluator call keeps its own cap and reports its own rows, and the enclosing call counts them as well.
-`result.model_work` is a `ModelWorkSummary` with total, low, high, and base row counts. In the metadata of a composite evaluator, it counts the rows of that call.
-A rejected call raises `ModelWorkLimitError`, whose `summary` holds the completed work of the operation whose cap rejected the batch. An optimizer catches it and stops with `work-limit`.
-A composite evaluator implements `CompositeDesignEvaluator`: it sets `model_work_is_composite=True` and routes every model call through `evaluate`.
-The default `maximum_rows=None` sets no cap.
+Logical SSO budgets count requested designs. A composite evaluator can evaluate several model rows for one requested design.
+`CompensationEvaluationMetadata.number_of_evaluations` records the base-evaluator rows used for each A-space design.
+`MultiFidelityEvaluationMetadata.is_uncertain` identifies the rows evaluated by the high-fidelity model.
+`save_evaluation_metadata=True` retains this metadata in each SSO iteration's `evaluation_metadata` field.
+These records support later cost analysis without a shared ledger or an underlying-model row cap.
+The total and phase evaluated-design budgets still limit the rows requested by SSO.
+Nested evaluators retain their own cost evidence in their evaluation metadata.
 
 ## Candidate geometry
 
@@ -604,7 +594,7 @@ These controls do not limit every solver operation or total elapsed time.
 The optimizers have no memory or row caps beyond these budgets.
 Memory and run time follow the sample counts, iteration counts, and retention flags that you choose.
 Retention flags such as `save_evaluated_samples`, `save_candidate_regions_after_trim`, and `save_trimming_diagnostics` keep one entry per iteration or applied cut.
-Each flag retains one record field. `save_evaluation` retains the complete evaluation, the only record of the raw deficits, and also fills `evaluation_output`.
+Each flag retains one record field. `save_evaluation` retains the complete evaluation, the only record of the raw deficits, and also fills `evaluation_metadata`.
 Their memory grows with the iteration count and the sample size. They default to `False`.
 
 Zero growth and zero geometry tolerance are supported.
@@ -671,7 +661,7 @@ A component run stops before sampling when it cannot construct or measure a grow
 It keeps the last accepted regions and reports `work-limit` for a budget status and `geometry-unavailable` otherwise.
 A component run also stops with `work-limit` when a rejection sampler raises `SamplingLimitError` while it draws candidate rows or completes shape rows.
 The run keeps the last accepted regions and the records of the completed iterations.
-The stopped iteration has no record; its model rows still count in `model_work`, and its proposals in `ComponentOptimizationResult.sampler_proposals`.
+The stopped iteration has no record. Its proposals still count in `ComponentOptimizationResult.sampler_proposals`.
 Configured final leanness (`ALWAYS` or `END_ONLY`) applies after every stop reason, in box and component SSO alike.
 Iteration records retain these values when available.
 Caller-supplied functions may omit search-work data as `None`.
@@ -983,10 +973,10 @@ Partial results do not save enough internal search state to resume at the stoppi
 For each pair, it samples those two coordinates over the design space and the other coordinates inside the solution box.
 Each point is one sampled full design. Other completions of the same two coordinates can have different labels.
 Projection records keep raw measures, raw deficits, the performance active mask, evaluator metadata, and labels.
-With several evaluation batches, the metadata keeps `batch_metadata`, the complete evaluator metadata of each batch in batch order, beside the concatenated known numeric channels and `chunk_lengths`. The batch size therefore never removes an evaluator field, such as an uncertainty array.
+With several evaluation batches, the metadata keeps `batch_metadata`, the complete evaluator metadata of each batch in batch order, beside the concatenated known numeric arrays and `chunk_lengths`. The batch size therefore never removes an evaluator field, such as an uncertainty array.
 Their memory grows with `number_samples` times the number of pairs.
 `maximum_total_samples`, default 2,000,000, caps the pairs times `number_samples` and raises `ValueError` before any sample is drawn. `None` removes the cap.
-`retain_full_evidence=False` keeps only the projected coordinates, labels, and violation diagnostics; the raw channels are then unavailable.
+`retain_full_evidence=False` keeps only the projected coordinates, labels, and violation diagnostics; the raw measures and deficits are then unavailable.
 `plot_selective_projection` draws them and returns a `SelectiveProjectionPlotResult`: the figure, its axes, the records, the effective options, and the generator's initial state.
 
 Projection colors show performance, physical feasibility, and model rejection separately. They are not the Omega acceptance set.
@@ -998,7 +988,7 @@ A projection row is model rejected when any of its deficits is positive infinity
 Projection results retain `model_rejected` flags even when full numeric evidence is omitted.
 `plot_projection` draws four categories: physically infeasible rows (gray circles), rows of each violated requirement (crosses in the requirement color), model-rejected rows (crosses in `rejected_color`, purple by default), and good rows (green dots).
 Rejected rows have no ordinary requirement violation category.
-A model rejection does not establish physical infeasibility; a row is gray only when its physical-feasibility label is false.
+A model rejection does not establish physical infeasibility; a row is gray only when its physical feasibility label is false.
 This keeps unavailable model results separate from finite requirement violations.
 `requirement_labels` names the requirement categories, and `plot_solution_box=False` omits the box outline for a caller that draws its own bound lines.
 
@@ -1111,8 +1101,8 @@ It assigns each bad row the violated requirement that the domain's `marker_color
 `optimize(rng=...)` runs box SSO on the active quantities and updates the solution box.
 `compute_projections` and `compute_optimization` return isolated results; `commit_result` validates their domain identity, revision, and declared inputs before it applies them.
 The session keeps the accepted records as `projection_result` and `optimization_result`; `projections` and `optimization` read them.
-Each `ProjectionEvaluation` carries its samples, labels, raw deficits, the quantity activation in `performance_active`, and the evaluator metadata in `evaluator_output`.
-That metadata holds the raw measures and the other named numeric channels; the `*_measure` fields stay `None`, so the measures are stored once.
+Each `ProjectionEvaluation` carries its samples, labels, raw deficits, the quantity activation in `performance_active`, and the evaluator metadata in `evaluation_metadata`.
+That metadata holds the raw measures and the other named numeric arrays; the `*_measure` fields stay `None`, so the measures are stored once.
 `reset_for_new_domain` and `bind_domain` clear results that belong to another domain and keep the save directory.
 
 Results also keep their declared producing inputs.
@@ -1150,7 +1140,7 @@ These workbook and input limits are input-security validation of an untrusted fi
 Every `XRayResourceLimits` value is a positive finite number. Pass a larger value directly, for example `XRayResourceLimits(maximum_wall_time_seconds=7_200.0)`.
 `None` and environment variables cannot disable a limit.
 `XRayDomain.plan_workload()` returns an `XRayWorkPlan` with the pairs, samples, evaluator rows, and figures of a request, and it rejects a request above the total-sample rule.
-The plan of a computed result also records the numeric channel layout of the evaluator output and the retained numeric bytes.
+The plan of a computed result also records the numeric array layout of the evaluator output and the retained numeric bytes.
 `XRaySession.plan_optimization()` returns an `XRayOptimizationWorkPlan` with the phase iteration limits, evaluator rows, and the largest batch.
 The plans are diagnostic records of exact counts; they hold no memory or output estimates, and the optimizer's own evaluation caps stop its work.
 Its `hard_deadline_enforced` is `False`: the in-process worker cannot stop a running evaluator.

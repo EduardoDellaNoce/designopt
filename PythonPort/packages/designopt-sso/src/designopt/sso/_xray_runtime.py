@@ -54,11 +54,11 @@ class XRayProjectionResult(ImmutableArrayRecord):
         One record per pair, in pair order. Each record holds the samples, labels, scores,
         violated requirement indices, model rejections, the raw normalized deficits, the
         quantity activation mask in ``performance_active``, and the evaluator metadata in
-        ``evaluator_output``. The metadata holds the raw measures and the other named
-        numeric channels; the ``*_measure`` fields stay None so that the measures are
+        ``evaluation_metadata``. The metadata holds the raw measures and the other named
+        numeric arrays; the ``*_measure`` fields stay None so that the measures are
         stored once.
     work_plan : XRayWorkPlan
-        Counted work admitted before sampling, completed with the numeric channel layout
+        Counted work admitted before sampling, completed with the numeric array layout
         of the first evaluator batch and the retained numeric bytes.
     domain_identity, domain_revision : str, int
         Identity and revision of the producing domain.
@@ -268,7 +268,7 @@ class XRaySession:
         maximum_evaluation_batch_size : int, default=10000
             Positive maximum number of rows of one evaluator call.
         requirement_space : RequirementSpace
-            Rule that combines performance and physical-feasibility labels.
+            Rule that combines performance and physical feasibility labels.
         rng : numpy.random.Generator | int | None
             Sampling generator, an integer seed for ``numpy.random.default_rng``, or ``None``
             for an unseeded generator.
@@ -322,7 +322,7 @@ class XRaySession:
         maximum_evaluation_batch_size : int, default=10000
             Maximum rows of one evaluator call.
         requirement_space : RequirementSpace
-            Rule that combines performance and physical-feasibility labels.
+            Rule that combines performance and physical feasibility labels.
         rng : numpy.random.Generator | int | None
             Sampling generator. ``None`` creates an unseeded generator.
             An integer seed creates a new generator through ``numpy.random.default_rng``.
@@ -350,9 +350,9 @@ class XRaySession:
         :func:`designopt.sso.plotting.evaluate_selective_projection` does. The
         evaluator is :meth:`XRayDomain.limit_evaluator`, which applies the declared limits of
         every quantity. The evaluator runs in bounded row batches. The first batch fixes the
-        numeric channel layout, which the work plan records with the retained numeric
+        numeric array layout, which the work plan records with the retained numeric
         bytes; every later batch must have the same layout. Each row
-        gets a performance label, a physical-feasibility label, a model-rejection flag,
+        gets a performance label, a physical feasibility label, a model-rejection flag,
         and the one-based index of the violated requirement that colors it. The domain's
         ``marker_colors_criterion`` selects that index: ``"worst"`` takes the largest
         deficit, and ``"random"`` draws one violated requirement from ``rng``, after the
@@ -392,10 +392,10 @@ class XRaySession:
         solution_box = domain.solution_box
         design_space = domain.design_space
         work_plan = base_plan
-        channel_schema: dict[str, tuple[int, np.dtype[Any]]] | None = None
+        array_schema: dict[str, tuple[int, np.dtype[Any]]] | None = None
 
-        def admit_channels(schema: Mapping[str, tuple[int, np.dtype[Any]]]) -> None:
-            """Record the first numeric channel layout and require it in every later batch.
+        def admit_arrays(schema: Mapping[str, tuple[int, np.dtype[Any]]]) -> None:
+            """Record the first numeric array layout and require it in every later batch.
 
             The work plan stores the layout and the retained numeric bytes, the bytes per
             row of the layout times the total sample rows.
@@ -403,7 +403,7 @@ class XRaySession:
             Parameters
             ----------
             schema : Mapping[str, tuple[int, numpy.dtype]]
-                Numeric channel names mapped to column widths and element dtypes. Every
+                Numeric array names mapped to column widths and element dtypes. Every
                 evaluator batch must report the same names, widths, and dtypes.
 
             Returns
@@ -412,16 +412,16 @@ class XRaySession:
                 No return value. Save the first layout and its planned retained bytes.
                 Raise ValueError when a later batch changes the schema.
             """
-            nonlocal work_plan, channel_schema
-            if channel_schema is not None:
-                if schema != channel_schema:
-                    raise ValueError("evaluator numeric channel schema must remain consistent")
+            nonlocal work_plan, array_schema
+            if array_schema is not None:
+                if schema != array_schema:
+                    raise ValueError("evaluator numeric array schema must remain consistent")
                 return
-            channel_schema = dict(schema)
+            array_schema = dict(schema)
             numeric_per_row = sum(width * dtype.itemsize for width, dtype in schema.values())
             work_plan = replace(
                 base_plan,
-                numeric_channel_layout=tuple(
+                numeric_array_layout=tuple(
                     (name, width, dtype.itemsize) for name, (width, dtype) in schema.items()
                 ),
                 retained_numeric_bytes=numeric_per_row * base_plan.sample_count,
@@ -443,7 +443,7 @@ class XRaySession:
                 requirement_space=requirement_space,
                 performance_active=active if active.size else None,
                 marker_colors_criterion=marker_colors_criterion,
-                admit_channels=admit_channels,
+                admit_arrays=admit_arrays,
                 cancel_requested=cancel_requested,
             )
             _raise_if_cancelled(cancel_requested)
@@ -460,9 +460,11 @@ class XRaySession:
                     solution_box,
                     performance_deficit=evaluation.performance_deficit,
                     physical_feasibility_deficit=evaluation.physical_feasibility_deficit,
-                    evaluator_output=evaluation.metadata,
+                    evaluation_metadata=evaluation.metadata,
                     performance_active=pair_result.performance_active,
                     model_rejected=pair_result.model_rejected,
+                    physical_feasibility_required=evaluation.physical_feasibility_deficit.shape[1]
+                    > 0,
                 )
             )
             if progress_callback is not None:

@@ -47,6 +47,8 @@ True
 >>> result.history[0].simplex.flags.writeable
 False
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -301,7 +303,9 @@ def _bounded_nelder_mead(
             initial_values, initial_constraints = evaluator.values_and_constraints(physical)
             witnesses = [initial_constraints.row(vertex) for vertex in range(evaluated_count)]
         except EvaluationBudgetExceededError as error:
-            unevaluated_message = f"Evaluation budget denied the initial {error.channel} batch."
+            unevaluated_message = (
+                f"Evaluation budget denied the initial {error.callback_kind} batch."
+            )
     if initial_values is None:
         # No design has a value: the row cap admits none, or the problem budget denied them.
         return ConstrainedOptimizationResult(
@@ -505,7 +509,7 @@ def _bounded_nelder_mead(
                     break
         except EvaluationBudgetExceededError as error:
             status = OptimizationStatus.MAX_EVALUATIONS
-            message = f"Evaluation budget denied a {error.channel} batch."
+            message = f"Evaluation budget denied a {error.callback_kind} batch."
     best = int(np.argmin(values))
     point = initial_point.copy()
     point[free] = lower[free] + simplex[best] * width[free]

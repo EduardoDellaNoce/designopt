@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import cast
+from typing import Literal, cast
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -1658,8 +1658,22 @@ class BenchmarkDefinition(ImmutableArrayRecord):
         Upper limit(s) for the desired output; ``+inf`` entries mean
         unbounded above.
     compensation_is_a_space : tuple of bool
-        Per-dimension A-space mask for solution-compensation spaces. True marks
-        an A-space (early-decision) variable; false marks a B-space variable.
+        True marks an early-decision variable in the A-space. False marks a
+        late-decision variable in the B-space, where compensation searches.
+    regime : {"requirement-classification", "all-good-shape-only"} or None
+        Whether the requirements distinguish good and bad designs in the domain.
+        None derives the regime from the limits: all infinite limits select
+        ``all-good-shape-only``. An entry can state this regime explicitly when a
+        finite requirement also accepts its entire domain, as Levy-2 does.
+    output_names, output_units : tuple of str, default=()
+        One label and unit per output. Empty tuples select ``Output 1``, ``Output 2``,
+        and so on, with ``dimensionless`` units.
+
+    Notes
+    -----
+    A design is good when every output meets its inclusive requirement limits.
+    These benchmarks have no physical feasibility requirements. An all-good case
+    shows the response shape, but cannot assess good-versus-bad classification.
     """
 
     display_name: str
@@ -1669,11 +1683,16 @@ class BenchmarkDefinition(ImmutableArrayRecord):
     desired_output_lower_limit: FloatArray
     desired_output_upper_limit: FloatArray
     compensation_is_a_space: tuple[bool, ...]
+    regime: Literal["requirement-classification", "all-good-shape-only"] | None = None
+    output_names: tuple[str, ...] = ()
+    output_units: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Normalize benchmark metadata and protect independent numerical array copies.
 
         Require matching bound shapes and one compensation flag per design coordinate.
+        Complete the optional regime and output labels from their documented defaults.
+        Explicit labels and units must have one string per output.
         Read-only metadata keeps shared registry entries stable without restricting callback inputs.
 
         No explicit inputs. Use the initialized fields documented on :class:`BenchmarkDefinition`.
@@ -1710,6 +1729,33 @@ class BenchmarkDefinition(ImmutableArrayRecord):
             ),
         )
 
+        output_count = max(
+            self.desired_output_lower_limit.size, self.desired_output_upper_limit.size
+        )
+        if self.regime is None:
+            unlimited = np.all(np.isneginf(self.desired_output_lower_limit)) and np.all(
+                np.isposinf(self.desired_output_upper_limit)
+            )
+            object.__setattr__(
+                self,
+                "regime",
+                "all-good-shape-only" if unlimited else "requirement-classification",
+            )
+        elif self.regime not in {"requirement-classification", "all-good-shape-only"}:
+            raise ValueError("regime must describe classification or an all-good response shape")
+        for field_name, values, default in (
+            (
+                "output_names",
+                self.output_names,
+                tuple(f"Output {index + 1}" for index in range(output_count)),
+            ),
+            ("output_units", self.output_units, ("dimensionless",) * output_count),
+        ):
+            if not values:
+                object.__setattr__(self, field_name, default)
+            elif len(values) != output_count or any(not isinstance(value, str) for value in values):
+                raise ValueError(f"{field_name} must contain one string per output")
+
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -1721,6 +1767,10 @@ def _def(
     output_lower: ArrayLike,
     output_upper: ArrayLike,
     compensation_is_a_space: tuple[bool, ...],
+    *,
+    regime: Literal["requirement-classification", "all-good-shape-only"] | None = None,
+    output_names: tuple[str, ...] = (),
+    output_units: tuple[str, ...] = (),
 ) -> BenchmarkDefinition:
     """Build a :class:`BenchmarkDefinition` from loosely typed registered benchmark values.
 
@@ -1740,6 +1790,10 @@ def _def(
         Desired lower and upper output-limit vectors, one entry per output.
     compensation_is_a_space : tuple[bool, ...]
         One flag per design variable that records the benchmark compensation convention.
+    regime : {"requirement-classification", "all-good-shape-only"} or None
+        Explicit experiment type, or None to derive it from infinite limits.
+    output_names, output_units : tuple of str, default=()
+        Output labels and units. Empty tuples use the defaults of BenchmarkDefinition.
 
     Returns
     -------
@@ -1755,6 +1809,9 @@ def _def(
         desired_output_lower_limit=as_float_array(output_lower, name="output_lower"),
         desired_output_upper_limit=as_float_array(output_upper, name="output_upper"),
         compensation_is_a_space=compensation_is_a_space,
+        regime=regime,
+        output_names=output_names,
+        output_units=output_units,
     )
 
 
@@ -2017,6 +2074,7 @@ _BENCHMARKS: dict[str, BenchmarkDefinition] = {
         -np.inf,
         1.34822e5,
         (False, True),
+        regime="all-good-shape-only",
     ),
     "Levy13": _def(
         "Levy13 (2D)",
@@ -2280,6 +2338,8 @@ _BENCHMARKS: dict[str, BenchmarkDefinition] = {
         [1, -np.inf],
         [np.inf, 100],
         (True, True, False),
+        output_names=("Pull-in displacement", "Pull-in voltage"),
+        output_units=("micrometer", "V"),
     ),
     "MicroActuator4D": _def(
         "Electrostatic Parallel-Plate Micro Actuator (4D)",
@@ -2289,6 +2349,8 @@ _BENCHMARKS: dict[str, BenchmarkDefinition] = {
         [1, -np.inf],
         [np.inf, 100],
         (True, True, False, False),
+        output_names=("Pull-in displacement", "Pull-in voltage"),
+        output_units=("micrometer", "V"),
     ),
 }
 BENCHMARK_REGISTRY: Mapping[str, BenchmarkDefinition] = MappingProxyType(_BENCHMARKS)

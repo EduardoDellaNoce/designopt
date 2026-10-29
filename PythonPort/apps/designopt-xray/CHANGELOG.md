@@ -13,6 +13,14 @@ The `designopt.sso.xray` engine of `designopt-sso` performs the calculations. Im
   Projection jobs check cancellation and the job deadline between variable pairs and evaluation batches.
 - Controls: sliders, buttons, checkboxes, click-and-drag bound lines, paginated editors, and keyboard shortcuts.
   Clicking a projection sample shows its full design and cached quantities without a new evaluation.
+  Model response and physical feasibility have separate labels. Model rejection leaves physical feasibility unavailable.
+  Replacing samples clears the selected design and its displayed values.
+- Status: every outcome appears in the status area. Errors start with `Error:` and use red text.
+  Warnings start with `Warning:` and use dark orange text, so severity remains readable without color.
+  A separate persistent notice describes input changes since the last plot update and the limits of checking hidden model state.
+  Discard optimization result explains what it preserves and warns when no optimization result exists.
+- Names: the accepted category uses `plot_options_valid` and `valid_options`, and retained evaluator details use `evaluation_metadata`.
+  A valid design meets performance and physical feasibility requirements. Exports classify it as `Valid`.
 - Exports: `XRayController.save` writes the combined figure, one PNG image per projection, a CSV table, and an NPZ archive
   to a new timestamped folder. The images and the numeric files always describe the same samples.
 - Rendering: `XRayRenderPolicy` sets the panel sizes and the window and export resolutions. `XRayRenderPlan` records one raster buffer size.

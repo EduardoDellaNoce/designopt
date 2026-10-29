@@ -147,7 +147,7 @@ def common_bounds(regions: Sequence[RegionQuery]) -> tuple[FloatArray, FloatArra
 
     Notes
     -----
-    The declared domain is a family requirement. In solution-space design, a product's solution
+    The declared domain is a family requirement. In solution space design, a product's solution
     space lies inside its declared design space, so a shared component design must lie in every
     member's design space. An analytical region with ``consider_sampling_box=False`` can accept a
     design outside its declared bounds, but that design is not admissible for this product. The

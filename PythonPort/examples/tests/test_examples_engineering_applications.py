@@ -11,6 +11,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
@@ -20,8 +23,11 @@ from examples.application_examples.engineering_applications import (
     brachistochrone_endpoint_error,
     car_crash_2d,
     car_crash_5d,
-    car_crash_feasible_geometry,
+    car_crash_good_geometry,
     solve_brachistochrone,
+)
+from examples.application_examples.engineering_applications import (
+    run as run_engineering_study,
 )
 
 
@@ -299,8 +305,8 @@ def test_crash_response_that_is_not_finite_raises_error_naming_it(
         car_crash_5d([design], speed)
 
 
-def test_crash_feasible_box_matches_the_hand_calculation() -> None:
-    """Check the analytic crash box and its seed against a hand calculation.
+def test_crash_good_box_matches_the_hand_calculation() -> None:
+    """Check the analytic box of good crash designs against a hand calculation.
 
     No inputs.
 
@@ -316,21 +322,22 @@ def test_crash_feasible_box_matches_the_hand_calculation() -> None:
 
     The first area quadratic stops at u = E/d2 = 4 with area (4 - 0)*(20 - 4) = 64. The
     second quadratic u*(20 - u) peaks at u = 10 with area 100, so the box spans F1 in [0,
-    10] and F2 in [10, 20]. Its center is a feasible seed.
+    10] and F2 in [10, 20]. The caller chooses its center as a good starting design.
 
-    Regression: analytic crash geometry choosing the wrong force box or an infeasible seed.
+    Regression: analytic crash geometry choosing a force box that violates a requirement.
     """
-    geometry = car_crash_feasible_geometry([2.0, 1.0, 1.0, 2.0], 10.0)
+    geometry = car_crash_good_geometry([2.0, 1.0, 1.0, 2.0], 10.0)
     assert_allclose(geometry.box, [[0.0, 10.0], [10.0, 20.0]], atol=1e-12)
     assert np.all(geometry.polygon >= 0.0)
-    response = car_crash_2d(geometry.seed[None, :], [2.0, 1.0, 1.0, 2.0])
+    initial_design = geometry.box.mean(axis=0)
+    response = car_crash_2d(initial_design[None, :], [2.0, 1.0, 1.0, 2.0])
     assert response[0, 0] <= 0.0
     assert response[0, 1] <= 10.0
     assert response[0, 2] <= 0.0
 
 
-def test_crash_feasible_vertices_box_corners_and_seed_satisfy_every_requirement() -> None:
-    """Every polygon vertex, box corner, and the seed meet the three crash requirements.
+def test_crash_good_vertices_and_box_corners_satisfy_every_requirement() -> None:
+    """Every polygon vertex and box corner meet the three crash performance requirements.
 
     No inputs.
 
@@ -347,10 +354,10 @@ def test_crash_feasible_vertices_box_corners_and_seed_satisfy_every_requirement(
     Regression: reported crash geometry including boundary points that violate requirements.
     """
     parameters = [2000.0, 0.3, 0.3, 15.6]
-    geometry = car_crash_feasible_geometry(parameters, 32.0 * 9.81)
+    geometry = car_crash_good_geometry(parameters, 32.0 * 9.81)
     lower, upper = geometry.box
     corners = [lower, upper, [lower[0], upper[1]], [upper[0], lower[1]]]
-    response = car_crash_2d(np.vstack((geometry.polygon, corners, geometry.seed)), parameters)
+    response = car_crash_2d(np.vstack((geometry.polygon, corners)), parameters)
     assert np.all(response[:, 0] <= 1e-8)
     assert np.all(response[:, 1] <= 32.0 * 9.81 + 1e-10)
     assert np.all(response[:, 2] <= 1e-8)
@@ -371,13 +378,13 @@ def test_unreachable_crash_acceleration_limit_raises() -> None:
     The acceleration cap limits both loads to 2000 newtons. Their maximum absorbed work is
     less than the initial kinetic energy.
 
-    Regression: incompatible crash requirements returning a nonempty feasible region.
+    Regression: incompatible crash requirements returning a nonempty region of good designs.
     """
     with pytest.raises(ValueError, match="empty"):
-        car_crash_feasible_geometry([2000.0, 0.3, 0.3, 15.6], 1.0)
+        car_crash_good_geometry([2000.0, 0.3, 0.3, 15.6], 1.0)
 
 
-@pytest.mark.parametrize("count", [2, 5, 17, 101])
+@pytest.mark.parametrize("count", [2, 5, 20, 101])
 def test_straight_bead_descent_is_grid_independent(count: int) -> None:
     """The launch singularity integrates to the formula-based straight-slope time.
 
@@ -699,3 +706,62 @@ def test_brachistochrone_rejects_nonfinite_endpoints() -> None:
     """
     with pytest.raises(ValueError, match="endpoint"):
         solve_brachistochrone(np.inf, 1.0)
+
+
+def test_cycloid_solver_budget_and_endpoint_check_remain_separate() -> None:
+    """A root budget limits work, while endpoint tolerance certifies the returned geometry.
+
+    No inputs. No return value.
+    Regression: configurable solver tolerances bypassing the independent endpoint check.
+    A loose angle solve can finish while its reconstructed coordinates remain inaccurate.
+    """
+    with pytest.raises(RuntimeError, match="converge"):
+        solve_brachistochrone(1.0, 1.0, max_iterations=1)
+    with pytest.raises(RuntimeError, match="endpoint residual"):
+        solve_brachistochrone(
+            1.0,
+            1.0,
+            root_absolute_tolerance=0.5,
+            root_relative_tolerance=0.5,
+            endpoint_tolerance=1e-8,
+        )
+    result = solve_brachistochrone(
+        1.0,
+        1.0,
+        root_absolute_tolerance=0.5,
+        root_relative_tolerance=0.5,
+        endpoint_tolerance=0.5,
+    )
+    error = brachistochrone_endpoint_error([result.radius, result.terminal_angle], [1.0, 1.0])
+    assert np.all(np.abs(error) <= 0.5)
+
+
+def test_engineering_run_records_outputs_without_copying_source(tmp_path: Path) -> None:
+    """An optional run folder records the bead comparison and restores console streams.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary root for the requested run folder.
+
+    Returns
+    -------
+    None
+        No return value. Assertions protect inspectable results and isolated run output.
+
+    Regression: example archives copying executable source or leaving console capture active.
+    """
+    stdout, stderr = sys.stdout, sys.stderr
+    solution, numerical_time = run_engineering_study(results_folder=tmp_path)
+    assert sys.stdout is stdout
+    assert sys.stderr is stderr
+    np.testing.assert_allclose(numerical_time, solution.travel_time, rtol=1e-4)
+    run_folder = next((tmp_path / "engineering_applications").iterdir())
+    log = (run_folder / "Console Output.txt").read_text(encoding="utf-8")
+    assert "brachistochrone" in log
+    assert "sampled-polyline time" in log
+    assert not list(run_folder.rglob("*.py"))
+    with pytest.raises(RuntimeError, match="converge"):
+        run_engineering_study(max_iterations=1, results_folder=tmp_path)
+    assert sys.stdout is stdout
+    assert sys.stderr is stderr

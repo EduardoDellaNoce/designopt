@@ -69,7 +69,7 @@ The callback receives a benchmark key, stage, and count while work occurs.
 The compensation callback receives `(benchmark_key, mode_name, repetition)` before evaluating each mode.
 Repetition is one-based. Callback exceptions stop the study.
 Neither callback changes the selected scientific policy.
-The compensation example has no million-point validation and saves no archived plots.
+The compensation example has no independent B-space witness search and saves no summary plots.
 The surrogate example compares random Gaussian-process sampling with active learning only.
 It fits one fixed Gaussian-process family (squared-exponential kernel, constant basis) instead of the default kernel and basis selection; this reduces fitting work but can change accuracy and acquisition.
 
@@ -139,6 +139,8 @@ These modes change cache and search policies together; they do not isolate the c
 Surrogate comparisons use nested random sample sets and paired initial designs.
 The unchanged zero exploration factor ranks signed predicted-mean margins near the requirement boundary.
 It does not select designs solely by largest Gaussian-process deviation.
+The acquisition function is `gaussian_straddle_acquisition`.
+Its score is a boundary-seeking heuristic, not a probability of misclassification.
 Active-learning checkpoints report actual observed training rows and requested rows separately.
 If initialization returns no model, the benchmark study stops with the learner's termination reason.
 An early acquisition stop cannot appear to have reached every requested training count.

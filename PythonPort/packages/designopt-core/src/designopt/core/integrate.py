@@ -153,7 +153,7 @@ def integrate_runge_kutta(
     external input row of the interval start ``t_i``: the input is held constant, a
     zero-order hold. For a single-time state-only request, return the initial state without
     calling the supplied function. If auxiliary output is requested explicitly, validate that
-    channel without validating an unused derivative. If numerical overflow or divergence
+    output without validating an unused derivative. If numerical overflow or divergence
     occurs, raise ``ValueError`` instead of returning infinity.
 
     With stages ``k_s = f(y_i + h * sum_r A[s, r] * k_r, t_i + c[s] * h)`` and step

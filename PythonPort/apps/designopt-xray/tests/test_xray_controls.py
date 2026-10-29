@@ -84,12 +84,38 @@ def test_slider_edit_requires_refresh_before_sample_selection(tmp_path: Path) ->
     try:
         controller.sliders[0].set_val((3, 7))
         assert_allclose(controller.domain.solution_box.as_array()[:, 0], [3, 7], atol=1e-12)
+        displayed = " ".join(artist.get_text() for artist in controller.figure.texts)
+        assert "Inputs changed since the last plot update" in displayed
+        assert "Press Update plot to evaluate them" in displayed
         assert controller.select_nearest((0, 1), 0, 0) is None
         controller.refresh()
+        displayed = " ".join(artist.get_text() for artist in controller.figure.texts)
+        assert "Inputs unchanged since the last plot update" in displayed
         selected = controller.select_nearest((0, 1), 0, 0)
         assert selected is not None
         assert controller.runtime.selected_values is not None
         assert_allclose(selected, controller.runtime.selected_values, atol=1e-12)
+    finally:
+        controller.close()
+
+
+def test_discard_without_optimization_reports_a_warning_and_keeps_current_samples() -> None:
+    """An empty discard reports its outcome without changing the plot evidence.
+
+    No inputs. Return None. This test prevents a success signal when no optimization result
+    existed. It also checks that the status warning stays separate from plot freshness.
+    """
+    controller = create_xray_gui(
+        zero_measure_domain(), show=False, render_policy=XRayRenderPolicy(render_dpi=40)
+    )
+    try:
+        retained = controller.runtime.projection_result
+        controller.discard_optimization()
+        assert controller.runtime.projection_result is retained
+        assert controller.ready
+        displayed = " ".join(artist.get_text() for artist in controller.figure.texts)
+        assert "Warning: Nothing discarded" in displayed
+        assert "Inputs unchanged since the last plot update" in displayed
     finally:
         controller.close()
 
@@ -323,10 +349,10 @@ def test_render_failure_preserves_valid_drag_controls_and_recovers() -> None:
     """
     controller = create_xray_gui(mixed_unit_domain(), show=False)
     try:
-        controller.domain.configure({"plot_options_good": {"invalid_artist_option": 1}})
+        controller.domain.configure({"plot_options_valid": {"invalid_artist_option": 1}})
         controller.refresh(evaluate=False)
         assert controller.last_error is not None
-        controller.domain.configure({"plot_options_good": {}})
+        controller.domain.configure({"plot_options_valid": {}})
         controller.refresh()
         assert controller.ready
         axes = controller.axes[(0, 1)]

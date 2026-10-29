@@ -15,10 +15,16 @@ It leaves NumPy's global random state unchanged.
 
 Each module provides a `run()` function with a typed return value.
 Import it to inspect the result, or execute it with `uv run python examples/tutorials/tutorial_NN_name.py`.
+Pass `results_folder="RESULTS"` to retain a timestamped console log and any default lesson figures.
+The function prints the created path and returns its usual typed result. Source files are never copied.
+Box and component lessons accept their typed `options` objects and `rng` arguments directly.
+Other lessons expose their relevant model settings, score threshold, solver options, or sample counts.
+The function docstrings define those settings. Default budgets and problem constants remain unchanged.
 Where an exact answer exists, the executed script prints it beside the computed result.
 Solution space lessons also print an independent sampled purity: the fraction of new random designs in the result that meet the requirements.
 Lessons with a library view accept an optional figure argument, `figure_path` or `figure_folder`, that is off by default.
 It saves Portable Network Graphics (PNG) files and closes each figure; run under `MPLBACKEND=Agg` without a display.
+Recording a run also saves those figures when no explicit figure destination is given.
 
 ## Learning sequence
 
@@ -102,7 +108,7 @@ It leaves unselected approximate results unchanged, so its accuracy depends on t
 
 **File:** [tutorial_05_compensation.py](tutorial_05_compensation.py)
 
-Split variables with `CompensationEvaluator` and inspect `CompensationEvaluationOutput`.
+Split variables with `CompensationEvaluator` and inspect `CompensationEvaluationMetadata`.
 A-space contains fixed early choices; B-space contains variables optimized for each A-space sample.
 The example holds `a` fixed and searches `b` within `[0, 1]` for a satisfying candidate.
 It accepts squared error `(a + b - 1)**2 <= 0.01` around the target `a + b = 1`.

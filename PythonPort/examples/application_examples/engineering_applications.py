@@ -3,7 +3,7 @@
 Use the physical models of the bead-slide, two-variable crash, and five-variable crash problems.
 Running the module solves a bead's fastest-descent curve and prints
 its parameters and formula-based and numerical travel times.
-car_crash_feasible_geometry returns the analytic feasible force region of the
+car_crash_good_geometry returns the analytic region of good designs of the
 two-variable crash and its largest box, a reference for computed solution spaces.
 The adjacent xray_session.py example also uses the crash functions.
 Importing the module performs no simulation and creates no figures.
@@ -22,7 +22,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -30,6 +32,7 @@ from scipy.interpolate import PchipInterpolator
 from scipy.optimize import brentq
 
 from designopt.core.arrays import ImmutableArrayRecord, as_float_array, as_samples, as_vector
+from designopt.core.io import RunArchive
 
 type FloatArray = NDArray[np.float64]
 type Curve = Callable[[FloatArray], FloatArray]
@@ -130,27 +133,26 @@ class BrachistochroneSolution(ImmutableArrayRecord):
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class CrashFeasibleGeometry(ImmutableArrayRecord):
-    """Store the analytic feasible force region of the two-variable crash and its largest box.
+class CrashGoodGeometry(ImmutableArrayRecord):
+    """Store the analytic region of good crash designs and its largest box.
 
-    :func:`car_crash_feasible_geometry` returns this record. It is an analytic reference for a
+    A good design meets all performance requirements. This model has no physical
+    feasibility requirement, so every good design is also valid.
+    :func:`car_crash_good_geometry` returns this record. It is an analytic reference for a
     computed box solution space in the force plane ``(F1, F2)``.
 
     Attributes
     ----------
     polygon : ndarray of shape (4, 2) or (5, 2)
-        Closed vertex list of the feasible force region, in newtons. The last row repeats the
+        Closed vertex list of the region of good designs, in newtons. The last row repeats the
         first vertex. Four rows describe a triangle, and five rows describe a quadrilateral.
     box : ndarray of shape (2, 2)
         Bounds ``[lower; upper]`` of the largest axis-aligned box inside the region, in newtons.
         Column zero is ``F1`` and column one is ``F2``.
-    seed : ndarray of shape (2,)
-        Box center: an interior feasible design, in newtons.
     """
 
     polygon: FloatArray
     box: FloatArray
-    seed: FloatArray
 
 
 _SERIES_ANGLE_LIMIT = 1.0
@@ -196,15 +198,16 @@ def _angle_minus_sine(angle: float | FloatArray) -> FloatArray:
     Returns
     -------
     ndarray
-        ``theta - sin(theta)``, with the shape of ``angle`` and a relative error of about
-        ``2 * eps`` or less.
+        ``theta - sin(theta)``, with the shape of ``angle``. Near the series threshold,
+        rounding analysis gives a relative error bound of about ``3 * eps``.
 
     Notes
     -----
     Near zero, ``theta`` and ``sin(theta)`` are nearly equal, so their direct difference loses
     leading digits; this loss is called cancellation. Its relative error is about
-    ``3 * eps / theta**2``: ``7e-10`` at ``theta = 1e-3``, but about ``2 * eps`` at
-    ``theta = 1``. Below ``abs(theta) = 1``, the Taylor series of
+    ``3 * eps / theta**2``: ``7e-10`` at ``theta = 1e-3``. At ``theta = 1``,
+    the subtraction has a rounding bound of about ``3 * eps``. Below ``abs(theta) = 1``,
+    the Taylor series of
     :func:`_angle_minus_sine_series_ratio` replaces the difference.
     """
 
@@ -251,8 +254,9 @@ def brachistochrone_endpoint_error(
     (:func:`_angle_minus_sine`) and the half-angle identity
     ``1 - cos(theta) = 2*sin(theta/2)**2`` retain accuracy near a vertical descent. Direct
     subtraction of nearly equal values there loses significant digits; this loss is
-    called cancellation. Both factors keep a relative error of about ``2*eps`` at every
-    angle. :func:`solve_brachistochrone`
+    called cancellation. Near the series threshold, rounding analysis gives a relative
+    error bound of about ``3*eps`` for the horizontal factor. The half-angle identity
+    avoids the vertical subtraction. :func:`solve_brachistochrone`
     does not use this function: it eliminates the radius and solves one bracketed angle
     equation.
     """
@@ -274,6 +278,11 @@ def brachistochrone_endpoint_error(
 def solve_brachistochrone(
     horizontal_distance: float,
     vertical_distance: float,
+    *,
+    root_absolute_tolerance: float = 1e-14,
+    root_relative_tolerance: float = 1e-14,
+    max_iterations: int = 100,
+    endpoint_tolerance: float = 1e-8,
 ) -> BrachistochroneSolution:
     """Find the frictionless bead's fastest-descent path to a lower endpoint.
 
@@ -288,6 +297,14 @@ def solve_brachistochrone(
         Positive horizontal endpoint displacement.
     vertical_distance : float
         Positive downward endpoint displacement.
+    root_absolute_tolerance : float, default=1e-14
+        Positive finite absolute angle tolerance of the bracketed root solver, in radians.
+    root_relative_tolerance : float, default=1e-14
+        Finite relative angle tolerance, at least four times machine epsilon.
+    max_iterations : int, default=100
+        Positive maximum number of bracketed root iterations.
+    endpoint_tolerance : float, default=1e-8
+        Positive finite relative tolerance for each reconstructed endpoint coordinate.
 
     Returns
     -------
@@ -298,7 +315,7 @@ def solve_brachistochrone(
     Raises
     ------
     ValueError
-        If an endpoint distance is nonpositive or not a finite real value.
+        If an endpoint distance or a solver option is outside its documented domain.
     RuntimeError
         If the nonlinear solve fails or converges to a nonphysical cycloid.
 
@@ -311,13 +328,15 @@ def solve_brachistochrone(
     A bracket identifies an angle interval containing a sign change of the scalar residual.
     A residual is the difference between the predicted endpoint relationship and its required value.
 
-    The solve accepts the cycloid only when ``abs(e_i) <= 1e-8 * d_i`` for each coordinate,
+    The solve accepts the cycloid only when ``abs(e_i) <= endpoint_tolerance * d_i``
+    for each coordinate,
     with the reconstructed endpoint errors ``e`` and the distances ``d = [x, y]``. The cycloid
     is homogeneous in the endpoint: scaling ``x`` and ``y`` by ``c`` scales ``r`` by ``c`` and
     keeps ``theta``, so each error scales by ``c`` too. A test relative to each distance
-    therefore does not depend on the length unit, and it certifies each coordinate to 1e-8 of
-    itself. Beyond an aspect ratio ``y/x`` or ``x/y`` of about 1e14, double precision cannot
-    resolve the smaller coordinate to this accuracy, and the solve raises ``RuntimeError``. The
+    therefore does not depend on the length unit. The default certifies each coordinate
+    to 1e-8 of itself. Beyond an aspect ratio ``y/x`` or ``x/y`` of about 1e14, double
+    precision cannot resolve the smaller coordinate to this accuracy, and the solve raises
+    ``RuntimeError``. A tighter tolerance can reject less extreme aspect ratios. The
     acceptance test applies a
     per-coordinate rule.
     """
@@ -325,6 +344,19 @@ def solve_brachistochrone(
     distances = _vector([horizontal_distance, vertical_distance], size=2, name="endpoint distances")
     if np.any(distances <= 0.0):
         raise ValueError("endpoint distances must be positive")
+    tolerances = _vector(
+        [root_absolute_tolerance, root_relative_tolerance, endpoint_tolerance],
+        size=3,
+        name="solver tolerances",
+    )
+    if np.any(tolerances <= 0.0) or root_relative_tolerance < 4.0 * np.finfo(float).eps:
+        raise ValueError("solver tolerances must be positive and root_relative_tolerance >= 4*eps")
+    if (
+        isinstance(max_iterations, bool)
+        or not isinstance(max_iterations, (int, np.integer))
+        or max_iterations < 1
+    ):
+        raise ValueError("max_iterations must be a positive integer")
     horizontal_distance, vertical_distance = distances
     scaled = distances / np.max(distances)
 
@@ -358,7 +390,14 @@ def solve_brachistochrone(
             vertical = 2.0 * (np.sin(angle / 2.0) / angle) ** 2
         return float(scaled[0] * vertical - scaled[1] * horizontal)
 
-    angle = brentq(residual, 0.0, 2.0 * np.pi, xtol=1e-14, rtol=1e-14)
+    angle = brentq(
+        residual,
+        0.0,
+        2.0 * np.pi,
+        xtol=root_absolute_tolerance,
+        rtol=root_relative_tolerance,
+        maxiter=max_iterations,
+    )
     horizontal_factor = float(_angle_minus_sine(angle))
     vertical_factor = 2.0 * np.sin(angle / 2.0) ** 2
     radius = (
@@ -369,7 +408,7 @@ def solve_brachistochrone(
     if not np.isfinite(radius) or radius <= 0.0 or not 0.0 < angle < 2.0 * np.pi:
         raise RuntimeError("brachistochrone physical solution is outside numeric range")
     reconstructed = radius * np.array([horizontal_factor, vertical_factor])
-    if np.any(np.abs(reconstructed - distances) > 1e-8 * distances):
+    if np.any(np.abs(reconstructed - distances) > endpoint_tolerance * distances):
         raise RuntimeError("brachistochrone endpoint residual is unresolved")
     return BrachistochroneSolution(
         float(radius), float(angle), float(horizontal_distance), float(vertical_distance)
@@ -382,7 +421,7 @@ def bead_slide_time(
 ) -> FloatArray:
     """Estimate descent time along each supplied height curve.
 
-    Sample more closely near the launch point, where the bead starts at rest.
+    Place the horizontal points quadratically, most closely near the start at rest.
     Integrate time exactly along each straight segment under ``9.80 m/s²`` gravity.
     Conservation of energy sets speed from the loss of
     height, including the integrable launch singularity.
@@ -413,6 +452,12 @@ def bead_slide_time(
 
     Notes
     -----
+    The horizontal grid is ``distance_x * linspace(0, 1, number_points)**2``.
+    Its short initial segments resolve the rapid speed change after release.
+    On each straight segment, gravity has a constant tangential acceleration.
+    The mean speed is therefore exactly ``(v0 + v1)/2``, and segment time is
+    ``2*length/(v0 + v1)``. Only the smooth curve's polyline geometry is approximated.
+
     A flat segment at the initial height has infinite travel time because
     the bead starts at rest. Smooth-curve accuracy is controlled by polyline
     refinement; every straight descent is exact at any supported grid size.
@@ -593,16 +638,19 @@ def car_crash_5d(designs: ArrayLike, initial_vehicle_speed: float) -> FloatArray
     )
 
 
-def car_crash_feasible_geometry(
+def car_crash_good_geometry(
     system_parameters: ArrayLike,
     maximum_acceleration: float,
-) -> CrashFeasibleGeometry:
-    """Return the feasible force polygon and the largest feasible box of the two-variable crash.
+) -> CrashGoodGeometry:
+    """Return the region of good crash designs and its largest axis-aligned box.
 
-    The feasible forces ``(F1, F2)`` of :func:`car_crash_2d` absorb the initial kinetic energy,
+    A good design meets all performance requirements. The good forces ``(F1, F2)``
+    of :func:`car_crash_2d` absorb the initial kinetic energy,
     keep the force order ``F1 <= F2``, and stay below the force that the acceleration limit
     permits. This function computes that region and its largest axis-aligned box in closed
     form. Use them as analytic references to check a computed box solution space.
+    This model has no physical feasibility requirement, so every good design is valid.
+    The function does not choose an initial design. A caller states that choice itself.
 
     Parameters
     ----------
@@ -615,16 +663,15 @@ def car_crash_feasible_geometry(
 
     Returns
     -------
-    CrashFeasibleGeometry
-        Closed polygon vertices, the largest box ``[lower; upper]``, and the box center as an
-        interior seed, all in newtons.
+    CrashGoodGeometry
+        Closed polygon vertices and the largest box ``[lower; upper]``, all in newtons.
 
     Raises
     ------
     ValueError
         If ``system_parameters`` fails the checks of :func:`car_crash_2d`, if
         ``maximum_acceleration`` is not a positive finite real scalar, if the kinetic energy
-        or the permitted force is not finite, or if the feasible region is empty because the
+        or the permitted force is not finite, or if the region of good designs is empty because the
         permitted force cannot absorb the initial energy.
 
     Notes
@@ -669,7 +716,7 @@ def car_crash_feasible_geometry(
     equal_force = energy / (displacement_1 + displacement_2)
     if maximum_force <= equal_force:
         raise ValueError(
-            "crash feasible region is empty: the acceleration limit cannot absorb the energy"
+            "crash good region is empty: the acceleration limit cannot absorb the energy"
         )
     # Step 3: the energy line meets F2 = M at minimum_force_1 and F1 = 0 at transition.
     minimum_force_1 = (energy - displacement_2 * maximum_force) / displacement_1
@@ -700,7 +747,7 @@ def car_crash_feasible_geometry(
         if alternative * (maximum_force - alternative) > area:
             split_force, lower_force_1 = alternative, 0.0
     box = np.array([[lower_force_1, split_force], [split_force, maximum_force]])
-    return CrashFeasibleGeometry(np.array(polygon), box, box.mean(axis=0))
+    return CrashGoodGeometry(np.array(polygon), box)
 
 
 def _car_crash_outputs(
@@ -848,7 +895,71 @@ def _vector(value: ArrayLike, *, size: int, name: str) -> FloatArray:
     return vector
 
 
+def run(
+    *,
+    horizontal_distance: float = 10.0,
+    vertical_distance: float = 5.0,
+    number_points: int = 1001,
+    root_absolute_tolerance: float = 1e-14,
+    root_relative_tolerance: float = 1e-14,
+    max_iterations: int = 100,
+    endpoint_tolerance: float = 1e-8,
+    results_folder: str | Path | None = None,
+) -> tuple[BrachistochroneSolution, float]:
+    """Compare the cycloid reference with its sampled-polyline descent time.
+
+    Parameters
+    ----------
+    horizontal_distance, vertical_distance : float, default=10.0 and 5.0
+        Positive horizontal distance and downward drop, in metres.
+    number_points : int, default=1001
+        At least two quadratically spaced horizontal points for the polyline.
+    root_absolute_tolerance, root_relative_tolerance : float, default=1e-14
+        Absolute and relative angle tolerances of :func:`solve_brachistochrone`.
+    max_iterations : int, default=100
+        Positive iteration budget of the bracketed reference solve.
+    endpoint_tolerance : float, default=1e-8
+        Positive finite relative tolerance for each reconstructed endpoint coordinate.
+    results_folder : str | pathlib.Path | None, default=None
+        Optional run root. A timestamped ``engineering_applications`` folder records console
+        output. None creates no files. The console prints the run folder when one is created.
+
+    Returns
+    -------
+    solution, numerical_time : tuple[BrachistochroneSolution, float]
+        Cycloid parameters and the sampled-polyline time in seconds. Inspect these values
+        interactively or step through this function with a debugger.
+
+    Notes
+    -----
+    The polyline time converges to the cycloid's formula-based time as the grid is refined.
+    Solver convergence and the independent endpoint check remain separate result signals.
+    The run context restores console streams after success or an exception.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive(folder_name="engineering_applications", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}")
+        cycloid = solve_brachistochrone(
+            horizontal_distance,
+            vertical_distance,
+            root_absolute_tolerance=root_absolute_tolerance,
+            root_relative_tolerance=root_relative_tolerance,
+            max_iterations=max_iterations,
+            endpoint_tolerance=endpoint_tolerance,
+        )
+        numerical_time = float(
+            bead_slide_time(
+                [cycloid.absolute_height], [horizontal_distance, vertical_distance, number_points]
+            )[0]
+        )
+        print("brachistochrone", cycloid.radius, cycloid.terminal_angle, cycloid.travel_time)
+        print("sampled-polyline time", numerical_time)
+        return cycloid, numerical_time
+
+
 if __name__ == "__main__":
-    cycloid = solve_brachistochrone(10.0, 5.0)
-    print("brachistochrone", cycloid.radius, cycloid.terminal_angle, cycloid.travel_time)
-    print(bead_slide_time([cycloid.absolute_height], [10.0, 5.0, 1001]))
+    run()

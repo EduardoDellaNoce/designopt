@@ -6,6 +6,11 @@ First-release summary. No version of `designopt-surrogate` has been released yet
 This distribution provides surrogate models, classifiers, validation metrics, plots, and active learning.
 A surrogate predicts expensive response measures from evaluated designs. Import it through `designopt.surrogate`.
 
+- `gaussian_straddle_acquisition` replaces `gaussian_misclassification_acquisition`.
+  The score is an uncertainty bonus minus the distance to a response limit, rather than a probability.
+- Learning records name mapping diagnostics `response_metadata`; the top-down result uses `initial_response_metadata`.
+  `ModelSelectionPolicy` names custom scorer keyword options `score_options` instead of `scoring_options`.
+
 - Regression models: `LinearSurrogate`, `PolynomialSurrogate`, `NonlinearSurrogate`, `GaussianProcessSurrogate`, and `CascadeForwardSurrogate`.
   `SklearnRegressorSurrogate` and its factories (`kernel_surrogate`, `regression_tree_surrogate`, `ensemble_tree_surrogate`,
   `svm_regression_surrogate`, and `neural_network_surrogate`) adapt scikit-learn estimators.

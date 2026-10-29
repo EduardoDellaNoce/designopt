@@ -1043,6 +1043,8 @@ Each retained phase result keeps its original identifiers. Capped histories ther
 The plot functions return `PlotResult` or `AnimationController` objects instead of changing global figure state.
 The single-view functions `plot_line_search`, `plot_point_line_search_progress`, `plot_bayesian`, and `plot_point_optimization_contour_2d` accept `ax=` to draw into an existing axes.
 The other views create their own figure.
+`plot_point_optimization_results(..., constraint_function=callback)` overrides the plotted constraint callback.
+It keeps the constraints of the saved optimization problem unchanged.
 `plot_population_progress` shows the current and next populations by default.
 `stage="differential_evolution"`, `"genetic_algorithm"`, or `"particle_swarm"` shows the recorded decisions of that algorithm, and `stage="auto"` selects them from the record type.
 `PlotOptions` separates figure, line, axes, legend, grid, export, and close-after-save settings.
@@ -1097,6 +1099,13 @@ Connecting archive points does not certify a continuous frontier or feasible int
   `population.py` defines `PopulationState` and the built-in criteria `population_objective_range` and `best_objective_change`; `constrained.py` defines `StationarityOptions`.
   The private `methods/_gradient.py` module contains support shared between the gradient methods.
   Plotting uses its own package.
+
+`benchmarks.BenchmarkDefinition` keeps each experiment's regime, output labels, and units with its formula.
+An `all-good-shape-only` entry accepts every design in its domain and cannot test good-versus-bad classification.
+Levy-2 states this regime explicitly because its finite upper limit accepts every response in its domain.
+The micro-actuator entries label pull-in displacement in micrometers and pull-in voltage in volts.
+Other entries default to `Output 1`, `Output 2`, and so on, with dimensionless units.
+The A-space holds early-decision variables. The B-space holds late-decision variables used for compensation.
 
 ## Local verification
 

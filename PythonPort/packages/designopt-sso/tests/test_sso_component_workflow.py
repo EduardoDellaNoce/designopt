@@ -2118,7 +2118,6 @@ def test_sampler_exhaustion_ends_the_run_with_work_limit_and_keeps_completed_rec
     assert result.iterations[0].sampler_proposals == 1
     assert sum(len(rows) for rows in generated) == 4
     assert result.sampler_proposals == 4
-    assert result.model_work.total_rows == 1
 
 
 def _wrapped_individual_sampler(wrapping: str) -> ComponentSamplingStrategy:

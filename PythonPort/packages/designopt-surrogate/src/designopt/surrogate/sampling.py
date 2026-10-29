@@ -38,7 +38,7 @@ from designopt.surrogate.acquisition import (
     accepted_optimizer_designs,
 )
 from designopt.surrogate.active_learning import (
-    gaussian_misclassification_acquisition,
+    gaussian_straddle_acquisition,
     uniform_design_box_sampler,
 )
 from designopt.surrogate.learning_boundaries import (
@@ -1212,7 +1212,8 @@ def _line_inputs(
     rng : numpy.random.Generator
         Generator passed to both collaborators.
     exploration : bool
-        Select the requested response region when true; select feasible training rows otherwise.
+        Select the requested response region when true.
+        Otherwise select training rows between the response limits.
 
     Returns
     -------
@@ -1856,7 +1857,7 @@ def sample_limit_optimal_acquisition(
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
     sampling_options: Mapping[str, object] | None = None,
     batch_trial_size: int = 10,
-    acquisition_function: LimitAcquisition = gaussian_misclassification_acquisition,
+    acquisition_function: LimitAcquisition = gaussian_straddle_acquisition,
     acquisition_options: Mapping[str, object] | None = None,
     optimizer: InternalAcquisitionOptimizer = scipy_internal_acquisition_optimizer,
     optimizer_options: Mapping[str, object] | None = None,
@@ -2012,7 +2013,7 @@ def sample_exploration_optimal_acquisition(
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
     sampling_options: Mapping[str, object] | None = None,
     batch_trial_size: int = 10,
-    acquisition_function: LimitAcquisition = gaussian_misclassification_acquisition,
+    acquisition_function: LimitAcquisition = gaussian_straddle_acquisition,
     acquisition_options: Mapping[str, object] | None = None,
     optimizer: InternalAcquisitionOptimizer = scipy_internal_acquisition_optimizer,
     optimizer_options: Mapping[str, object] | None = None,

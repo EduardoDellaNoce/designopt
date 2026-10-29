@@ -13,6 +13,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from matplotlib.figure import Figure
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box
+from designopt.core.io import RunArchive
 from designopt.point import (
     Bounds,
     EvaluationBudget,
@@ -110,16 +112,20 @@ def _point_problem() -> OptimizationProblem:
     )
 
 
-def run_point() -> OptimizationResult:
+def run_point(*, results_folder: str | Path | None = None) -> OptimizationResult:
     """Solve the constrained quadratic and reject an unsuccessful or infeasible result.
-
-    No inputs.
 
     Squared distance to ``[1, 1]``, residual ``x+y-1 <= 0``, and bounds ``[0, 2]^2``
     give the analytic optimum ``[0.5, 0.5]`` with objective 0.5.
     Sequential least squares programming (SLSQP) receives at most 40 iterations.
     One total limit permits at most 400 objective and constraint rows together.
     Check termination and the final residual independently before accepting the result.
+
+    Parameters
+    ----------
+    results_folder : str or pathlib.Path, optional
+        Parent of a new timestamped run folder with a console log. No files are
+        written by this option when omitted. Source files are never copied.
 
     Returns
     -------
@@ -134,29 +140,42 @@ def run_point() -> OptimizationResult:
     RuntimeError
         If termination is unsuccessful or the independent inequality check fails.
     """
-    problem = _point_problem()
-    result = solve(
-        problem,
-        "scipy-minimize",
-        options=ScipyMinimizeOptions(method="SLSQP", scipy_options={"maxiter": 40, "ftol": 1e-10}),
-    )
-    if not isinstance(result, OptimizationResult):
-        raise TypeError("constrained point solver must return OptimizationResult")
-    if not result.success or np.sum(result.point) - 1.0 > 1e-6:
-        raise RuntimeError(
-            "point outcome did not pass termination and independent feasibility checks"
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("starting_recipes_run_point", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}", flush=True)
+        problem = _point_problem()
+        result = solve(
+            problem,
+            "scipy-minimize",
+            options=ScipyMinimizeOptions(
+                method="SLSQP", scipy_options={"maxiter": 40, "ftol": 1e-10}
+            ),
         )
-    return result
+        if not isinstance(result, OptimizationResult):
+            raise TypeError("constrained point solver must return OptimizationResult")
+        if not result.success or np.sum(result.point) - 1.0 > 1e-6:
+            raise RuntimeError(
+                "point outcome did not pass termination and independent feasibility checks"
+            )
+        return result
 
 
-def run_budget_limited_point() -> OptimizationResult:
+def run_budget_limited_point(*, results_folder: str | Path | None = None) -> OptimizationResult:
     """Return the feasible initial design after a one-row objective budget ends pattern search.
-
-    No inputs.
 
     The retained point is [0.25,0.25] with objective 1.125 and status MAX_EVALUATIONS.
     This feasible incumbent is the best evaluated design so far. It does not establish an optimum.
     The problem budget still allows 400 objective and constraint rows in total.
+
+    Parameters
+    ----------
+    results_folder : str or pathlib.Path, optional
+        Parent of a new timestamped run folder with a console log. No files are
+        written by this option when omitted. Source files are never copied.
 
     Returns
     -------
@@ -168,16 +187,29 @@ def run_budget_limited_point() -> OptimizationResult:
     TypeError
         If the selected solver returns an incompatible result type.
     """
-    result = solve(
-        _point_problem(), "pattern-search", options=PatternSearchOptions(max_evaluations=1)
-    )
-    if not isinstance(result, OptimizationResult):
-        raise TypeError("constrained point solver must return OptimizationResult")
-    return result
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive(
+            "starting_recipes_run_budget_limited_point", results_folder=Path(results_folder)
+        )
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}", flush=True)
+        result = solve(
+            _point_problem(), "pattern-search", options=PatternSearchOptions(max_evaluations=1)
+        )
+        if not isinstance(result, OptimizationResult):
+            raise TypeError("constrained point solver must return OptimizationResult")
+        return result
 
 
 def run_region(
-    *, iterations: int = 6, validation_samples: int = 500, figure_path: str | Path | None = None
+    *,
+    iterations: int = 6,
+    validation_samples: int = 500,
+    figure_path: str | Path | None = None,
+    results_folder: str | Path | None = None,
 ) -> CheckedRegion:
     """Return a box search and its validation samples from an independent generator.
 
@@ -190,6 +222,9 @@ def run_region(
 
     Parameters
     ----------
+    results_folder : str or pathlib.Path, optional
+        Parent of a new timestamped run folder with a console log. No files are
+        written by this option when omitted. Source files are never copied.
     iterations : int, default=6
         At least two total iterations. Split them between exploration and consolidation.
     validation_samples : int, default=500
@@ -216,63 +251,73 @@ def run_region(
     validation draws outside the search sequence.
     Finite validation samples estimate acceptable fraction; they do not certify the whole box.
     """
-    if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 2:
-        raise ValueError("iterations must be an integer of at least two")
-    if (
-        isinstance(validation_samples, bool)
-        or not isinstance(validation_samples, int)
-        or validation_samples < 1
-    ):
-        raise ValueError("validation_samples must be a positive integer")
-    domain = Box(np.full(2, -1.25), np.full(2, 1.25))
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("starting_recipes_run_region", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}", flush=True)
+            if figure_path is None:
+                assert archive.path is not None
+                figure_path = archive.path / "figure.png"
+        if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 2:
+            raise ValueError("iterations must be an integer of at least two")
+        if (
+            isinstance(validation_samples, bool)
+            or not isinstance(validation_samples, int)
+            or validation_samples < 1
+        ):
+            raise ValueError("validation_samples must be a positive integer")
+        domain = Box(np.full(2, -1.25), np.full(2, 1.25))
 
-    def squared_radius(designs: FloatArray) -> FloatArray:
-        """Return squared radius as an (n_samples, 1) raw-performance matrix.
+        def squared_radius(designs: FloatArray) -> FloatArray:
+            """Return squared radius as an (n_samples, 1) raw-performance matrix.
 
-        Parameters
-        ----------
-        designs : FloatArray
-            Finite real design matrix of shape (n_samples, 2), one design per row.
+            Parameters
+            ----------
+            designs : FloatArray
+                Finite real design matrix of shape (n_samples, 2), one design per row.
 
-        Returns
-        -------
-        FloatArray
-            squared radius as an (n_samples, 1) raw-performance matrix.
+            Returns
+            -------
+            FloatArray
+                squared radius as an (n_samples, 1) raw-performance matrix.
 
-        Notes
-        -----
-        Summing squared coordinates gives squared Euclidean distance from the origin.
-        """
-        return np.sum(designs**2, axis=1, keepdims=True)
+            Notes
+            -----
+            Summing squared coordinates gives squared Euclidean distance from the origin.
+            """
+            return np.sum(designs**2, axis=1, keepdims=True)
 
-    evaluator = MappingEvaluator(squared_radius, performance_upper=1.0)
-    result = optimize_box(
-        evaluator,
-        np.zeros(2),
-        domain,
-        options=BoxSsoOptions(
-            number_samples=100,
-            maximum_iterations=iterations,
-            maximum_exploration_iterations=iterations // 2,
-            maximum_consolidation_iterations=iterations - iterations // 2,
-            logging_level="off",
-        ),
-        rng=np.random.default_rng(7),
-    )
-    samples = np.random.default_rng(23).uniform(
-        result.candidate_box.lower, result.candidate_box.upper, size=(validation_samples, 2)
-    )
-    acceptable = np.sum(samples**2, axis=1) <= 1.0
-    if figure_path is not None:
-        figure = Figure()
-        try:
-            axes = figure.subplots()
-            axes.scatter(samples[:, 0], samples[:, 1], c=acceptable, s=10)
-            axes.set_aspect("equal")
-            figure.savefig(figure_path, dpi=150)
-        finally:
-            figure.clear()
-    return CheckedRegion(result, samples, acceptable, float(np.mean(acceptable)))
+        evaluator = MappingEvaluator(squared_radius, performance_upper=1.0)
+        result = optimize_box(
+            evaluator,
+            np.zeros(2),
+            domain,
+            options=BoxSsoOptions(
+                number_samples=100,
+                maximum_iterations=iterations,
+                maximum_exploration_iterations=iterations // 2,
+                maximum_consolidation_iterations=iterations - iterations // 2,
+                logging_level="off",
+            ),
+            rng=np.random.default_rng(7),
+        )
+        samples = np.random.default_rng(23).uniform(
+            result.candidate_box.lower, result.candidate_box.upper, size=(validation_samples, 2)
+        )
+        acceptable = np.sum(samples**2, axis=1) <= 1.0
+        if figure_path is not None:
+            figure = Figure()
+            try:
+                axes = figure.subplots()
+                axes.scatter(samples[:, 0], samples[:, 1], c=acceptable, s=10)
+                axes.set_aspect("equal")
+                figure.savefig(figure_path, dpi=150)
+            finally:
+                figure.clear()
+        return CheckedRegion(result, samples, acceptable, float(np.mean(acceptable)))
 
 
 if __name__ == "__main__":

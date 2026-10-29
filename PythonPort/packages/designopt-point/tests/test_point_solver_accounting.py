@@ -12,7 +12,9 @@ non-finite value still supplies such observations. Sampling and Bayesian
 results read the constraint row of their selected observation, also without a budget. A denied
 stationarity check or an inner budget stop is not convergence evidence.
 Callbacks see every iteration. Retained history keeps stride checkpoints and the last iteration.
-Final feasibility uses each configured residual channel and its tolerance.
+Final feasibility uses each configured constraint residual and its tolerance.
+
+Here, feasible means that the configured optimization constraints are satisfied.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -369,14 +371,14 @@ def test_counts_match_rows_seen_by_separate_callbacks(
     ],
 )
 @pytest.mark.parametrize("tolerance,residual,expected", [(1e-10, 5e-7, False), (1e-3, 5e-5, True)])
-@pytest.mark.parametrize("channel", ["inequality", "equality"])
+@pytest.mark.parametrize("callback_kind", ["inequality", "equality"])
 def test_final_feasibility_uses_both_configured_channels(
     solver: Callable[..., OptimizationResult],
     controls: type[LocalOptions | PopulationOptions | SamplingOptions],
     tolerance: float,
     residual: float,
     expected: bool,
-    channel: str,
+    callback_kind: str,
 ) -> None:
     """Strict and relaxed residual tolerances determine final feasibility separately.
 
@@ -391,15 +393,15 @@ def test_final_feasibility_uses_both_configured_channels(
         ``LocalOptions``, ``DifferentialEvolutionOptions``.
     tolerance : float
         Positive configured residual tolerance, applied independently to the
-        selected channel. Cases: ``1e-10``, ``0.001``.
+        selected callback kind. Cases: ``1e-10``, ``0.001``.
     residual : float
         Constant residual compared with the selected strict or relaxed tolerance.
         Cases: ``5e-07``, ``5e-05``.
     expected : bool
         Expected output for the selected case, computed from the literal fixture or
         analytic contract. Cases: ``False``, ``True``.
-    channel : str
-        Inequality or equality channel whose residual determines final feasibility.
+    callback_kind : str
+        Inequality or equality residuals whose residual determines final feasibility.
         Cases: ``'inequality'``, ``'equality'``.
 
     Returns
@@ -409,11 +411,12 @@ def test_final_feasibility_uses_both_configured_channels(
 
     Notes
     -----
-    Regression: Prevent either residual channel from using a different final feasibility tolerance.
+    Regression: Prevent either constraint residual type from using a different final feasibility
+    tolerance.
     """
     constraints = NonlinearConstraints(
-        inequality=lambda x: np.full(len(x), residual if channel == "inequality" else -1.0),
-        equality=lambda x: np.full(len(x), residual if channel == "equality" else 0.0),
+        inequality=lambda x: np.full(len(x), residual if callback_kind == "inequality" else -1.0),
+        equality=lambda x: np.full(len(x), residual if callback_kind == "equality" else 0.0),
         tolerance=tolerance,
     )
     problem = OptimizationProblem(
@@ -536,6 +539,7 @@ def test_hard_budget_reports_nonconvergence_without_exceeding_callback_rows() ->
     with pytest.raises(EvaluationBudgetExceededError) as caught:
         scipy_minimize(problem)
     outcome = caught.value
+    assert outcome.callback_kind == "objective"
     assert len(observed) == outcome.rows["objective"] == 1
     assert outcome.status.value == "max_evaluations"
     np.testing.assert_allclose(outcome.incumbent_point, [0.5], atol=1e-12)

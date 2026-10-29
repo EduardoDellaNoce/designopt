@@ -110,7 +110,7 @@ Compression gives nonnegative buckling demand; tension gives zero buckling deman
 Tube models return dimensionless `stress_to_yield_ratio[index]` columns.
 An upper acceptance limit of one represents the yield-strength condition.
 Their layout is `truss_performance_names(definition, normalized_stress=True)`.
-Their physical-feasibility group holds one geometry deficit per bar: `thickness - radius`, or `+inf` when a radius, thickness, or material value of that bar is not positive.
+Their physical feasibility group holds one geometry deficit per bar: `thickness - radius`, or `+inf` when a radius, thickness, or material value of that bar is not positive.
 A deficit is nonpositive when its condition is satisfied.
 A supplied `material_feasibility_estimator` appends one material score per bar.
 The group ends with one structural-rejection column (see the next section).
@@ -122,7 +122,7 @@ Empty batches retain the defined output widths.
 Movable-node models return physical `stress[index]` columns in force-per-area units.
 They return the mass column only with `density`, and the buckling columns only with `moments_of_inertia`.
 The default `truss_performance_names(definition)` gives their complete layout; the result metadata names the returned columns.
-Their physical-feasibility group has one structural-rejection column (see the next section).
+Their physical feasibility group has one structural-rejection column (see the next section).
 
 This example uses metres, newtons, kilograms, and pascals.
 Each design row holds `radius, thickness, modulus` for each of the two bars.
@@ -167,13 +167,13 @@ print(dict(zip(result.metadata, np.round(result.performance[0], 3))))
 
 Both bars use half their yield strength (`stress_to_yield_ratio` 0.499).
 The compressed bar uses 0.185 of its Euler buckling load; the bar in tension has zero buckling demand.
-The physical-feasibility group holds one wall-thickness deficit per bar, `thickness - radius`, here -0.027.
+The physical feasibility group holds one wall-thickness deficit per bar, `thickness - radius`, here -0.027.
 Its last column is the structural-rejection value `-inf` of an evaluated design.
 
 ## Response signals
 
 Every performance value of an evaluated design is finite: it cannot contain NaN or infinity.
-Every physical-feasibility value is finite too, except the structural-rejection column.
+Every physical feasibility value is finite too, except the structural-rejection column.
 An evaluated design holds the acceptance marker `-inf` in that column.
 A design that the model cannot evaluate has `+inf` in every performance column and in its structural-rejection column.
 This value is a model rejection signal. The other rows of the batch remain usable.
@@ -193,13 +193,13 @@ This value is a model rejection signal. The other rows of the batch remain usabl
   The structure is still well defined, so the row keeps true structural predictions, and the material column reports the violation.
 - A known geometry or equilibrium failure, identified by `TrussDesignRejectedError` in the analysis, rejects only its design.
   In movable-node models, a collapsed node or a mechanism is such a failure.
-- Every rejected design has `+inf` in the structural-rejection column, the last physical-feasibility column.
+- Every rejected design has `+inf` in the structural-rejection column, the last physical feasibility column.
   Evaluated designs have `-inf` in this column.
   This value is the neutral satisfied deficit: the check has no margin to report.
 
 A `+inf` performance value alone is not a reliable rejection signal.
 A lower-only performance limit, such as a minimum displacement, counts `+inf` as satisfied unless the deficit conversion rejects positive infinity.
-A physical-feasibility deficit of `+inf` rejects the design for every performance-limit direction.
+A physical feasibility deficit of `+inf` rejects the design for every performance-limit direction.
 
 Malformed inputs and numeric range failures remain `ValueError` diagnostics.
 A tube evaluator raises `TrussDesignRejectedError` for the whole call when its fixed geometry is a mechanism, because every design shares that geometry.

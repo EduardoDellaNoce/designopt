@@ -5,6 +5,8 @@ x.T*Q*x + c.T*x + constant, with Hessian Q + Q.T. Constraint rows use
 A*x <= b and E*x = d. Python methods and external solver adapters share
 these validated models without importing one another.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """

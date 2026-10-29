@@ -57,8 +57,8 @@ class XRayWorkPlan:
     """Store the counted work of one projection request.
 
     The plan counts the selected pairs, the sample and evaluator rows, and the display
-    panels. After the first evaluator batch, it also records the numeric channel layout and
-    the bytes of the retained numeric channels. A numeric channel is a named output array,
+    panels. After the first evaluator batch, it also records the numeric array layout and
+    the bytes of the retained numeric arrays. A numeric array is a named output array,
     such as raw measures or normalized deficits.
 
     Attributes
@@ -75,16 +75,16 @@ class XRayWorkPlan:
         evaluated once. The separate field states the evaluator work directly.
     figure_count : int
         Projection panels that a display renders, one per pair.
-    numeric_channel_layout : tuple[tuple[str, int, int], ...]
-        Name, column count, and bytes per element of each numeric channel. The first
+    numeric_array_layout : tuple[tuple[str, int, int], ...]
+        Name, column count, and bytes per element of each numeric array. The first
         validated evaluator batch supplies this layout. Empty before that batch.
     retained_numeric_bytes : int
-        Bytes of the retained numeric channels of all sample rows: the bytes per row of the
+        Bytes of the retained numeric arrays of all sample rows: the bytes per row of the
         layout times ``sample_count``. Zero before the first batch.
 
     Notes
     -----
-    Every count derives from the pairs, the samples per pair, and the channel layout.
+    Every count derives from the pairs, the samples per pair, and the array layout.
     Construction rejects a plan whose counts disagree. ``validate`` applies the one
     admission rule, the total sample count. The plan holds no memory or export estimates,
     because no limit reads them and a heuristic estimate is not a measured diagnostic.
@@ -95,7 +95,7 @@ class XRayWorkPlan:
     sample_count: int
     evaluation_count: int
     figure_count: int
-    numeric_channel_layout: tuple[tuple[str, int, int], ...] = ()
+    numeric_array_layout: tuple[tuple[str, int, int], ...] = ()
     retained_numeric_bytes: int = 0
 
     def __post_init__(self) -> None:
@@ -124,22 +124,24 @@ class XRayWorkPlan:
             raise ValueError("pairs must contain nonnegative integer index pairs")
         object.__setattr__(self, "pairs", normalized_pairs)
         for item in fields(self):
-            if item.name in {"pairs", "numeric_channel_layout"}:
+            if item.name in {"pairs", "numeric_array_layout"}:
                 continue
             value = getattr(self, item.name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"{item.name} must be a nonnegative integer")
         if self.samples_per_pair <= 0:
             raise ValueError("samples_per_pair must be a positive integer")
-        layout = tuple(tuple(channel) for channel in self.numeric_channel_layout)
+        layout = tuple(
+            tuple(array_specification) for array_specification in self.numeric_array_layout
+        )
         for name, width, itemsize in layout:
             if not isinstance(name, str) or not name:
-                raise ValueError("numeric channel names must be nonempty text")
+                raise ValueError("numeric array names must be nonempty text")
             if isinstance(width, bool) or not isinstance(width, int) or width < 0:
-                raise ValueError("numeric channel widths must be nonnegative integers")
+                raise ValueError("numeric array widths must be nonnegative integers")
             if isinstance(itemsize, bool) or not isinstance(itemsize, int) or itemsize < 1:
-                raise ValueError("numeric channel item sizes must be positive integers")
-        object.__setattr__(self, "numeric_channel_layout", layout)
+                raise ValueError("numeric array item sizes must be positive integers")
+        object.__setattr__(self, "numeric_array_layout", layout)
         expected = len(self.pairs) * self.samples_per_pair
         if self.sample_count != expected or self.evaluation_count != expected:
             raise ValueError("sample and evaluation counts must match pairs x samples_per_pair")

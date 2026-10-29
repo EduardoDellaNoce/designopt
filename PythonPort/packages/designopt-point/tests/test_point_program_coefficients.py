@@ -6,6 +6,8 @@ Callbacks receive bounded batches inside their domain. Reported counts include e
 Rounded probe offsets raise before a callback runs. Recovered models are finite and symmetric, or
 extraction raises; a dependence below the response resolution gives a warning.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -1109,7 +1111,7 @@ def test_low_level_validation_honors_objective_constraint_and_adapter_row_caps(
     Notes
     -----
     A one-row cap changes batching, while exact polynomial coefficients and constraint
-    channels remain unchanged.
+    callbacks remain unchanged.
     """
     bounds = Bounds([0.0], [1.0])
 

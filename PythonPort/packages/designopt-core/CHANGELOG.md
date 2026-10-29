@@ -11,6 +11,10 @@ This distribution is the shared foundation of the DesignOpt family. Import it th
   `coerce_evaluation`, and `coerce_mapping_result`.
 - Mapping adapters: `CallableMapping`, `FixedVariableMapping`, `ContinuousVariableMapping` for functional variables,
   and `SurrogateMapping` with optional trusted ranges.
+- Auxiliary mapping records are `CallableMappingMetadata` and `SurrogateMappingMetadata`.
+  Their fields identify system-function metadata, physical feasibility-function metadata,
+  performance-prediction metadata, and physical feasibility-prediction metadata.
+  `DesignSpaceGridData.function_metadata` retains auxiliary grid-function metadata.
 - Geometry (`designopt.core.geometry`): boxes, ellipsoids, and convex hulls with stated membership tolerances.
   Region search (`designopt.core.regions`): distance selection, boundary samples, nearest-neighbor paths, and ray line searches.
 - Numerics: finite-difference gradients and Hessians (`numdiff`), fixed-step Runge-Kutta integration (`integrate`),

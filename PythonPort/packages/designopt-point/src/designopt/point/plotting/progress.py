@@ -5,6 +5,8 @@ Optional contours evaluate objective or constraint callbacks on coordinate slice
 Animations reveal retained points and population states in sequence.
 The plots show recorded optimization progress without executing a solver.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -571,7 +573,7 @@ def plot_constraint_optimization_progress(
     )[0]
     violation_values = np.asarray([float(item.constraints.violation()[0]) for item in records])
     violation_iterations = np.asarray([item.iteration for item in records])
-    # Path row k + 1 belongs to history record k; the violation channel uses these row numbers.
+    # Path row k + 1 belongs to history record k. Violation values use the same row numbers.
     constrained_frames = np.asarray(
         [
             index + 1
@@ -646,7 +648,7 @@ def _constraint_history_plot(
 
     Draw objective values associated with retained constraint records beside their largest
     constraint violations (``ConstraintValues.violation``). Use each record's stored iteration
-    identifier for both channels. Complete records keep objective and violation evidence
+    identifier for objective and violation histories. Complete records keep their evidence
     attached to the same design.
 
     Parameters

@@ -6,6 +6,8 @@ Inactive negative infinity is satisfied evidence. Positive infinity rejects a ro
 Objective and constraint consumers share the latest response without retaining response history.
 Only an identical request reuses that response; noisy mode never reuses it.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -79,7 +81,7 @@ def _sequence_solver(problem: OptimizationProblem, **options: object) -> Optimiz
 def test_performance_only_core_mapping_optimizes_through_point_public_api() -> None:
     """A mapping with no physical-feasibility outputs supports a performance-only objective.
 
-    Regression: Performance-only core mappings must optimize without a physical response channel.
+    Regression: Performance-only mappings must optimize without physical feasibility measures.
 
     No explicit inputs.
 
@@ -126,7 +128,7 @@ def test_response_method_may_return_a_bare_performance_array() -> None:
     The sampled shifted square has its minimum at 0.25; omitted physical responses normalize
     to zero columns.
 
-    A missing physical channel has zero columns and retains the performance sample count.
+    Absent physical feasibility measures have zero columns and keep the performance sample count.
     """
 
     class ArrayMapping:
@@ -267,8 +269,8 @@ def test_quantity_workflow_rejects_a_deficit_response() -> None:
 
             Notes
             -----
-            The first coordinate supplies a performance deficit, and the physical deficit channel
-            has zero columns.
+            The first coordinate supplies a performance deficit.
+            Physical feasibility deficits have zero columns.
             """
             return DesignEvaluation(samples[:, :1], np.empty((len(samples), 0)))
 
@@ -306,7 +308,7 @@ def test_quantities_of_interest_restores_fixed_variables_in_batch_mapping() -> N
         """Record full design batches to check fixed-coordinate reconstruction.
 
         No constructor inputs. Retain copied batches in samples. The response method
-        returns the second design coordinate and an empty physical channel.
+        returns the second design coordinate without physical feasibility measures.
         """
 
         def __init__(self) -> None:
@@ -341,8 +343,8 @@ def test_quantities_of_interest_restores_fixed_variables_in_batch_mapping() -> N
 
             Notes
             -----
-            The first coordinate is fixed by the workflow; the physical response channel is empty
-            and metadata is absent.
+            The workflow fixes the first coordinate.
+            Physical feasibility measures and response metadata are absent.
             """
             self.samples.append(samples.copy())
             return samples[:, [1]], np.empty((samples.shape[0], 0)), None
@@ -592,7 +594,7 @@ def test_exact_last_response_cache_remains_independent_of_no_retention() -> None
         return samples**2
 
     def solver(problem: OptimizationProblem, **options: object) -> OptimizationResult:
-        """Consume both mapped channels for the same candidate.
+        """Consume both mapped callbacks for the same candidate.
 
         Parameters
         ----------
@@ -1453,7 +1455,7 @@ def test_initial_all_rejected_score_batch_needs_no_score_reduction(
     """
 
     def model(points: FloatArray) -> tuple[FloatArray, FloatArray]:
-        """Supply rejection through either response group.
+        """Supply rejection through either performance or physical feasibility measures.
 
         Parameters
         ----------
@@ -1467,8 +1469,8 @@ def test_initial_all_rejected_score_batch_needs_no_score_reduction(
 
         Notes
         -----
-        A captured boolean selects which response group contains positive infinity. Either group
-        rejects the complete model row.
+        A captured boolean selects whether performance or physical feasibility measures contain
+        positive infinity. Either occurrence rejects the complete model row.
         """
         failed = np.full((len(points), 1), np.inf)
         usable = np.zeros((len(points), 1))
@@ -1493,8 +1495,8 @@ def test_initial_all_rejected_score_batch_needs_no_score_reduction(
 
             Notes
             -----
-            Both raw response groups keep their submitted row count; positive infinity is retained
-            as rejection rather than scored.
+            The raw performance and physical feasibility measures keep their submitted row count;
+            positive infinity is retained as rejection rather than scored.
             """
             performance, physical = model(points)
             return SimpleNamespace(

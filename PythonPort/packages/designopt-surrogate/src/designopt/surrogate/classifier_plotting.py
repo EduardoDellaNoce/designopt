@@ -48,11 +48,11 @@ class DecisionClassifier(Protocol):
         -------
         array_like
             Finite vector with one score per row or a sample-major matrix of
-            score channels.
+            score columns.
 
         Notes
         -----
-        Each score channel is one output column. Sample-major means one row per design.
+        Each score column is one output column. Sample-major means one row per design.
         """
 
 

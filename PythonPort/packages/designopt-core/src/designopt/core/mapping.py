@@ -106,8 +106,8 @@ def _default_interpolator_factory(
 class MappingResult(ImmutableArrayRecord):
     """Store system measures and optional metadata returned for a design batch.
 
-    A channel is a separate output group: performance or physical feasibility. Each supplied
-    group has one row per design, including groups with no columns. An absent group is ``None``;
+    Performance and physical feasibility each have their own matrix. Each supplied
+    matrix has one row per design, including matrices with no columns. An absent matrix is ``None``;
     an empty matrix still declares its row and column dimensions.
 
     Parameters
@@ -198,19 +198,19 @@ class BottomUpMapping(Protocol):
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class CallableMappingOutput(ImmutableArrayRecord):
-    """Store auxiliary outputs from separate system and physical-feasibility calls.
+class CallableMappingMetadata(ImmutableArrayRecord):
+    """Store auxiliary outputs from separate system and physical feasibility calls.
 
     Parameters
     ----------
-    system_output, physical_feasibility_output : object or None
+    system_function_metadata, physical_feasibility_function_metadata : object or None
         Caller-owned auxiliary values returned by the corresponding supplied function. The
         record does not inspect or copy them. Equality requires the same Python object for
         each value.
     """
 
-    system_output: object | None = field(metadata={"immutable": "opaque"})
-    physical_feasibility_output: object | None = field(metadata={"immutable": "opaque"})
+    system_function_metadata: object | None = field(metadata={"immutable": "opaque"})
+    physical_feasibility_function_metadata: object | None = field(metadata={"immutable": "opaque"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,7 +218,7 @@ class CallableMapping:
     """Call Python functions through the :class:`BottomUpMapping` response interface.
 
     Explicit parameter modes determine how configuration reaches each supplied function.
-    Defaults supply measures when an output group has no supplied function.
+    Defaults supply measures when an output has no supplied function.
 
     A supplied function invoked by the mapping is a callback. It receives the complete sample
     matrix in one call, called vectorized evaluation. Its response must preserve the input row
@@ -381,7 +381,7 @@ class CallableMapping:
             signals. Absent groups remain None. The metadata is the metadata of the converted
             system result: the third tuple entry or the record's metadata, or None for a bare
             array. When the separate feasibility function runs, the metadata is a
-            :class:`CallableMappingOutput` that holds this system metadata and the auxiliary
+            :class:`CallableMappingMetadata` that holds this system metadata and the auxiliary
             output of the feasibility function, or None when it returns a bare array. When the
             system function supplies the feasibility group, or no feasibility source is
             configured, the converted system result is returned unchanged.
@@ -410,14 +410,14 @@ class CallableMapping:
                 return result
             return MappingResult(result.performance, feasibility, result.metadata)
         feasibility_value = self._invoke_feasibility(self.feasibility_function, samples)
-        feasibility, feasibility_output = _coerce_feasibility_result(
+        feasibility, physical_feasibility_prediction_metadata = _coerce_feasibility_result(
             feasibility_value,
             samples.shape[0],
         )
         return MappingResult(
             result.performance,
             feasibility,
-            CallableMappingOutput(result.metadata, feasibility_output),
+            CallableMappingMetadata(result.metadata, physical_feasibility_prediction_metadata),
         )
 
     def _invoke_feasibility(self, function: SystemFunction, samples: FloatArray) -> object:
@@ -472,7 +472,7 @@ def coerce_mapping_result(value: object, n_sample: int, *, finite: bool = False)
     - a tuple ``(performance[, physical_feasibility[, metadata]])`` with one to three entries;
     - a bare array, which is the performance group alone.
 
-    ``None`` marks an absent output group and stays ``None``. Every supplied group follows the
+    ``None`` marks an absent output and stays ``None``. Every supplied group follows the
     shape rule of :func:`~designopt.core.arrays.as_output_group`. For example, an empty vector,
     such as ``[]``, becomes an ``(n_sample, 0)`` matrix: the group has no columns.
     :func:`~designopt.core.evaluation.coerce_evaluation` applies the same rule to deficits.
@@ -730,12 +730,12 @@ class Predictor(Protocol):
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class SurrogateMappingOutput(ImmutableArrayRecord):
+class SurrogateMappingMetadata(ImmutableArrayRecord):
     """Store auxiliary prediction results and skipped-prediction masks of a surrogate mapping.
 
     Parameters
     ----------
-    performance_output, physical_feasibility_output : object or None
+    performance_prediction_metadata, physical_feasibility_prediction_metadata : object or None
         Caller-owned model results for the predicted designs only, stored alongside their
         converted mean arrays. ``None`` for an absent model, or when the trusted range of the
         model skipped every design. The record does not inspect or copy them. Each result
@@ -746,15 +746,17 @@ class SurrogateMappingOutput(ImmutableArrayRecord):
         trusted range. ``None`` for an absent model.
     """
 
-    performance_output: object | None = field(metadata={"immutable": "opaque"})
-    physical_feasibility_output: object | None = field(metadata={"immutable": "opaque"})
+    performance_prediction_metadata: object | None = field(metadata={"immutable": "opaque"})
+    physical_feasibility_prediction_metadata: object | None = field(
+        metadata={"immutable": "opaque"}
+    )
     performance_prediction_skipped: BoolArray | None = None
     physical_feasibility_prediction_skipped: BoolArray | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class SurrogateMapping:
-    """Predict system measures using separate performance and physical-feasibility models.
+    """Predict system measures using separate performance and physical feasibility models.
 
     A missing model uses its configured default. Prediction means become measure matrices. A
     surrogate estimates system responses instead of evaluating the original system calculation.
@@ -777,7 +779,7 @@ class SurrogateMapping:
         applies. Only designs inside the box, bounds included, reach that model. Infinite
         bounds are allowed; NaN is not. A box with a lower bound above its upper bound, such
         as ``[inf; -inf]``, contains no design. ``None`` (default) predicts every design.
-        The range applies only to a response group that has a model.
+        The range applies only to a measure matrix that has a model.
 
     Raises
     ------
@@ -840,7 +842,7 @@ class SurrogateMapping:
     def response(self, design_sample: FloatArray) -> MappingResult:
         """Return predicted or default performance and feasibility measures for each design sample.
 
-        For each response group with a model, the mapping runs four steps:
+        For each measure matrix with a model, the mapping runs four steps:
 
         1. Mark the designs inside the trusted range of the model, or every design without a
            range. This step uses only the design coordinates.
@@ -858,7 +860,7 @@ class SurrogateMapping:
         -------
         MappingResult
             Finite predicted or default measures, with ``+inf`` rows for designs outside a
-            trusted range. The metadata is a :class:`SurrogateMappingOutput` with the model
+            trusted range. The metadata is a :class:`SurrogateMappingMetadata` with the model
             outputs and the skipped-prediction masks. An absent model with an absent default
             leaves its measure group unavailable.
 
@@ -878,26 +880,30 @@ class SurrogateMapping:
         evaluates the design with high fidelity.
         """
         samples = as_samples(design_sample)
-        performance, performance_output, performance_skipped = self._prediction_or_default(
-            self.performance_model,
-            self.default_performance,
-            self.performance_trusted_range,
-            samples,
-            "performance",
+        performance, performance_prediction_metadata, performance_skipped = (
+            self._prediction_or_default(
+                self.performance_model,
+                self.default_performance,
+                self.performance_trusted_range,
+                samples,
+                "performance",
+            )
         )
-        feasibility, feasibility_output, feasibility_skipped = self._prediction_or_default(
-            self.feasibility_model,
-            self.default_feasibility,
-            self.feasibility_trusted_range,
-            samples,
-            "physical_feasibility",
+        feasibility, physical_feasibility_prediction_metadata, feasibility_skipped = (
+            self._prediction_or_default(
+                self.feasibility_model,
+                self.default_feasibility,
+                self.feasibility_trusted_range,
+                samples,
+                "physical_feasibility",
+            )
         )
         return MappingResult(
             performance,
             feasibility,
-            SurrogateMappingOutput(
-                performance_output,
-                feasibility_output,
+            SurrogateMappingMetadata(
+                performance_prediction_metadata,
+                physical_feasibility_prediction_metadata,
                 performance_skipped,
                 feasibility_skipped,
             ),
@@ -911,7 +917,7 @@ class SurrogateMapping:
         samples: FloatArray,
         name: str,
     ) -> tuple[FloatArray | None, object | None, BoolArray | None]:
-        """Predict one response group inside its trusted range, or repeat its default.
+        """Predict one measure matrix inside its trusted range, or repeat its default.
 
         Parameters
         ----------
@@ -1381,7 +1387,7 @@ class FunctionalDesignMapping(Protocol):
         Returns
         -------
         MappingResponse
-            One measure row per functional design in each supplied output group, in one of
+            One measure row per functional design in each supplied output, in one of
             the forms that :func:`coerce_mapping_result` accepts.
         """
 
@@ -1586,7 +1592,7 @@ class ContinuousVariableMapping:
         system_function : FunctionalDesignMapping or callable
             Evaluate a batch of functional designs. Each design is a tuple containing one
             generated interpolation function per functional variable. Return one measure
-            row per design in each supplied output group, as described by
+            row per design in each supplied output, as described by
             :class:`FunctionalDesignMapping`.
         base_variable_bounds : array_like
             Finite, ordered location bounds (lower <= upper) of shape ``(2,

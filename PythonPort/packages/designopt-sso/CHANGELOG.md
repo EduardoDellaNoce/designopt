@@ -10,9 +10,9 @@ SSO searches for regions of acceptable designs instead of one optimum. Import it
   The `rng` keyword is the only source of randomness, and the result records the initial generator state.
 - Component SSO: `optimize_components` returns one region per component of a `ComponentLayout`.
   The candidate regions are bounding boxes, convex hulls, corner-removal regions, planar regions, and analytical regions.
-- Evaluator adapters: `MappingEvaluator`, `CompositeDesignEvaluator`, `MultiFidelityEvaluator`,
+- Evaluator adapters: `MappingEvaluator`, `MultiFidelityEvaluator`,
   `FastForwardEvaluator`, and `CompensationEvaluator` implement the core `DesignEvaluator` protocol.
-  `ModelWorkPolicy` caps the actual model rows of one operation.
+  Per-design evaluation metadata retains compensation costs and multifidelity decisions.
 - Result signals: `termination_reasons` keeps every triggered reason in priority order.
   `estimate_solution_space_purity` checks a returned region with fresh samples and reports a Wilson interval.
 - Batch studies: `run_batch`, `designopt.sso.batch.batch_sso_stochastic_analysis`, and `iter_batch_sso_stochastic_analysis`
@@ -30,3 +30,17 @@ SSO searches for regions of acceptable designs instead of one optimum. Import it
   The supported numeric domain is ordinary engineering magnitudes in double precision.
 
 The [README](README.md) states the method, the options, the result signals, and the resource limits.
+
+### Evaluation records, styles, and names
+
+- Remove the shared model-work ledger, its public policy/summary/error classes, and `model_work` options and result fields.
+  Evaluated-design budgets remain. `save_evaluation_metadata` retains per-design compensation costs and multifidelity decisions.
+- Name evaluation records `*EvaluationMetadata` and retained fields `evaluation_metadata`.
+  Compensation records now keep full designs, deficits, execution status, and the base evaluation metadata.
+  Compensation options name valid initial designs, invalid closest starts, A-space order starts, and deficit weights directly.
+- Rename projection styles to `valid_options` and X-Ray styles to `plot_options_valid`.
+  Projection legends say "Valid design" when physical feasibility requirements exist, and "Good design" otherwise.
+  Compact projections retain the requirement-layout flag, so their legend does not depend on retained raw arrays.
+  CSV classifications now distinguish `Valid`, `Bad`, `PhysicallyInfeasible`, and `Rejected`; `is_valid` records the full valid-design rule.
+- Rename `XRayWorkPlan.numeric_channel_layout` to `numeric_array_layout`.
+- Explain the different fractions used for optimizer box measures, trimming candidates, and final leanness.

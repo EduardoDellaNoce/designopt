@@ -1,7 +1,9 @@
 """Generate design samples within a box using an explicit random generator.
 
 Methods include uniform, Latin-hypercube, full-factorial, and hybrid hit-and-run sampling. A
-region predicate can restrict feasible samples. Iteration budgets bound candidate work; the
+region predicate can restrict samples. Here, feasible means inside the box and accepted by
+the region predicate. Sampling evaluates no performance or physical feasibility requirements.
+Iteration budgets bound candidate work; the
 optional proposal limit and chain-step budget state hard work limits. Each
 sampling method uses its own geometric construction or random rule for moving from the current
 point to the next point.
@@ -880,7 +882,10 @@ def point_hit_and_run_sample(
     region_criterion: RegionCriterion | None = None,
     options: HitAndRunOptions | None = None,
 ) -> FloatArray:
-    """Sample a feasible box region with a hybrid hit-and-run and adaptive ball-walk chain.
+    """Sample a box region with a hybrid hit-and-run and adaptive ball-walk chain.
+
+    Here, feasible means inside the box and accepted by the region criterion. This sampler
+    evaluates no performance or physical feasibility requirements.
 
     Alternate bounded directional moves with local shell proposals. Acceptance-rate feedback
     adjusts the ball radius within the configured bounds.

@@ -5,6 +5,8 @@ Inside the supported domain, three-point formulas keep analytic accuracy at engi
 Bounded stencils never evaluate a callback outside its box or along a fixed coordinate.
 Outside the domain, a stencil or a derivative raises ValueError that names the design variable.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """

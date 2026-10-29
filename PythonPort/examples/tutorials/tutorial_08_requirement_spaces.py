@@ -10,18 +10,26 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+from pathlib import Path
+
 import numpy as np
 
 from designopt.core.evaluation import RequirementSpace, requirement_space_labels
+from designopt.core.io import RunArchive
 
 
-def run() -> dict[str, tuple[np.ndarray, np.ndarray]]:
+def run(*, results_folder: str | Path | None = None) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """Return acceptable and useful labels for every performance-feasibility combination.
-
-    No inputs.
 
     Apply each Omega rule to the same four controlled designs.
     The shared inputs make changes in label-combination policy directly visible.
+
+    Parameters
+    ----------
+    results_folder : str or pathlib.Path, optional
+        Parent of a new timestamped run folder with a console log. No files are
+        written by this option when omitted. Source files are never copied.
 
     Returns
     -------
@@ -48,11 +56,19 @@ def run() -> dict[str, tuple[np.ndarray, np.ndarray]]:
     They remain not useful, so they do not support useful geometry or its measure.
     The rule changes labels; it does not change responses or prove physical feasibility.
     """
-    good = np.array([True, True, False, False])
-    feasible = np.array([True, False, True, False])
-    return {
-        space.value: requirement_space_labels(space, good, feasible) for space in RequirementSpace
-    }
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("tutorial_08_requirement_spaces", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}", flush=True)
+        good = np.array([True, True, False, False])
+        feasible = np.array([True, False, True, False])
+        return {
+            space.value: requirement_space_labels(space, good, feasible)
+            for space in RequirementSpace
+        }
 
 
 if __name__ == "__main__":

@@ -247,6 +247,8 @@ class XRayController:
     # Window state that only the controller methods use.
     _figure: Figure | None = field(init=False, default=None, repr=False)
     _status_artist: Text | None = field(init=False, default=None, repr=False)
+    _freshness_artist: Text | None = field(init=False, default=None, repr=False)
+    _discard_hint_artist: Text | None = field(init=False, default=None, repr=False)
     _boundary_lines: dict[Line2D, _Boundary] = field(init=False, default_factory=dict, repr=False)
     _boundary_patches: dict[Rectangle, _Boundary] = field(
         init=False, default_factory=dict, repr=False
@@ -488,6 +490,7 @@ class XRayController:
                 # session keeps its earlier projections.
                 self.last_error = error
         projections = self.runtime.projections
+        self._update_freshness_notice()
         drawn_result = self.runtime.projection_result
         rendered = True
         projection_map = {item.dimensions: item for item in projections}
@@ -524,9 +527,9 @@ class XRayController:
                 )
         if self.last_error is None:
             if projections and not self.runtime.is_current("projection"):
-                self._set_status("Cached projections are stale; refresh before saving")
+                self._set_status("Plot update required before saving", warning=True)
             else:
-                self._set_status(f"{len(projections)} projections ready")
+                self._set_status(f"Plot completed: {len(projections)} projections ready")
         else:
             self._set_status(str(self.last_error), error=True)
         try:
@@ -793,6 +796,10 @@ class XRayController:
         the controller calls after an event is a callback. The row arrays are defensive
         copies: editing a returned row cannot change retained selection data.
 
+        Show model response and physical feasibility as separate states. A model rejection
+        has no physical feasibility classification because the model gave no response.
+        Zero physical deficit columns mean that physical feasibility is not required.
+
         Parameters
         ----------
         pair : tuple[int, int]
@@ -830,7 +837,7 @@ class XRayController:
         row = int(np.argmin(distance))
         selected = cast(np.ndarray, projection.samples[row].copy())
         self.runtime.selected_values = selected.copy()
-        metadata = projection.evaluator_output
+        metadata = projection.evaluation_metadata
         quantities: dict[str, object] = {}
         for name in ("performance_measure", "physical_feasibility_measure"):
             values = (
@@ -868,6 +875,18 @@ class XRayController:
             text += "\n" + prefix + ": " + ", ".join(shown_quantities)
         if values.size > 2:
             text += f" (+{values.size - 2} quantities)"
+        rejected = projection.model_rejected
+        response_status = (
+            "unavailable" if rejected is None else "rejected" if rejected[row] else "available"
+        )
+        physical_deficit = projection.physical_feasibility_deficit
+        if response_status == "rejected" or physical_deficit is None:
+            physical_status = "unavailable"
+        elif physical_deficit.shape[1] == 0:
+            physical_status = "not required"
+        else:
+            physical_status = "feasible" if np.all(physical_deficit[row] <= 0) else "infeasible"
+        text += f"\nModel response: {response_status}; Physical feasibility: {physical_status}"
         self._set_status(text)
         for callback in self.selection_callbacks:
             callback(selected.copy())
@@ -975,6 +994,7 @@ class XRayController:
         redraw the cached projections. Projection freshness remains independent: removing a
         historical optimizer result permits a combined export only when the retained
         projections themselves are current.
+        If no optimization result is stored, show a warning and keep the current display.
 
         Returns
         -------
@@ -982,11 +1002,16 @@ class XRayController:
             No return value.
         """
         if self.active_job is not None:
-            self._set_status("Wait for the active job before discarding optimization", error=True)
+            self._set_status("Wait for the active job before discarding optimization", warning=True)
+            return
+        if self.runtime.optimization_result is None:
+            self._set_status("Nothing discarded: no optimization result is stored", warning=True)
+            self.figure.canvas.draw_idle()
             return
         self.runtime.discard_optimization()
         self.refresh(evaluate=False)
-        self._set_status("Previous optimization discarded; current projections preserved")
+        self._set_status("Optimization result discarded: current box and projections preserved")
+        self.figure.canvas.draw_idle()
 
     def _admit_save_canvases(self) -> None:
         """Validate the size and resolution of every export image of a save before writing.
@@ -1198,6 +1223,8 @@ class XRayController:
         self.sliders = ()
         self.qoi_checkboxes = None
         self._status_artist = None
+        self._freshness_artist = None
+        self._discard_hint_artist = None
         self._active_drag = None
         self._drag_axes = None
 
@@ -1368,7 +1395,7 @@ class XRayController:
             self._active_job = None
             self._set_background_controls(True)
             if isinstance(event, XRayJobCancelled):
-                self._set_status("Background job cancelled")
+                self._set_status("Background job cancelled", warning=True)
             elif isinstance(event, XRayJobTimedOut):
                 self.last_error = TimeoutError(
                     f"Background job exceeded {event.timeout_seconds:g} seconds; "
@@ -1384,13 +1411,14 @@ class XRayController:
                     self.domain.identity,
                     self.domain.revision,
                 ):
-                    self._set_status("Discarded stale background result")
+                    self._set_status("Discarded stale background result", warning=True)
                 else:
                     try:
                         self._apply_background_result(result)
                     except Exception as error:
                         self.last_error = error
                         self._set_status(str(error), error=True)
+            self._update_freshness_notice()
             self.figure.canvas.draw_idle()
 
     def _apply_background_result(
@@ -1502,7 +1530,7 @@ class XRayController:
         self.figure.subplots_adjust(
             left=0.07,
             right=0.98,
-            top=0.92,
+            top=0.86,
             bottom=control_height + 0.07,
             wspace=0.25,
             hspace=0.28,
@@ -1513,7 +1541,8 @@ class XRayController:
             axes.set_axis_off()
         if not pairs:
             flat[0].text(0.5, 0.5, "At least two variables are needed for projections", ha="center")
-        self._status_artist = self.figure.text(0.07, 0.96, "", fontsize=9, va="top")
+        self._freshness_artist = self.figure.text(0.07, 0.995, "", fontsize=8, va="top", wrap=True)
+        self._status_artist = self.figure.text(0.07, 0.94, "", fontsize=9, va="top", wrap=True)
         self._build_controls(control_height)
         self.figure.canvas.mpl_connect("button_press_event", self._on_mouse_press)
         self.figure.canvas.mpl_connect("close_event", self._on_close_event)
@@ -1744,14 +1773,34 @@ class XRayController:
                 ("edit", "Edit [E]", open_design_editor_event),
                 ("variables", "Variables >", page_variables_event),
                 ("quantities", "QoIs >", page_quantities_event),
-                ("discard_optimization", "Discard opt.", discard_optimization_event),
+                (
+                    "discard_optimization",
+                    "Discard\noptimization\nresult",
+                    discard_optimization_event,
+                ),
             )
         ):
-            axis = self.figure.add_axes((0.55 + index * 0.11, 0.005, 0.105, 0.035))
+            axis = self.figure.add_axes((0.12 + index * 0.22, 0.005, 0.20, 0.05))
             button = Button(axis, label)
-            button.label.set_fontsize(9)
+            button.label.set_fontsize(7 if name == "discard_optimization" else 9)
             button.on_clicked(editor_callback)
             self.buttons[name] = button
+            if name == "discard_optimization":
+                button.label.set_linespacing(0.9)
+                button.label.set_verticalalignment("center")
+                self._discard_hint_artist = axis.annotate(
+                    "Remove the optimization result and its input record.\n"
+                    "Keep the current box, samples, and evaluations.",
+                    xy=(1, 1),
+                    xytext=(0, 6),
+                    textcoords="offset points",
+                    ha="right",
+                    va="bottom",
+                    fontsize=8,
+                    bbox={"boxstyle": "round", "facecolor": "lightyellow", "edgecolor": "0.5"},
+                    visible=False,
+                    annotation_clip=False,
+                )
         # The sliders did not draw during construction (see _QuietRangeSlider). One request
         # shows all new controls.
         self.figure.canvas.draw_idle()
@@ -1807,7 +1856,7 @@ class XRayController:
         Notes
         -----
         :func:`designopt.sso.plotting.plot_projection` decides which rows are physically
-        infeasible, violate a requirement, are model rejected, or are good, so the window and
+        infeasible, violate a requirement, are model rejected, or are valid, so the window and
         the library plots apply one rule. The domain plot options style the categories.
         Model-rejected rows use the bad-sample options.
 
@@ -1837,7 +1886,7 @@ class XRayController:
             requirement_labels=labels,
             plot_intervals=False,
             plot_solution_box=False,
-            good_options=self.domain.plot_options_good,
+            valid_options=self.domain.plot_options_valid,
             bad_options=self.domain.plot_options_bad,
             infeasible_options=self.domain.plot_options_physically_infeasible,
             fix_navigation=False,
@@ -2191,6 +2240,7 @@ class XRayController:
         Apply the symmetric rule to an upper bound. These limits preserve interval ordering and
         containment while the pointer moves. Motion redraws geometry; release requests model
         work. ``event`` is the mouse motion; motion outside the drag axes is ignored.
+        A pointer over Discard optimization result shows the action's explanation.
 
         Parameters
         ----------
@@ -2203,6 +2253,13 @@ class XRayController:
             No return value.
         """
 
+        hint = self._discard_hint_artist
+        discard = self.buttons.get("discard_optimization")
+        if hint is not None and discard is not None:
+            visible = event.inaxes is discard.ax and self._active_drag is None
+            if visible != hint.get_visible():
+                hint.set_visible(visible)
+                self.figure.canvas.draw_idle()
         boundary = self._active_drag
         if boundary is None or event.inaxes is not self._drag_axes:
             return
@@ -2293,19 +2350,47 @@ class XRayController:
                 patch.set_x(value - patch.get_width() / 2.0)
             else:
                 patch.set_y(value - patch.get_height() / 2.0)
+        self._update_freshness_notice()
         self.figure.canvas.draw_idle()
 
-    def _set_status(self, message: str, *, error: bool = False) -> None:
-        """Render status text in the normal or error color.
+    def _update_freshness_notice(self) -> None:
+        """Show whether current inputs changed since the last retained plot update.
 
-        ``message`` replaces the status text. ``error=True`` draws it in the error color.
+        No explicit inputs. Read the session's projection configuration evidence and
+        update the persistent text. Return None. An unchanged opaque model remains
+        unverifiable because its hidden inputs cannot be inspected.
+        """
+        status = self.runtime.result_configuration_status("projection")
+        if not status["producing_inputs_available"]:
+            message = "No plot update is available. Press Update plot to evaluate the inputs."
+        elif status["inputs_changed"]:
+            message = (
+                "Inputs changed since the last plot update. Press Update plot to evaluate them."
+            )
+        elif not status["inputs_match"]:
+            message = "Inputs of the last plot update cannot be checked. Press Update plot."
+        else:
+            message = "Inputs unchanged since the last plot update."
+            if not status["provenance_verifiable"]:
+                message += " Changes inside the model cannot be checked."
+        artist = cast(Text, self._freshness_artist)
+        artist.set_text(message)
+        artist.set_color("darkorange" if status["inputs_changed"] else "black")
+
+    def _set_status(self, message: str, *, error: bool = False, warning: bool = False) -> None:
+        """Render the last outcome, using red for errors and dark orange for warnings.
+
+        ``message`` replaces the status text. An error takes precedence over a warning.
+        Neither outcome opens a dialog, so hidden and visible windows report the same way.
 
         Parameters
         ----------
         message : str
             Replacement status text.
         error : bool, optional
-            True uses the error color; False uses the ordinary status color.
+            True adds an Error prefix and uses red text.
+        warning : bool, optional
+            True adds a Warning prefix and uses dark orange text when error is False.
 
         Returns
         -------
@@ -2314,8 +2399,9 @@ class XRayController:
         """
 
         artist = cast(Text, self._status_artist)
-        artist.set_text(message)
-        artist.set_color("C3" if error else "black")
+        prefix = "Error: " if error else "Warning: " if warning else ""
+        artist.set_text(prefix + message)
+        artist.set_color("red" if error else "darkorange" if warning else "black")
 
     def _sync_qoi_checkboxes(self) -> None:
         """Copy domain requirement flags into the visible quantity-of-interest (QoI) checkboxes.

@@ -41,6 +41,8 @@ A later denial, including one in the final stationarity check, keeps the last ac
 its objective, residuals, history, and counts. A denied stationarity check is not convergence
 evidence, so the claimed CONVERGED status becomes ``MAX_EVALUATIONS``.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -597,7 +599,8 @@ def _constrained_result(
             # An unverified claim is not convergence evidence: report the budget stop.
             status = OptimizationStatus.MAX_EVALUATIONS
             message = (
-                f"The stopping rule passed, but the evaluation budget denied a {error.channel} "
+                "The stopping rule passed, but the evaluation budget denied a "
+                f"{error.callback_kind} "
                 f"batch of {error.requested_rows} rows of the stationarity check; the result "
                 "keeps the last accepted design."
             )

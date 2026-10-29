@@ -202,7 +202,7 @@ The classifier boundary and training-data plots accept this adapter directly.
 The SVM classifier uses a uniform class prior and weighted standardization.
 It normalizes the observation weights so each class has the same total weight, and it standardizes each design column with the weighted mean and weighted standard deviation of these weights.
 A column without spread is only centered. An exactly constant column gets its constant as the center and the scale 1, so rounding in the weighted mean cannot produce a tiny scale that magnifies query changes. The adapter stores `center` and `scale` and applies them before every prediction, so callers pass original coordinates.
-The same class weights set the per-observation box constraints, so a rare feasible class is not absorbed by the common class. With unit weights this equals scikit-learn `class_weight="balanced"`.
+The same class weights set the per-observation box constraints, so a rare requirement-satisfying class retains its influence. With unit weights this equals scikit-learn `class_weight="balanced"`.
 Both fitting paths use the radial basis function (RBF) kernel `exp(-gamma * ||u - v||**2)` with the explicit `gamma = 1 / s**2` for kernel scale `s`.
 The kernel acts on the standardized designs `u` and `v`, so `s` and a `gamma` option are in units of the column standard deviation, not in design units.
 The default scale `s = sqrt(d)` for `d` design variables keeps typical kernel values of order one as the dimension grows.
@@ -231,7 +231,7 @@ These classifier controls affect fitted boundaries; they do not certify accuracy
 Active learning selects new designs from model predictions before invoking the expensive response evaluator.
 After evaluation, workflows append accepted observations and update or refit the model.
 Bottom-up mappings return the result forms of the [core result contract](../designopt-core/README.md#evaluator-and-mapping-results).
-Mapping routes use `measure_choice` to select the response group that the model learns.
+Mapping routes use `measure_choice` to select the measures that the model learns.
 The other group and the mapping metadata remain available in the result.
 
 ### Selection rules
@@ -246,7 +246,7 @@ Each route selects designs by its own rule and returns its own result record:
 | `train_svm_active` | Up to `number_new_samples_per_iteration` candidates nearest the classifier decision boundary | `SvmActiveLearningResult` |
 
 Limit routes rank predicted response boundaries with a configurable acquisition score.
-The default `gaussian_misclassification_acquisition` scores each output as `k*sigma - d`.
+The default `gaussian_straddle_acquisition` scores each output as `k*sigma - d`.
 Here `k` is the exploration factor, `sigma` is predictive standard deviation, and `d` is nearest-boundary distance.
 Distance uses the absolute difference between the predicted mean and its nearest finite response limit.
 The design score is the largest output score. An output without finite limits contributes `k*sigma`.
@@ -270,9 +270,9 @@ If a round's pool contains no eligible design, a retry draws `max(C, min(10 * C,
 This keeps the retry pool within an estimated 512 MiB. The result's effective options record the retry count.
 If the retry pool also holds no novel design, the run stops with `no_novel_designs`.
 
-The result's `predicate`, a `ClassificationPredicate`, records the response channel and the normalized limits that labeled the data.
+The result's `predicate`, a `ClassificationPredicate`, records the selected measures and the normalized limits that labeled the data.
 A resumed run with `initial_model` requires `resume_predicate`, usually the earlier `predicate`.
-The run raises `ValueError` before any sampling or evaluation when the channel or the limits differ.
+The run raises `ValueError` before any sampling or evaluation when the selected measures or the limits differ.
 Limits are compared after NaN becomes infinity and after broadcasting to a common width, so a scalar limit equals a vector of equal values.
 Labels from two feasibility rules would make the classifier answer neither question.
 
@@ -450,7 +450,7 @@ Each sampler owns its settings.
 Bind a setting in the route options, for example `sampling_limits_options={"acquisition_parameters": {"ExplorationFactor": 0.8}}`.
 A custom regional sampler receives `(model, design_space, measure_index, lower_limit, upper_limit)` and the keywords `rng`, `evaluation_ledger`, and `allow_repeated_evaluations`.
 
-The regression trainers accept signed infinity in the selected response group as a rejected design, for example after a failed analysis.
+The regression trainers accept signed infinity in the selected measures as a rejected design, for example after a failed analysis.
 Such a row gives no regression information, but its rejection is an expected result, not malformed data.
 The trainer evaluates, counts, and records it and adds it to the evaluation ledger; the complete-row filter of the model fit or update leaves it out.
 The result `design_samples` and `measures` of the Bayesian and top-down trainers are the rows that the final model fitted; `train_active` keeps every evaluated row in evaluation order.

@@ -34,7 +34,7 @@ from designopt.surrogate import (
     Prediction,
     SnapshotMode,
     TopDownActiveLearningResult,
-    gaussian_misclassification_acquisition,
+    gaussian_straddle_acquisition,
     sample_limit_random,
     train_top_down,
     train_top_down_mapping,
@@ -900,10 +900,8 @@ def test_limit_strategy_selected_output_preserves_named_latent_uncertainty() -> 
     strategy = LimitCandidateStrategy(
         number_candidates=2,
         sampler=lambda box, count, rng: np.array([[0.25], [0.75]]),
-        acquisition_function=lambda prediction, lower, upper, factor: (
-            gaussian_misclassification_acquisition(
-                prediction, lower, upper, 1.0, uncertainty_kind="latent"
-            )
+        acquisition_function=lambda prediction, lower, upper, factor: gaussian_straddle_acquisition(
+            prediction, lower, upper, 1.0, uncertainty_kind="latent"
         ),
     )
     model = DecreasingUncertainty().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
@@ -966,10 +964,8 @@ def test_direct_candidate_strategies_request_latent_gp_acquisition_quantity() ->
     limit = LimitCandidateStrategy(
         sampler=lambda box, count, rng: starts,
         number_candidates=2,
-        acquisition_function=lambda prediction, lower, upper, factor: (
-            gaussian_misclassification_acquisition(
-                prediction, lower, upper, factor, uncertainty_kind="latent"
-            )
+        acquisition_function=lambda prediction, lower, upper, factor: gaussian_straddle_acquisition(
+            prediction, lower, upper, factor, uncertainty_kind="latent"
         ),
     )
     assert np.all(request.design_space.classify(limit(request).designs)[0])
@@ -1345,7 +1341,7 @@ def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping
 
     Notes
     -----
-    Regression: Prevent mapping initialization from losing selected channels, option precedence, or
+    Regression: Prevent mapping initialization from losing selected measures, option precedence, or
     trace metadata.
     """
     mapping = RecordingMapping()
@@ -1483,7 +1479,7 @@ def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping
     assert_allclose(result.measures, [[0.6], [0.5]])
     assert result.measure_choice == "physical-feasibility"
     assert result.model_type == "point-prediction"
-    assert result.iterations[0].mapping_metadata == {"designs": [[0.5]]}
+    assert result.iterations[0].response_metadata == {"designs": [[0.5]]}
     assert_allclose(result.iterations[0].performance, [[0.5]], rtol=1e-12, atol=1e-12)
 
 
@@ -1665,7 +1661,7 @@ def test_top_down_mapping_deduplicates_all_sampling_batches() -> None:
     Notes
     -----
     Regression: Prevent overlapping regional batches from evaluating duplicate designs or
-    misaligning mapping channels.
+    misaligning mapping measures.
     """
     mapping = RecordingMapping()
 

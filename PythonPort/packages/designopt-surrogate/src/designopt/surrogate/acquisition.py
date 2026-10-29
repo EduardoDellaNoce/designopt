@@ -62,8 +62,8 @@ class AcquisitionOptimizationResult(ImmutableArrayRecord):
     -----
     Acquisition is the score used to rank proposed designs. Its negative converts
     maximization into minimization.
-    Convergence records whether the optimizer met its convergence criteria. A valid bounded
-    design does not require convergence.
+    Convergence records whether the optimizer met its convergence criteria. A finite candidate
+    inside the bounds does not require convergence.
     The record prevents field reassignment and stores independent, read-only arrays.
     This makes its numeric results immutable through ordinary record access.
     """

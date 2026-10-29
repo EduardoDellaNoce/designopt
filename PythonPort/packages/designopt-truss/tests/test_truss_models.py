@@ -466,9 +466,10 @@ def test_thin_tube_cancellation_does_not_erase_mass() -> None:
 
 
 @pytest.mark.parametrize("rows", [0, 1])
-def test_supplied_falsy_material_has_its_own_retained_channel(rows: int) -> None:
+def test_supplied_falsy_material_has_its_own_retained_deficit(rows: int) -> None:
     """Verify supplied feasibility functions contribute output groups for empty and populated
-    batches. Each separate output group is a channel, including when its row count is zero.
+    batches. The material deficit stays separate from the tube geometry deficits,
+    including for zero rows.
 
     Parameters
     ----------
@@ -847,7 +848,7 @@ def test_mixed_movable_truss_batch_rejects_only_bad_geometry() -> None:
     -----
     The second design collapses the free node onto the support. The third leaves a mechanism. Both
     rejected rows have +inf performance. A lower-only performance limit, here a minimum, counts +inf
-    as satisfied. The structural-rejection column is a physical-feasibility deficit, so its +inf
+    as satisfied. The structural-rejection column is a physical feasibility deficit, so its +inf
     rejects these rows for every performance-limit direction.
 
     Regression: Prevent collapsed or mechanism rows from passing lower-only performance

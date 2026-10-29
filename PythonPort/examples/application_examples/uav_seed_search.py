@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -32,6 +33,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from designopt.core import DesignEvaluation, DesignEvaluator, coerce_evaluation
 from designopt.core.arrays import ImmutableArrayRecord, as_float_array, as_samples
+from designopt.core.io import RunArchive
 from designopt.point import (
     Bounds,
     NonlinearConstraints,
@@ -43,7 +45,7 @@ from designopt.point import (
 # The package root exports the SciPy adapter functions; their options records stay in the
 # adapters module, as the designopt-point README states.
 from designopt.point.adapters import ScipyMinimizeOptions
-from designopt.sso import MappingEvaluationOutput, MappingEvaluator
+from designopt.sso import MappingEvaluationMetadata, MappingEvaluator
 
 if TYPE_CHECKING or __package__:
     from .quadrotor_uav import quadrotor_uav_model
@@ -269,7 +271,7 @@ def uav_variant_evaluator(
     -------
     MappingEvaluator
         Evaluator whose ``evaluate`` method returns performance deficits, physical
-        deficits, and the raw measures in its :class:`MappingEvaluationOutput` metadata.
+        deficits, and the raw measures in its :class:`MappingEvaluationMetadata` metadata.
 
     Raises
     ------
@@ -326,7 +328,7 @@ def bridged_deficits(evaluation: DesignEvaluation) -> FloatArray:
     ----------
     evaluation : DesignEvaluation
         Evaluation of quadrotor designs. Its metadata must be a
-        :class:`MappingEvaluationOutput` whose first performance measure is thrust-to-weight.
+        :class:`MappingEvaluationMetadata` whose first performance measure is thrust-to-weight.
         The third performance deficit must be the speed deficit. This is the column order of
         :func:`quadrotor_uav_model`.
 
@@ -338,7 +340,7 @@ def bridged_deficits(evaluation: DesignEvaluation) -> FloatArray:
     Raises
     ------
     TypeError
-        If the metadata is not a :class:`MappingEvaluationOutput`.
+        If the metadata is not a :class:`MappingEvaluationMetadata`.
     ValueError
         If the evaluation has fewer than three performance deficits or no performance measure.
 
@@ -358,8 +360,8 @@ def bridged_deficits(evaluation: DesignEvaluation) -> FloatArray:
     """
 
     output = evaluation.metadata
-    if not isinstance(output, MappingEvaluationOutput):
-        raise TypeError("evaluation metadata must be a MappingEvaluationOutput")
+    if not isinstance(output, MappingEvaluationMetadata):
+        raise TypeError("evaluation metadata must be a MappingEvaluationMetadata")
     performance = np.array(evaluation.performance_deficit, dtype=np.float64)
     if performance.shape[1] < 3 or output.performance_measure.shape[1] < 1:
         raise ValueError("the evaluation must hold the quadrotor performance columns")
@@ -560,7 +562,7 @@ def uav_seed_search(
     Parameters
     ----------
     evaluator : DesignEvaluator
-        Deficit evaluator. The default repair reads its :class:`MappingEvaluationOutput`
+        Deficit evaluator. The default repair reads its :class:`MappingEvaluationMetadata`
         metadata in the :func:`quadrotor_uav_model` column order (thrust-to-weight first,
         speed third); see :func:`bridged_deficits`.
     lower, upper : array_like of shape (d,)
@@ -671,7 +673,11 @@ def uav_seed_search(
     )
 
 
-def run(*, feasibility_data_folder: Path | None = None) -> tuple[UavSeedSearchResult, ...]:
+def run(
+    *,
+    feasibility_data_folder: Path | None = None,
+    results_folder: str | Path | None = None,
+) -> tuple[UavSeedSearchResult, ...]:
     """Check the stored starting design of each product and repair the ones that fail.
 
     Each product gets one attempt from its stored starting design and needs one seed. The
@@ -681,6 +687,10 @@ def run(*, feasibility_data_folder: Path | None = None) -> tuple[UavSeedSearchRe
     ----------
     feasibility_data_folder : pathlib.Path, optional
         Alternate catalogue folder, passed to :func:`quadrotor_uav_model`.
+
+    results_folder : str | pathlib.Path | None, default=None
+        Optional run root. A timestamped ``uav_seed_search`` folder records console output.
+        None creates no files. The console prints the run folder when one is created.
 
     Returns
     -------
@@ -693,30 +703,41 @@ def run(*, feasibility_data_folder: Path | None = None) -> tuple[UavSeedSearchRe
     to the logger of this module.
     """
 
-    problem = uav_problem()
-    results: list[UavSeedSearchResult] = []
-    for variant, name in enumerate(problem.variant_names):
-        _LOGGER.info("Checking the stored starting design of product %s", name)
-        evaluator = uav_variant_evaluator(
-            problem, variant, feasibility_data_folder=feasibility_data_folder
-        )
-        result = uav_seed_search(
-            evaluator,
-            problem.design_lower,
-            problem.design_upper,
-            maximum_attempts=1,
-            number_seeds=1,
-            initial_samples=problem.initial_designs[variant : variant + 1],
-        )
-        _LOGGER.info(
-            "Product %s: %d seed(s) after %d attempt(s) in %.2f s",
-            name,
-            result.accepted,
-            result.attempts,
-            result.elapsed_seconds,
-        )
-        results.append(result)
-    return tuple(results)
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive(folder_name="uav_seed_search", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}")
+        problem = uav_problem()
+        results: list[UavSeedSearchResult] = []
+        for variant, name in enumerate(problem.variant_names):
+            _LOGGER.info("Checking the stored starting design of product %s", name)
+            evaluator = uav_variant_evaluator(
+                problem, variant, feasibility_data_folder=feasibility_data_folder
+            )
+            result = uav_seed_search(
+                evaluator,
+                problem.design_lower,
+                problem.design_upper,
+                maximum_attempts=1,
+                number_seeds=1,
+                initial_samples=problem.initial_designs[variant : variant + 1],
+            )
+            _LOGGER.info(
+                "Product %s: %d seed(s) after %d attempt(s) in %.2f s",
+                name,
+                result.accepted,
+                result.attempts,
+                result.elapsed_seconds,
+            )
+            results.append(result)
+            if archive is not None:
+                print(
+                    f"Product {name}: {result.accepted} seed(s) after {result.attempts} attempt(s)"
+                )
+        return tuple(results)
 
 
 def _qualify_design(

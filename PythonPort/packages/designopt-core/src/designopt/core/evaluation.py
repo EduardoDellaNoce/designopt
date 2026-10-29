@@ -87,7 +87,7 @@ class RequirementSpace(StrEnum):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class DesignEvaluation(ImmutableArrayRecord):
-    """Store performance and physical-feasibility deficits with one design per row.
+    """Store performance and physical feasibility deficits with one design per row.
 
     Parameters
     ----------
@@ -211,7 +211,7 @@ class DesignEvaluator(Protocol):
         Returns
         -------
         EvaluationResponse
-            Performance and physical-feasibility deficits for every row, as a
+            Performance and physical feasibility deficits for every row, as a
             :class:`DesignEvaluation` or a ``(performance_deficit[,
             physical_feasibility_deficit[, metadata]])`` tuple. Consumers convert the result
             with :func:`coerce_evaluation`.
@@ -1163,7 +1163,7 @@ def deficit_to_label_score(
     -----
     An option mapping gives the scorer Python keyword arguments. An option sequence gives it
     positional arguments. When no options are supplied, call the scorer with the two documented
-    arguments. Inactive-channel markers let a custom good scorer omit unconstrained
+    arguments. Inactive-requirement markers let a custom good scorer omit unconstrained
     requirements. Custom bad scorers receive only violations because satisfying margins must
     not offset a violated requirement. Labels remain determined by the original deficits.
 

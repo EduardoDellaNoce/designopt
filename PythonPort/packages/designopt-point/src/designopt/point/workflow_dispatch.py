@@ -10,6 +10,8 @@ problem and, when supplied, the options value.
 Optional workflow policies add evaluation logging, feasible-start recovery, best-feasible
 selection, or a refinement phase around a named solver.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """

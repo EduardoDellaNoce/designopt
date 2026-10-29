@@ -29,6 +29,8 @@ boundary queries the constraints again, and a denied query gives MAX_EVALUATIONS
 ``best_objective_change`` are public. Differential evolution, the genetic algorithm, and particle
 swarm optimization also share the underscore-named helpers of this module.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -516,7 +518,7 @@ def _denied_initial_population_result(
     population : FloatArray
         Planned initial population, shape (n_population, n_variables); it was not evaluated.
     error : EvaluationBudgetExceededError
-        Budget denial of the initial batch; its channel names the denied callback kind.
+        Budget denial of the initial batch, including the type of the denied callback.
     evaluator : ObjectiveEvaluator
         Evaluator whose row counts the result reports before the accounting decorator replaces
         them.
@@ -536,7 +538,7 @@ def _denied_initial_population_result(
         objective_value=float("nan"),
         status=OptimizationStatus.MAX_EVALUATIONS,
         success=False,
-        message=f"The evaluation budget denied the initial {error.channel} batch.",
+        message=f"The evaluation budget denied the initial {error.callback_kind} batch.",
         n_iterations=0,
         counts=EvaluationCounts(
             objective=evaluator.objective_evaluations,

@@ -207,10 +207,11 @@ class UncertaintyValidationIteration(ImmutableArrayRecord):
     evaluated_samples : ndarray of shape (n_batch, n_dimensions)
         Candidates evaluated in this batch.
     performance, physical_feasibility : ndarray or None
-        Bottom-up response groups of the batch. None when the mapping did not return
+        Bottom-up performance and physical feasibility measures of the batch. None when the mapping
+        did not return
         the group.
-    mapping_metadata : object or None
-        Bottom-up mapping metadata of the batch.
+    response_metadata : object or None
+        Response metadata of the batch.
     predicted_deficit : ndarray of shape (n_batch, n_outputs)
         Predicted deficits of the batch.
     predicted_score, evaluated_score : ndarray of shape (n_batch,)
@@ -230,7 +231,7 @@ class UncertaintyValidationIteration(ImmutableArrayRecord):
     evaluated_samples: FloatArray
     performance: FloatArray | None
     physical_feasibility: FloatArray | None
-    mapping_metadata: object | None
+    response_metadata: object | None
     predicted_deficit: FloatArray
     predicted_score: FloatArray
     predicted_label: NDArray[np.bool_]
@@ -765,7 +766,8 @@ def find_uncertainty_score(
     ----------
     bottom_up_mapping : BottomUpMapping or callable
         Evaluator used for a bounded score-stratified candidate subset. Available
-        response groups must be real and contain no NaN. Signed infinities retain
+        performance and physical feasibility measures must be real and contain no NaN. Signed
+        infinities retain
         their physical-response meaning; predictions and training data stay finite.
     model : RetainedPredictionModel
         Fitted model retaining aligned training designs and measures.

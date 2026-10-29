@@ -11,8 +11,7 @@ Return and print counts of found satisfying and returned violating compensations
 A violating returned candidate does not prove that all allowed B-space choices fail.
 ModeB changes cache reuse and the search cap together, so this is a combined-policy comparison.
 Its three-start cap can reduce work and the chance of finding a satisfying compensation.
-It does not validate the results with a million-point B-space sample, and it writes no
-figures or archives.
+It omits an independent B-space witness search and archived summary figures.
 
 A Latin hypercube divides each coordinate range into equal strata and samples each stratum once.
 This spreads samples across each coordinate range while randomizing their combinations.
@@ -24,12 +23,15 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
 from designopt.core.arrays import ImmutableArrayRecord
 from designopt.core.geometry import Box
+from designopt.core.io import RunArchive
 from designopt.core.sampling import latin_hypercube_sample
 from designopt.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
 from designopt.sso import CompensationEvaluator, MappingEvaluator
@@ -139,7 +141,7 @@ def _compensation_evaluator_modes(
     dict[str, CompensationEvaluator]
         ``"ModeA"`` reuses a single closest-evaluated candidate with
         unbounded optimizations (one-candidate reuse); ``"ModeB"``
-        pools every closest-evaluated candidate (including bad designs) but
+        pools every closest-evaluated candidate (including invalid designs) but
         caps the number of optimizations per sample (reuse with a finite optimization
         limit).
     """
@@ -155,7 +157,7 @@ def _compensation_evaluator_modes(
             design_space_upper=upper,
             maximum_closest_evaluated=1,
             maximum_optimizations=None,
-            include_bad_in_closest=False,
+            include_invalid_in_closest=False,
             append_new_closest=True,
         ),
         "ModeB": CompensationEvaluator(
@@ -165,7 +167,7 @@ def _compensation_evaluator_modes(
             design_space_upper=upper,
             maximum_closest_evaluated=None,
             maximum_optimizations=3,
-            include_bad_in_closest=True,
+            include_invalid_in_closest=True,
             append_new_closest=True,
         ),
     }
@@ -178,6 +180,7 @@ def run_compensation_sweep(
     n_runs: int = 2,
     seed: int = 13,
     progress: Callable[[str, str, int], None] | None = None,
+    results_folder: str | Path | None = None,
 ) -> tuple[CompensationBenchmarkResult, ...]:
     """Return feasibility counts for both compensation configurations on each benchmark.
 
@@ -193,6 +196,9 @@ def run_compensation_sweep(
 
     Parameters
     ----------
+    results_folder : str or pathlib.Path, optional
+        Parent of a new timestamped run folder with a console log. No files are
+        written by this option when omitted. Source files are never copied.
     benchmark_keys : sequence of str, default=DEFAULT_BENCHMARK_KEYS
         Keys in the stored benchmark list to sweep; each must appear in
         :data:`~designopt.point.benchmarks.BENCHMARK_REGISTRY`.
@@ -226,47 +232,57 @@ def run_compensation_sweep(
     The seed sets the random-generator initial state, making the configured repetitions
     reproducible.
     """
-
-    for name, count in (("n_runs", n_runs), ("n_points_per_run", n_points_per_run)):
-        if isinstance(count, bool) or not isinstance(count, (int, np.integer)) or count < 1:
-            raise ValueError(f"{name} must be a positive integer.")
-    results: list[CompensationBenchmarkResult] = []
-    for key in benchmark_keys:
-        entry = BENCHMARK_REGISTRY[key]
-        base_evaluator = MappingEvaluator(
-            entry.function,
-            performance_lower=entry.desired_output_lower_limit,
-            performance_upper=entry.desired_output_upper_limit,
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive(
+            "benchmarking_solution_compensation_spaces_run_compensation_sweep",
+            results_folder=Path(results_folder),
         )
-        mask = np.asarray(entry.compensation_is_a_space, dtype=bool)
-        a_space_box = Box(
-            lower=entry.design_space_lower_bound[mask],
-            upper=entry.design_space_upper_bound[mask],
-        )
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}", flush=True)
 
-        counters: dict[str, list[int]] = {}
-        for run_index in range(n_runs):
-            modes = _compensation_evaluator_modes(base_evaluator, entry)
-            rng = np.random.default_rng(seed + run_index)
-            a_samples = latin_hypercube_sample(a_space_box, n_points_per_run, rng=rng)
-            for name, evaluator in modes.items():
-                counters.setdefault(name, [0, 0, 0])
-                if progress is not None:
-                    progress(key, name, run_index + 1)
-                evaluation = evaluator.evaluate(a_samples)
-                satisfied = np.all(evaluation.performance_deficit <= 0, axis=1)
-                if evaluation.physical_feasibility_deficit.shape[1] > 0:
-                    satisfied &= np.all(evaluation.physical_feasibility_deficit <= 0, axis=1)
-                counters[name][0] += int(np.sum(satisfied))
-                counters[name][1] += int(np.sum(~satisfied))
-                counters[name][2] += int(a_samples.shape[0])
+        for name, count in (("n_runs", n_runs), ("n_points_per_run", n_points_per_run)):
+            if isinstance(count, bool) or not isinstance(count, (int, np.integer)) or count < 1:
+                raise ValueError(f"{name} must be a positive integer.")
+        results: list[CompensationBenchmarkResult] = []
+        for key in benchmark_keys:
+            entry = BENCHMARK_REGISTRY[key]
+            base_evaluator = MappingEvaluator(
+                entry.function,
+                performance_lower=entry.desired_output_lower_limit,
+                performance_upper=entry.desired_output_upper_limit,
+            )
+            mask = np.asarray(entry.compensation_is_a_space, dtype=bool)
+            a_space_box = Box(
+                lower=entry.design_space_lower_bound[mask],
+                upper=entry.design_space_upper_bound[mask],
+            )
 
-        mode_results = tuple(
-            CompensationModeResult(name, satisfying, violating, total)
-            for name, (satisfying, violating, total) in counters.items()
-        )
-        results.append(CompensationBenchmarkResult(key, entry.display_name, mode_results))
-    return tuple(results)
+            counters: dict[str, list[int]] = {}
+            for run_index in range(n_runs):
+                modes = _compensation_evaluator_modes(base_evaluator, entry)
+                rng = np.random.default_rng(seed + run_index)
+                a_samples = latin_hypercube_sample(a_space_box, n_points_per_run, rng=rng)
+                for name, evaluator in modes.items():
+                    counters.setdefault(name, [0, 0, 0])
+                    if progress is not None:
+                        progress(key, name, run_index + 1)
+                    evaluation = evaluator.evaluate(a_samples)
+                    satisfied = np.all(evaluation.performance_deficit <= 0, axis=1)
+                    if evaluation.physical_feasibility_deficit.shape[1] > 0:
+                        satisfied &= np.all(evaluation.physical_feasibility_deficit <= 0, axis=1)
+                    counters[name][0] += int(np.sum(satisfied))
+                    counters[name][1] += int(np.sum(~satisfied))
+                    counters[name][2] += int(a_samples.shape[0])
+
+            mode_results = tuple(
+                CompensationModeResult(name, satisfying, violating, total)
+                for name, (satisfying, violating, total) in counters.items()
+            )
+            results.append(CompensationBenchmarkResult(key, entry.display_name, mode_results))
+        return tuple(results)
 
 
 def print_compensation_summary(results: Sequence[CompensationBenchmarkResult]) -> None:

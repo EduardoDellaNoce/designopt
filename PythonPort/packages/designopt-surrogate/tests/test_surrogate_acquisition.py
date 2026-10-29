@@ -21,7 +21,7 @@ from designopt.surrogate import (
     AcquisitionOptimizationResult,
     DirectionalLineOptimizer,
     Prediction,
-    gaussian_misclassification_acquisition,
+    gaussian_straddle_acquisition,
     scipy_internal_acquisition_optimizer,
     scipy_uncertainty_optimizer,
 )
@@ -49,9 +49,9 @@ def test_margin_acquisition_ranks_boundary_uncertainty() -> None:
     prediction = Prediction(np.array([[-1.0], [0.0], [1.0]]), np.full((3, 1), 0.2))
     lower = np.array([0.0])
     upper = np.array([np.inf])
-    margin = gaussian_misclassification_acquisition(prediction, lower, upper)
+    margin = gaussian_straddle_acquisition(prediction, lower, upper)
     assert_allclose(margin, [-1.0, 0.0, -1.0])
-    assert_allclose(gaussian_misclassification_acquisition(prediction, lower, upper, np.inf), 0.2)
+    assert_allclose(gaussian_straddle_acquisition(prediction, lower, upper, np.inf), 0.2)
 
 
 def test_margin_acquisition_matches_manual_scores_for_bounded_and_unbounded_limits() -> None:
@@ -74,13 +74,11 @@ def test_margin_acquisition_matches_manual_scores_for_bounded_and_unbounded_limi
     """
     prediction = Prediction(np.array([[-1.0], [0.5], [2.0]]), np.array([[0.1], [0.2], [0.3]]))
     assert_allclose(
-        gaussian_misclassification_acquisition(prediction, np.array([0.0]), np.array([1.0]), 2.0),
+        gaussian_straddle_acquisition(prediction, np.array([0.0]), np.array([1.0]), 2.0),
         [-0.8, -0.1, -0.4],
     )
     assert_allclose(
-        gaussian_misclassification_acquisition(
-            prediction, np.array([-np.inf]), np.array([np.inf]), 2.0
-        ),
+        gaussian_straddle_acquisition(prediction, np.array([-np.inf]), np.array([np.inf]), 2.0),
         [0.2, 0.4, 0.6],
     )
 
@@ -102,9 +100,9 @@ def test_gaussian_acquisition_rejects_reversed_limits_and_negative_exploration()
     """
     prediction = Prediction(np.zeros((1, 1)), np.ones((1, 1)))
     with pytest.raises(ValueError, match="must not exceed"):
-        gaussian_misclassification_acquisition(prediction, np.array([2.0]), np.array([1.0]))
+        gaussian_straddle_acquisition(prediction, np.array([2.0]), np.array([1.0]))
     with pytest.raises(ValueError, match="exploration_factor"):
-        gaussian_misclassification_acquisition(prediction, np.array([0.0]), np.array([1.0]), -1.0)
+        gaussian_straddle_acquisition(prediction, np.array([0.0]), np.array([1.0]), -1.0)
 
 
 def test_gaussian_acquisition_rejects_unavailable_uncertainty() -> None:
@@ -122,7 +120,7 @@ def test_gaussian_acquisition_rejects_unavailable_uncertainty() -> None:
     Regression: Prevent missing predictive uncertainty from being treated as zero uncertainty.
     """
     with pytest.raises(ValueError, match="uncertainty"):
-        gaussian_misclassification_acquisition(
+        gaussian_straddle_acquisition(
             Prediction(np.array([[0.1]])), np.array([-np.inf]), np.array([0.4])
         )
 
@@ -143,7 +141,7 @@ def test_acquisition_rejects_nontext_named_uncertainty_option() -> None:
     """
     prediction = Prediction(np.array([[0.0]]), np.array([[0.5]]), "latent")
     with pytest.raises(ValueError, match="uncertainty_kind"):
-        gaussian_misclassification_acquisition(
+        gaussian_straddle_acquisition(
             prediction,
             np.array([0.0]),
             np.array([1.0]),

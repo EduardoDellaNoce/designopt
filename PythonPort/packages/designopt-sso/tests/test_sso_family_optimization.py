@@ -1212,7 +1212,7 @@ def test_component_constraints_place_coverage_before_excess_constraints() -> Non
 
     Notes
     -----
-    Regression: Prevents user constraints from preceding solution-space coverage columns.
+    Regression: Prevents user constraints from preceding solution space coverage columns.
     """
 
     regions = (

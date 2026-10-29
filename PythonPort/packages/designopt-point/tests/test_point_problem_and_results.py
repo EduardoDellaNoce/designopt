@@ -4,6 +4,8 @@ Controlled residual callbacks give known output shapes, tolerances, and feasibil
 Each constraint source keeps its own tolerance when sources combine.
 Result records must own read-only copies of their numerical arrays.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -130,7 +132,7 @@ def test_constraint_callbacks_are_normalized_sample_major() -> None:
 def test_constraint_values_validate_shared_sample_count() -> None:
     """Mismatched residual batches are rejected at the data boundary.
 
-    Regression: Residual records must reject unequal sample counts between channels.
+    Regression: Residual records must reject unequal sample counts between callbacks.
 
     No explicit inputs.
 
@@ -190,10 +192,10 @@ def test_linear_constraints_are_combined_with_nonlinear_constraints() -> None:
     assert_allclose(records[0].constraints.equality, np.array([[0.5]]))
 
 
-@pytest.mark.parametrize("channel", ["inequality", "equality", "combined"])
+@pytest.mark.parametrize("callback_kind", ["inequality", "equality", "combined"])
 @pytest.mark.parametrize("shape", [(0, 2), (3, 0), (1, 0, 2)])
 def test_empty_constraint_shapes_cannot_remove_requested_rows(
-    channel: str, shape: tuple[int, ...]
+    callback_kind: str, shape: tuple[int, ...]
 ) -> None:
     """Malformed empty matrices returned by the supplied function reject on either residual
     output group.
@@ -202,8 +204,8 @@ def test_empty_constraint_shapes_cannot_remove_requested_rows(
 
     Parameters
     ----------
-    channel : str
-        Constraint output channel selected by the case: inequality, equality, or combined.
+    callback_kind : str
+        Constraint callback type: inequality, equality, or combined.
         Cases: ``'inequality'``, ``'equality'``, ``'combined'``.
     shape : tuple[int, ...]
         Intentionally malformed empty output shape returned for a nonempty request.
@@ -241,8 +243,8 @@ def test_empty_constraint_shapes_cannot_remove_requested_rows(
 
     constraints = (
         NonlinearConstraints(combined=lambda points: (callback(points), []))
-        if channel == "combined"
-        else NonlinearConstraints(**{channel: callback})
+        if callback_kind == "combined"
+        else NonlinearConstraints(**{callback_kind: callback})
     )
     with pytest.raises(ValueError, match=r"inequality|equality"):
         constraints.evaluate([[0.0], [1.0]])
@@ -251,7 +253,8 @@ def test_empty_constraint_shapes_cannot_remove_requested_rows(
 def test_empty_constraint_batches_preserve_schema_and_absent_channels() -> None:
     """An explicit zero-row matrix keeps width; absent output groups remain aligned.
 
-    Regression: An empty sample batch must preserve known constraint widths and absent-channel row
+    Regression: An empty sample batch must preserve known constraint widths and absent-residual
+    row
     alignment.
 
     No explicit inputs.
@@ -263,7 +266,7 @@ def test_empty_constraint_batches_preserve_schema_and_absent_channels() -> None:
 
     Notes
     -----
-    A valid zero-row matrix still declares its column count; an absent channel has zero
+    A valid zero-row matrix still declares its column count; absent residuals have zero
     columns.
     """
     constraints = NonlinearConstraints(combined=lambda points: (np.empty((0, 2)), None))
@@ -275,9 +278,9 @@ def test_empty_constraint_batches_preserve_schema_and_absent_channels() -> None:
 
 
 @pytest.mark.parametrize("linear_tolerance,nonlinear_tolerance", [(1e-8, 1.0), (1.0, 1e-8)])
-@pytest.mark.parametrize("channel", ["inequality", "equality"])
+@pytest.mark.parametrize("callback_kind", ["inequality", "equality"])
 def test_composed_sources_keep_their_feasibility_tolerance(
-    linear_tolerance: float, nonlinear_tolerance: float, channel: str
+    linear_tolerance: float, nonlinear_tolerance: float, callback_kind: str
 ) -> None:
     """Adding a satisfied loose source cannot relax a tighter residual source.
 
@@ -292,8 +295,8 @@ def test_composed_sources_keep_their_feasibility_tolerance(
     nonlinear_tolerance : float
         Feasibility tolerance assigned only to the nonlinear constraint source. Cases:
         ``1.0``, ``1e-08``.
-    channel : str
-        Constraint output channel selected by the case: inequality, equality, or combined.
+    callback_kind : str
+        Constraint callback type: inequality, equality, or combined.
         Cases: ``'inequality'``, ``'equality'``.
 
     Returns
@@ -310,11 +313,11 @@ def test_composed_sources_keep_their_feasibility_tolerance(
     nonlinear_residual = 0.0 if tight_linear else 1e-4
     linear = LinearConstraints(
         1,
-        **{f"{channel}_matrix": [[0.0]], f"{channel}_rhs": [-linear_residual]},
+        **{f"{callback_kind}_matrix": [[0.0]], f"{callback_kind}_rhs": [-linear_residual]},
         tolerance=linear_tolerance,
     )
     nonlinear = NonlinearConstraints(
-        **{channel: lambda points: np.full((len(points), 1), nonlinear_residual)},
+        **{callback_kind: lambda points: np.full((len(points), 1), nonlinear_residual)},
         tolerance=nonlinear_tolerance,
     )
     problem = OptimizationProblem(

@@ -894,7 +894,7 @@ _OPTION_NAME_ALIASES = {
     "use_padding_samples_in_trimming": "use_padding",
     "use_previous_evaluated_samples_consolidation": "reuse_previous_samples",
     "save_iteration_evaluated_design_samples_data": "save_evaluated_samples",
-    "save_iteration_evaluation_output_data": "save_evaluation_output",
+    "save_iteration_evaluation_metadata_data": "save_evaluation_metadata",
     "save_iteration_design_score_data": "save_design_score",
     "save_iteration_is_good_performance_data": "save_is_good_performance",
     "save_iteration_is_physically_feasible_data": "save_is_physically_feasible",
@@ -1210,7 +1210,7 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
         # requests extra comparisons, so it stays separate.
         values.update(
             save_evaluated_samples=True,
-            save_evaluation_output=True,
+            save_evaluation_metadata=True,
             save_design_score=True,
             save_is_good_performance=True,
             save_is_physically_feasible=True,

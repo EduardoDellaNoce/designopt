@@ -43,18 +43,18 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
         rows must cover every observation exactly once.
     scorer : callable, optional
         Receives complete original-order true and out-of-fold predicted measures of
-        the selected output, each of shape ``(n_samples, 1)``, and scoring_options.
+        the selected output, each of shape ``(n_samples, 1)``, and score_options.
         Returns one finite scalar loss, minimized by search.
-    scoring_options : mapping, optional
+    score_options : mapping, optional
         Keyword options for the scorer.
     sample_weight : ndarray, optional
         Nonnegative observation weights for the default mean squared error (MSE).
-        Explicit scorer owns its own weighting through scoring_options.
+        Explicit scorer owns its own weighting through score_options.
 
     Raises
     ------
     ValueError
-        If both ``partition`` and ``splitter`` are supplied, or ``scoring_options`` is
+        If both ``partition`` and ``splitter`` are supplied, or ``score_options`` is
         supplied without a ``scorer``.
 
     Notes
@@ -83,7 +83,7 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
     partition: object | None = None
     splitter: SelectionSplitter | None = None
     scorer: SelectionScorer | None = None
-    scoring_options: Mapping[str, object] = field(default_factory=dict)
+    score_options: Mapping[str, object] = field(default_factory=dict)
     sample_weight: FloatArray | None = None
 
     def __post_init__(self) -> None:
@@ -91,7 +91,7 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        Read optional ``partition``, ``splitter``, ``scorer``, and ``scoring_options``.
+        Read optional ``partition``, ``splitter``, ``scorer``, and ``score_options``.
         A fixed partition and a splitter are mutually exclusive. Scoring options require
         a scorer. Copy retained data into read-only storage. This check prevents ambiguous
         validation routing; it does not execute a split or estimate generalization error.
@@ -103,8 +103,8 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
         """
         if self.partition is not None and self.splitter is not None:
             raise ValueError("model_selection partition and splitter are mutually exclusive")
-        if self.scorer is None and self.scoring_options:
-            raise ValueError("scoring_options require a model_selection scorer")
+        if self.scorer is None and self.score_options:
+            raise ValueError("score_options require a model_selection scorer")
         ImmutableArrayRecord.__post_init__(self)
 
     def splits(
@@ -220,7 +220,7 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
             raise ValueError("model_selection scoring requires finite aligned measure matrices")
         if self.scorer is not None:
             value = _real_numeric_array(
-                self.scorer(true, predicted, **dict(self.scoring_options)), "model_selection score"
+                self.scorer(true, predicted, **dict(self.score_options)), "model_selection score"
             )
             if value.ndim != 0 or not np.isfinite(value):
                 raise ValueError("model_selection scorer must return a finite scalar")

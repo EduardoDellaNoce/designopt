@@ -235,9 +235,9 @@ def test_figure_that_cannot_show_the_retained_projections_blocks_saving(
     try:
         assert controller.ready
         if failure == "artist option":
-            controller.domain.configure(plot_options_good={"invalid_artist_option": 1})
+            controller.domain.configure(plot_options_valid={"invalid_artist_option": 1})
         elif failure == "math text":
-            controller.domain.configure(plot_options_good={"label": r"$\unknowncommand$"})
+            controller.domain.configure(plot_options_valid={"label": r"$\unknowncommand$"})
         else:
             controller.domain.set_plot_desired_pairs(((1, 2),))
         controller.refresh(evaluate=failure == "pair edit")

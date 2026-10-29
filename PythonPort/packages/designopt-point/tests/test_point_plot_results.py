@@ -547,7 +547,7 @@ def test_result_dashboard_controls_surface_constraints_layout_and_renderer() -> 
         show_contour=False,
         show_surface=False,
         show_constraints=True,
-        constraints=constraints,
+        constraint_function=constraints,
         contour_resolution=8,
         line_type="stairs",
         subplot_structure="vertical",

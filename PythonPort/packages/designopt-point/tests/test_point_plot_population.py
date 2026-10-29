@@ -378,7 +378,7 @@ def test_population_fallback_styles_identify_both_populations_and_history(dimens
     -----
     One-variable plots separate initial and final populations onto rows zero and one.
     Higher-dimensional plots project the first two coordinates. The no-record progress
-    fallback keeps styles attached to these distinct channels.
+    fallback keeps styles attached to these distinct algorithm stages.
     """
     problem = OptimizationProblem.from_bounds(
         lambda points: np.sum(points**2, axis=1),

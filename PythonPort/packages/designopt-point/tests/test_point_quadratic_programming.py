@@ -6,6 +6,8 @@ Tiny positive curvature has a finite minimizer. Zero curvature with a linear gai
 The model rejects material negative curvature, even at subnormal or overflowing scales.
 A failed start repair returns a status, and the final gap rejects a false optimality claim.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """

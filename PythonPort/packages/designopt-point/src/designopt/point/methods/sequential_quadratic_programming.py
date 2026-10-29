@@ -77,6 +77,8 @@ True
 True
 >>> first_step_residuals = result.history[0].constraints
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """

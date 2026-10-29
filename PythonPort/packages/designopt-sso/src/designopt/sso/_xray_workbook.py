@@ -73,7 +73,7 @@ _OPTION_ALIASES = {
     "samplingoptions": "sampling_options",
     "numberofsamplesperplot": "number_samples_per_plot",
     "markercolorscriterion": "marker_colors_criterion",
-    "plotoptionsgood": "plot_options_good",
+    "plotoptionsvalid": "plot_options_valid",
     "plotoptionsbad": "plot_options_bad",
     "plotoptionsphysicallyinfeasible": "plot_options_physically_infeasible",
     "plotoptionsintervals": "plot_options_intervals",

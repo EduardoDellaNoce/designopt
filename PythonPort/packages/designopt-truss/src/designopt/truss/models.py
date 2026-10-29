@@ -1,13 +1,13 @@
 """Evaluate truss designs with variable tube dimensions, materials, or node positions.
 
-Return displacement, mass, stress, buckling, and physical-feasibility measures as a
+Return displacement, mass, stress, buckling, and physical feasibility measures as a
 :class:`~designopt.core.mapping.MappingResult`, so an evaluator can serve directly as a
 mapping. Supply geometry as data to reusable models instead of duplicating solver scripts. Each
 design uses the direct-stiffness solver with its material or geometry values. The tube
 evaluators prepare the fixed geometry once per call; each design rebuilds material stiffness.
 
 A design that the model cannot evaluate keeps ``+inf`` in every performance column and in its
-structural-rejection physical-feasibility column. The other designs in the batch keep their
+structural-rejection physical feasibility column. The other designs in the batch keep their
 responses. This is a model rejection signal.
 
 Supported input domain: ordinary engineering magnitudes in double precision, the same domain as
@@ -361,7 +361,7 @@ def evaluate_movable_node_truss(
     A node that collapses onto another node or a geometry that leaves a mechanism has no
     physical response. The ``+inf`` performance row alone is not a reliable signal: a
     lower-only performance limit, such as a minimum displacement, counts ``+inf`` as
-    satisfied unless the conversion rejects positive infinity. The physical-feasibility
+    satisfied unless the conversion rejects positive infinity. The physical feasibility
     column is a deficit (nonpositive satisfies), so ``+inf`` rejects the design for every
     performance-limit direction. Accepted rows use ``-inf``, the neutral value of a satisfied
     deficit: the check has no margin to report, and the value does not change the worst

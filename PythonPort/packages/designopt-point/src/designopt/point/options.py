@@ -3,6 +3,8 @@
 Validate control values before solver work. Keep retention limits separate from iteration and
 callback work limits.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """

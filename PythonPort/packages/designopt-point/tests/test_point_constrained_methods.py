@@ -5,6 +5,8 @@ Caller-supplied inner solvers exercise inaccurate, stopped, and invalid candidat
 Success requires feasibility and stationarity. Stationarity means no significant first-order
 descent remains along feasible directions within the box.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """

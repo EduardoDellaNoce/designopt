@@ -2102,7 +2102,7 @@ def test_box_iteration_retains_only_requested_trace_fields() -> None:
             "MaxIterExploration": 1,
             "MaxIterConsolidation": 0,
             "UseAdaptiveGrowthRate": False,
-            "SaveIterationEvaluationOutputData": True,
+            "SaveIterationEvaluationMetadataData": True,
             "SaveIterationDesignScoreData": True,
             "SaveIterationIsPhysicallyFeasibleData": True,
             "SaveIterationCandidateBoxBeforeTrimData": True,
@@ -2117,7 +2117,7 @@ def test_box_iteration_retains_only_requested_trace_fields() -> None:
         rng=np.random.default_rng(2),
     )
     record = result.iterations[0]
-    assert record.evaluation_output == {"marker": 7}
+    assert record.evaluation_metadata == {"marker": 7}
     assert record.design_score is not None
     assert record.is_physically_feasible is not None
     assert record.box_before_trim is not None
@@ -2332,7 +2332,7 @@ def test_component_save_all_and_common_sampler_are_consumed() -> None:
     assert options.candidate_sampler is not None
     assert options.save_padding_samples
     assert options.save_evaluated_samples
-    assert options.save_evaluation_output
+    assert options.save_evaluation_metadata
     assert options.save_design_score
     assert options.save_is_good_performance
     assert options.save_is_physically_feasible

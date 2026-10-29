@@ -404,7 +404,7 @@ def _finite_solver_inequality(
 
     :func:`designopt.core.evaluation.finite_solver_residuals` replaces ``-inf`` (inactive) by
     ``-1`` and ``+inf`` (rejected) by ``+1``. The weights are one, so ``+1`` is already an
-    unweighted rejection signal, and no extra rejection channel is necessary. The column layout of
+    unweighted rejection signal, and no extra rejection column is necessary. The column layout of
     the raw residuals is kept.
 
     Parameters

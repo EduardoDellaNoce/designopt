@@ -5,6 +5,13 @@
 First-release summary. No version of `designopt-point` has been released yet.
 This distribution provides point optimization: the search for one best design. Import it through `designopt.point`.
 
+- The dashboard's constraint callback is named `constraint_function` instead of `constraints`.
+  `EvaluationBudgetExceededError.callback_kind` names the denied callback, replacing `channel`.
+  Point-optimization help defines feasible as satisfying the configured optimization constraints.
+  Physical feasibility requires the corresponding requirements to be included in those constraints.
+- Benchmark definitions hold their classification `regime`, `output_names`, and `output_units`.
+  Levy-2 states its all-good regime beside its finite limit; micro-actuator entries state their physical output units.
+
 - Problem records: `OptimizationProblem` holds a scalar or multi-column objective, bounds, `LinearConstraints`,
   `NonlinearConstraints`, integer variables, and an optional `EvaluationBudget`.
   `LeastSquaresProblem` holds a residual problem. Callbacks receive sample-major design matrices.

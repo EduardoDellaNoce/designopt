@@ -27,9 +27,9 @@ from designopt.core.geometry.box import Box
 
 @dataclass(frozen=True, slots=True, eq=False)
 class DesignSpaceGridData(ImmutableArrayRecord):
-    """Store evaluated grid points, scalar output groups, and supplied function metadata.
+    """Store evaluated grid points, scalar outputs, and supplied function metadata.
 
-    Each output group has one row per evaluated point. Metadata stores additional information
+    Each output has one row per evaluated point. Metadata stores additional information
     returned by the function without interpreting it.
 
     Parameters
@@ -40,15 +40,15 @@ class DesignSpaceGridData(ImmutableArrayRecord):
         Primary scalar output, kept as a one-column sample matrix.
     secondary_function_values : numpy.ndarray, optional
         Secondary scalar output (normally equality constraints), or an empty matrix when
-        that constraint output group is absent.
-    evaluation_data : object, optional
+        that constraint output is absent.
+    function_metadata : object, optional
         Uninterpreted auxiliary supplied function output.
     """
 
     points_evaluated: FloatArray
     function_values: FloatArray
     secondary_function_values: FloatArray | None = None
-    evaluation_data: object | None = field(
+    function_metadata: object | None = field(
         default=None,
         metadata={"immutable": "opaque"},
     )
@@ -66,7 +66,7 @@ def compute_design_space_grid_value(
     """Evaluate a supplied function on a structured grid with one to three free dimensions.
 
     The role selects how returned values represent an objective, inequalities, or equalities.
-    A channel is one separate output group, stored with one row per grid point.
+    Each returned value matrix has one row per grid point.
 
     The supplied function is a callback, invoked by this grid evaluator for the caller. Calling
     it once with all grid points is vectorized evaluation. Additional data describing those
@@ -86,7 +86,7 @@ def compute_design_space_grid_value(
         One value per design dimension. NaN marks a free dimension; finite entries fix a
         dimension within its bounds. Exactly one to three dimensions must remain free.
     role : {"scalar", "objective", "constraint"}, default="scalar"
-        Scalar supplied functions return one scalar channel. Objectives may return
+        Scalar supplied functions return one scalar output. Objectives may return
         ``(values, metadata)``. Constraints may return inequalities alone or
         ``(inequalities, equalities[, metadata])``; constraints always produce an inequality
         grid and an equality grid.
@@ -117,7 +117,7 @@ def compute_design_space_grid_value(
 
     Notes
     -----
-    A single-output constraint is interpreted as inequalities with an empty equality channel.
+    A single-output constraint is interpreted as inequalities with an empty equality output.
     """
 
     if not callable(function):
@@ -171,7 +171,7 @@ def compute_design_space_grid_value(
     secondary: FloatArray | None = None
     if isinstance(raw, tuple):
         if role == "scalar":
-            raise ValueError("scalar grid function must return one scalar channel")
+            raise ValueError("scalar grid function must return one scalar output")
         if (role == "objective" and len(raw) != 2) or (
             role == "constraint" and len(raw) not in {2, 3}
         ):
@@ -189,15 +189,15 @@ def compute_design_space_grid_value(
         raise ValueError("grid visualization requires scalar primary and secondary outputs")
 
     def full_grid(values: FloatArray) -> FloatArray:
-        """Append a scalar output group to the grid coordinates.
+        """Append a scalar output to the grid coordinates.
 
-        If the output group has no columns, return coordinates alone.
+        If the output has no columns, return coordinates alone.
 
         Parameters
         ----------
         values : numpy.ndarray
             Scalar output matrix with one row per grid point. A matrix with zero columns
-            requests coordinates without an output group.
+            requests coordinates without an output.
 
         Returns
         -------
@@ -223,7 +223,7 @@ def compute_design_space_grid_value(
 
 
 def _grid_values(value: object, count: int, name: str) -> FloatArray:
-    """Convert a grid output group to a finite matrix with one sample per row.
+    """Convert a grid output to a finite matrix with one sample per row.
 
     Changing supported vectors or matrices to the required floating-point matrix is coercion.
     Checking its row count ensures each row still belongs to the same grid point.
@@ -245,7 +245,7 @@ def _grid_values(value: object, count: int, name: str) -> FloatArray:
     Raises
     ------
     ValueError
-        If an output group is nonreal, NaN, infinite, or has a mismatched row count.
+        If an output is nonreal, NaN, infinite, or has a mismatched row count.
     """
     values = as_float_array(value, name=name)
     if values.ndim == 1:

@@ -43,7 +43,6 @@ from ._workflow_policy import (
     growth_rate_adaptation_volume_conservative as growth_rate_adaptation_volume_conservative,
 )
 from .evaluation import evaluate, label_evaluation
-from .model_work import ModelWorkLimitError, _model_work_operation, _ModelWorkLedger
 from .models import (
     BoxIterationRecord,
     BoxOptimizationResult,
@@ -655,6 +654,9 @@ def trim_box(
         Starting box.  If omitted, the sample bounding box is used.
     measure : callable, default=box_measure_volume
         Called as ``measure(box, viable_fraction)``.
+        The viable fraction counts acceptable and useful rows among rows inside the box.
+        This cut ranking favored better trimmed boxes in practical studies. Ordinary
+        optimizer measurement instead uses the useful fraction, as the problem defines it.
     slack : float, default=0.5
         Interpolation fraction from the nearest viable coordinate toward the
         removed coordinate; must lie in ``[0, 1]``. Every value, such as a NumPy scalar or a
@@ -1534,8 +1536,6 @@ def optimize_box(
     # SsoTerminationReason priority (_classify_termination). Box trims have no unavailable
     # geometry, so an incomplete box trim is a work limit.
     incomplete_trim_reason: SsoTerminationReason | None = None
-    # Set when the model-work cap stops the run.
-    work_stop_reason: SsoTerminationReason | None = None
     exploration_converged = False
     # Purity of the last evaluated consolidation batch met consolidation_purity.
     consolidation_purity_satisfied = False
@@ -1548,9 +1548,6 @@ def optimize_box(
         OptimizationPhase.EXPLORATION: False,
         OptimizationPhase.CONSOLIDATION: False,
     }
-    # The run's ledger counts every model row of the run, also the rows of nested
-    # evaluator operations, and applies the run's own model_work cap.
-    model_ledger = _ModelWorkLedger(config.model_work)
     # Latest accepted evaluated rows: the evidence of final leanness and of the witness check.
     last_leanness_data: tuple[FloatArray, DesignLabels] | None = None
     # Iteration limits come only from the iteration options; evaluation caps only cap.
@@ -1560,8 +1557,6 @@ def optimize_box(
         (OptimizationPhase.EXPLORATION, exploration_iterations),
         (OptimizationPhase.CONSOLIDATION, consolidation_iterations),
     ):
-        if work_stop_reason is not None:
-            break
         phase_cap = (
             config.maximum_exploration_evaluations
             if phase is OptimizationPhase.EXPLORATION
@@ -1603,12 +1598,7 @@ def optimize_box(
             if np.any(samples < before.lower) or np.any(samples > before.upper):
                 raise ValueError("sampler samples must lie within candidate bounds")
             start = perf_counter()
-            try:
-                with _model_work_operation(config.model_work, model_ledger):
-                    evaluation_data = evaluate(evaluator, samples)
-            except ModelWorkLimitError:
-                work_stop_reason = SsoTerminationReason.WORK_LIMIT
-                break
+            evaluation_data = evaluate(evaluator, samples)
             evaluate_time = perf_counter() - start
             total_evaluations += requested
             phase_evaluations[phase] += samples.shape[0]
@@ -1824,7 +1814,7 @@ def optimize_box(
         has_useful_retained_evidence=has_useful_retained_evidence,
         consolidation_purity_satisfied=consolidation_purity_satisfied,
         exploration_converged=exploration_converged,
-        work_stop_reason=work_stop_reason,
+        work_stop_reason=None,
         incomplete_trim_reason=incomplete_trim_reason,
         total_cap_refused=total_cap_refused,
         exploration_cap_refused=phase_cap_refused[OptimizationPhase.EXPLORATION],
@@ -1845,7 +1835,6 @@ def optimize_box(
         design_space=design_space,
         options=config,
         initial_rng_state=initial_state,
-        model_work=model_ledger.summary(),
         has_useful_retained_evidence=has_useful_retained_evidence,
         iterations=tuple(records),
         candidate_box=current,
@@ -1873,6 +1862,12 @@ def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
 
     Notes
     -----
+    ``measure_before_trim`` uses the sampled useful fraction. Ordinary trimming reports
+    ``measure_after_trim`` with the viable fraction among retained inside rows. After
+    leanness, the measure uses the useful fraction among rows inside the lean box.
+    The fractions differ because trimming ranks cuts, while the optimizer measures the
+    useful part of the solution space.
+
     Change ratios divide each iteration by its predecessor with a zero
     predecessor for the first iteration, so the leading entry is ``inf`` (or
     ``nan`` for a zero measure).

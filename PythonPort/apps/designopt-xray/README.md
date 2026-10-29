@@ -105,6 +105,9 @@ The job evaluates a copy of the earlier inputs with the same model object, so a 
 
 Synchronous engine methods return their result or raise the model error.
 Controller `refresh()`, `optimize()`, and `save_safely()` store a recoverable failure in `last_error` instead.
+Every outcome appears in the status area. Errors have an `Error:` prefix and red text.
+Warnings have a `Warning:` prefix and dark orange text. Ordinary outcomes use black text.
+The application opens no outcome dialogs, including when the window is hidden.
 After a failed evaluation, the window keeps showing the earlier projections, which the session also keeps.
 `ready` ignores `last_error`: it reports whether the retained projections are current and drawn completely.
 A render stamp records which projection result the figure shows; every redraw invalidates it first and sets it only when every retained projection has its own axes and the canvas finished drawing.
@@ -138,6 +141,11 @@ Click a projection sample to inspect its full design and cached quantities.
 The status shows the clicked pair's display names and coordinates, with units, then up to two named quantities.
 Raw measures show their configured units. Normalized deficits are dimensionless, because their conversion removes physical units.
 The status also counts the omitted design values and quantities.
+It shows the selected design's **Model response** separately from its **Physical feasibility**.
+Model response is `available`, `rejected`, or `unavailable` when rejection evidence is absent.
+A positive infinite deficit means that the model rejected the design.
+Physical feasibility is `feasible` when every physical deficit is at or below zero, and `infeasible` otherwise.
+It is `not required` for zero physical deficit columns, and `unavailable` for a model rejection or missing evidence.
 Nearest-sample selection uses cached quantities and does not evaluate the model again.
 Selection divides coordinate differences by each variable's design-space length before measuring distance.
 This prevents a variable with larger units from dominating the nearest-sample choice.
@@ -148,6 +156,9 @@ Selection requires current projection evidence and no active model job.
 Replacing projections clears the previous selected design and its quantities.
 Before replacement, an input edit makes both the retained projections and selection historical.
 `runtime.result_configuration_status("projection")` reports their input freshness.
+A persistent notice states whether inputs changed since the last plot update.
+After a change, it directs the user to **Update plot**. Unchanged opaque models carry a warning that hidden model changes cannot be checked.
+The notice stays separate from the last operation's outcome.
 
 Numeric editor changes redraw cached geometry and submit model work to the worker.
 An edit of the samples per plot or of the pairs above the 2,000,000 total-sample rule is kept.
@@ -156,15 +167,18 @@ Reduce the pairs or the samples per plot and evaluate again.
 Moving a range slider redraws boundaries without evaluating the model.
 Use **Update plot** to replace its historical samples after moving the bounds.
 Changes to the output destination require no model evaluation.
-After optimization, editing, and refresh, use **Discard opt.** to remove obsolete optimization evidence.
+After optimization, editing, and refresh, use **Discard optimization result** to remove obsolete optimization evidence.
 This preserves the edited box and current projections.
+Its pointer hint explains this before use. If no result exists, the status reports `Nothing discarded` as a warning.
 Projection table exports require current projections.
 Combined archives also require any retained optimization result to be current.
 
 ## Figures and exports
 
 The window draws each projection with `designopt.sso.plotting.plot_projection`, so it shows the sample categories of the library plots.
-The categories are physically infeasible samples, each violated requirement in its quantity color, model-rejected samples, and good samples.
+The categories are physically infeasible samples, each violated requirement in its quantity color, model-rejected samples, and valid samples.
+A valid design is good and physically feasible. A good design meets every performance requirement.
+The valid category legend reads "Good design" when the problem has no physical feasibility requirement.
 The domain plot options style them; model-rejected samples use `plot_options_bad`.
 The requirement colors come from the violation indices that the session computed with `marker_colors_criterion`.
 A redraw therefore never recolors samples. With `marker_colors_criterion=None`, every bad sample has one common color.
@@ -173,7 +187,8 @@ A redraw therefore never recolors samples. With `marker_colors_criterion=None`, 
 
 - `projections.png`, the combined projection figure.
 - One Portable Network Graphics (PNG) image per projection axes, at 300 dots per inch (dpi) by default.
-- `results.csv`, a comma-separated values (CSV) table with one row per sample and a Good/Bad classification column.
+- `results.csv`, a comma-separated values (CSV) table with one row per sample.
+  Its classification is `Valid`, `Bad`, `PhysicallyInfeasible`, or `Rejected`.
   A heading that starts with a formula character, such as `=`, `+`, `-`, or `@`, receives an apostrophe prefix.
   Spreadsheet programs then show it as text and do not run it as a formula.
 - `data.npz`, a NumPy archive with bounds, projection samples, labels, deficits, and any retained box-optimization result.
@@ -214,9 +229,8 @@ The controller computes results through the engine's `compute_projections` and `
 It applies them with `commit_result`, which rejects a result from another domain, revision, or declared model input.
 A direct domain edit during a job makes its result obsolete; the controller discards that result and reports it in the status.
 Changing the bound domain clears old samples so they cannot be used with a different domain.
-Before combining results, projection batches validate every raw-output and deficit channel.
-A channel is a named output array, such as raw performance measures or normalized deficits.
-Its column count and element type must agree across batches. Each row belongs to one design sample.
+Before combining results, projection batches validate every raw measure and deficit array.
+Each array's column count and element type must agree across batches. Each row belongs to one design sample.
 This required column-and-type layout is the output schema.
 
 Session NPZ exports preserve raw measures, deficits, normalization and range metadata, and a versioned JavaScript Object Notation (JSON) record.

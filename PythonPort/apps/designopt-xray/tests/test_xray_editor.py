@@ -131,7 +131,7 @@ class _NormalizedDeficits:
     """Return zero normalized deficits, so the evaluator itself defines acceptance."""
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Return one satisfied deficit per design and no physical-feasibility channel.
+        """Return one satisfied deficit per design and zero physical feasibility deficit columns.
 
         Parameters
         ----------
@@ -142,7 +142,7 @@ class _NormalizedDeficits:
         Returns
         -------
         DesignEvaluation
-            One zero performance column and a zero-column physical-feasibility array.
+            One zero performance column and a zero-column physical feasibility deficit array.
 
         Notes
         -----

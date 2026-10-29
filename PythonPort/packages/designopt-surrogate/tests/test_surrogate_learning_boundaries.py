@@ -415,7 +415,7 @@ def keep_starts(
 
 @pytest.mark.parametrize("workflow", ["topdown", "bayesian"])
 def test_regression_workflows_fit_only_the_finite_selected_rows(workflow: str) -> None:
-    """A rejected design leaves the fit, and the unused channel may hold signed infinities.
+    """A rejected design leaves the fit, and the unselected measures may hold signed infinities.
 
     Parameters
     ----------
@@ -431,7 +431,7 @@ def test_regression_workflows_fit_only_the_finite_selected_rows(workflow: str) -
     -----
     The initial designs are 0.25, 0.5, and 0.75. The selected performance is x, except +Inf at the
     rejected design 0.75. The linear model fits the two finite rows, and the initial records keep
-    +Inf, while the complete-row filter drops the row. The unused physical-feasibility channel
+    two finite rows. The initial records keep +Inf. The unused physical feasibility measures
     keeps its signed infinities. A batch whose selected values are all infinite has no finite row,
     so the fit raises.
 
@@ -1078,7 +1078,8 @@ def test_mapping_streaming_emits_complete_channels_without_retaining_records() -
     -----
     The physical feasibility group has 1000 columns of 2x, so x = 0.75 gives 1.5.
 
-    Regression: Prevent streamed mapping records from dropping channels or requiring retained
+    Regression: Prevent streamed mapping records from dropping performance or physical feasibility
+    measures or requiring retained
     trace storage.
     """
     records: list[TopDownIteration] = []
@@ -1120,7 +1121,7 @@ def test_mapping_streaming_emits_complete_channels_without_retaining_records() -
     assert result.final_checkpoint.iteration == 1
     assert_allclose(records[0].performance, [[0.75]], atol=1e-12)
     assert_allclose(records[0].physical_feasibility, np.full((1, 1_000), 1.5), atol=1e-12)
-    assert records[0].mapping_metadata["sensor"] == "controlled"
+    assert records[0].response_metadata["sensor"] == "controlled"
 
 
 def test_streamed_learning_matches_retained_learning_outcomes() -> None:

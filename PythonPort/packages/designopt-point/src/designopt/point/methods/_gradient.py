@@ -22,6 +22,8 @@ exactly the accepted design is reused, so the committed value is the value that 
 After a positive step, a coordinate that lands within rounding of the bound ahead of it is placed
 on that bound, so the next stationarity test finds it blocked.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -644,6 +646,6 @@ def _budget_message(error: EvaluationBudgetExceededError) -> str:
         Termination message that names the denied callback kind and its rows.
     """
     return (
-        f"Evaluation budget denied a {error.channel} batch of {error.requested_rows} rows; "
+        f"Evaluation budget denied a {error.callback_kind} batch of {error.requested_rows} rows; "
         "the result keeps the last accepted design."
     )

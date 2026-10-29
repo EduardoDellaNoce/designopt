@@ -1,7 +1,7 @@
 """Check design-space grid evaluation for scalar, objective, and constraint functions.
 
 The grid evaluates evenly spaced points in a box and returns the coordinates with the function
-values in the last channel. Linear functions give literal grid values.
+values in the last output. Linear functions give literal grid values.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -29,7 +29,7 @@ def test_constraint_grid_keeps_fixed_variables_and_both_outputs() -> None:
 
     Notes
     -----
-    Grid rows evaluate x0+x2 and x0-x2 with x1 fixed at 0.25. Coordinate and channel values must
+    Grid rows evaluate x0+x2 and x0-x2 with x1 fixed at 0.25. Coordinate and output values must
     describe the same six designs.
 
     Regression: Constraint grids must retain fixed columns and both row-aligned outputs.
@@ -65,8 +65,8 @@ def test_constraint_grid_keeps_fixed_variables_and_both_outputs() -> None:
     assert_allclose(np.sort(grid[1][..., -1].ravel()), [-1, -0.5, 0, 0, 0.5, 1])
 
 
-def test_grid_single_output_constraint_has_empty_equality_channel() -> None:
-    """Check grid single output constraint has empty equality channel.
+def test_grid_single_output_constraint_has_empty_equality_output() -> None:
+    """Check grid single output constraint has empty equality output.
 
     No input arguments.
 
@@ -80,7 +80,7 @@ def test_grid_single_output_constraint_has_empty_equality_channel() -> None:
     At x=[0, 0.5, 1], the inequality x-0.5 gives [-0.5, 0, 0.5]. No supplied equality means zero
     equality columns, not absent coordinates.
 
-    Regression: Single-output constraints must retain an empty equality channel.
+    Regression: Single-output constraints must retain an empty equality output.
     """
     grid, data = compute_design_space_grid_value(
         lambda samples, *, limit: samples[:, 0] - limit,
@@ -98,8 +98,8 @@ def test_grid_single_output_constraint_has_empty_equality_channel() -> None:
 
 
 @pytest.mark.parametrize("role", ["scalar", "objective", "constraint"])
-def test_grid_roles_preserve_scalar_channels_and_options(role: str) -> None:
-    """Check grid roles preserve scalar channels and options.
+def test_grid_roles_preserve_scalar_outputs_and_options(role: str) -> None:
+    """Check grid roles preserve scalar outputs and options.
 
     Parameters
     ----------
@@ -115,7 +115,7 @@ def test_grid_roles_preserve_scalar_channels_and_options(role: str) -> None:
     -----
     The function 2x at x = 0, 1, 2 gives 0, 2, 4; the constraint x - 1 gives -1, 0, 1.
 
-    Regression: Grid callback roles must preserve scalar channels, options, and borrowed metadata.
+    Regression: Grid callback roles must preserve scalar outputs, options, and borrowed metadata.
     """
     marker = object()
 
@@ -139,7 +139,7 @@ def test_grid_roles_preserve_scalar_channels_and_options(role: str) -> None:
 
         Notes
         -----
-        Role-dependent tuple structure distinguishes scalar values from explicit secondary channels
+        Role-dependent tuple structure distinguishes scalar values from explicit secondary outputs
         and borrowed callback data.
         """
         primary = scale * rows[:, 0]
@@ -160,7 +160,7 @@ def test_grid_roles_preserve_scalar_channels_and_options(role: str) -> None:
         assert isinstance(grid, np.ndarray)
         assert_allclose(grid[:, -1], [0, 2, 4], atol=1e-12)
     if role != "scalar":
-        assert data.evaluation_data is marker
+        assert data.function_metadata is marker
 
 
 @pytest.mark.parametrize("options", [{"role": "unknown"}, {"callback_options": []}])

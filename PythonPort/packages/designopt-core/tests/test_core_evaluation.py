@@ -270,13 +270,13 @@ def test_empty_measure_batches_preserve_width_and_validate_metadata() -> None:
 
 
 @pytest.mark.parametrize("shape", [(0, 2), (3, 0)])
-def test_empty_channels_preserve_declared_dimensions(shape: tuple[int, int]) -> None:
-    """Check empty channels preserve declared dimensions.
+def test_empty_outputs_preserve_declared_dimensions(shape: tuple[int, int]) -> None:
+    """Check empty outputs preserve declared dimensions.
 
     Parameters
     ----------
     shape : tuple[int, int]
-        Declared empty-channel shape: (0, 2) or (3, 0).
+        Declared empty-output shape: (0, 2) or (3, 0).
 
     Returns
     -------
@@ -288,7 +288,7 @@ def test_empty_channels_preserve_declared_dimensions(shape: tuple[int, int]) -> 
     Zero requirements imply no violations, so each row satisfies the empty set and receives the
     satisfying sentinel -1.
 
-    Regression: Empty channels must retain dimensions and vacuous satisfaction.
+    Regression: Empty outputs must retain dimensions and vacuous satisfaction.
     """
     deficits, factors = measure_to_deficit(np.empty(shape))
     assert deficits.shape == shape
@@ -408,7 +408,7 @@ def test_inactive_requirement_weights_are_neutral() -> None:
 
     Notes
     -----
-    The inactive -inf channel contributes no exponent; the sole active margin four must give score
+    The inactive -inf output contributes no exponent; the sole active margin four must give score
     -4 despite extreme weight ratios.
 
     Regression: Inactive weights must not dominate the active geometric margin.
@@ -451,7 +451,7 @@ def test_all_inactive_built_in_modes_use_satisfying_sentinel(
     mode : str | None
         Built-in satisfying-score mode, including None for the default.
     deficits : numpy.ndarray
-        Parameterized deficit matrix, including empty or inactive channels as stated in Notes.
+        Parameterized deficit matrix, including empty or inactive outputs as stated in Notes.
 
     Returns
     -------
@@ -482,7 +482,7 @@ def test_custom_good_score_can_omit_inactive_requirement_markers() -> None:
 
     Notes
     -----
-    The active weighted margin is 3 * -2 = -6; the inactive channel arrives as NaN.
+    The active weighted margin is 3 * -2 = -6; the inactive output arrives as NaN.
 
     Regression: Custom good scorers must receive ignorable inactive markers.
     """
@@ -504,7 +504,7 @@ def test_custom_good_score_can_omit_inactive_requirement_markers() -> None:
 
         Notes
         -----
-        Inactive channels arrive as NaN; ignoring those entries keeps only active weighted margins.
+        Inactive outputs arrive as NaN; ignoring those entries keeps only active weighted margins.
         """
         return np.nansum(deficits * weights, axis=1)
 
@@ -673,7 +673,7 @@ def test_scoring_configuration_is_validated_independently_of_data_branch(
     Parameters
     ----------
     deficits : numpy.ndarray | list[list[float]]
-        Parameterized deficit matrix, including empty or inactive channels as stated in Notes.
+        Parameterized deficit matrix, including empty or inactive outputs as stated in Notes.
     branch : str
         Good or bad score branch whose options must be validated.
 
@@ -1116,8 +1116,8 @@ def test_evaluation_tuple_and_object_forms_keep_both_deficit_groups(
     assert_allclose(evaluation.physical_feasibility_deficit, [[3.0], [-4.0]], atol=1e-12)
 
 
-def test_scalar_and_shaped_empty_evaluator_channels_remain_aligned() -> None:
-    """Check scalar and shaped empty evaluator channels remain aligned.
+def test_scalar_and_shaped_empty_evaluator_outputs_remain_aligned() -> None:
+    """Check scalar and shaped empty evaluator outputs remain aligned.
 
     No input arguments.
 
@@ -1128,10 +1128,10 @@ def test_scalar_and_shaped_empty_evaluator_channels_remain_aligned() -> None:
 
     Notes
     -----
-    A scalar becomes one row and one column. A zero-row, two-column performance channel remains (0,
+    A scalar becomes one row and one column. A zero-row, two-column performance output remains (0,
     2), while absent feasibility becomes (0, 0).
 
-    Regression: Scalar and empty evaluator channels must preserve their known schemas.
+    Regression: Scalar and empty evaluator outputs must preserve their known schemas.
     """
     single = coerce_evaluation((np.float64(-2.0), None), 1)
     assert_allclose(single.performance_deficit, [[-2.0]], atol=1e-12)
@@ -1277,7 +1277,7 @@ def test_design_evaluator_protocol_is_checked_at_run_time() -> None:
             -------
             DesignEvaluation
                 DesignEvaluation containing the first sample column and an empty feasibility deficit
-                channel.
+                output.
 
             Notes
             -----

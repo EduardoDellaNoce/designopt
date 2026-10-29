@@ -9,8 +9,12 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+from pathlib import Path
+
 import numpy as np
 
+from designopt.core.io import RunArchive
 from designopt.sso.family import (
     AssignmentScheme,
     BoxExhaustiveResult,
@@ -52,16 +56,20 @@ def sharing_cost(design: np.ndarray, assignment: AssignmentScheme) -> float:
     return float(assignment.number_of_groups + 0.01 * np.sum(design**2))
 
 
-def run() -> tuple[BoxGrouping, BoxExhaustiveResult]:
+def run(*, results_folder: str | Path | None = None) -> tuple[BoxGrouping, BoxExhaustiveResult]:
     """Return heuristic interval grouping and exhaustive product-family optimization results.
-
-    No inputs.
 
     Three products have one-dimensional feasible intervals: ``[0, 1]``, ``[0.5, 1.5]``,
     and ``[2, 3]``. Products can share a component value where their intervals intersect.
     The heuristic proposes compatible groups.
     For this single component, enumerate all product-to-group assignments and solve each
     feasible continuous design problem using :func:`sharing_cost`.
+
+    Parameters
+    ----------
+    results_folder : str or pathlib.Path, optional
+        Parent of a new timestamped run folder with a console log. No files are
+        written by this option when omitted. Source files are never copied.
 
     Returns
     -------
@@ -87,20 +95,27 @@ def run() -> tuple[BoxGrouping, BoxExhaustiveResult]:
     Every three-group cost is at least three, so this two-group design is the global optimum here.
     The printed optimal labels refer to this analytic reference, not a general solver guarantee.
     """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("product_family_design", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}", flush=True)
 
-    boxes = np.array(
-        [
-            [[0.0, 0.5, 2.0]],
-            [[1.0, 1.5, 3.0]],
-        ]
-    )
-    grouping = group_boxes(boxes, ((0,),))[0]
-    optimization = optimize_box_product_family_exhaustive(
-        sharing_cost,
-        boxes,
-        component_indices=((0,),),
-    )
-    return grouping, optimization
+        boxes = np.array(
+            [
+                [[0.0, 0.5, 2.0]],
+                [[1.0, 1.5, 3.0]],
+            ]
+        )
+        grouping = group_boxes(boxes, ((0,),))[0]
+        optimization = optimize_box_product_family_exhaustive(
+            sharing_cost,
+            boxes,
+            component_indices=((0,),),
+        )
+        return grouping, optimization
 
 
 if __name__ == "__main__":

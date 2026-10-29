@@ -20,6 +20,8 @@ from __future__ import annotations
 import csv
 import math
 import stat
+from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -30,17 +32,10 @@ from numpy.typing import ArrayLike, NDArray
 
 from designopt.core.arrays import ImmutableArrayRecord, as_float_array, as_samples
 from designopt.core.geometry import is_in_convex_hull_with_facet_normal
+from designopt.core.io import RunArchive
 
 type FloatArray = NDArray[np.float64]
 type ComponentName = Literal["motor", "frame", "esc", "battery", "propeller"]
-
-_COMPONENT_FILES: dict[ComponentName, tuple[str, tuple[str, ...]]] = {
-    "motor": ("motor_facets.csv", ("kv", "peak_current_a", "mass_g")),
-    "frame": ("frame_facets.csv", ("size_in", "mass_g")),
-    "esc": ("esc_facets.csv", ("current_rating_a", "mass_g")),
-    "battery": ("battery_facets.csv", ("capacity_mah", "maximum_discharge_current_a", "mass_g")),
-    "propeller": ("propeller_facets.csv", ("diameter_in", "pitch_in", "mass_g")),
-}
 
 # Catalogue-data directory beside this example. Resolving it once at import makes catalogue
 # loading independent of the working directory and removes one path resolution per call.
@@ -295,6 +290,50 @@ def propeller_cost(designs: ArrayLike) -> FloatArray:
     return 4.6038 * np.exp(0.1687 * diameter) / 4.0
 
 
+@dataclass(frozen=True, slots=True)
+class _ComponentDefinition:
+    """Keep one component's model columns, catalogue input, fleet demand, and cost together.
+
+    Attributes hold the design-column slice, the catalogue file name, the component
+    property names in column order, the component count per aircraft, and the cost callback
+    for positive finite component rows. The property names give the catalogue headers
+    ``point_<property>`` and ``normal_<property>``.
+    """
+
+    columns: slice
+    filename: str
+    properties: tuple[str, ...]
+    demand: int
+    cost: Callable[[ArrayLike], FloatArray]
+
+
+_COMPONENTS: dict[ComponentName, _ComponentDefinition] = {
+    "motor": _ComponentDefinition(
+        slice(0, 3), "motor_facets.csv", ("kv", "peak_current_a", "mass_g"), 4, motor_cost
+    ),
+    "frame": _ComponentDefinition(
+        slice(3, 5), "frame_facets.csv", ("size_in", "mass_g"), 1, frame_cost
+    ),
+    "esc": _ComponentDefinition(
+        slice(5, 7), "esc_facets.csv", ("current_rating_a", "mass_g"), 1, esc_cost
+    ),
+    "battery": _ComponentDefinition(
+        slice(7, 10),
+        "battery_facets.csv",
+        ("capacity_mah", "maximum_discharge_current_a", "mass_g"),
+        1,
+        battery_cost,
+    ),
+    "propeller": _ComponentDefinition(
+        slice(10, 13),
+        "propeller_facets.csv",
+        ("diameter_in", "pitch_in", "mass_g"),
+        4,
+        propeller_cost,
+    ),
+}
+
+
 def component_physical_feasibility(
     component: ComponentName,
     designs: ArrayLike,
@@ -345,14 +384,9 @@ def component_physical_feasibility(
     A facet is a flat boundary face, and its normal is a vector perpendicular to that face.
     """
 
-    widths: dict[ComponentName, int] = {
-        "motor": 3,
-        "frame": 2,
-        "esc": 2,
-        "battery": 3,
-        "propeller": 3,
-    }
-    samples = _component_samples(designs, widths[component], f"{component} designs")
+    definition = _COMPONENTS[component]
+    width = definition.columns.stop - definition.columns.start
+    samples = _component_samples(designs, width, f"{component} designs")
     folder = _DEFAULT_DATA_FOLDER if data_folder is None else Path(data_folder)
     points, normals = _load_hull(component, folder)
     _, score = is_in_convex_hull_with_facet_normal(points, normals, samples)
@@ -473,23 +507,12 @@ def quadrotor_uav_model(
     voltage = float(voltage_value)
 
     feasibility = np.column_stack(
-        (
+        [
             component_physical_feasibility(
-                "motor", samples[:, 0:3], data_folder=feasibility_data_folder
-            ),
-            component_physical_feasibility(
-                "frame", samples[:, 3:5], data_folder=feasibility_data_folder
-            ),
-            component_physical_feasibility(
-                "esc", samples[:, 5:7], data_folder=feasibility_data_folder
-            ),
-            component_physical_feasibility(
-                "battery", samples[:, 7:10], data_folder=feasibility_data_folder
-            ),
-            component_physical_feasibility(
-                "propeller", samples[:, 10:13], data_folder=feasibility_data_folder
-            ),
-        )
+                name, samples[:, definition.columns], data_folder=feasibility_data_folder
+            )
+            for name, definition in _COMPONENTS.items()
+        ]
     )
 
     motor_kv, motor_current, motor_mass = samples[:, 0:3].T
@@ -625,15 +648,14 @@ def drone_individual_design_model(
         battery_voltage=battery_voltage,
     )
     units = float(number_units)
-    motor_units = 4.0 * units
     costs = np.column_stack(
-        (
-            motor_units * motor_cost(samples[:, 0:3]) * motor_units**exponent,
-            units * frame_cost(samples[:, 3:5]) * units**exponent,
-            units * esc_cost(samples[:, 5:7]) * units**exponent,
-            units * battery_cost(samples[:, 7:10]) * units**exponent,
-            motor_units * propeller_cost(samples[:, 10:13]) * motor_units**exponent,
-        )
+        [
+            definition.demand
+            * units
+            * definition.cost(samples[:, definition.columns])
+            * (definition.demand * units) ** exponent
+            for definition in _COMPONENTS.values()
+        ]
     )
     return IndividualDesignResult(
         np.column_stack((costs, system.performance)),
@@ -661,12 +683,16 @@ def reference_design() -> FloatArray:
     )
 
 
-def run() -> QuadrotorResult:
+def run(*, results_folder: str | Path | None = None) -> QuadrotorResult:
     """Evaluate the reference unmanned aerial vehicle (UAV) with a 200-gram payload.
 
-    No inputs.
-
     Return its performance and catalogue-hull scores using the default Python-local catalogue files.
+
+    Parameters
+    ----------
+    results_folder : str | pathlib.Path | None, default=None
+        Optional run root. A timestamped ``quadrotor_uav`` folder records console output.
+        None creates no files. The console prints the run folder when one is created.
 
     Returns
     -------
@@ -678,7 +704,18 @@ def run() -> QuadrotorResult:
     The payload is the carried load, separate from the aircraft component masses.
     """
 
-    return quadrotor_uav_model(reference_design(), 200.0)
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive(folder_name="quadrotor_uav", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}")
+        result = quadrotor_uav_model(reference_design(), 200.0)
+        if archive is not None:
+            print("performance", result.performance)
+            print("physical feasibility", result.physical_feasibility)
+        return result
 
 
 def _load_hull(component: ComponentName, folder: Path) -> tuple[FloatArray, FloatArray]:
@@ -722,8 +759,8 @@ def _load_hull(component: ComponentName, folder: Path) -> tuple[FloatArray, Floa
     the modification time is not detected; ordinary editors and copies change at least one.
     """
 
-    filename, properties = _COMPONENT_FILES[component]
-    path = (folder / filename).absolute()
+    definition = _COMPONENTS[component]
+    path = (folder / definition.filename).absolute()
     try:
         status = path.stat()
     except (FileNotFoundError, NotADirectoryError, ValueError):
@@ -732,10 +769,12 @@ def _load_hull(component: ComponentName, folder: Path) -> tuple[FloatArray, Floa
         status = None
     if status is None or not stat.S_ISREG(status.st_mode):
         raise FileNotFoundError(
-            f"physical-feasibility catalogue for {component!r} was not found at {path}"
+            f"physical feasibility catalogue for {component!r} was not found at {path}"
         )
     return _read_hull(
-        path, properties, (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
+        path,
+        definition.properties,
+        (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns),
     )
 
 

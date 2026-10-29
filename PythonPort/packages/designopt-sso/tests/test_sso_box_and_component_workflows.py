@@ -34,8 +34,6 @@ from designopt.sso import (
     ComponentTrimResult,
     LeannessPolicy,
     MappingEvaluator,
-    ModelWorkPolicy,
-    MultiFidelityEvaluator,
     OptimizationPhase,
     PlanarRegion,
     SamplingControls,
@@ -260,8 +258,8 @@ _RETENTION_EXPECTATIONS = [
     ({"save_is_physically_feasible": True}, {"is_physically_feasible"}),
     ({"save_is_acceptable": True}, {"is_acceptable"}),
     ({"save_is_useful": True}, {"is_useful"}),
-    ({"save_evaluation_output": True}, {"evaluation_output"}),
-    ({"save_evaluation": True}, {"evaluation", "evaluation_output"}),
+    ({"save_evaluation_metadata": True}, {"evaluation_metadata"}),
+    ({"save_evaluation": True}, {"evaluation", "evaluation_metadata"}),
 ]
 
 
@@ -356,7 +354,7 @@ def test_retention_flags_select_only_requested_observations(
     for name in (
         "evaluated_samples",
         "evaluation",
-        "evaluation_output",
+        "evaluation_metadata",
         "design_score",
         "is_good_performance",
         "is_physically_feasible",
@@ -368,7 +366,7 @@ def test_retention_flags_select_only_requested_observations(
             assert value is None
         elif name == "evaluation":
             np.testing.assert_allclose(value.performance_deficit, [[-0.3], [0.3]], atol=1e-12)
-        elif name == "evaluation_output":
+        elif name == "evaluation_metadata":
             np.testing.assert_array_equal(value["cost"], [2, 3])
         elif name in {"evaluated_samples", "design_score"}:
             np.testing.assert_allclose(value, expected[name], atol=1e-12)
@@ -688,8 +686,8 @@ def test_custom_trimmer_receives_the_configured_controls(component: bool) -> Non
 
 
 @pytest.mark.parametrize("component", [False, True])
-def test_workflow_model_budget_spans_iterations_and_keeps_compact_work(component: bool) -> None:
-    """A run returns its retained geometry and actual-work summary at the model cap.
+def test_workflow_evaluation_budget_spans_iterations(component: bool) -> None:
+    """A run keeps its retained geometry when its evaluated-design cap stops later batches.
 
     Parameters
     ----------
@@ -703,16 +701,15 @@ def test_workflow_model_budget_spans_iterations_and_keeps_compact_work(component
 
     Notes
     -----
-    One admitted row exhausts the run budget and leaves actual-work diagnostics with retained
-    geometry.
+    One admitted row exhausts the run budget and leaves the accepted geometry unchanged.
 
-    Regression: Prevent each iteration from restarting the optimizer's total model-row allowance.
+    Regression: Prevent each iteration from restarting the total evaluated-design allowance.
     """
     common = dict(
         number_samples=1,
         maximum_exploration_iterations=2,
         maximum_consolidation_iterations=0,
-        model_work=ModelWorkPolicy(1),
+        maximum_function_evaluations=1,
         adaptive_growth=False,
         apply_leanness=LeannessPolicy.NEVER,
     )
@@ -727,9 +724,8 @@ def test_workflow_model_budget_spans_iterations_and_keeps_compact_work(component
         )
     else:
         result = optimize_box(_constant, domain, domain, options=BoxSsoOptions(**common))
-    assert result.model_work.total_rows == 1
     assert sum(item.number_evaluated_samples for item in result.iterations) == 1
-    assert result.termination_reason is SsoTerminationReason.WORK_LIMIT
+    assert result.termination_reason is SsoTerminationReason.EVALUATION_LIMIT
 
 
 def _useful_below(samples: FloatArray) -> DesignEvaluation:
@@ -753,7 +749,7 @@ def _useful_below(samples: FloatArray) -> DesignEvaluation:
     return DesignEvaluation(-np.ones((len(samples), 1)), samples[:, :1] - 0.6)
 
 
-def _end_only_run(component: bool, iterations: int, model_work: ModelWorkPolicy) -> Box:
+def _end_only_run(component: bool, iterations: int, maximum_evaluations: int | None) -> Box:
     """Run an END_ONLY consolidation search on [0, 1] and return the box of its result.
 
     Parameters
@@ -762,8 +758,8 @@ def _end_only_run(component: bool, iterations: int, model_work: ModelWorkPolicy)
         Whether to exercise component optimization rather than box optimization.
     iterations : int
         Requested nonnegative consolidation-iteration limit; exploration is disabled.
-    model_work : ModelWorkPolicy
-        Model-row policy that caps the complete controlled optimization run.
+    maximum_evaluations : int or None
+        Maximum evaluated designs in the controlled run, or None for no cap.
 
     Returns
     -------
@@ -772,7 +768,7 @@ def _end_only_run(component: bool, iterations: int, model_work: ModelWorkPolicy)
 
     Notes
     -----
-    The final box includes requested end-only leanness even when the model-work policy ends the
+    The final box includes requested end-only leanness even when the evaluation budget ends the
     run before its iteration limit.
     """
     common = dict(
@@ -780,7 +776,7 @@ def _end_only_run(component: bool, iterations: int, model_work: ModelWorkPolicy)
         maximum_consolidation_iterations=iterations,
         number_samples=8,
         apply_leanness=LeannessPolicy.END_ONLY,
-        model_work=model_work,
+        maximum_function_evaluations=maximum_evaluations,
     )
     domain = Box([0.0], [1.0])
     if component:
@@ -799,8 +795,8 @@ def _end_only_run(component: bool, iterations: int, model_work: ModelWorkPolicy)
 
 
 @pytest.mark.parametrize("component", [False, True])
-def test_end_only_leanness_applies_after_a_model_work_stop(component: bool) -> None:
-    """A run stopped by its model-row cap still removes geometry that no useful row supports.
+def test_end_only_leanness_applies_after_an_evaluation_stop(component: bool) -> None:
+    """A run stopped by its evaluated-design cap still removes geometry that no useful row supports.
 
     Parameters
     ----------
@@ -815,138 +811,15 @@ def test_end_only_leanness_applies_after_a_model_work_stop(component: bool) -> N
     Notes
     -----
     The cap of 8 rows admits one 8-row consolidation iteration, then stops the run with
-    work-limit. The final leanness must then give the geometry of an uncapped run with that one
-    completed iteration. Without leanness, the box would keep its infeasible part above x0 =
-    0.6.
+    evaluation-limit. Final leanness must give the geometry of an uncapped one-iteration run.
+    Without leanness, the box would keep its infeasible part above x0 = 0.6.
 
-    Regression: Prevent model-budget termination from skipping requested final leanness.
+    Regression: Prevent evaluation-budget termination from skipping requested final leanness.
     """
-    capped = _end_only_run(component, 3, ModelWorkPolicy(8))
-    uncapped = _end_only_run(component, 1, ModelWorkPolicy())
+    capped = _end_only_run(component, 3, 8)
+    uncapped = _end_only_run(component, 1, None)
     np.testing.assert_allclose(capped.as_array(), uncapped.as_array(), rtol=0, atol=1e-12)
     assert capped.upper[0] < 1.0
-
-
-def test_evaluator_model_work_cap_limits_each_call_inside_a_run() -> None:
-    """An evaluator cap of 8 rows limits each 4-row call, not the 12-row run.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Each call reports its own 4 rows, and the run reports all 12 rows. No cap stops the run, and
-    its last consolidation batch is pure, so it reports ``consolidation-complete``.
-
-    Regression: An evaluator's per-call cap incorrectly limiting cumulative optimizer work.
-    """
-    evaluator = MultiFidelityEvaluator(
-        _constant,
-        _constant,
-        lambda samples, evaluation: np.zeros(len(samples), dtype=bool),
-        model_work=ModelWorkPolicy(8),
-    )
-    domain = Box([0.0], [1.0])
-    result = optimize_box(
-        evaluator,
-        domain,
-        domain,
-        options=BoxSsoOptions(
-            maximum_exploration_iterations=0,
-            maximum_consolidation_iterations=3,
-            number_samples=4,
-            save_evaluation_output=True,
-        ),
-        rng=1,
-    )
-    assert result.termination_reasons == (SsoTerminationReason.CONSOLIDATION_COMPLETE,)
-    assert result.model_work.total_rows == 12
-    assert [record.evaluation_output.model_work.total_rows for record in result.iterations] == [
-        4,
-        4,
-        4,
-    ]
-
-
-def test_nested_optimizer_keeps_its_own_cap_and_counts_in_the_enclosing_call() -> None:
-    """A capped run inside an evaluator call stops at its own cap and reports its own rows.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    The inner run allows 4 model rows: two 2-row consolidation iterations, then work-limit. The
-    last evaluated batch is pure, so the inner status is ``consolidation-complete`` with
-    ``work-limit`` second. The enclosing multifidelity call counts the same 4 rows in its own
-    summary.
-
-    Regression: Prevent nested optimization from sharing the wrong cap or hiding inner model work.
-    """
-    inner_results = []
-
-    class InnerRunEvaluator:
-        """Run one capped box optimization for each call; return satisfied deficits."""
-
-        model_work_is_composite = True
-
-        def evaluate(self, samples: FloatArray) -> DesignEvaluation:
-            """Run the inner optimizer, then report every row as satisfied.
-
-            Parameters
-            ----------
-            samples : ndarray of float
-                Finite real design matrix with one row per sample and one column per coordinate.
-
-            Returns
-            -------
-            DesignEvaluation
-                Evaluation with performance column -1 and no physical columns, after the inner
-                capped optimization completes.
-
-            Notes
-            -----
-            The inner run owns its four-row limit; the enclosing composite evaluation also
-            accounts for those four rows.
-            """
-            domain = Box([0.0], [1.0])
-            inner_results.append(
-                optimize_box(
-                    _constant,
-                    domain,
-                    domain,
-                    options=BoxSsoOptions(
-                        maximum_exploration_iterations=0,
-                        maximum_consolidation_iterations=3,
-                        number_samples=2,
-                        model_work=ModelWorkPolicy(4),
-                    ),
-                    rng=1,
-                )
-            )
-            return DesignEvaluation(-np.ones((len(samples), 1)), np.empty((len(samples), 0)))
-
-    output = MultiFidelityEvaluator(
-        InnerRunEvaluator(),
-        _constant,
-        lambda samples, evaluation: np.zeros(len(samples), dtype=bool),
-    ).evaluate(np.zeros((1, 1)))
-    (inner,) = inner_results
-    assert inner.termination_reasons == (
-        SsoTerminationReason.CONSOLIDATION_COMPLETE,
-        SsoTerminationReason.WORK_LIMIT,
-    )
-    assert inner.model_work.total_rows == 4
-    assert len(inner.iterations) == 2
-    assert output.metadata.model_work.total_rows == 4
 
 
 @pytest.mark.parametrize("component", [False, True])

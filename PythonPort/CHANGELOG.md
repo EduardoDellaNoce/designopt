@@ -15,6 +15,22 @@ Each component distribution and the X-Ray application has its own changelog:
   mathematical examples and benchmark studies, and physical applications.
   The applications cover trusses, bars with varying area, a bead slide, car crashes, an X-Ray session, and quadrotor drones.
   The examples have no changelog of their own.
+- Learning workflows accept `results_folder` for a new timestamped console log and their optional default figures.
+  They keep their existing typed return values and copy no source files into run folders.
+  Box and component tutorials expose their typed search settings and random generators.
+  Other lessons expose relevant fitting settings, fidelity thresholds, solver limits, and sample counts.
+  Defaults retain the existing Python work budgets and analytical problem definitions.
+  Benchmark acquisition uses the accurate `gaussian_straddle_acquisition` name.
+  Compensation examples use the metadata and invalid-design terminology of the evaluation API.
+  Benchmark plots read output names and units from the benchmark catalogue.
+- Application examples use `car_crash_good_geometry` and `CrashGoodGeometry` for performance geometry.
+  The geometry result no longer selects an initial design. Callers can choose the returned box center.
+  The brachistochrone reference exposes root-solver tolerances, iteration limits, and endpoint tolerance.
+  Bead-slide help explains the quadratic sampling grid, exact straight-segment time, and about `3*eps` rounding bound.
+  `engineering_applications.run()` returns the reference solution and the numerical descent time.
+  Quadrotor evaluation reads component columns, catalogue values, demand factors, and costs from one table.
+  Recorded application runs copy no source files. The X-Ray example copies only its input workbook
+  and routes exports into the run folder unless an explicit export directory is given.
 - Static checks: `run_local_quality_checks.py` runs Ruff, the repository policy check, mypy, the import source check, and import-linter.
 - Behavior tests: `run_all_tests.py` runs pytest in its own process tree with a deadline and records the duration of each test file.
 - Security checks: `run_security_checks.py` runs Bandit, a credential-name check, and pip-audit.

@@ -81,7 +81,7 @@ _VALIDATED_OPTIONS = (
     "sampling_options",
     "number_samples_per_plot",
     "marker_colors_criterion",
-    "plot_options_good",
+    "plot_options_valid",
     "plot_options_bad",
     "plot_options_physically_infeasible",
     "plot_options_intervals",
@@ -102,7 +102,7 @@ _VALIDATED_OPTIONS = (
 # The Matplotlib object that draws each plotting option group. A scatter collection and a
 # line take different marker keywords, so the target selects the marker option names.
 _PLOT_OPTION_TARGETS: dict[str, Literal["scatter", "line", "other"]] = {
-    "plot_options_good": "scatter",
+    "plot_options_valid": "scatter",
     "plot_options_bad": "scatter",
     "plot_options_physically_infeasible": "scatter",
     "plot_options_intervals": "line",
@@ -163,7 +163,7 @@ class XRayDomain:
         ``"worst"``, and the application draws every bad sample in one common color.
         The session applies the rule when it evaluates projections, so a later change
         takes effect at the next evaluation.
-    plot_options_good, plot_options_bad, plot_options_physically_infeasible : PlotOptions
+    plot_options_valid, plot_options_bad, plot_options_physically_infeasible : PlotOptions
         Matplotlib ``scatter`` options of the sample classes. Model-rejected samples use
         ``plot_options_bad``. The option ``MarkerSize`` is a marker diameter in points; a
         scatter marker size is an area, so these groups store ``s = MarkerSize**2``.
@@ -218,7 +218,7 @@ class XRayDomain:
     sampling_options: Mapping[str, object] = field(default_factory=dict)
     number_samples_per_plot: int | None = None
     marker_colors_criterion: object | None = "worst"
-    plot_options_good: PlotOptions = field(default_factory=dict)
+    plot_options_valid: PlotOptions = field(default_factory=dict)
     plot_options_bad: PlotOptions = field(default_factory=dict)
     plot_options_physically_infeasible: PlotOptions = field(default_factory=dict)
     plot_options_intervals: PlotOptions = field(default_factory=dict)

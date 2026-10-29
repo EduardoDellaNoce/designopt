@@ -1160,8 +1160,8 @@ def evaluate_selective_projection(
     within the solution box. Keep performance, physical feasibility, and rejection diagnostics
     separate in the returned records.
 
-    A channel is a named numeric output array, such as raw measures or deficits.
-    Each channel must keep one result row per design sample. The returned deficits are the
+    Raw measures and deficits are numeric arrays.
+    Each array must keep one result row per design sample. The returned deficits are the
     raw evaluator deficits; the performance mask applies only to labels, scores, and
     violation indices.
 
@@ -1205,7 +1205,7 @@ def evaluate_selective_projection(
         Boolean vector selecting performance-deficit columns for good-performance
         labels, scores, and violation indices; ``None`` selects every column.
         Explicit positive-infinity rejection remains active regardless of this mask.
-        Every physical-feasibility column always takes part in the feasibility label.
+        Every physical feasibility column always takes part in the feasibility label.
     performance_scoring, physical_scoring : DeficitScoringPolicy or None
         Independent ranking policies; disabled requirements are neutral negative infinity.
     performance_measure_lower_limit : float | FloatArray | None
@@ -1221,8 +1221,8 @@ def evaluate_selective_projection(
         Hard rows per evaluator call; configured functions must return one row per input design.
     retain_full_evidence : bool
         False keeps only projected coordinates, labels and violation diagnostics;
-        raw evaluation channels and unrelated coordinates are explicitly unavailable.
-        True retains complete designs and raw channels for every pair. Memory then
+        raw evaluation measures and deficits and unrelated coordinates are explicitly unavailable.
+        True retains complete designs and raw measures and deficits for every pair. Memory then
         grows with ``number_samples`` times the number of pairs.
 
     Returns
@@ -1339,6 +1339,7 @@ def evaluate_selective_projection(
                 projection.performance_active,
                 not retain_full_evidence,
                 projection.model_rejected,
+                evaluation.physical_feasibility_deficit.shape[1] > 0,
             )
         )
     return tuple(output)
@@ -1384,7 +1385,7 @@ def plot_projection(
     rejected_color: object = "C4",
     plot_intervals: bool = True,
     plot_solution_box: bool = True,
-    good_options: Mapping[str, Any] | None = None,
+    valid_options: Mapping[str, Any] | None = None,
     bad_options: Mapping[str, Any] | None = None,
     infeasible_options: Mapping[str, Any] | None = None,
     interval_options: Mapping[str, Any] | None = None,
@@ -1392,10 +1393,10 @@ def plot_projection(
     axis_label_options: Mapping[str, Any] | None = None,
     fix_navigation: bool = True,
 ) -> tuple[PathCollection, ...]:
-    """Plot separate performance, physical-feasibility, and model-rejection diagnostics.
+    """Plot separate performance, physical feasibility, and model-rejection diagnostics.
 
     Draw the samples of one projection in four categories: physically infeasible, violated
-    requirement, model rejected, and good. Then draw the projected solution box.
+    requirement, model rejected, and valid. Then draw the projected solution box.
 
     Parameters
     ----------
@@ -1419,8 +1420,8 @@ def plot_projection(
     plot_solution_box : bool, default=True
         Draw the outline of the projected solution box. A caller that draws its own bound
         lines, such as the X-Ray application, sets False.
-    good_options : Mapping[str, Any] | None
-        Matplotlib options for rows with good performance, physical feasibility,
+    valid_options : Mapping[str, Any] | None
+        Matplotlib options for valid rows, with good performance, physical feasibility,
         and no model rejection.
     bad_options : Mapping[str, Any] | None
         Matplotlib options for rows with an assigned performance-violation index and for
@@ -1442,7 +1443,7 @@ def plot_projection(
     tuple[PathCollection, ...]
         Scatter collections in drawing order: physically infeasible, one per requirement
         index from 1 to the largest assigned index, model rejected (only when a row is
-        rejected), and good.
+        rejected), and valid.
 
     Raises
     ------
@@ -1453,7 +1454,7 @@ def plot_projection(
     -----
     The categories are separate diagnostics:
 
-    1. Gray circles are physically infeasible rows: their physical-feasibility label is
+    1. Gray circles are physically infeasible rows: their physical feasibility label is
        False.
     2. Requirement-colored crosses are rows whose ``requirement_violated`` index is k.
        A model-rejected row has index 0, so it never appears here.
@@ -1461,16 +1462,20 @@ def plot_projection(
        with a positive-infinity deficit when its model result is unavailable, for example
        outside the trusted range of a surrogate. A rejection is not a finite requirement
        violation and does not itself establish physical infeasibility.
-    4. Green dots are good rows: good performance, physical feasibility, and no rejection.
+    4. Green dots are valid rows: good performance, physical feasibility, and no rejection.
 
     A row can carry two markers: a physically infeasible row can also be violated or
     rejected. A row with a positive-infinity physical deficit is both rejected and
     physically infeasible by its label.
 
     These categories expose independent diagnostics rather than the selected Omega acceptance
-    set. Under default Omega2, a performance-good but infeasible row is acceptable and not
+    set. The legend reads "Valid design" when the problem has physical feasibility requirements,
+    and "Good design" when no physical feasibility requirements exist. Compact storage
+    retains this requirement layout even when it drops raw deficit arrays. An unknown
+    layout uses "Valid design" because the category always requires both labels.
+    Under default Omega2, a performance-good but infeasible row is acceptable and not
     useful; this renderer shows it with the gray points. Requirement-space rules combine
-    labels, while this plot preserves their separate performance and physical-feasibility
+    labels, while this plot preserves their separate performance and physical feasibility
     meanings.
 
     A color sequence such as ``(1, 0, 0)`` is ambiguous: it can be one red color or three
@@ -1488,7 +1493,14 @@ def plot_projection(
         else projection.model_rejected
     )
     infeasible = ~projection.is_feasible
-    good = projection.is_good & projection.is_feasible & ~rejected
+    valid = projection.is_good & projection.is_feasible & ~rejected
+    physical_required = projection.physical_feasibility_required
+    if physical_required is None:
+        physical_required = (
+            projection.physical_feasibility_deficit is None
+            or projection.physical_feasibility_deficit.shape[1] > 0
+        )
+    valid_label = "Valid design" if physical_required else "Good design"
     colors = (
         (requirement_colors,)
         if is_color_like(requirement_colors)
@@ -1554,8 +1566,10 @@ def plot_projection(
             ),
         )
     scatter(
-        good,
-        _scatter_category_style({"c": "C2", "s": 18, "marker": ".", "label": "good"}, good_options),
+        valid,
+        _scatter_category_style(
+            {"c": "C2", "s": 18, "marker": ".", "label": valid_label}, valid_options
+        ),
     )
     axes.set_xlim(projection.design_space.lower[x], projection.design_space.upper[x])
     axes.set_ylim(projection.design_space.lower[y], projection.design_space.upper[y])
@@ -1674,7 +1688,7 @@ def plot_selective_projection(
     performance_active : object | None
         Boolean vector selecting performance-deficit columns for good-performance
         labels, scores, and violation indices; ``None`` selects every column. Every
-        physical-feasibility column always takes part in the feasibility label.
+        physical feasibility column always takes part in the feasibility label.
     performance_scoring, physical_scoring : DeficitScoringPolicy or None
         Independent ranking policies; disabled requirements are neutral negative infinity.
     performance_measure_lower_limit : float | FloatArray | None
