@@ -33,13 +33,14 @@ Every accepted cut must retain at least one initially viable product row.
 
 `trim_components_with_strategies` accepts the input, existing `ComponentTrimmingOptions`, an explicit generator,
 an optional exclusion-order callback, and mutable `ComponentTrimmingStrategies`.
-It returns `ComponentStrategyOutcome` with the qualified trim and its separate work ledger.
-A query cap can prevent initial membership validation.
-Then `trimming` is `None`; the ledger records the exact work-limit signal.
+It returns `ComponentStrategyOutcome` with the qualified trim and its separate work counts.
+Unavailable geometry can prevent initial membership validation.
+Then `trimming` is `None`; the counts record the unavailable status.
 The workflow keeps the previously accepted region product.
 It does not invent membership labels for unqueried rows.
 Qualified `component_measures` belong to the unchanged returned geometry.
-The workflow reuses them and the attached evidence instead of repeating validation outside the query caps.
+The workflow reuses them instead of repeating the measurement.
+This one search also serves the plain `trim_components`, which supplies no strategy.
 
 ## Three ranking decisions
 
@@ -114,17 +115,11 @@ Finite sample agreement alone never proves whole-set containment.
 ## Whole trimming algorithms
 
 `ComponentWholeTrimmer::trim` receives the immutable prepared request, checked controls, and generator.
-`ComponentTrimmingControls.options()` borrows the original pass, construction, measure, and geometry settings.
-`limits()` borrows the original operation-wide query and membership-row limits.
-Both accessors return immutable references.
-The backing configuration fields are private.
-Callbacks cannot replace those references, widen a cap, or reset a cumulative ledger.
-Changing a local clone of either returned value does not change native controls.
-Its `run_builtin` method invokes the native algorithm with the same rankers and shared work ledger.
-Wrapping the built-in algorithm cannot reset its cumulative caps.
-Every delegated pass checks the authoritative original pass cap retained by the shared tracker.
-Construction, query, membership, measure, and geometry checks also retain their original controls.
-Repeated delegation keeps consumed work and unresolved row reservations from every earlier call.
+`ComponentTrimmingControls.options()` borrows the original pass, measure, and geometry settings as an immutable reference.
+The backing configuration field is private.
+Changing a local clone of the returned value does not change native controls.
+Its `run_builtin` method invokes the native algorithm with the same rankers and shared counts.
+Every delegated pass checks the original pass cap.
 Delegation validates its input and complete rejected-row permutations before any new geometry query.
 An invalid delegated row index returns an input error instead of indexing the sample arrays.
 Callbacks can use `FnMut` and borrowed caller state.
@@ -155,82 +150,11 @@ Provider operations retain unknown observations instead of assigning zero intern
 `None` means unavailable.
 When a pass cap applies, the whole trimmer must report passes and completion.
 When a construction cap applies, it must report its construction count.
-Reported counts must obey the configured limits.
+Reported pass counts must obey the configured pass cap.
 Callbacks must honor controls before their own internal work.
 The coordinator cannot inspect arbitrary captured code.
 
-`ComponentStrategyLimits` adds optional operation-wide geometry-query and membership-row caps.
-These caps include mandatory output validation.
-Native row-cost accessors prepare exact costs without classifying rows or invoking providers.
-The coordinator reserves those rows before each public classification-bearing operation.
-Hull evidence attachment costs supplied rows plus fitted vertices. A pending hull costs the supplied rows.
-Planar and corner updates classify final retained evidence rows once after pruning, anchors, and deduplication.
-Empty-cut refresh uses that same preparation lifecycle.
-Box refits use supplied labels and add no classification rows.
-Mixed-label nonempty hull refits classify prior evidence against the fresh hull before merging it.
-Their cost depends on retained labels. An all-inside hull refresh costs zero classifications.
-Pending hull prior evidence includes its capped seed corners and attached evidence.
-An empty-cut fitted hull attachment costs supplied rows plus vertices.
-Planar and corner proposal masks cost supplied rows times the actual distinct nonzero directions.
-An empty keep mask costs zero. Direction preparation performs no classification.
-Native pending regions attach their first evidence under this same ledger before measured trimming.
-Explicitly initialized envelopes retain their existing lifecycle.
-Dynamic regions retain their separate provider admission path and optional private work observations.
-
-`membership_admissions` distinguishes admitted internal work from observed completion.
-Each record identifies its operation, admitted rows and calls, and optional completed rows and calls.
-A rejected admission adds no record and performs no outer query or construction.
-A successful wrapper confirms its complete known native classification cost.
-A failed wrapper can hide whether an internal classifier ran.
-Its completion fields remain `None`; the coordinator does not invent completed rows.
-`membership_rows_reserved` retains that unresolved cost against the remaining row budget.
-The budget includes these reservations plus `membership_evaluations`, which counts known returned rows.
-When reservations remain, that counter alone is not an exact total of executed internal rows.
-`classification_calls` counts direct calls entered and internal calls confirmed after successful wrappers.
-An unavailable internal call count remains in the admission record instead of becoming an observed zero.
-
-Measure requests receive the remaining row budget.
-An exact measure can still run with zero available membership rows.
-Generic sampled measures resolve optional evidence-derived counts and reserve possible fallback rows before entry.
-Providers receive a concrete `Some(count)` request. Cached estimates add no observed classification rows or calls.
-Successful exact measures release that reservation and report zero classified rows.
-Failed measures retain the reservation when fallback classification could have occurred.
-This conservative admission can stop later work earlier after an unavailable observation.
-It protects the cap without asserting unobserved completion.
+`ComponentStrategyWork` holds simple counts of passes, proposals, region constructions, measures, containment proofs, and ranker calls.
+These counts are metadata. No count stops the search, because logical design budgets are the only caps of a run.
+An unavailable proposal is dropped, and `unavailable` keeps its status in encounter order.
 Opaque provider work stays in the separate optional provider observations.
-Native reservations do not claim to measure a provider's private algorithm.
-The existing per-operation geometry and measure limits also remain active.
-
-A provider completion flag cannot override an observed cap or unavailable proof.
-`CompletionUnavailable` identifies safe geometry without an external completion certificate.
-The external evidence distinguishes explicitly incomplete searches from unknown completion.
-Such output can preserve useful progress, but cannot certify convergence.
-Native work remains available separately from unknown external work.
-The workflow retains strategy work at result level even when iteration history is disabled.
-
-## Callback errors and language bindings
-
-`ComponentStrategyError::Callback` preserves an original `DesignOptError`.
-`GeometryUnavailable` skips unavailable candidate geometry and records incomplete search evidence.
-These signals are separate so a user error cannot silently become a search miss.
-An empty or nonfinite rank remains an input error.
-Handling an unavailable measure inside a callback cannot make that unavailable trial eligible again.
-
-Native diagnostics and controls live only for the synchronous callback.
-Language bindings must not retain borrowed native handles beyond that call.
-Bindings can use owned request/reply generators to request a lazy measure or built-in delegation.
-Each reply must belong to the current request and generator state.
-Eager measure calculation changes work and failure behavior and does not implement this interface.
-
-The focused fixtures are `tests/component_strategy_choices.rs`.
-They test actual retained geometry and numerical signals.
-They do not establish complete Python interface parity or continuous global optimality.
-
-## Sample-based ranking diagnostics
-
-`viable_volume()` lazily computes the retained viable rows' bounding-box volume times their fraction among rows inside that box.
-It uses sample evidence and requires no candidate-region measure estimate.
-Cut and pass diagnostics cache that calculation independently from geometric measure queries.
-`ComponentTrimResult.viable_volume` and cut records retain this value when available.
-Anchor preferences are soft: preserving candidates win when available, while other viable candidates remain eligible.
-Explicit protected-row masks remain strict constraints.

@@ -95,7 +95,8 @@ fn custom_orders_map_selected_rows_and_reject_incomplete_permutations() -> Resul
 }
 
 #[test]
-fn custom_ordering_also_controls_leanness_visits() -> Result<()> {
+/// Protects the independent trimming and leanness orders: a custom trimming order does not change leanness.
+fn trimming_and_leanness_orders_are_independent() -> Result<()> {
     let bounds = DesignBox::new(array![-1.0], array![1.0])?;
     let mut sampler = |_bounds: &DesignBox, _count: usize, _rng: &mut dyn rand::RngCore| {
         Ok(array![[-0.8], [0.0], [0.8]])
@@ -107,21 +108,41 @@ fn custom_ordering_also_controls_leanness_visits() -> Result<()> {
         assert_eq!(scores, array![-1.0, -1.0]);
         Ok(Vec::new())
     };
+    let options = BoxSsoOptions {
+        number_samples: 3,
+        growth_rate: 0.0,
+        maximum_exploration_iterations: Some(1),
+        maximum_consolidation_iterations: Some(0),
+        ..BoxSsoOptions::default()
+    };
+    // Every row is acceptable, so only leanness could use an order. The trimming order leaves the default in place.
+    let default_leanness = optimize_box_with(
+        &mut evaluator,
+        &bounds,
+        &bounds,
+        &options,
+        &mut ChaCha8Rng::seed_from_u64(5),
+        &mut BoxSsoCallbacks {
+            sampler: Some(&mut sampler),
+            ordering: Some(&mut |_: ArrayView1<'_, f64>| -> Result<Vec<Vec<usize>>> {
+                panic!("a batch without a rejected row needs no trimming order")
+            }),
+            ..BoxSsoCallbacks::default()
+        },
+    )?;
+    assert_eq!(
+        default_leanness.candidate_box,
+        DesignBox::new(array![-0.4], array![0.4])?
+    );
     let result = optimize_box_with(
         &mut evaluator,
         &bounds,
         &bounds,
-        &BoxSsoOptions {
-            number_samples: 3,
-            growth_rate: 0.0,
-            maximum_exploration_iterations: Some(1),
-            maximum_consolidation_iterations: Some(0),
-            ..BoxSsoOptions::default()
-        },
+        &options,
         &mut ChaCha8Rng::seed_from_u64(5),
         &mut BoxSsoCallbacks {
             sampler: Some(&mut sampler),
-            ordering: Some(&mut no_visits),
+            leanness_ordering: Some(&mut no_visits),
             ..BoxSsoCallbacks::default()
         },
     )?;

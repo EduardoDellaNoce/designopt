@@ -33,8 +33,6 @@ pub enum CliqueSelectionMethod {
 pub struct GroupingOptions {
     /// Maximum actual common-design finder calls. Memo hits and proof prunes consume no calls.
     pub evaluation_budget: Option<usize>,
-    /// Native optional classification-cell cap.
-    pub maximum_classification_cells: Option<usize>,
     /// Keep accepted group search records in addition to conclusive subset summaries.
     pub retain_history: bool,
     /// Largest automatic repeat-search problem size.
@@ -48,7 +46,6 @@ impl Default for GroupingOptions {
     fn default() -> Self {
         Self {
             evaluation_budget: None,
-            maximum_classification_cells: None,
             retain_history: false,
             auto_repeat_search_maximum_variants: 8,
             auto_depth_level_maximum_variants: 30,
@@ -216,19 +213,7 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
             return Ok(None);
         }
         let selected = members.iter().map(|&i| self.regions[i]).collect::<Vec<_>>();
-        let mut common = self.common.clone();
-        if let Some(limit) = self.options.maximum_classification_cells {
-            let remaining = limit.saturating_sub(self.diagnostics.classification_cells);
-            if remaining < members.len() {
-                self.termination = FamilyTermination::ClassificationLimit;
-                return Ok(None);
-            }
-            common.maximum_classification_cells = Some(
-                common
-                    .maximum_classification_cells
-                    .map_or(remaining, |cap| cap.min(remaining)),
-            );
-        }
+        let common = self.common.clone();
         let mut result = if let Some(finder) = self.execution.finder.as_mut() {
             finder(&selected)?
         } else {
@@ -247,16 +232,6 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
         merge_diagnostics(&mut self.diagnostics, &counts)?;
         add_count(&mut self.diagnostics.common_design_searches, 1)?;
         if result.outcome == SearchOutcome::Feasible {
-            if self
-                .options
-                .maximum_classification_cells
-                .is_some_and(|limit| {
-                    selected.len() > limit.saturating_sub(self.diagnostics.classification_cells)
-                })
-            {
-                self.termination = FamilyTermination::ClassificationLimit;
-                return Ok(None);
-            }
             let bounds = common_bounds(&selected)?.ok_or_else(|| {
                 DesignOptError::Evaluation(
                     "common_design finder returned a witness for disjoint bounds".into(),
@@ -323,10 +298,7 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
         }
         self.memo.store(members, &result);
         self.diagnostics.cache_entries = self.memo.answers.len();
-        if result.termination == FamilyTermination::Cancelled
-            || (result.termination == FamilyTermination::ClassificationLimit
-                && self.options.maximum_classification_cells.is_some())
-        {
+        if result.termination == FamilyTermination::Cancelled {
             self.termination = result.termination;
         }
         Ok(Some(result))
@@ -696,14 +668,6 @@ pub fn random_compatible_groups<R: Rng>(
                 .ok_or_else(|| {
                     DesignOptError::Numerical("random classification count overflow".into())
                 })?;
-            if options
-                .work
-                .maximum_classification_cells
-                .is_some_and(|limit| cells > limit.saturating_sub(diagnostics.classification_cells))
-            {
-                termination = FamilyTermination::ClassificationLimit;
-                break 'cover;
-            }
             let samples = if let Some(sampler) = execution.sampler.as_mut() {
                 sampler(&envelope, options.number_samples, rng)?
             } else {

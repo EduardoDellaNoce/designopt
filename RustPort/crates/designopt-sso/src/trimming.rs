@@ -127,7 +127,7 @@ fn validate_fraction(value: f64) -> Result<()> {
 }
 
 /// Return independent, stable score orders for the selected exclusions.
-/// Scores are aligned to the Boolean mask and must exclude NaN and negative infinity.
+/// Scores are aligned to the Boolean mask and must exclude NaN. Infinite scores sort at their ends.
 /// Empty exclusions return no orders. Random mode consumes only the supplied generator.
 pub fn trimming_order(
     exclude: ArrayView1<'_, bool>,
@@ -149,11 +149,9 @@ pub fn trimming_order_with(
     rng: &mut impl Rng,
     ordering: Option<&mut dyn BoxOrdering>,
 ) -> Result<Vec<Vec<usize>>> {
-    if exclude.len() != scores.len() || scores.iter().any(|v| v.is_nan() || *v == f64::NEG_INFINITY)
-    {
+    if exclude.len() != scores.len() || scores.iter().any(|v| v.is_nan()) {
         return Err(DesignOptError::InvalidInput(
-            "exclusion mask and scores must align; scores cannot contain NaN or negative infinity"
-                .into(),
+            "exclusion mask and scores must align; scores cannot contain NaN".into(),
         ));
     }
     let indices: Vec<usize> = exclude
@@ -537,6 +535,10 @@ pub fn make_box_lean(
     let mut current = candidate.clone();
     let mut inside = current.contains(samples)?;
     let reference: Vec<bool> = inside.iter().zip(keep).map(|(a, b)| *a && *b).collect();
+    // With every inside row kept, no row can leave the box.
+    if inside.iter().zip(&reference).all(|(a, b)| a == b) {
+        return Ok(current);
+    }
     for remove_index in order {
         if !inside[*remove_index] {
             continue;

@@ -183,7 +183,8 @@ Empty input is a valid complete result.
 Exhaustive traversal is the default. Explicit lists preserve caller order and duplicates.
 A component witness miss continues exhaustive cost optimization from admissible midpoint bounds.
 Certified infeasibility skips that solve. Genetic traversal keeps witness misses unresolved and retryable.
-The original genetic tournament, crossover, canonical-label mutation, and elite policy remain explicit heuristics.
+The genetic tournament, crossover, canonical-label mutation, and elite policy remain explicit heuristics.
+Its defaults are population 10, 100 generations, tournaments of 2, and 1 elite. An optional stall stop ends a search without improvement.
 
 `evaluation_budget` counts requested assignment entries, including duplicate memo hits.
 `processed_assignments` reports those entries; `assignment_evaluations` reports fresh preparation/solve work.

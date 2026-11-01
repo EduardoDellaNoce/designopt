@@ -11,6 +11,25 @@
 
 ## Unreleased
 
+### Rust audit remediation: SSO
+
+- Remove the model-work ledger and all work caps of `designopt-sso`. Budgets of designs are the only caps, and evaluators report row counts as metadata.
+- Component trimming defaults to `Reduced`. Planar and corner proposals rank from masks, and accepted cuts apply once per trim, so detailed redundancy proofs run. Results can change.
+- An unavailable trial drops only its proposal. An exhausted default sampler stops the run with an error. A cut can remove the last viable row, and the run then reports `no-valid-sample`.
+- Add independent leanness ordering, a custom component geometry comparison, and `optimize_components_from_box`.
+- Multi-fidelity defaults to `TrustLowFidelity`. Compensation selects only starts and verified refinements. Remove the coordinate compensation optimizer and its options.
+- Genetic assignment search defaults to population 10 and tournaments of 2, with elites and a stall stop. Batch streams return limit diagnostics.
+  See `crates/designopt-sso/CHANGELOG.md`.
+
+### Point inner solvers follow the Python package
+
+- Add `ConstrainedInnerSolver::DifferentialEvolution` (seeded `ChaCha8` stream, finite bounds required) and `ConstrainedInnerSolver::QuasiNewton`.
+  `ConstrainedOptions::inner_solver` is now `Option<ConstrainedInnerSolver>`. `None` selects differential evolution for penalty and barrier, and quasi-Newton (300 iterations, objective tolerance `1e-12`) for augmented Lagrangian.
+  Projected limited-memory BFGS stays available by choice and remains the feasible-start default.
+  Default penalty and barrier runs now need finite bounds and give different, seed-dependent trajectories. Augmented Lagrangian trajectories change because the inner method changes.
+- Add `DifferentialEvolutionOptions::validate`.
+- Add the `Svm` family to the regression factory, with the Python `svm` search space (C, gamma, epsilon).
+
 ### Region geometry alignment
 
 - Hull fits follow `normalize_variables`: the rank test uses physical or normalized coordinates and the usual numerical rank rule.

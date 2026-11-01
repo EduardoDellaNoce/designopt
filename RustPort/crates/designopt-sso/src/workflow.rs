@@ -4,10 +4,6 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::model_work::{
-    EvaluationFailure, EvaluationResult, ModelWorkContext, ModelWorkSummary, WorkChannel,
-    WorkEvaluator,
-};
 use crate::models::*;
 use crate::trimming::{
     box_measure_volume, checked_measure, make_box_lean, trim_box_with_measure, trimming_order_with,
@@ -16,7 +12,7 @@ use designopt_core::{
     DeficitScoringPolicy, DesignBox, DesignEvaluation, DesignEvaluator, DesignOptError, Result,
     box_relative_change, sample_box, score_deficits_with_callbacks,
 };
-use ndarray::{Array1, ArrayView1, ArrayView2};
+use ndarray::{Array1, ArrayView1};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::time::Instant;
@@ -117,8 +113,8 @@ pub fn label_evaluation_with_callbacks(
     })
 }
 
-/// Build leanness visits from complete exclusion orders, interleaving columns by selected row.
-/// Built-in leanness uses ascending scores. A custom ordering replaces that preference for all visits.
+/// Build the one leanness visit order. The built-in order uses ascending scores.
+/// A custom ordering must return one order, because leanness accepts one. An empty selection returns no visits.
 fn leanness_order(
     exclude: ArrayView1<'_, bool>,
     scores: ArrayView1<'_, f64>,
@@ -132,10 +128,12 @@ fn leanness_order(
         rng,
         ordering,
     )?;
-    let rows = orders.first().map_or(0, Vec::len);
-    Ok((0..rows)
-        .flat_map(|row| orders.iter().map(move |order| order[row]))
-        .collect())
+    if orders.len() > 1 {
+        return Err(DesignOptError::InvalidInput(
+            "a leanness ordering must return one order".into(),
+        ));
+    }
+    Ok(orders.into_iter().next().unwrap_or_default())
 }
 
 /// Compute a growth multiplier from clipped purity, target, dimension and accepted added-volume fraction.
@@ -179,7 +177,8 @@ pub fn growth_rate_multiplier(
     }
 }
 
-/// Adapt and clip a rate using prior sampled purity and pre/post-growth measures.
+/// Adapt and clip a rate using prior sampled purity and a positive measured growth.
+/// `update_box_growth` owns the rollback, full-purity, and no-growth decisions.
 fn adapt_growth(
     rate: f64,
     purity: f64,
@@ -189,22 +188,11 @@ fn adapt_growth(
     options: &BoxSsoOptions,
     custom: &mut Option<&mut BoxGrowthAdaptation<'_>>,
 ) -> Result<f64> {
-    if purity >= 1.0 && options.do_not_adapt_on_full_purity {
-        return Ok(rate);
-    }
     let purity = purity.clamp(
         options.minimum_purity_for_adaptation,
         options.maximum_purity_for_adaptation,
     );
-    let increase = grown - previous;
-    if !increase.is_finite() || increase <= 0.0 {
-        return Ok(rate);
-    }
-    let fraction = if increase == 0.0 {
-        f64::NAN
-    } else {
-        (grown * purity - previous).max(0.0) / increase
-    };
+    let fraction = (grown * purity - previous).max(0.0) / (grown - previous);
     let factor = if let Some(callback) = custom.as_mut() {
         callback(
             purity,
@@ -282,52 +270,6 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
     rng: &mut R,
     callbacks: &mut BoxSsoCallbacks<'_>,
 ) -> Result<BoxOptimizationResult> {
-    let mut evaluate =
-        |samples: ArrayView2<'_, f64>| evaluator.evaluate(samples).map_err(EvaluationFailure::from);
-    run_box(&mut evaluate, initial, domain, options, rng, callbacks)
-}
-
-/// Run box SSO with explicit actual-model accounting shared through nested composite evaluations.
-/// The context admits complete leaf batches before invoking their callbacks.
-/// Work limits return prior geometry, WorkLimit termination and available partial evidence.
-/// Other model errors propagate. Returned work counts describe this run's increase in the context.
-pub fn optimize_box_with_work<E: WorkEvaluator + ?Sized, R: Rng>(
-    evaluator: &mut E,
-    initial: &DesignBox,
-    domain: &DesignBox,
-    options: &BoxSsoOptions,
-    rng: &mut R,
-    context: &mut ModelWorkContext,
-    callbacks: &mut BoxSsoCallbacks<'_>,
-) -> Result<BoxOptimizationResult> {
-    let before = context.summary();
-    let mut evaluate = |samples: ArrayView2<'_, f64>| {
-        evaluator.evaluate_with_context(samples, context, WorkChannel::Base)
-    };
-    let mut result = run_box(&mut evaluate, initial, domain, options, rng, callbacks)?;
-    let after = context.summary();
-    result.model_work = Some(ModelWorkSummary {
-        total_rows: after.total_rows - before.total_rows,
-        low_rows: after.low_rows - before.low_rows,
-        high_rows: after.high_rows - before.high_rows,
-        base_rows: after.base_rows - before.base_rows,
-    });
-    Ok(result)
-}
-
-/// Execute the defining box algorithm with either an ordinary or a contextual evaluation boundary.
-/// The callback returns row-aligned deficits or a typed failure with partial work evidence.
-fn run_box<F, R: Rng>(
-    evaluate: &mut F,
-    initial: &DesignBox,
-    domain: &DesignBox,
-    options: &BoxSsoOptions,
-    rng: &mut R,
-    callbacks: &mut BoxSsoCallbacks<'_>,
-) -> Result<BoxOptimizationResult>
-where
-    F: for<'a> FnMut(ArrayView2<'a, f64>) -> EvaluationResult<DesignEvaluation>,
-{
     options.validate()?;
     if initial.dimension() != domain.dimension()
         || initial
@@ -357,11 +299,9 @@ where
         options.growth_rate
     };
     let mut history = vec![];
-    let mut reason = SsoTerminationReason::NotRun;
     let mut total_rows = 0usize;
     let mut total_iterations = 0usize;
     let mut evaluation_batches = 0usize;
-    let mut partial_evaluation = vec![];
     let mut facts = TerminationFacts::default();
     let mut incomplete_trim = false;
     let mut last_valid: Option<(ndarray::Array2<f64>, DesignLabels)> = None;
@@ -418,15 +358,7 @@ where
             evaluation_batches = evaluation_batches.checked_add(1).ok_or_else(|| {
                 DesignOptError::Numerical("evaluation batch count overflow".into())
             })?;
-            let evaluation = match evaluate(samples.view()) {
-                Ok(evaluation) => evaluation,
-                Err(failure) if failure.work_limit().is_some() => {
-                    reason = SsoTerminationReason::WorkLimit;
-                    partial_evaluation = failure.partial_evidence;
-                    break 'phases;
-                }
-                Err(failure) => return Err(failure.into_core_error()),
-            };
+            let evaluation = evaluator.evaluate(samples.view())?;
             if evaluation.n_samples() != requested {
                 return Err(DesignOptError::Evaluation(
                     "evaluator must return exactly one row per sampled design".into(),
@@ -469,15 +401,18 @@ where
             let purity = acceptable_count as f64 / requested as f64;
             let useful_fraction = useful_count as f64 / requested as f64;
             timings.label = stage.elapsed().as_secs_f64();
-            let stage = Instant::now();
-            let measure_before = checked_measure(measure(&before, useful_fraction)?)?;
-            timings.measure = stage.elapsed().as_secs_f64();
-            let rollback = acceptable_count == 0
-                || useful_count == 0
-                || joint_count == 0
+            let rollback = joint_count == 0
                 || (phase == OptimizationPhase::Exploration
                     && options.adaptive_growth
                     && purity < options.minimum_purity_reset);
+            // An invalid consolidation batch keeps the box and records its accepted measure.
+            let stage = Instant::now();
+            let measure_before = if rollback && phase == OptimizationPhase::Consolidation {
+                current_measure
+            } else {
+                checked_measure(measure(&before, useful_fraction)?)?
+            };
+            timings.measure = stage.elapsed().as_secs_f64();
             let purity_satisfied = phase == OptimizationPhase::Consolidation
                 && purity >= options.consolidation_purity
                 && !rollback;
@@ -520,7 +455,7 @@ where
                             labels.score.view(),
                             rng,
                             callbacks
-                                .ordering
+                                .leanness_ordering
                                 .as_mut()
                                 .map(|callback| &mut **callback as &mut dyn BoxOrdering),
                         )?;
@@ -540,10 +475,11 @@ where
                             .zip(&labels.is_useful)
                             .filter(|(inside, useful)| **inside && **useful)
                             .count();
+                        // A lean box without sample rows has no sampled fraction, so its measure is unweighted.
                         measure_after = checked_measure(measure(
                             &after,
                             if count == 0 {
-                                0.0
+                                1.0
                             } else {
                                 useful as f64 / count as f64
                             },
@@ -565,7 +501,16 @@ where
                     )?;
                     timings.trimming_order = stage.elapsed().as_secs_f64();
                     let stage = Instant::now();
-                    let mut raw = if let Some(trimmer) = callbacks.trimmer.as_mut() {
+                    // A batch without a rejected row needs no trimming, so no trimmer runs for it.
+                    let mut raw = if acceptable_count == requested {
+                        TrimResult {
+                            candidate_box: before.clone(),
+                            measure: measure_before,
+                            passes_completed: 0,
+                            search_complete: true,
+                            residual_exclusions: 0,
+                        }
+                    } else if let Some(trimmer) = callbacks.trimmer.as_mut() {
                         trimmer.trim(
                             samples.view(),
                             joint.view(),
@@ -629,7 +574,7 @@ where
                             labels.score.view(),
                             rng,
                             callbacks
-                                .ordering
+                                .leanness_ordering
                                 .as_mut()
                                 .map(|callback| &mut **callback as &mut dyn BoxOrdering),
                         )?;
@@ -650,7 +595,7 @@ where
                             .filter(|(a, b)| **a && **b)
                             .count();
                         let fraction = if n_inside == 0 {
-                            0.0
+                            1.0
                         } else {
                             n_useful as f64 / n_inside as f64
                         };
@@ -762,9 +707,6 @@ where
             }
         }
     }
-    if reason == SsoTerminationReason::WorkLimit {
-        facts.work_stop = Some(reason);
-    }
     if incomplete_trim {
         facts.incomplete_trim = Some(SsoTerminationReason::WorkLimit);
     }
@@ -784,7 +726,7 @@ where
             labels.score.view(),
             rng,
             callbacks
-                .ordering
+                .leanness_ordering
                 .as_mut()
                 .map(|callback| &mut **callback as &mut dyn BoxOrdering),
         )?;
@@ -818,14 +760,12 @@ where
         n_iterations: total_iterations,
         evaluated_rows: total_rows,
         evaluation_batches,
-        termination_reason: termination_reasons[0],
+        termination_reason: TerminationFacts::primary(&termination_reasons),
         termination_reasons,
         has_useful_retained_evidence: facts.useful_witness,
         final_measure,
         elapsed_seconds: start_run.elapsed().as_secs_f64(),
         random_provenance: None,
-        model_work: None,
-        partial_evaluation,
     })
 }
 

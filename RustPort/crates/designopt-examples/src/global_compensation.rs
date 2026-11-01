@@ -1,20 +1,19 @@
-//! Use native differential evolution and optional local polishing through the owned compensation objective.
-//! All actual model probes remain under the enclosing SSO model-work ledger.
+//! Use native differential evolution through the owned compensation objective.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::{cell::Cell, cmp::Ordering, time::Instant};
 
+use designopt_core::Result;
 use designopt_core::{DesignBox, DesignOptError};
 use designopt_point::population::{
     DifferentialEvolutionOptions, PopulationResult, PopulationStop, differential_evolution,
 };
 use designopt_sso::evaluation::{
-    CompensationCandidate, CompensationObjective, CompensationOptimizer, CompensationSearchOptions,
-    CompensationSearchResult, CompensationSearchTermination, CoordinateCompensationOptimizer,
+    CompensationCandidate, CompensationObjective, CompensationOptimizer, CompensationSearchResult,
+    CompensationSearchTermination,
 };
-use designopt_sso::model_work::{EvaluationFailure, EvaluationResult};
 use ndarray::{Array2, ArrayView1};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -28,8 +27,8 @@ pub struct GlobalCompensationOptions {
     pub initial_population: Option<Array2<f64>>,
     /// Native seed used afresh for each fixed A row. This permits reproducible paired comparisons.
     pub seed: u64,
-    /// Run the existing local coordinate optimizer if global evidence has not satisfied the requested stopping policy.
-    pub local_polish: bool,
+    /// Stop the search at the first valid design. False keeps searching for a better margin.
+    pub stop_when_valid: bool,
     /// Retain the native population result and its configured histories. Work summaries always remain available.
     pub retain_diagnostics: bool,
 }
@@ -46,7 +45,7 @@ impl Default for GlobalCompensationOptions {
             global,
             initial_population: None,
             seed: 0,
-            local_polish: true,
+            stop_when_valid: true,
             retain_diagnostics: false,
         }
     }
@@ -63,8 +62,6 @@ pub struct GlobalCompensationDiagnostics {
     pub global_generations: usize,
     /// Native global stopping evidence. None means that a typed callback or configuration failure interrupted it.
     pub global_stop: Option<PopulationStop>,
-    /// Whether local coordinate polishing was invoked.
-    pub local_polish_attempted: bool,
     /// Whether a final owned-evidence proposal was returned. This does not establish optimality.
     pub completed: bool,
     /// Full adapter elapsed seconds.
@@ -73,7 +70,7 @@ pub struct GlobalCompensationDiagnostics {
     pub global_result: Option<PopulationResult>,
 }
 
-/// Native global-then-local adapter with optional latest-call diagnostics.
+/// Native global search adapter with optional latest-call diagnostics.
 #[derive(Debug, Clone, Default)]
 pub struct GlobalCompensationOptimizer {
     /// Explicit population, initialization, polishing, and retention policy.
@@ -91,8 +88,8 @@ struct TrackedObjective<'a> {
 
 impl CompensationObjective for TrackedObjective<'_> {
     /// Request one bounded actual candidate and retain its full lexicographic evidence if better.
-    /// Propagate the original typed evaluation failure unchanged. The owned inner objective handles leaf accounting.
-    fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> EvaluationResult<CompensationCandidate> {
+    /// Propagate the original evaluation failure unchanged.
+    fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<CompensationCandidate> {
         self.requests += 1;
         let candidate = self.inner.evaluate(point)?;
         if self
@@ -107,9 +104,9 @@ impl CompensationObjective for TrackedObjective<'_> {
 }
 
 impl CompensationOptimizer for GlobalCompensationOptimizer {
-    /// Search bounded finite B coordinates using native differential evolution, then optional native coordinate polling.
+    /// Search bounded finite B-space coordinates using native differential evolution.
     /// `initial` and optional population rows use B-coordinate order. Return a proposal backed by owned actual candidate evidence.
-    /// Enclosing model-work exhaustion propagates its original typed error, counts, and available partial evidence.
+    /// A model failure propagates its original error.
     ///
     /// Separate scalar bands prioritize satisfying candidates, then physical feasibility, then physical violation reduction.
     /// Within a physical-feasibility band, the scalar ranks the declared performance score.
@@ -125,15 +122,13 @@ impl CompensationOptimizer for GlobalCompensationOptimizer {
         objective: &mut dyn CompensationObjective,
         initial: ArrayView1<'_, f64>,
         bounds: &DesignBox,
-        search: &CompensationSearchOptions,
-    ) -> EvaluationResult<CompensationSearchResult> {
+    ) -> Result<CompensationSearchResult> {
         let started = Instant::now();
         let mut diagnostics = GlobalCompensationDiagnostics {
             oracle_requests: 0,
             global_objective_calls: 0,
             global_generations: 0,
             global_stop: None,
-            local_polish_attempted: false,
             completed: false,
             elapsed_seconds: 0.0,
             global_result: None,
@@ -143,12 +138,13 @@ impl CompensationOptimizer for GlobalCompensationOptimizer {
             requests: 0,
             best: None,
         };
-        let outcome = (|| -> EvaluationResult<CompensationSearchResult> {
+        let stop_when_valid = self.options.stop_when_valid;
+        let outcome = (|| -> Result<CompensationSearchResult> {
             let initial_evidence = tracked.evaluate(initial)?;
-            if search.stop_when_satisfied && initial_evidence.satisfying {
+            if stop_when_valid && initial_evidence.valid {
                 return Ok(CompensationSearchResult {
                     design: initial_evidence.design,
-                    termination: CompensationSearchTermination::Satisfied,
+                    termination: CompensationSearchTermination::CustomReturned,
                     iterations: 0,
                 });
             }
@@ -163,25 +159,24 @@ impl CompensationOptimizer for GlobalCompensationOptimizer {
                 options.population.retain_populations = false;
                 options.population.history.retain = false;
             }
-            let found_satisfying = Cell::new(false);
-            let mut typed_failure: Option<EvaluationFailure> = None;
+            let found_valid = Cell::new(false);
+            let mut model_failure: Option<DesignOptError> = None;
             let global = {
                 let mut scalar = |point: ArrayView1<'_, f64>| {
                     diagnostics.global_objective_calls += 1;
                     match tracked.evaluate(point) {
                         Ok(candidate) => {
-                            found_satisfying.set(found_satisfying.get() || candidate.satisfying);
+                            found_valid.set(found_valid.get() || candidate.valid);
                             Ok(population_rank(&candidate))
                         }
                         Err(error) => {
-                            // Point objectives use the core error type. Keep the original richer failure for the caller.
-                            typed_failure = Some(error);
-                            Err(DesignOptError::Evaluation("owned compensation objective interrupted global search; typed failure is retained".into()))
+                            model_failure = Some(error.clone());
+                            Err(error)
                         }
                     }
                 };
                 let mut progress = |_record: &designopt_point::population::PopulationIteration| {
-                    search.stop_when_satisfied && found_satisfying.get()
+                    stop_when_valid && found_valid.get()
                 };
                 differential_evolution(
                     &mut scalar,
@@ -192,32 +187,14 @@ impl CompensationOptimizer for GlobalCompensationOptimizer {
                     Some(&mut progress),
                 )
             };
-            if let Some(failure) = typed_failure {
+            if let Some(failure) = model_failure {
                 return Err(failure);
             }
-            let global = global.map_err(EvaluationFailure::from)?;
+            let global = global?;
             diagnostics.global_stop = Some(global.status);
             diagnostics.global_generations = global.n_iterations;
             if self.options.retain_diagnostics {
                 diagnostics.global_result = Some(global.clone());
-            }
-            let mut iterations = global.n_iterations;
-            let best = tracked
-                .best
-                .as_ref()
-                .expect("initial owned evidence exists")
-                .clone();
-            if self.options.local_polish && !(search.stop_when_satisfied && best.satisfying) {
-                diagnostics.local_polish_attempted = true;
-                let local = CoordinateCompensationOptimizer.optimize(
-                    &mut tracked,
-                    best.design.view(),
-                    bounds,
-                    search,
-                )?;
-                iterations += local.iterations;
-                // Re-request the local proposal through the same owned objective; deterministic memoization remains its policy.
-                tracked.evaluate(local.design.view())?;
             }
             let best = tracked
                 .best
@@ -226,7 +203,7 @@ impl CompensationOptimizer for GlobalCompensationOptimizer {
             Ok(CompensationSearchResult {
                 design: best.design.clone(),
                 termination: CompensationSearchTermination::CustomReturned,
-                iterations,
+                iterations: global.n_iterations,
             })
         })();
         diagnostics.oracle_requests = tracked.requests;
@@ -240,7 +217,7 @@ impl CompensationOptimizer for GlobalCompensationOptimizer {
 /// Return a bounded scalar with disjoint satisfaction and physical-feasibility classes.
 /// Positive or negative infinity keeps its limiting arctangent rank. Labels always determine the class.
 fn population_rank(candidate: &CompensationCandidate) -> f64 {
-    if candidate.satisfying {
+    if candidate.valid {
         -4.0 + candidate.score.atan() / std::f64::consts::PI
     } else if candidate.physically_feasible {
         -2.0 + candidate.score.atan() / std::f64::consts::PI
@@ -251,8 +228,8 @@ fn population_rank(candidate: &CompensationCandidate) -> f64 {
 
 /// Compare complete actual evidence: satisfaction, physical feasibility, physical violation when needed, then performance.
 fn compare_candidates(first: &CompensationCandidate, second: &CompensationCandidate) -> Ordering {
-    (!first.satisfying)
-        .cmp(&!second.satisfying)
+    (!first.valid)
+        .cmp(&!second.valid)
         .then_with(|| (!first.physically_feasible).cmp(&!second.physically_feasible))
         .then_with(|| {
             if !first.physically_feasible && !second.physically_feasible {

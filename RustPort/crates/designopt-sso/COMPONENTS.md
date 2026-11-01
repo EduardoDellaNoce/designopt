@@ -4,21 +4,24 @@
 
 Trimming order names are `score-ascending`, `score-descending`, `score-ascending-then-descending`, and `random`.
 The default examines both stable score orders. Exact ties retain their prior order.
-Native component trimming still defaults to `Full`. PythonPort defaults to the cheaper `Reduced` anchor search.
-This difference exposes an explicit work-versus-quality choice. It is not a claim of identical seeded trajectories.
+Component trimming defaults to `Reduced`, as in the Python package: an anchor group runs only for a viable row that no best pass retained.
+`Full` runs one group per initial viable row. The search is greedy, so `Full` costs more passes and can select other regions, without a certificate of a better one.
+Seeded trajectories differ from the Python package, because the random generators differ.
 
-Default native count-ranked anchored passes reuse the earlier unanchored prefix while that prefix retains their anchor.
+Each trim first updates every region with the supplied rows and no cut, so earlier extrema and anchors become evidence.
+The update keeps earlier extrema and every anchor. A refresh that is unavailable or changes the observed membership keeps the region.
+Planar regions and corner regions with zero detachment rank from their proposal masks, without a trial region.
+Their accepted cuts wait, and those of the selected pass apply once with `trial=false`. One trim therefore adds one to the redundancy counter,
+and the detailed proof runs at the cadence boundary. Applied membership must equal the mask membership, otherwise the call returns a numerical error.
+Boxes and hulls rank from a membership helper when it applies. Other regions build one trial region per proposal.
+
+Default anchored passes reuse the earlier unanchored prefix while that prefix retains their anchor.
 The first cut that excludes the anchor ends the reusable prefix. The anchored search resumes before that cut.
-Snapshots share unchanged concrete regions and retain complete selected evidence, diagnostics, and applied-box markers.
-A construction cap disables ordinary prefix replay. Dynamic providers retain every call.
-Exact planar/corner proposals can also be reused for equal native state, target, membership, and viable-row masks.
+Custom rankers and dynamic providers retain every call.
+Exact planar/corner proposals are reused for equal component, target, membership, and viable-row masks.
 Logical pass counts include replayed passes. Construction counts describe actual attempts rather than replayed work.
 `candidates_evaluated` counts trial and selected-region construction attempts only.
-`trial_membership_requests` separately counts coordinator helper eligibility requests, including fallback and denied execution.
-`trial_membership_rows` counts rows in successfully returned helper masks.
-`trial_membership_classification_calls` counts scored helper classifications confirmed by those successful masks.
 Box membership uses coordinate comparisons, so its scored-classification count is zero.
-Failed helper calls add no returned rows or confirmed calls. Strategy admissions retain any unresolved work reservations separately.
 Opaque whole-trimmer private work remains unobserved. These fields cover coordinator calls only.
 These caches exist only during one trimming call. They never reuse model observations across runs.
 
@@ -219,7 +222,6 @@ The protected-row guarantee concerns finite evaluated evidence. It does not cert
 
 Exploration uses region-specific native growth.
 The initial rate defaults to 0.1 domain widths.
-`ComponentGrowthPolicy::Source` is the default adaptation policy.
 The initial adaptive rate is clipped to the configured rate bounds before the first growth.
 Each exploration outcome updates the next rate from its current purity and measured growth.
 A rollback reduces the rate first by `min(0.5, minimum_growth_factor)`.
@@ -239,8 +241,6 @@ For grown measure G, prior measure P, and clipped purity p, the added acceptable
 `max(G*p - P, 0) / (G - P)`.
 No measured increase skips the policy and retains the current rate.
 This volume response is a sampled heuristic, not a continuous-feasibility guarantee.
-`ComponentGrowthPolicy::PurityRatio` retains the earlier native ratio clipped to [0.5, 2].
-`ComponentSsoOptions::native()` selects the earlier native phase/growth defaults together.
 
 Exploration and consolidation default to 20 iterations each.
 `number_samples` defaults to 100. Optional `sample_schedule` overrides that count.
@@ -258,7 +258,6 @@ Independent phase row caps supplement the whole-run evaluator-row cap.
 Only newly evaluated rows consume these caps. A complete batch must fit before it starts.
 An unfundable phase batch ends that phase. A later phase can still run a smaller scheduled batch.
 
-`ComponentPhasePolicy::Source` is the default phase policy.
 Both `fixed_exploration_iterations` and `fixed_consolidation_iterations` default to true.
 These flags disable sampled early stopping. They do not disable budgets or unavailable-geometry stops.
 A suitable consolidation sample at `consolidation_purity` skips ordinary trimming, shapes, and padding.
@@ -310,17 +309,14 @@ Incomplete or unreliable comparisons retain `change=None` and their exact availa
 They cannot certify convergence. An optional comparison limit does not discard otherwise accepted iteration geometry.
 The complete comparison paths use no random sampling or volume-equality proxy.
 
-`ComponentPhasePolicy::Native` retains `stop_on_pure_consolidation` as its explicit alternative.
-When that flag is false, suitable native consolidation iterations still trim their samples.
-This alternative can change work and returned geometry.
 Every sampled stop remains finite evidence. It does not prove feasibility over the continuous product.
 Work limits and unavailable geometry retain accepted geometry. Incomplete trimming can retain safe partial progress and continue.
 An interrupted model batch is never started when it exceeds the whole-batch row budget.
 
-The default sampler cap is 1,000,000 component membership rows per sampler call.
-The minimum proposal precheck is the resolved sample count times the number of components.
-Each advanced shape-completion call uses the same explicit cap and disables padding.
-Thus total iteration sampling work can exceed one call's cap.
+The default sampler limit is 1000 batches per component and no proposal cap, as in the Python package.
+One batch holds the requested row count, so the limit does not depend on the size of the region inside its box.
+An exhausted limit stops the run with `work-limit`, charges the attempted work, keeps the last accepted regions, and runs final leanness, as Python does. This is the expected end for an empty region.
+An explicit `maximum_proposals` also applies. Each advanced shape-completion call uses the same limits and disables padding.
 Configured minimum-padding supplements add their finite full-design row count separately.
 The measure policy and exact geometry policy carry their own explicit limits.
 The workflow never substitutes a cheaper search when a limit is reached.
@@ -360,7 +356,9 @@ Callbacks borrow mutable caller-owned state. They do not require universal threa
 - `shape_sampler` supplies unevaluated boundary rows inside that proposal box, without padding.
 - `growth_adaptation` supplies a source-style multiplier after purity clipping.
 - `scorers` supply independent good/bad ranking functions for performance and physical deficits.
-- `ordering` supplies complete local exclusion permutations for trimming and leanness.
+- `ordering` supplies complete local exclusion permutations for trimming.
+- `leanness_ordering` supplies one local permutation for leanness. The default is ascending scores.
+- `geometry_change` replaces the exploration comparison with one finite nonnegative value for the whole product.
 - `trimming` supplies an independent whole trimmer and cut, component, or pass rankings.
 - `progress` observes completed iterations independently of retained history.
 
@@ -407,33 +405,24 @@ Each `ComponentPassCut` retains the actual selected `RegionCut`, component, targ
 These fields remain available with detailed diagnostics disabled. Reading them performs no eager geometry or measure query.
 
 A whole trimmer receives the original prepared evidence, checked controls, and the run generator.
-`ComponentTrimmingControls.options()` and `limits()` borrow the immutable original configuration.
-The backing fields are private. Changing a local clone cannot widen the original caps or reset the shared ledger.
-Repeated built-in delegation retains all earlier work and unresolved row reservations.
+`ComponentTrimmingControls.options()` borrows the immutable original configuration.
+The backing field is private. Changing a local clone cannot change the built-in search.
 Its output supplies geometry and separate optional external work. It cannot replace authoritative labels or membership counts.
 The coordinator checks declared domains, nominal whole-set containment, protected rows, and retained viable evidence.
 It reclassifies the original rows without calling the design model.
 Unknown external work remains `None`; it is not zero observed work.
-Configured opaque pass and construction caps require the matching work reports.
-Additional strategy limits bound native geometry queries and membership rows, including mandatory output validation.
+A configured pass cap requires the matching work report.
 
 `CompletionUnavailable` marks validated geometry without a complete external-search certificate.
 The workflow can retain that validated progress. It cannot use the result as a complete trimming search for convergence.
 External `search_complete=None` remains unknown; `Some(false)` remains explicitly incomplete.
-Unavailable mandatory geometry or exhausted native validation caps preserve the previously accepted region product.
+Unavailable mandatory geometry preserves the previously accepted region product.
 Callback failures keep their original shared error variant and message.
 
-The result retains every `trimming_strategy_work` ledger independently of iteration history.
-Each completed iteration also retains its optional strategy ledger.
-Native observed work and optional opaque/provider work remain separate.
-Known native classification costs are admitted before cut construction or evidence attachment.
-This includes stored planar/corner definition refreshes and appended hull vertices.
-`membership_admissions` records admitted rows and calls with optional completion evidence.
-Failed wrappers retain unresolved rows in `membership_rows_reserved`, which still consumes the remaining cap.
-`membership_evaluations` alone is not an exact executed-row total while reservations remain.
+The result retains every `trimming_strategy_work` record independently of iteration history.
+Each completed iteration also retains its optional strategy record.
+Native observed work and optional opaque/provider work remain separate. These counts are metadata and stop nothing.
 Qualified component measures are reused only for the unchanged returned geometry.
-This avoids repeating final measurement outside the strategy's caps.
-
 
 ## Dynamic region workflows
 
@@ -466,7 +455,9 @@ See the region crate's `DYNAMIC_REGIONS.md` for frozen snapshots, score provider
 ## Scope and limits
 
 Finite sample evidence does not certify every continuous design or every unsampled component combination.
-Full default anchor searches can be expensive. Work caps are available and report incomplete searches honestly.
+Anchor searches can be expensive. A pass cap is available and reports an incomplete search honestly.
+An unavailable proposal is dropped, and the search continues. The status and the count stay in the result.
+A geometry work limit makes the search incomplete, and the selected regions stay in use.
 General-dimensional hull and planar arithmetic can be unavailable for nearly degenerate evidence.
 Planar and corner regions use explicit membership envelopes.
 Custom whole-trimmer and independent cut/component/pass rankings use the checked strategy dispatcher.
@@ -490,9 +481,11 @@ After final leanness, the final product must contain an acceptable, useful, non-
 Missing witnesses add no-valid-sample. These decisions do not certify continuous feasibility.
 
 `save_geometry_change` can retain comparisons in fixed exploration mode without enabling convergence.
-Numeric seed validation rejects flat seeds with zero effective growth when exploration is configured.
-Bindings call `ComponentSsoOptions::validate_numeric_seed` before numeric-to-region initialization.
+`optimize_components_from_box` takes a numeric seed. It rejects flat seeds with zero effective growth when exploration is configured.
+A numeric seed defines no earlier solution space, so the first accepted batch makes no geometry comparison and cannot converge.
 Explicit region inputs preserve their own geometric lifecycle and bypass this numeric-only check.
+Leanness and `reuse_previous_samples` receive evaluated rows only. Shape and padding rows exist only during one trim.
+The first consolidation batch reuses the last accepted exploration rows when `reuse_previous_samples` is true.
 
 Region measure sample counts are optional. `None` resolves an evidence-derived native default.
 `Some(0)` is invalid. Cut regions use ten times at least one retained evidence row unless configured otherwise.

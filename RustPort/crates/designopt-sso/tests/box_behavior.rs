@@ -284,62 +284,6 @@ fn custom_scoring_changes_rankings_without_changing_requirement_labels() -> Resu
 }
 
 #[test]
-fn contextual_box_work_limit_preserves_partial_composite_evidence_and_leaf_counts() -> Result<()> {
-    use designopt_sso::evaluation::MultiFidelityEvaluator;
-    use designopt_sso::model_work::{LeafEvaluator, ModelWorkContext, ModelWorkPolicy};
-    let domain = DesignBox::new(array![-1.0], array![1.0])?;
-    let initial = DesignBox::new(array![0.0], array![0.0])?;
-    let low = |samples: ArrayView2<'_, f64>| {
-        DesignEvaluation::new(
-            Array2::from_elem((samples.nrows(), 1), -1.0),
-            Array2::zeros((samples.nrows(), 0)),
-        )
-    };
-    let mut high_calls = 0;
-    let high = |samples: ArrayView2<'_, f64>| {
-        high_calls += 1;
-        interval_evaluator(samples)
-    };
-    let decision = |samples: ArrayView2<'_, f64>, _low: &DesignEvaluation| {
-        Ok(ndarray::Array1::from_elem(samples.nrows(), true))
-    };
-    let mut evaluator =
-        MultiFidelityEvaluator::new(LeafEvaluator::new(low), LeafEvaluator::new(high), decision);
-    let mut context = ModelWorkContext::new(ModelWorkPolicy {
-        maximum_rows: Some(3),
-    });
-    let result = optimize_box_with_work(
-        &mut evaluator,
-        &initial,
-        &domain,
-        &BoxSsoOptions {
-            number_samples: 2,
-            ..BoxSsoOptions::default()
-        },
-        &mut ChaCha8Rng::seed_from_u64(7),
-        &mut context,
-        &mut BoxSsoCallbacks::default(),
-    )?;
-    assert_eq!(result.termination_reason, SsoTerminationReason::NotRun);
-    assert_eq!(
-        result.termination_reasons,
-        vec![
-            SsoTerminationReason::NotRun,
-            SsoTerminationReason::WorkLimit
-        ]
-    );
-    assert_eq!(result.candidate_box, initial);
-    assert_eq!(result.evaluated_rows, 0);
-    assert_eq!(result.n_iterations, 0);
-    assert_eq!(result.evaluation_batches, 1);
-    assert_eq!(result.model_work.unwrap().low_rows, 2);
-    assert_eq!(result.model_work.unwrap().high_rows, 0);
-    assert!(!result.partial_evaluation.is_empty());
-    assert_eq!(high_calls, 0);
-    Ok(())
-}
-
-#[test]
 fn strict_tolerance_keeps_representable_motion_in_an_overflowing_domain() -> Result<()> {
     let domain = DesignBox::new(array![-1e308], array![1.7e308])?;
     let initial = DesignBox::new(array![8.6e307], array![1.7e308])?;

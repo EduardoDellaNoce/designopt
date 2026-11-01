@@ -311,8 +311,6 @@ fn finder_answer(outcome: SearchOutcome, design: Option<Array1<f64>>) -> CommonD
         adapter_output: None,
         evidence: None,
         reason: "fixture finder".into(),
-        certificate: (outcome == SearchOutcome::CertifiedInfeasible)
-            .then(|| "fixture proof".into()),
     }
 }
 

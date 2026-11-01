@@ -1,11 +1,10 @@
 # Native evaluation adapters
 
-## Native-specific work and retained evidence
+## Retained evidence
 
-PythonPort removed its implicit model-work ledger. Native Rust retains explicit `ModelWorkContext` and leaf-row admission.
-Native Python, C++, and Julia bindings expose those controls and their partial-evidence diagnostics.
-Logical evaluated-design caps and actual nested leaf-row caps measure different work.
-The native `number_of_evaluations` field still counts actual nested leaf rows; it is not a composite invocation count.
+Budgets count logical designs, as in the Python package. No option caps model rows.
+Each evaluator reports its row counts as metadata: `MultiFidelityDiagnostics` holds `low_rows` and `high_rows`,
+and `CompensationDiagnostics` holds `number_of_evaluations`.
 
 Compensation options now use `do_not_optimize_if_initial_is_valid` and `include_invalid_in_closest`.
 A valid initial design satisfies both performance and physical feasibility requirements.
@@ -30,8 +29,7 @@ Positive infinity rejects model evidence.
 Negative infinity disables one requirement.
 An empty requirement group confirms that no requirements of that type exist.
 Missing retained evidence uses `None`.
-Missing evaluation rows are absent from partial results.
-They never become zero deficits.
+A missing evaluation never becomes a zero deficit.
 
 ## Mapping and shared conversion
 
@@ -46,17 +44,9 @@ A shared weight overridden on both sides cannot impose an unrelated response wid
 Observed batch-dependent normalization remains unsupported by these evaluators.
 Trusted-row screening, skipped positive-infinity deficits, and independent response groups retain their behavior.
 
-Wrap an ordinary evaluator in `LeafEvaluator` when using composite work accounting.
-A leaf is an actual model evaluation, rather than an adapter that calls other evaluators.
-Do not wrap a contextual composite as a leaf.
-Pass that composite directly through `WorkEvaluator`.
-
 ```rust
 use designopt_core::{
-    DeficitConversionPolicy, MappedDesignEvaluator, MappingResponse,
-};
-use designopt_sso::model_work::{
-    LeafEvaluator, ModelWorkContext, ModelWorkPolicy, WorkChannel, WorkEvaluator,
+    DeficitConversionPolicy, DesignEvaluator, MappedDesignEvaluator, MappingResponse,
 };
 use ndarray::{Array2, ArrayView2, array};
 
@@ -71,18 +61,11 @@ let policy = DeficitConversionPolicy {
     upper_limit: Some(array![1.0]),
     ..DeficitConversionPolicy::default()
 };
-let mapped = MappedDesignEvaluator::new(
+let mut mapped = MappedDesignEvaluator::new(
     mapping, policy, DeficitConversionPolicy::default(),
 )?;
-let mut leaf = LeafEvaluator::new(mapped);
-let mut context = ModelWorkContext::new(ModelWorkPolicy {
-    maximum_rows: Some(3),
-});
-let evaluation = leaf.evaluate_with_context(
-    array![[0.0], [1.0], [2.0]].view(), &mut context, WorkChannel::Base,
-)?;
+let evaluation = mapped.evaluate(array![[0.0], [1.0], [2.0]].view())?;
 assert_eq!(evaluation.performance_deficit(), &array![[-1.0], [0.0], [3.0]]);
-assert_eq!(context.summary().base_rows, 3);
 # Ok(())
 # }
 ```
@@ -92,42 +75,6 @@ Mapped and prediction evaluators reject observed-batch normalization.
 Estimate any needed observed scales from fixed training data.
 Then supply those scales as explicit normalization factors.
 This keeps the same design's requirements consistent across changing batches.
-
-## Actual model work
-
-`ModelWorkContext` owns the counters of one enclosing operation.
-Reuse that context across optimizer batches.
-`with_operation` adds a nested operation with separate counters and an optional row cap.
-Every actual leaf batch must satisfy every active cap.
-The context checks all caps before changing any counter or invoking the leaf callback.
-It rejects an oversized batch as a whole.
-
-Every admitted row increments every enclosing operation's counters.
-Logical composite rows add no counts.
-Each row belongs to one channel: approximate (`Low`), detailed (`High`), or ordinary (`Base`).
-Nested multi-fidelity adapters assign their own leaf channels.
-An ordinary compensation base model uses `Base`.
-Composite compensation base models report their actual nested channels.
-
-Counts include admitted callbacks that fail.
-Rejected batches consume no work.
-Repeated deterministic cached evidence consumes no work.
-Optional array retention never changes the counters.
-Counters describe attempted model rows, rather than successful response conversions.
-Operation scopes are removed after success, failure, and panic unwinding.
-
-`evaluate_with_work` creates a fresh enclosing context.
-It returns both `EvaluationResult` and unconditional `ModelWorkSummary`.
-`EvaluationFailure::work_limit()` distinguishes ordinary work termination from model or configuration errors.
-Each limit records the rejecting operation's completed work, requested batch size, cap, and nesting depth.
-The innermost rejecting cap supplies this evidence.
-
-Adapters also implement the core `DesignEvaluator` trait.
-That convenience interface creates a fresh context for each call.
-The core error type has no work-limit variant.
-Its convenience conversion therefore returns a descriptive evaluation error.
-Use `WorkEvaluator` for typed work-limit termination and partial evidence.
-Use `optimize_box_with_work` to carry a persistent work context through box optimization.
 
 ## Native prediction and trust
 
@@ -162,7 +109,6 @@ Conversion options are validated during construction before predictor execution.
 `PredictionGroup::default_deficit` repeats explicitly supplied deficit values.
 An empty vector declares an absent requirement group.
 `FastForwardEvaluator` combines separate performance and physical prediction groups.
-It acts as one ordinary mapping evaluator for model-work accounting.
 Its two response-group callbacks form one model-row evaluation.
 
 ## Multi-fidelity evaluation
@@ -171,7 +117,7 @@ Multi-fidelity evaluation combines approximate and detailed models.
 The approximate model evaluates every input row.
 The decision callback receives the designs and complete approximate evaluation.
 It returns one Boolean per row.
-Selected detailed performance rows replace approximate rows without changing input order.
+Selected rows receive both detailed deficit groups, without changing input order.
 
 Any positive infinity in either approximate deficit group forces detailed replacement.
 A rejected approximation provides no usable estimate.
@@ -179,46 +125,44 @@ Negative infinity alone does not trigger fallback.
 Detailed and approximate deficit groups must have equal requirement widths.
 An empty batch evaluates the approximate model but skips the decision and detailed model.
 
-`PhysicalFidelityPolicy::VerifyAll` is the native default.
-When physical requirements exist, the detailed model evaluates every physical row.
-Unselected performance rows still keep their approximate performance deficits.
-The default spends more detailed-model work to retain final detailed physical evidence.
-
-`PhysicalFidelityPolicy::TrustLowFidelity` explicitly keeps unselected approximate physical deficits.
-It matches the selective physical substitution policy of the Python adapter.
-This choice can reduce detailed-model work and change physical labels.
-The caller must decide whether the approximate physical evidence is sufficiently reliable.
+`PhysicalFidelityPolicy::TrustLowFidelity` is the default, as in the Python package.
+Unselected rows keep their approximate physical deficits, so the approximate model saves detailed rows.
+The physical labels of those rows depend on the accuracy of the approximate model.
 Detailed evidence describes the configured detailed model, not a certificate about unmodeled physics.
 
+`PhysicalFidelityPolicy::VerifyAll` is an explicit alternative.
+When physical requirements exist, the detailed model evaluates every row, at one detailed row per design.
+Unselected rows then mix approximate performance deficits with detailed physical deficits.
+
 ```rust
-use designopt_core::DesignEvaluation;
-use designopt_sso::{evaluation::MultiFidelityEvaluator, model_work::*};
+use designopt_core::{DesignEvaluation, DesignEvaluator};
+use designopt_sso::evaluation::{MultiFidelityEvaluator, PhysicalFidelityPolicy};
 use ndarray::{Array1, Array2, ArrayView2, array};
 
 # fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-let low = LeafEvaluator::new(|x: ArrayView2<'_, f64>| {
+let low = |x: ArrayView2<'_, f64>| {
     DesignEvaluation::new(
         Array2::from_elem((x.nrows(), 1), -1.0),
         Array2::from_elem((x.nrows(), 1), -1.0),
     )
-});
-let high = LeafEvaluator::new(|x: ArrayView2<'_, f64>| {
+};
+let high = |x: ArrayView2<'_, f64>| {
     DesignEvaluation::new(
         x.to_owned(), x.mapv(|value| value - 0.5),
     )
-});
+};
 let select_none = |x: ArrayView2<'_, f64>, _: &DesignEvaluation| {
     Ok(Array1::from_elem(x.nrows(), false))
 };
 let mut model = MultiFidelityEvaluator::new(low, high, select_none);
-let operation = evaluate_with_work(
-    &mut model, array![[0.0], [1.0]].view(), ModelWorkPolicy::default(),
-);
-let result = operation.result?;
+let trusted = model.evaluate(array![[0.0], [1.0]].view())?;
+assert_eq!(trusted.physical_feasibility_deficit(), &array![[-1.0], [-1.0]]);
+assert_eq!(model.diagnostics().unwrap().high_rows, 0);
+model.set_physical_policy(PhysicalFidelityPolicy::VerifyAll);
+let result = model.evaluate(array![[0.0], [1.0]].view())?;
 assert_eq!(result.performance_deficit(), &array![[-1.0], [-1.0]]);
 assert_eq!(result.physical_feasibility_deficit(), &array![[-0.5], [0.5]]);
-assert_eq!(operation.model_work.low_rows, 2);
-assert_eq!(operation.model_work.high_rows, 2);
+assert_eq!(model.diagnostics().unwrap().high_rows, 2);
 # Ok(())
 # }
 ```
@@ -236,44 +180,46 @@ Disabled or conservative bands do not calculate unused aggregate scores.
 `ScoreThresholdDecision::select_with_scorers` accepts the same `LabelScorers` used by other SSO workflows.
 Explicit model rejection bypasses custom scoring.
 
-## Controllable-variable compensation
+## Compensation with A-space and B-space variables
 
-Compensation fixes A variables and searches controllable B variables for each input row.
+Compensation fixes A-space variables, the early decisions, and searches B-space variables, the late decisions, for each input row.
 `CompensationSpace` partitions full-design coordinates with a Boolean mask.
-True entries belong to A space.
-False entries belong to B space.
+True entries belong to the A-space.
+False entries belong to the B-space.
 Both groups must be nonempty.
-Bounds can cover full space or B space only.
-B-only bounds leave the A domain explicitly unavailable.
-Equal B bounds fix a controllable coordinate.
-`a_lower()` and `a_upper()` return the available A bounds, or `None` for B-only bounds.
-The A part of a full initial vector remains available through `a_space_initial_design()`.
+Bounds can cover the full space or the B-space only.
+B-space-only bounds leave the A-space domain explicitly unavailable.
+Equal B-space bounds fix a coordinate.
+`a_lower()` and `a_upper()` return the available A-space bounds, or `None` for B-space-only bounds.
+The A-space part of a full initial vector remains available through `a_space_initial_design()`.
 `CompensationOptions.component_index` accepts full-coordinate component groups.
-`a_space_component_index()` projects them into A coordinates and drops emptied B-only groups.
+`a_space_component_index()` projects them into A-space coordinates and drops emptied groups.
 Each supplied group must be nonempty, contain unique indices, and remain inside the full design width.
 
-The default input contains A coordinates only.
+The default input contains A-space coordinates only.
 Full-design input requires `accept_full_space_samples=true`.
-Full input can supply paired current B starts.
+Full input can supply paired current B-space starts.
 Full-space bounds are checked before any model work.
-Every trial preserves the current A values and checks finite, inclusive B bounds.
+Every trial preserves the current A-space values and checks finite, inclusive B-space bounds.
 
-For each A row, the adapter uses these visible steps:
+For each A-space row, the adapter uses these visible steps:
 
-1. Construct enabled nearby, current, given, additional, and center B starts, in that order.
+1. Construct enabled nearby, current, given, additional, and center B-space starts, in that order.
 2. Remove identical deterministic starts. Retain repeated starts when noisy repeats are enabled.
-3. Evaluate starts at the current A design. Reusing another A row's old deficits is forbidden.
-4. Apply the configured initial satisfying shortcut, or rank all evaluated starts.
-5. Run at most `maximum_optimizations` ranked starts. `None` permits every ranked start.
-6. Verify every returned B proposal using owned actual-model evidence.
-7. Select the best examined actual candidate using the configured `selection_policy`.
-8. Return selected deficits in original input order.
+3. Evaluate starts at the current A-space design. Reusing another row's old deficits is forbidden.
+4. Keep the best evaluated start as the incumbent.
+5. Stop at a valid start when `do_not_optimize_if_initial_is_valid` is true. Otherwise rank all evaluated starts.
+6. Run at most `maximum_optimizations` ranked starts. `None` permits every ranked start.
+7. Evaluate every returned B-space proposal with owned model evidence. Noisy mode evaluates it again.
+8. Let the proposal compete with the incumbent. Stop at the first valid proposal.
+9. Return selected deficits in original input order.
 
-The selected candidate can come from an initial start or an intermediate solver trial.
-Both selection policies rank satisfaction first and physical feasibility second.
+The selected candidate is an evaluated start or a verified refinement.
+A point that a solver only examines cannot become the selected design, so solver scores do not choose it.
+Both selection policies rank validity first and physical feasibility second.
 `CompensationSelectionPolicy::PerformanceScore` is the default.
 It then prefers lower performance scores, including when both candidates are physically infeasible.
-This preserves the original compensation selection contract.
+Equal rank keeps the earlier candidate, also for scores of opposite zero sign.
 
 `CompensationSelectionPolicy::PhysicalViolationThenPerformance` is an explicit alternative.
 When both candidates are physically infeasible, it prefers lower physical violation scores before performance scores.
@@ -284,15 +230,14 @@ The alternative can improve retained physical progress while selecting worse per
 It does not prove that feasible compensation exists.
 
 Set `CompensationOptions.selection_policy` to choose this tradeoff.
-Initial-start ranking, the best-examined tracker, and final actual evidence use the same policy.
+Start ranking, the incumbent, and final evidence use the same policy.
 The scalar `CompensationDiagnostics.selection_policy` records the effective choice even without retained arrays.
-The initial satisfying shortcut still stops at the first satisfying witness when enabled.
 Custom optimizer proposals still require owned model evidence.
-Noisy final verification returns fresh deficits at the selected design, even when those deficits become worse.
+In noisy mode the selected row is one observation of the model, and no final evaluation replaces it.
 
 Positive infinity in either group rejects compensation evidence.
-Satisfaction depends on deficit signs, independently from ranking scores.
-A returned violation means the search did not find satisfying compensation.
+Validity depends on deficit signs, independently from ranking scores.
+A returned violation means the search did not find a valid design.
 It does not prove that compensation is impossible.
 
 ### Native search policy and quality
@@ -300,12 +245,12 @@ It does not prove that compensation is impossible.
 `CompensationEvaluator::new` uses `SequentialCompensationOptimizer` by default.
 It calls the native point solver's sequential quadratic programming method.
 The method minimizes the configured performance score with explicit physical inequality constraints.
-This matches the Python default's constrained algorithm family, rather than reproducing SciPy's numerical trajectory.
+The Python package uses SciPy SLSQP, so numerical trajectories differ.
 
 `SequentialCompensationOptimizer::new` accepts the point crate's complete `SequentialOptions`.
 Default controls permit 100 iterations, bounded numerical derivatives, quadratic model solves, and physical first-order checks.
-The native constrained solver requires finite representable B-bound widths.
-Use the explicit coordinate strategy or rescale B coordinates when finite endpoints have an overflowing difference.
+The native constrained solver requires finite representable B-space bound widths.
+Rescale the B-space coordinates when finite endpoints have an overflowing difference.
 Original physical deficits retain their signs and signed infinity signals.
 Positive physical weights scale constraints.
 An additional unweighted rejection inequality excludes model failures in either response group.
@@ -313,77 +258,51 @@ No finite objective placeholder can make rejected physical evidence feasible.
 
 Objective and constraint queries share the latest exact deterministic candidate.
 This adapter cache is disabled for noisy repeats.
-Every actual leaf still passes through the enclosing `ModelWorkContext` before invocation.
-Native scalar and residual callback counts remain separate from actual leaf-row counts.
-The adapter captures rich callback failures locally and returns them after any native solver result.
-Work exhaustion therefore remains a typed stop with partial evidence, even if a solver catches a callback error.
+Native scalar and residual callback counts remain separate from the model-row counts.
+The adapter captures the first callback failure and returns it after any native solver result, even if a solver catches the error.
 
 With `retention.searches`, each completed proposal has optional `solver_evidence`.
 It records actual native status, convergence, physical feasibility, callback counts, stationarity, and complementarity.
 `status` retains the qualified result status. `solver_status` retains the original algorithm termination before final qualification.
 Physical feasibility uses `Option<bool>`. `None` means required evidence was unavailable, rather than a negative physical verdict.
 Only `Some(true)` supplies a positive feasibility certificate. `final_checked` retains its native observation state.
-It also retains native solver duration and effective control values.
-Native callback verification can reuse deterministic leaf evidence.
+It also retains native solver duration.
+Native callback verification can reuse deterministic evidence.
 These solver signals do not replace the enclosing compensation adapter's actual selected deficits.
 `last_result()` exposes the latest full native point result, including its optional history.
 `None` means no native solve completed or fixed coordinates skipped it.
 
-Coordinate polling remains an explicit alternative:
-pass `CoordinateCompensationOptimizer` to `CompensationEvaluator::with_optimizer`.
-It performs bounded derivative-free coordinate polling.
-It searches normalized B coordinates, preserving fixed coordinates and extreme finite bound midpoints.
-Each sweep polls both directions of every free coordinate from the incumbent.
-The search prefers satisfaction, then physical feasibility.
-Among infeasible candidates, it reduces physical violation before performance score.
-This native search behavior remains fixed under either final selection policy.
-The default final selection can therefore retain a different infeasible witness from the native search incumbent.
-After a sweep without improvement, it contracts the step fraction.
-
-Coordinate defaults use an initial fraction of 0.25, contraction of 0.5, and tolerance of 1e-6.
-They permit 200 sweeps per start and stop a start when both requirement groups are satisfied.
-Every setting is exposed in `CompensationSearchOptions` and retained in scalar call diagnostics.
-The concrete optimizer type is also retained.
-
-This explicit alternative differs from the default native and Python constrained solvers.
-It can change compensation quality, selected starts, and model work.
-Coordinate polling can miss narrow or disconnected feasible regions.
-It can stop at a point where coordinate moves fail although a combined-coordinate move would succeed.
-A smaller tolerance, more starts, or more sweeps can increase work and improve selected evidence.
-They do not certify an optimum.
-
 `do_not_optimize_if_initial_is_valid=true` is an explicit work-saving default.
 It can return a different margin than examining every start.
 `maximum_optimizations=Some(0)` considers initial designs only.
-The stopping enum distinguishes native constrained proposals, custom proposals, satisfaction, mesh tolerance, sweep limit, and fixed coordinates.
+`CompensationSearchTermination` distinguishes native constrained proposals, custom proposals, and fixed coordinates.
+`CompensationRowTermination` states why the search of a row stopped: `valid_start`, `valid_refinement`, `refinement_limit`, or `starts_exhausted`.
+Each row also holds `attempted_starts`, `attempted_refinements`, `skipped_starts`, and `skipped_refinements`.
 None of these signals certifies infeasibility or a global minimum.
 
 Use `CompensationOptimizer` for a different native solver.
 Matching mutable solver closures also implement this trait.
 Its callback supplies actual candidate evidence with the configured scoring.
 The built-in strategies check each returned observation before using it.
-Evidence must contain one row for the requested B point, finite nonrejected scores, and deficit-consistent labels.
+Evidence must contain one row for the requested B-space point, finite nonrejected scores, and deficit-consistent labels.
 Native constrained calls also keep the initial requirement widths fixed.
 Malformed observations remain model errors, including errors caught internally by a native solver.
 The optimizer returns a bounded design proposal and its stopping information.
 It cannot replace real deficits with claimed successful evidence.
-Final verification reuses owned deterministic evidence at an identical design.
-With noisy repeats, the adapter evaluates the selected design again and returns that fresh result.
-Fresh evidence can invalidate an earlier satisfying observation.
-That result is returned truthfully, even when its deficits become worse.
+Verification reuses owned deterministic evidence at an identical design.
 
 ```rust
-use designopt_core::DesignEvaluation;
-use designopt_sso::{evaluation::*, model_work::*};
+use designopt_core::{DesignEvaluation, DesignEvaluator};
+use designopt_sso::evaluation::*;
 use ndarray::{Array2, ArrayView2, array};
 
 # fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-let base = LeafEvaluator::new(|x: ArrayView2<'_, f64>| {
+let base = |x: ArrayView2<'_, f64>| {
     let performance = Array2::from_shape_fn((x.nrows(), 1), |(row, _)| {
         (x[(row, 0)] + x[(row, 1)]).abs() - 0.01
     });
     DesignEvaluation::new(performance, Array2::zeros((x.nrows(), 0)))
-});
+};
 let space = CompensationSpace::new(
     vec![true, false], array![-2.0], array![2.0],
 )?;
@@ -394,12 +313,9 @@ let options = CompensationOptions {
     ..CompensationOptions::default()
 };
 let mut model = CompensationEvaluator::new(base, space, options)?;
-let operation = evaluate_with_work(
-    &mut model, array![[1.0]].view(),
-    ModelWorkPolicy { maximum_rows: Some(100) },
-);
-assert!(operation.result?.performance_deficit()[(0, 0)] <= 0.0);
-let b = model.diagnostics().unwrap().samples[0]
+let evaluation = model.evaluate(array![[1.0]].view())?;
+assert!(evaluation.performance_deficit()[(0, 0)] <= 0.0);
+let b: f64 = model.diagnostics().unwrap().samples[0]
     .b_space_selected.as_ref().unwrap()[0];
 assert!((1.0 + b).abs() <= 0.01);
 # Ok(())
@@ -429,8 +345,8 @@ Choose `Supplied(DistanceMetric::Euclidean)` explicitly when that distance is in
 There is no degenerate-distance fallback policy.
 
 `normalize_witness_dimensions=true` is the default for nearby-start comparisons.
-Full-space bounds provide the A-coordinate normalization box.
-With B-only bounds, one fixed box encloses the input A rows and initial witness rows.
+Full-space bounds provide the A-space normalization box.
+With B-space-only bounds, one fixed box encloses the input A-space rows and initial witness rows.
 Fixed normalization coordinates become zero. Path normalization remains a separate option.
 Diagnostics retain effective path and latest witness metric parameters.
 
@@ -441,7 +357,7 @@ It must return a finite nonnegative distance.
 Callback errors remain errors; they do not become rejected model rows.
 Ties in nearby-start selection keep insertion order.
 Unrepresentable distances return a numerical error.
-Rescale A coordinates or enable normalization when warm-start distances overflow.
+Rescale A-space coordinates or enable normalization when warm-start distances overflow.
 
 Nearby stored designs are candidate starts, rather than reusable evaluation evidence.
 The store updates within one call.
@@ -453,8 +369,8 @@ The adapter then removes oldest rows to satisfy a finite persistence cap.
 A zero cap empties persisted storage. It does not disable in-call witness selection.
 Supplying precomputed rows copies every row without applying that cap.
 
-Per-A-row actual leaf counts and completion status are always retained.
-Independent flags retain path data, selected B designs, scores, initial counts, solver outputs, and selected deficits.
+Per-row counts, the stop reason, and the completion status are always retained.
+Independent flags retain path data, selected B-space designs, scores, solver outputs, and selected deficits.
 Disabled fields use `None`.
 An empty call performs no model work.
 It requires declared requirement widths or widths observed by an earlier successful base evaluation.
@@ -470,28 +386,26 @@ Both receive expanded positive finite weights and return one finite score per se
 Closures can retain typed configuration and mutable diagnostic state.
 Consistent rankings assume stable scores for identical deficits during one operation.
 
-`candidate_with_scorers` derives ranking values while leaving satisfaction under the original deficit signs.
-A negative custom score cannot make a violating design satisfy its requirements.
+`candidate_with_scorers` derives ranking values while leaving validity under the original deficit signs.
+A negative custom score cannot make a violating design valid.
 Any explicit rejection in either group bypasses all custom candidate scorers.
 Initial ranking, native solver objectives, observed candidates, and final selection use the same configured scoring.
 
-Call `evaluate_with_callbacks` with an explicit work context and mutable callbacks for one operation.
-Use `with_callbacks` to borrow an evaluator as a contextual adapter inside another composite or box workflow.
-Its core `DesignEvaluator` interface remains available for ordinary composition.
-Use the contextual interface to retain typed work-limit failures and enclosing run caps.
+Call `evaluate_with_callbacks` with mutable callbacks for one operation.
+Use `with_callbacks` to borrow an evaluator as a `DesignEvaluator` inside another composite or box workflow.
 
 ```rust
-use designopt_core::DesignEvaluation;
-use designopt_sso::{LabelScorers, evaluation::*, model_work::*};
+use designopt_core::{DesignEvaluation, DesignEvaluator};
+use designopt_sso::{LabelScorers, evaluation::*};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 
 # fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-let base = LeafEvaluator::new(|x: ArrayView2<'_, f64>| {
+let base = |x: ArrayView2<'_, f64>| {
     DesignEvaluation::new(
         Array2::from_elem((x.nrows(), 1), 1.0),
         Array2::zeros((x.nrows(), 0)),
     )
-});
+};
 let space = CompensationSpace::new(vec![true, false], array![-1.0], array![1.0])?;
 let options = CompensationOptions {
     maximum_optimizations: Some(0),
@@ -502,7 +416,7 @@ let mut evaluator = CompensationEvaluator::new(base, space, options)?;
 let mut score = |rows: ArrayView2<'_, f64>, _: ArrayView1<'_, f64>| {
     Ok(Array1::from_elem(rows.nrows(), -2.0))
 };
-let operation = {
+let evaluation = {
     let callbacks = CompensationCallbacks {
         scorers: LabelScorers {
             performance_bad: Some(&mut score), ..Default::default()
@@ -510,41 +424,20 @@ let operation = {
         ..Default::default()
     };
     let mut borrowed = evaluator.with_callbacks(callbacks);
-    evaluate_with_work(
-        &mut borrowed, array![[0.0], [1.0]].view(),
-        ModelWorkPolicy { maximum_rows: Some(2) },
-    )
+    borrowed.evaluate(array![[0.0], [1.0]].view())?
 };
-assert_eq!(operation.model_work.total_rows, 2);
-assert_eq!(operation.result?.performance_deficit(), &array![[1.0], [1.0]]);
+assert_eq!(evaluator.diagnostics().unwrap().number_of_evaluations, 2);
+assert_eq!(evaluation.performance_deficit(), &array![[1.0], [1.0]]);
 assert_eq!(evaluator.diagnostics().unwrap().samples[0].performance_score, Some(-2.0));
 # Ok(())
 # }
 ```
 
-## Partial evidence and limits
-
-`EvaluationFailure::partial_evidence` retains frames from the failing inner adapter outward.
-Each frame identifies its adapter, original input indices, actual deficit rows, and completion flags.
-Indices belong to that frame's adapter input batch.
-They do not automatically index an enclosing adapter's input batch.
-
-A multi-fidelity frame retains the completed approximate evaluation when detailed work stops.
-Its `finalized` flags identify rows whose required replacement or physical verification remains unfinished.
-Approximate deficits in an unfinished row are partial evidence, not final physical truth.
-
-A compensation frame retains completed A rows and any best actual current-row candidate.
-The current row remains unfinished when search or required verification stops.
-Completed rows also remain available when a later distance callback fails before model evaluation.
-Later rows remain absent.
-Nested leaf work performed before the stop remains included in every enclosing applicable count.
-Partial failure never synthesizes satisfying zero deficits for unprocessed rows.
-
 ## Current boundary
 
 The native adapters cover mapping reuse, response prediction, explicit prediction trust, uncertainty bands,
-selective detailed performance, detailed physical verification, controllable compensation, nested work limits,
-partial evidence, and optional diagnostics.
+selective detailed performance, optional detailed physical verification, compensation with A-space and B-space variables,
+and optional diagnostics.
 They do not claim full Python interface parity.
 
 Compensation supports supplied, pooled, and arbitrary callback distances, strict statistical preparation, and A-space component projection.

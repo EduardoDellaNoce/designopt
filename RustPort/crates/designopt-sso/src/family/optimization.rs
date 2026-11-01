@@ -7,7 +7,7 @@ use super::common::classify_common_rows;
 use super::grouping::{SearchMemo, SubsetSearch};
 use super::verification::{VerificationModel, solve_subproblem, validate_residuals};
 use super::*;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
 /// Physical geometry for one independent component type.
 pub enum FamilyGeometry<'a> {
@@ -37,35 +37,55 @@ impl FamilyGeometry<'_> {
 }
 
 /// Canonical-label genetic search controls. This remains an explicit heuristic alternative.
+///
+/// The defaults are those of Python `AssignmentGeneticOptions`.
+/// More individuals or generations cost more assignment solves and can find a better assignment. No setting certifies a global optimum.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssignmentGeneticOptions {
+    /// Positive number of assignments in each generation. Default 10.
     pub population_size: usize,
+    /// Maximum number of generations. Default 100.
     pub maximum_generations: usize,
+    /// Probability in `[0,1]` of changing each assignment entry. Default 0.1.
     pub mutation_probability: f64,
+    /// Positive number of assignments in each selection tournament. Default 2.
     pub tournament_size: usize,
+    /// Number of best assignments copied directly to the next generation, below `population_size`. Default 1.
+    pub elite_count: usize,
+    /// Consecutive generations without an improvement above `function_tolerance` that stop the search. Default None, no such stop.
+    pub stall_generations: Option<usize>,
+    /// Finite nonnegative cost improvement that counts as progress for `stall_generations`. Default 0.
+    pub function_tolerance: f64,
 }
 
 impl Default for AssignmentGeneticOptions {
-    /// Use forty individuals, one hundred generations, and mutation probability 0.1.
+    /// Use ten individuals, one hundred generations, tournaments of two, and one elite.
     fn default() -> Self {
         Self {
-            population_size: 40,
+            population_size: 10,
             maximum_generations: 100,
             mutation_probability: 0.1,
-            tournament_size: 3,
+            tournament_size: 2,
+            elite_count: 1,
+            stall_generations: None,
+            function_tolerance: 0.0,
         }
     }
 }
 
 impl AssignmentGeneticOptions {
-    /// Require positive population/tournament sizes and a finite mutation probability in `[0,1]`.
+    /// Require positive sizes, a mutation probability in `[0,1]`, fewer elites than individuals, and a valid stall stop.
     pub fn validate(&self) -> Result<()> {
         if self.population_size == 0
             || self.tournament_size == 0
             || !self.mutation_probability.is_finite()
             || !(0.0..=1.0).contains(&self.mutation_probability)
+            || self.elite_count >= self.population_size
+            || self.stall_generations == Some(0)
+            || !self.function_tolerance.is_finite()
+            || self.function_tolerance < 0.0
         {
-            return Err(DesignOptError::InvalidInput("genetic assignment search needs positive population, positive tournament size, and mutation probability in [0,1]".into()));
+            return Err(DesignOptError::InvalidInput("genetic assignment search needs positive population and tournament sizes, mutation probability in [0,1], fewer elites than individuals, a positive stall count, and a nonnegative finite function tolerance".into()));
         }
         Ok(())
     }
@@ -85,10 +105,6 @@ pub struct FamilyOptimizationOptions {
     pub assignment_search: FamilyAssignmentSearch,
     /// Requested assignment entries, including entries served from call-local memo answers.
     pub evaluation_budget: Option<usize>,
-    /// Native total actual cost-callback cap. None leaves solver cost work uncapped.
-    pub maximum_objective_evaluations: Option<usize>,
-    /// Native total classified row-region pair cap.
-    pub maximum_classification_cells: Option<usize>,
     pub continuous: ContinuousSearchOptions,
     pub common_design: CommonDesignOptions,
     pub use_variant_score: bool,
@@ -102,8 +118,6 @@ impl Default for FamilyOptimizationOptions {
         Self {
             assignment_search: FamilyAssignmentSearch::Exhaustive,
             evaluation_budget: None,
-            maximum_objective_evaluations: None,
-            maximum_classification_cells: None,
             continuous: ContinuousSearchOptions {
                 method: ContinuousSearchMethod::SequentialQuadraticProgramming,
                 ..Default::default()
@@ -371,14 +385,7 @@ fn solve_assignment<R: Rng>(
                             .as_mut()
                             .map(|finder| &mut **finder as &mut CommonDesignFinder<'_>),
                     };
-                    let work = GroupingOptions {
-                        maximum_classification_cells: options.maximum_classification_cells.map(
-                            |limit| {
-                                limit.saturating_sub(candidate.diagnostics.classification_cells)
-                            },
-                        ),
-                        ..Default::default()
-                    };
+                    let work = GroupingOptions::default();
                     let mut search = SubsetSearch {
                         regions,
                         common: &common,
@@ -432,17 +439,7 @@ fn solve_assignment<R: Rng>(
     };
     let initial = prepared.initial_design.unwrap_or(generated);
     let diagnostics = RefCell::new(candidate.diagnostics);
-    let budget_stop = Cell::new(FamilyTermination::Complete);
     let mut objective = |point: ArrayView1<'_, f64>| {
-        if options
-            .maximum_objective_evaluations
-            .is_some_and(|limit| diagnostics.borrow().objective_evaluations >= limit)
-        {
-            budget_stop.set(FamilyTermination::EvaluationLimit);
-            return Err(DesignOptError::Evaluation(
-                "family objective budget exhausted".into(),
-            ));
-        }
         let result = cost(point, assignment);
         add_count(&mut diagnostics.borrow_mut().objective_evaluations, 1)?;
         result
@@ -466,15 +463,6 @@ fn solve_assignment<R: Rng>(
                 }
                 FamilyGeometry::Components { regions } => {
                     let selected = members.iter().map(|&i| regions[i]).collect::<Vec<_>>();
-                    if options.maximum_classification_cells.is_some_and(|limit| {
-                        members.len()
-                            > limit.saturating_sub(diagnostics.borrow().classification_cells)
-                    }) {
-                        budget_stop.set(FamilyTermination::ClassificationLimit);
-                        return Err(DesignOptError::Evaluation(
-                            "family classification budget exhausted".into(),
-                        ));
-                    }
                     let inside = classify_common_rows(
                         block.insert_axis(ndarray::Axis(0)),
                         &selected,
@@ -503,14 +491,6 @@ fn solve_assignment<R: Rng>(
             );
             if let FamilyGeometry::Components { regions } = geometry {
                 let selected = members.iter().map(|&i| regions[i]).collect::<Vec<_>>();
-                if options.maximum_classification_cells.is_some_and(|limit| {
-                    members.len() > limit.saturating_sub(diagnostics.borrow().classification_cells)
-                }) {
-                    budget_stop.set(FamilyTermination::ClassificationLimit);
-                    return Err(DesignOptError::Evaluation(
-                        "family classification budget exhausted".into(),
-                    ));
-                }
                 coverage.push(
                     component_cumulative_score(
                         block.insert_axis(ndarray::Axis(0)),
@@ -559,19 +539,7 @@ fn solve_assignment<R: Rng>(
             .map(|adapter| &mut **adapter as &mut dyn FamilyContinuousOptimizer),
         cancellation,
     );
-    let refined = match refined {
-        Ok(refined) => refined,
-        Err(_) if budget_stop.get() != FamilyTermination::Complete => {
-            let mut unavailable =
-                unavailable_assignment(assignment, SearchOutcome::SearchMiss, "evaluation-budget");
-            unavailable.bounds = Some(bounds);
-            unavailable.termination = budget_stop.get();
-            unavailable.diagnostics = diagnostics.into_inner();
-            unavailable.diagnostics.elapsed_seconds = started.elapsed().as_secs_f64();
-            return Ok(unavailable);
-        }
-        Err(error) => return Err(error),
-    };
+    let refined = refined?;
     let mut diagnostics = diagnostics.into_inner();
     diagnostics.elapsed_seconds = started.elapsed().as_secs_f64();
     Ok(FamilyOptimizationCandidate {
@@ -722,17 +690,10 @@ pub fn optimize_product_family_with_execution<R: Rng>(
             };
             reused
         } else {
-            let mut current = options.clone();
-            current.maximum_objective_evaluations = options
-                .maximum_objective_evaluations
-                .map(|limit| limit.saturating_sub(result.diagnostics.objective_evaluations));
-            current.maximum_classification_cells = options
-                .maximum_classification_cells
-                .map(|limit| limit.saturating_sub(result.diagnostics.classification_cells));
             let candidate = solve_assignment(
                 &geometry,
                 assignment,
-                &current,
+                options,
                 rng,
                 &mut cost,
                 &physical,
@@ -760,12 +721,7 @@ pub fn optimize_product_family_with_execution<R: Rng>(
         if let Some(records) = result.candidates.as_mut() {
             records.push(candidate.clone());
         }
-        if candidate.termination == FamilyTermination::Cancelled
-            || (candidate.termination == FamilyTermination::EvaluationLimit
-                && options.maximum_objective_evaluations.is_some())
-            || (candidate.termination == FamilyTermination::ClassificationLimit
-                && options.maximum_classification_cells.is_some())
-        {
+        if candidate.termination == FamilyTermination::Cancelled {
             result.termination = candidate.termination;
         }
         Ok(Some(candidate))
@@ -806,13 +762,27 @@ pub fn optimize_product_family_with_execution<R: Rng>(
                 population.push(candidate);
             }
             if population.len() == genetic.population_size {
+                let mut best_seen = f64::INFINITY;
+                let mut stalled = 0usize;
                 'generations: for _ in 0..genetic.maximum_generations {
                     population.sort_by(|a, b| {
                         candidate_cost(a)
                             .total_cmp(&candidate_cost(b))
                             .then_with(|| a.assignment.cmp(&b.assignment))
                     });
-                    let mut next = vec![population[0].clone()];
+                    if let Some(limit) = genetic.stall_generations {
+                        let best = candidate_cost(&population[0]);
+                        if best_seen - best > genetic.function_tolerance {
+                            best_seen = best;
+                            stalled = 0;
+                        } else {
+                            stalled += 1;
+                            if stalled >= limit {
+                                break;
+                            }
+                        }
+                    }
+                    let mut next: Vec<_> = population[..genetic.elite_count].to_vec();
                     while next.len() < genetic.population_size {
                         let tournament = |rng: &mut R| {
                             (0..genetic.tournament_size)
@@ -913,12 +883,6 @@ pub fn optimize_box_product_family_exhaustive<R: Rng>(
         current.evaluation_budget = options
             .evaluation_budget
             .map(|limit| limit.saturating_sub(processed));
-        current.maximum_objective_evaluations = options
-            .maximum_objective_evaluations
-            .map(|limit| limit.saturating_sub(objective_evaluations));
-        current.maximum_classification_cells = options
-            .maximum_classification_cells
-            .map(|limit| limit.saturating_sub(classification_cells));
         let mut result = if stopped == FamilyTermination::Complete {
             optimize_product_family_with_execution(
                 FamilyGeometry::Boxes { boxes, coordinates },

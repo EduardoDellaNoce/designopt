@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- Remove the model-work ledger: `model_work`, `ModelWorkContext`, `ModelWorkPolicy`, `WorkEvaluator`, `LeafEvaluator`, `evaluate_with_work`, and `optimize_box_with_work`.
+  Evaluators are plain `DesignEvaluator` values. Budgets of designs are the only caps. Evaluators report row counts as metadata.
+- Remove `ComponentStrategyLimits`, the membership admission records, `ComponentTrimmingOptions::maximum_candidates`, and the classification-row fields of `ComponentTrimResult`.
+- Component trimming defaults to `Reduced`, as the Python package does. This can select other regions than `Full`.
+- One search serves `trim_components` and the custom strategies. Planar and corner proposals rank from masks when detachment is zero.
+  Accepted cuts of the selected pass apply once with `trial=false`, with a membership check. One trim adds one to the redundancy counter, so detailed proofs now run. Results can change.
+- Refresh regions before the search with an update that keeps evidence. Corner anchors and earlier extrema now reach the next shape rows.
+- A cut that removes the last viable row stays usable: the ranking decides, and the workflow reports `no-valid-sample`.
+- An unavailable trial drops only its proposal. The trim stays in use. `unavailable_trials` and `geometry_status` record the event.
+- Remove `ComponentTrimStatus::NoViableEvidence`.
+- The default sampler limit is 1000 batches per component and no proposal cap.
+- Add independent `leanness_ordering` callbacks with ascending scores by default. It takes one order. `ordering` now controls trimming only.
+- Add `geometry_change` to `ComponentSsoCallbacks`, and `optimize_components_from_box` for a numeric seed. A numeric seed cannot converge in its first accepted batch.
+- Component leanness receives evaluated rows only. `reuse_previous_samples` starts from the last accepted exploration rows.
+- Remove `ComponentPhasePolicy`, `ComponentGrowthPolicy`, `ComponentSsoOptions::native`, and `stop_on_pure_consolidation`.
+- Multi-fidelity defaults to `TrustLowFidelity`, as the Python package does. Fewer rows reach high fidelity, and physical labels of unselected rows can change.
+- A compensation incumbent changes only for a start or a verified refinement. A solver trial point can no longer be selected.
+  Noisy mode evaluates each refinement again before it competes, and it adds no final evaluation.
+- Remove `CompensationSearchOptions`, `CoordinateCompensationOptimizer`, and the `options` argument of `CompensationOptimizer::optimize`.
+- Rename `CompensationCandidate::satisfying` to `valid`. Add `termination`, `attempted_starts`, `attempted_refinements`, `skipped_starts`, and `skipped_refinements` to each row.
+  Remove `number_initial_evaluations`, `final_evaluation_source`, `search_policy`, `optimizer`, and the options text of solver evidence.
+- `iter_batch_box` and `iter_batch_components` return `BatchRuns`, which holds the limit diagnostics. Case identifiers compare without letter case.
+  Component batch tables accept ranking weights and scoring policies.
+- Genetic assignment search defaults to population 10 and tournaments of 2. Add `elite_count`, `stall_generations`, and `function_tolerance`.
+- Remove `maximum_classification_cells`, `maximum_objective_evaluations`, and `FamilyTermination::ClassificationLimit`, which have no reference. `ContinuousSearchOptions::maximum_evaluations` stays: it is a budget of designs.
+- Remove `CommonDesignResult::certificate`, which repeated `reason`.
+- Option checks accept equal purity bounds, and the target and upper purity limits apply only under adaptive growth.
+- Geometry-incomplete is appended to the reasons, and the status is computed separately.
+- Box workflow: an empty lean box has its unweighted measure, an invalid consolidation batch records the accepted measure, a batch without a rejected row calls no custom trimmer, and scores may be negative infinity.
+
 - Correct component-local exclusion ranking. A cut receives credit only for rejected rows inside that component before the cut.
   Previously outside rows no longer improve its rank. Seeded component searches can select different geometry.
 - Use only `score-ascending`, `score-descending`, `score-ascending-then-descending`, and `random` for trimming orders.

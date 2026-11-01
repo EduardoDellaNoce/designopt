@@ -89,6 +89,9 @@ A limit of 20 scales phase counts 80 and 20 to 20 and 5.
 Caps restrict existing limits; they do not enlarge smaller declared limits.
 
 `prepare_box_case_limits` and `prepare_component_case_limits` return executed options and change diagnostics.
+`iter_batch_box` and `iter_batch_components` return `BatchRuns`, which iterates the runs and holds the same `limit_diagnostics`.
+Two equalized cases execute equal settings, so their comparison says nothing about the declared difference.
+Case identifiers compare without letter case, so `A` and `a` are one case. Python compares them exactly.
 Diagnostics name changed cases and distinct resolved cases made equal by the limits.
 The Python boundary emits `CaseLimitsWarning` for those conditions.
 Equalized cases cannot show the effect of declared differences removed by the cap.

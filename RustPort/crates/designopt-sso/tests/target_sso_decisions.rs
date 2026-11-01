@@ -12,7 +12,6 @@ use designopt_regions::{
 };
 use designopt_sso::components::*;
 use designopt_sso::evaluation::*;
-use designopt_sso::model_work::LeafEvaluator;
 use designopt_sso::*;
 use ndarray::{Array1, Array2, ArrayView2, array};
 use rand::SeedableRng;
@@ -221,12 +220,12 @@ fn witness_normalization_and_zero_persistence_cap_are_independent() -> Result<()
             array![100.0, 1.0, 1.0],
         )?;
         let mut evaluator = CompensationEvaluator::new(
-            LeafEvaluator::new(|rows: ArrayView2<'_, f64>| {
+            |rows: ArrayView2<'_, f64>| {
                 DesignEvaluation::new(
                     Array2::from_elem((rows.nrows(), 1), -1.0),
                     Array2::zeros((rows.nrows(), 0)),
                 )
-            }),
+            },
             space,
             CompensationOptions {
                 normalize_witness_dimensions: normalize,
@@ -259,19 +258,18 @@ fn witness_normalization_and_zero_persistence_cap_are_independent() -> Result<()
 fn additional_start_precedes_the_generic_center() -> Result<()> {
     let space = CompensationSpace::new(vec![true, false], array![0.0, 0.0], array![1.0, 1.0])?;
     let mut evaluator = CompensationEvaluator::new(
-        LeafEvaluator::new(|rows: ArrayView2<'_, f64>| {
+        |rows: ArrayView2<'_, f64>| {
             DesignEvaluation::new(
                 -rows.column(1).to_owned().insert_axis(ndarray::Axis(1)),
                 Array2::zeros((rows.nrows(), 0)),
             )
-        }),
+        },
         space,
         CompensationOptions {
             use_closest: false,
             additional_starts: vec![array![0.75]],
             retention: CompensationRetention {
                 designs: true,
-                initial_counts: true,
                 ..Default::default()
             },
             ..Default::default()
@@ -280,7 +278,7 @@ fn additional_start_precedes_the_generic_center() -> Result<()> {
     evaluator.evaluate(array![[0.5]].view())?;
     let row = &evaluator.diagnostics().unwrap().samples[0];
     assert_eq!(row.b_space_selected, Some(array![0.75]));
-    assert_eq!(row.number_initial_evaluations, Some(1));
+    assert_eq!(row.attempted_starts, 1);
     Ok(())
 }
 
@@ -350,12 +348,12 @@ fn witness_statistics_exclude_the_query_batch() -> Result<()> {
             array![1.0, 1.0, 1.0],
         )?;
         let mut evaluator = CompensationEvaluator::new(
-            LeafEvaluator::new(|rows: ArrayView2<'_, f64>| {
+            |rows: ArrayView2<'_, f64>| {
                 DesignEvaluation::new(
                     Array2::from_elem((rows.nrows(), 1), -1.0),
                     Array2::zeros((rows.nrows(), 0)),
                 )
-            }),
+            },
             space,
             CompensationOptions {
                 distance: metric.map_or_else(CompensationDistancePolicy::default, |metric| {
@@ -469,5 +467,113 @@ fn pending_native_trim_refreshes_before_measurement() -> Result<()> {
     )?;
     assert!((result.candidate_regions[0].sampling_box().lower()[0] - 0.25).abs() < 1e-14);
     assert!((result.measure.unwrap() - 0.5).abs() < 1e-14);
+    Ok(())
+}
+
+/// Protects the refresh before a trim: the anchors of a corner trim must reach the shape rows of the next iteration.
+#[test]
+fn corner_trim_keeps_its_anchors_for_the_next_shape_rows() -> Result<()> {
+    let bounds = DesignBox::new(array![0.0], array![1.0])?;
+    let layout = ComponentLayout::new(vec![vec![0]], 1)?;
+    let region = Region::CornerRemoval(
+        designopt_regions::CornerRemovalRegion::from_box(bounds.clone(), bounds, Vec::new())
+            .unwrap(),
+    );
+    let result = trim_components(
+        &[region],
+        &layout,
+        array![[0.2], [0.4], [0.9]].view(),
+        array![true, true, false].view(),
+        array![true, true, true].view(),
+        array![-1.0, -1.0, 1.0].view(),
+        &ComponentTrimmingOptions::default(),
+        &mut ChaCha8Rng::seed_from_u64(1),
+    )?;
+    let Region::CornerRemoval(corner) = &result.candidate_regions[0] else {
+        panic!("the region type stays");
+    };
+    let anchor = corner.cuts()[0].anchor()[0];
+    let definition = result.candidate_regions[0].definition().unwrap();
+    assert!(
+        definition
+            .samples()
+            .rows()
+            .into_iter()
+            .zip(definition.is_shape())
+            .any(|(row, shape)| *shape && row[0] == anchor)
+    );
+    Ok(())
+}
+
+/// Protects the redundancy cadence: one trim adds one to the counter, and the detailed proof at the boundary resets it.
+#[test]
+fn planar_detailed_proof_runs_after_five_counted_trims() -> Result<()> {
+    let bounds = DesignBox::new(array![0.0], array![1.0])?;
+    let layout = ComponentLayout::new(vec![vec![0]], 1)?;
+    let mut regions = vec![Region::Planar(
+        PlanarRegion::from_box(bounds.clone(), bounds, Vec::new()).unwrap(),
+    )];
+    let mut counts = Vec::new();
+    // Slack 0.5 places each cut halfway to the kept row, so each target lies inside the previous region.
+    for target in [0.9, 0.45, 0.25, 0.17, 0.13, 0.112] {
+        let result = trim_components(
+            &regions,
+            &layout,
+            array![[0.1], [target]].view(),
+            array![true, false].view(),
+            array![true, true].view(),
+            array![-1.0, 1.0].view(),
+            &ComponentTrimmingOptions::default(),
+            &mut ChaCha8Rng::seed_from_u64(1),
+        )?;
+        assert_eq!(result.residual_exclusions, 0);
+        regions = result.candidate_regions;
+        let Region::Planar(planar) = &regions[0] else {
+            panic!("the region type stays");
+        };
+        counts.push(planar.redundancy_check_count());
+    }
+    // The first update holds one cut, so it does not count: the proof needs at least two cuts.
+    assert_eq!(counts, vec![0, 1, 2, 3, 4, 0]);
+    Ok(())
+}
+
+/// Protects the evidence of leanness and reuse: leanness sees evaluated rows, and the first consolidation batch reuses exploration rows.
+#[test]
+fn leanness_and_reuse_receive_evaluated_rows_only() -> Result<()> {
+    let bounds = DesignBox::new(array![0.0], array![1.0])?;
+    let layout = ComponentLayout::new(vec![vec![0]], 1)?;
+    let region = Region::Planar(
+        PlanarRegion::from_box(
+            bounds.clone(),
+            DesignBox::new(array![0.3], array![0.6])?,
+            Vec::new(),
+        )
+        .unwrap(),
+    );
+    let options = ComponentSsoOptions {
+        number_samples: 8,
+        maximum_exploration_iterations: Some(1),
+        maximum_consolidation_iterations: Some(1),
+        reuse_previous_samples: true,
+        minimum_padding: 3,
+        retain_trimming: true,
+        ..ComponentSsoOptions::default()
+    };
+    let mut evaluator = |rows: ArrayView2<'_, f64>| {
+        DesignEvaluation::new(rows.mapv(|x| x - 0.65), Array2::zeros((rows.nrows(), 0)))
+    };
+    let result =
+        optimize_components_seeded(&mut evaluator, &[region], &bounds, &layout, &options, 4)?;
+    assert_eq!(result.iterations[1].reused_samples, 8);
+    assert_eq!(
+        result.iterations[0]
+            .leanness
+            .as_ref()
+            .unwrap()
+            .is_inside
+            .len(),
+        8
+    );
     Ok(())
 }

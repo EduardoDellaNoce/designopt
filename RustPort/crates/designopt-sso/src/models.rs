@@ -3,7 +3,6 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::model_work::{ModelWorkSummary, PartialEvaluation};
 use designopt_core::{
     DeficitScore, DeficitScoringPolicy, DesignBox, DesignEvaluation, DesignOptError, Result,
 };
@@ -312,13 +311,21 @@ impl TerminationFacts {
             reasons.push(IterationLimit);
         }
         if self.geometry_incomplete {
-            if reasons == [IterationLimit] {
-                reasons.insert(0, GeometryIncomplete);
-            } else {
-                reasons.push(GeometryIncomplete);
-            }
+            reasons.push(GeometryIncomplete);
         }
         reasons
+    }
+
+    /// Return the run status of nonempty classified reasons. Incomplete geometry replaces only a bare iteration limit.
+    /// `classify` appends that reason, so the status is computed here.
+    pub fn primary(reasons: &[SsoTerminationReason]) -> SsoTerminationReason {
+        if reasons[0] == SsoTerminationReason::IterationLimit
+            && reasons.contains(&SsoTerminationReason::GeometryIncomplete)
+        {
+            SsoTerminationReason::GeometryIncomplete
+        } else {
+            reasons[0]
+        }
     }
 }
 
@@ -327,7 +334,7 @@ impl TerminationFacts {
 pub struct TrimOptions {
     /// Interpolate from a viable coordinate toward the rejected coordinate, in [0, 1].
     pub slack: f64,
-    /// Order/anchor search policy. Full is the thorough default.
+    /// Order/anchor search policy. Box trimming defaults to Full, as in the Python package.
     pub passes: TrimmingPasses,
     /// Positive pass cap. None examines every configured pass.
     pub maximum_passes: Option<usize>,
@@ -439,7 +446,7 @@ pub struct BoxSsoOptions {
     pub minimum_growth_factor: f64,
     /// Upper multiplier clip.
     pub maximum_growth_factor: f64,
-    /// Desired acceptable fraction in (0, 1].
+    /// Desired acceptable fraction in [0, 1]. Adaptive growth needs a positive value.
     pub target_accepted_fraction: f64,
     /// Exploration samples below this purity roll back when adaptation is enabled.
     pub minimum_purity_reset: f64,
@@ -555,15 +562,15 @@ impl BoxSsoOptions {
             self.minimum_purity_reset,
             self.exploration_purity,
             self.consolidation_purity,
+            self.target_accepted_fraction,
         ];
         if fractions
             .iter()
             .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
-            || self.minimum_purity_for_adaptation >= self.maximum_purity_for_adaptation
-            || self.maximum_purity_for_adaptation >= 1.0
-            || !self.target_accepted_fraction.is_finite()
-            || !(0.0..=1.0).contains(&self.target_accepted_fraction)
-            || self.target_accepted_fraction == 0.0
+            || self.minimum_purity_for_adaptation > self.maximum_purity_for_adaptation
+            || (self.adaptive_growth
+                && (self.maximum_purity_for_adaptation == 1.0
+                    || self.target_accepted_fraction == 0.0))
         {
             return Err(DesignOptError::InvalidInput(
                 "invalid purity or target fractions".into(),
@@ -731,13 +738,13 @@ pub struct BoxOptimizationResult {
     pub design_space: DesignBox,
     /// Retained final candidate.
     pub candidate_box: DesignBox,
-    /// Effective options copied before the run.
+    /// Requested options, copied before the run. Growth clipping and phase allocation are applied at run time.
     pub options: BoxSsoOptions,
     /// Optional retained metrics and selected diagnostic arrays.
     pub iterations: Vec<BoxIterationRecord>,
     /// Actual completed sample batches, independent of retention.
     pub n_iterations: usize,
-    /// Completed logical evaluator rows, independent of retention. Leaf work is reported separately.
+    /// Completed evaluator rows, independent of retention.
     pub evaluated_rows: usize,
     /// Actual evaluator calls.
     pub evaluation_batches: usize,
@@ -753,10 +760,6 @@ pub struct BoxOptimizationResult {
     pub elapsed_seconds: f64,
     /// Seed and algorithm when the seeded entry point owns the generator; otherwise None.
     pub random_provenance: Option<RandomProvenance>,
-    /// Actual leaf-row work for the contextual entry point. None means it was not tracked.
-    pub model_work: Option<ModelWorkSummary>,
-    /// Partial composite evidence retained when an actual-model-work cap stops a batch.
-    pub partial_evaluation: Vec<PartialEvaluation>,
 }
 
 /// Custom finite nonnegative box measure from geometry and a useful fraction in [0, 1].
@@ -857,8 +860,11 @@ pub struct BoxSsoCallbacks<'a> {
     pub growth_adaptation: Option<&'a mut BoxGrowthAdaptation<'a>>,
     /// Optional independent mutable good and bad ranking functions for each deficit group.
     pub scorers: LabelScorers<'a>,
-    /// Optional complete local exclusion permutations for trimming and leanness.
+    /// Optional complete local exclusion permutations for trimming only.
     pub ordering: Option<&'a mut dyn BoxOrdering>,
+    /// Optional leanness order, independent of `ordering`.
+    /// It must return one order. The default is ascending scores.
+    pub leanness_ordering: Option<&'a mut dyn BoxOrdering>,
 }
 
 /// Mutable comparison of two same-domain boxes, returning a finite nonnegative geometry change.

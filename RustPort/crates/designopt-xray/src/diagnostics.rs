@@ -127,14 +127,6 @@ impl XRaySession {
         archive.bounds("initial_box", &native.initial_design)?;
         archive.bounds("design_space", &native.design_space)?;
         archive.bounds("candidate_box", &native.candidate_box)?;
-        if let Some(work) = &native.model_work {
-            archive.text(
-                "model_work_json",
-                &serde_json::to_string(work).map_err(json_error)?,
-            );
-        } else {
-            archive.missing("model_work_json");
-        }
 
         for (position, record) in native.iterations.iter().enumerate() {
             let prefix = format!("iteration_{position:06}");
@@ -236,34 +228,6 @@ impl XRaySession {
             }
         }
 
-        archive.count(
-            "partial_evaluation_records",
-            native.partial_evaluation.len() as u64,
-        );
-        for (position, partial) in native.partial_evaluation.iter().enumerate() {
-            let prefix = format!("partial_{position:06}");
-            archive.text(&format!("{prefix}_adapter"), &partial.adapter);
-            archive.text(
-                &format!("{prefix}_sample_indices_json"),
-                &serde_json::to_string(&partial.sample_indices).map_err(json_error)?,
-            );
-            archive.boolean_array(
-                &format!("{prefix}_finalized"),
-                partial.finalized.iter().copied(),
-            )?;
-            archive.array(
-                &format!("{prefix}_performance_deficit"),
-                partial.evaluation.performance_deficit().view().into_dyn(),
-            )?;
-            archive.array(
-                &format!("{prefix}_physical_deficit"),
-                partial
-                    .evaluation
-                    .physical_feasibility_deficit()
-                    .view()
-                    .into_dyn(),
-            )?;
-        }
         Ok(archive.run)
     }
 

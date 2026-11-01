@@ -487,7 +487,13 @@ fn unavailable_opaque_trials_and_finals_try_the_next_component() {
         )
         .unwrap();
         let result = outcome.trimming.unwrap();
-        assert_eq!(result.status, ComponentTrimStatus::GeometryUnavailable);
+        // The search drops only the unavailable proposal, and the regions stay valid.
+        assert_eq!(result.status, ComponentTrimStatus::Complete);
+        assert!(result.unavailable_trials > 0);
+        assert_eq!(
+            result.geometry_status,
+            Some(GeometryStatus::ArithmeticUnavailable)
+        );
         assert_eq!(result.residual_exclusions, 0);
         assert!(
             result.candidate_regions[0]
@@ -509,7 +515,6 @@ fn unavailable_opaque_trials_and_finals_try_the_next_component() {
                 vec![true, false]
             }
         );
-        assert!(outcome.work.provider_operations.iter().any(Option::is_none));
         assert_eq!(outcome.work.trial_regions, 1);
         assert_eq!(outcome.work.final_regions, if fail_trial { 1 } else { 2 });
     }
@@ -532,14 +537,6 @@ fn unavailable_opaque_trials_and_finals_try_the_next_component() {
     assert_eq!(
         available.trimming.unwrap().status,
         ComponentTrimStatus::Complete
-    );
-    assert!(
-        available
-            .work
-            .provider_operations
-            .iter()
-            .flatten()
-            .any(|work| work.callback_calls == Some(1))
     );
 }
 
@@ -653,6 +650,37 @@ fn whole_trimmer_geometry_is_revalidated_and_missing_work_stays_unknown() {
     );
 }
 
+/// A whole trimmer can delegate to the built-in search, and its output still receives the native validation.
+/// Protects the shared controls of `run_builtin` after the removal of the work ledger.
+#[test]
+fn delegation_returns_the_builtin_search_result() {
+    let fixture = two_components();
+    let builtin = execute(
+        &fixture,
+        &settings(),
+        &mut ComponentTrimmingStrategies::default(),
+    )
+    .unwrap();
+    let mut trimmer = Delegate;
+    let delegated = execute(
+        &fixture,
+        &settings(),
+        &mut ComponentTrimmingStrategies {
+            trimmer: Some(&mut trimmer),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        delegated.work.passes_completed,
+        builtin.work.passes_completed
+    );
+    assert_eq!(
+        delegated.trimming.unwrap().is_inside,
+        builtin.trimming.unwrap().is_inside
+    );
+}
+
 /// Delegate through shared native controls instead of reimplementing the search.
 struct Delegate;
 impl ComponentWholeTrimmer for Delegate {
@@ -665,177 +693,6 @@ impl ComponentWholeTrimmer for Delegate {
     ) -> Result<ComponentTrimmerOutput> {
         controls.run_builtin(request, rng)
     }
-}
-
-/// Hull attachment charges its appended vertices before classification, including at a near-limit row budget.
-#[test]
-fn hull_evidence_attachment_checks_supplied_rows_and_boundary_vertices_before_work() {
-    let hull = ConvexHullRegion::from_box(unit(), unit(), &GeometryWorkPolicy::default()).unwrap();
-    let vertices = hull.vertices().nrows();
-    let fixture = Fixture {
-        regions: vec![Region::ConvexHull(hull)],
-        layout: ComponentLayout::new(vec![vec![0]], 1).unwrap(),
-        samples: array![[0.25], [0.75]],
-        acceptable: array![true, true],
-        useful: array![true, true],
-        scores: array![-1.0, -1.0],
-        protected: None,
-    };
-    let needed = 2 * fixture.samples.nrows() + vertices;
-    let capped = execute(
-        &fixture,
-        &settings(),
-        &mut ComponentTrimmingStrategies {
-            limits: ComponentStrategyLimits {
-                maximum_membership_evaluations: Some(needed - 1),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        capped.trimming.unwrap().status,
-        ComponentTrimStatus::WorkLimit
-    );
-    assert_eq!(capped.work.membership_evaluations, fixture.samples.nrows());
-    assert_eq!(capped.work.classification_calls, 1);
-    let admitted = execute(
-        &fixture,
-        &settings(),
-        &mut ComponentTrimmingStrategies {
-            limits: ComponentStrategyLimits {
-                maximum_membership_evaluations: Some(needed),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        admitted.trimming.unwrap().status,
-        ComponentTrimStatus::Complete
-    );
-    assert_eq!(admitted.work.membership_evaluations, needed);
-    assert_eq!(admitted.work.classification_calls, 2);
-}
-
-/// Whole-trimmer reports cannot waive mandatory validation caps. Original whole-callback errors propagate unchanged.
-#[test]
-fn whole_trimmer_caps_delegation_and_callback_failures_remain_truthful() {
-    let fixture = two_components();
-    let mut replacement = Replacement {
-        regions: fixture.regions.clone(),
-        work: ComponentExternalWork {
-            search_complete: Some(true),
-            ..Default::default()
-        },
-    };
-    let output = execute(
-        &fixture,
-        &settings(),
-        &mut ComponentTrimmingStrategies {
-            trimmer: Some(&mut replacement),
-            limits: ComponentStrategyLimits {
-                maximum_geometry_queries: Some(2),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(output.work.geometry_queries, 2);
-    assert_eq!(
-        output.trimming.unwrap().status,
-        ComponentTrimStatus::WorkLimit
-    );
-
-    let row_budget = fixture.samples.nrows() * fixture.regions.len();
-    let mut row_limited_delegate = Delegate;
-    let delegated = execute(
-        &fixture,
-        &settings(),
-        &mut ComponentTrimmingStrategies {
-            trimmer: Some(&mut row_limited_delegate),
-            limits: ComponentStrategyLimits {
-                maximum_membership_evaluations: Some(row_budget),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(delegated.work.membership_evaluations, row_budget);
-    assert_eq!(
-        delegated.trimming.unwrap().status,
-        ComponentTrimStatus::WorkLimit
-    );
-    let output = execute(
-        &fixture,
-        &settings(),
-        &mut ComponentTrimmingStrategies {
-            trimmer: Some(&mut replacement),
-            limits: ComponentStrategyLimits {
-                maximum_membership_evaluations: Some(0),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert!(output.trimming.is_none());
-    assert_eq!(output.work.geometry_queries, 0);
-    assert_eq!(output.work.membership_evaluations, 0);
-    assert!(
-        execute(
-            &fixture,
-            &ComponentTrimmingOptions {
-                maximum_passes: Some(1),
-                ..settings()
-            },
-            &mut ComponentTrimmingStrategies {
-                trimmer: Some(&mut replacement),
-                ..Default::default()
-            }
-        )
-        .is_err()
-    );
-
-    let mut delegate = Delegate;
-    let output = execute(
-        &fixture,
-        &ComponentTrimmingOptions {
-            maximum_passes: Some(1),
-            order: TrimmingOrderMode::ScoreAscendingThenDescending,
-            ..settings()
-        },
-        &mut ComponentTrimmingStrategies {
-            trimmer: Some(&mut delegate),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(output.work.passes_completed, 1);
-    assert_eq!(output.work.external.unwrap().passes_completed, Some(1));
-    assert_eq!(
-        output.trimming.unwrap().status,
-        ComponentTrimStatus::WorkLimit
-    );
-
-    let expected = DesignOptError::Evaluation("original whole trimmer".into());
-    let mut failure = |_: &ComponentTrimmerRequest<'_>,
-                       _: &mut ComponentTrimmingControls<'_, '_>,
-                       _: &mut dyn RngCore| Err(expected.clone());
-    let actual = execute(
-        &fixture,
-        &settings(),
-        &mut ComponentTrimmingStrategies {
-            trimmer: Some(&mut failure),
-            ..Default::default()
-        },
-    )
-    .unwrap_err();
-    assert_eq!(actual, expected);
 }
 
 /// Catch a rejected delegated request, then return unchanged geometry for ordinary native postvalidation.
@@ -874,19 +731,14 @@ impl ComponentWholeTrimmer for MalformedDelegate {
 
 /// Malformed delegation cannot panic or consume the budget reserved for authoritative output validation.
 #[test]
-fn delegated_orders_are_validated_before_queries_and_preserve_the_remaining_row_budget() {
+fn delegated_orders_are_validated_before_the_builtin_search_runs() {
     let fixture = two_components();
-    let rows = fixture.samples.nrows() * fixture.regions.len();
     let mut trimmer = MalformedDelegate;
     let outcome = execute(
         &fixture,
         &settings(),
         &mut ComponentTrimmingStrategies {
             trimmer: Some(&mut trimmer),
-            limits: ComponentStrategyLimits {
-                maximum_membership_evaluations: Some(3 * rows),
-                ..Default::default()
-            },
             ..Default::default()
         },
     )
@@ -895,7 +747,6 @@ fn delegated_orders_are_validated_before_queries_and_preserve_the_remaining_row_
         outcome.trimming.unwrap().status,
         ComponentTrimStatus::CompletionUnavailable
     );
-    assert_eq!(outcome.work.membership_evaluations, 3 * rows);
     assert_eq!(outcome.work.passes_completed, 0);
     assert_eq!(outcome.work.trial_regions, 0);
 }
@@ -980,136 +831,6 @@ fn workflow_keeps_strategy_work_without_retained_history_or_extra_model_evaluati
     );
 }
 
-/// Native proposal masks and final retained evidence must be admitted before cut application.
-#[test]
-fn native_planar_and_corner_refresh_cost_is_checked_before_cut_application() {
-    for corner in [false, true] {
-        for stored_definition in [false, true] {
-            let samples = array![[0.0], [0.25], [1.0]];
-            let mut region = if corner {
-                Region::CornerRemoval(
-                    CornerRemovalRegion::from_box(unit(), unit(), Vec::new()).unwrap(),
-                )
-            } else {
-                Region::Planar(PlanarRegion::from_box(unit(), unit(), Vec::new()).unwrap())
-            };
-            if stored_definition {
-                region = region.with_evidence(samples.view()).unwrap();
-            }
-            let fixture = Fixture {
-                regions: vec![region],
-                layout: ComponentLayout::new(vec![vec![0]], 1).unwrap(),
-                samples,
-                acceptable: array![true, true, false],
-                useful: array![true, true, true],
-                scores: array![-1.0, -1.0, 1.0],
-                protected: None,
-            };
-            let initial_rows = fixture.samples.nrows();
-            let options = settings();
-            let native = &fixture.regions[0];
-            let proposals = native
-                .propose_trimming(
-                    fixture.samples.view(),
-                    2,
-                    fixture.acceptable.view(),
-                    &options.planar,
-                    &options.corner,
-                    &options.geometry_work,
-                )
-                .unwrap();
-            let proposal_rows = fixture.samples.nrows() * proposals.len();
-            let refreshed = native
-                .apply_trimming(
-                    fixture.samples.view(),
-                    fixture.acceptable.view(),
-                    &proposals
-                        .iter()
-                        .find(|proposal| {
-                            proposal.removal[2] && (0..2).any(|row| !proposal.removal[row])
-                        })
-                        .expect("fixture has a target-removing viable cut")
-                        .cut,
-                    &options.geometry_work,
-                )
-                .unwrap();
-            let refresh_rows = refreshed.definition().unwrap().samples().nrows();
-            let cap = initial_rows + proposal_rows + refresh_rows - 1;
-            let outcome = execute(
-                &fixture,
-                &settings(),
-                &mut ComponentTrimmingStrategies {
-                    limits: ComponentStrategyLimits {
-                        maximum_membership_evaluations: Some(cap),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            assert_eq!(
-                outcome.trimming.unwrap().status,
-                ComponentTrimStatus::WorkLimit
-            );
-            assert_eq!(
-                outcome.work.final_regions, 0,
-                "native construction exceeded its refresh-row admission: corner={corner}, stored_definition={stored_definition}, cap={cap}"
-            );
-            assert_eq!(outcome.work.trial_regions, 0);
-            assert!(outcome.work.membership_evaluations <= cap);
-            assert!(outcome.work.membership_admissions.iter().all(|entry| {
-                !matches!(
-                    entry.operation,
-                    ComponentMembershipOperation::CutApplication
-                )
-            }));
-
-            // With exactly enough rows, application completes. The following explicit validation cannot enter.
-            let admitted = execute(
-                &fixture,
-                &settings(),
-                &mut ComponentTrimmingStrategies {
-                    limits: ComponentStrategyLimits {
-                        maximum_membership_evaluations: Some(
-                            initial_rows + proposal_rows + refresh_rows,
-                        ),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            assert_eq!(
-                admitted.work.final_regions, 1,
-                "corner={corner}, stored_definition={stored_definition}: {:?}",
-                admitted.work
-            );
-            let application = admitted
-                .work
-                .membership_admissions
-                .iter()
-                .find(|entry| {
-                    matches!(
-                        entry.operation,
-                        ComponentMembershipOperation::CutApplication
-                    )
-                })
-                .unwrap();
-            assert_eq!(application.rows_admitted, refresh_rows);
-            assert_eq!(application.completed_rows, Some(refresh_rows));
-            assert_eq!(
-                application.completed_classification_calls,
-                Some(usize::from(refresh_rows > 0))
-            );
-            assert_eq!(
-                admitted.work.membership_evaluations,
-                initial_rows + proposal_rows + refresh_rows
-            );
-            assert_eq!(admitted.work.membership_rows_reserved, 0);
-        }
-    }
-}
-
 /// Geometry context distinguishes equal populations and equal analytic product measures without lazy measure reads.
 #[test]
 fn pass_rankers_inspect_candidate_geometry_and_cuts_without_eager_measures() {
@@ -1179,171 +900,4 @@ fn pass_rankers_inspect_candidate_geometry_and_cuts_without_eager_measures() {
         );
     }
     assert_eq!(selected, vec![0, 1]);
-}
-
-/// A measure can fail before classification. Admission is retained without fabricated completed work.
-#[test]
-fn failed_native_measure_preserves_reserved_rows_and_unknown_completion() {
-    let region = Region::CornerRemoval(
-        CornerRemovalRegion::new(
-            unit(),
-            vec![CornerCut::new(array![0.75], array![true]).unwrap()],
-        )
-        .unwrap(),
-    );
-    let fixture = Fixture {
-        regions: vec![region],
-        layout: ComponentLayout::new(vec![vec![0]], 1).unwrap(),
-        samples: array![[0.0], [0.25]],
-        acceptable: array![true, true],
-        useful: array![true, true],
-        scores: array![-1.0, -1.0],
-        protected: None,
-    };
-    let outcome = execute(
-        &fixture,
-        &ComponentTrimmingOptions {
-            geometry_work: GeometryWorkPolicy {
-                maximum_cells: Some(0),
-                ..Default::default()
-            },
-            ..settings()
-        },
-        &mut ComponentTrimmingStrategies::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        outcome.trimming.unwrap().status,
-        ComponentTrimStatus::WorkLimit
-    );
-    let measure = outcome.work.membership_admissions.last().unwrap();
-    assert!(matches!(
-        measure.operation,
-        ComponentMembershipOperation::Measure
-    ));
-    assert_eq!(measure.rows_admitted, 32);
-    assert_eq!(measure.completed_rows, None);
-    assert_eq!(measure.completed_classification_calls, None);
-    assert_eq!(outcome.work.membership_rows_reserved, 32);
-    // Pending initialization, initial labels, and output attachment each returned two rows.
-    // The failed exact measure added no observed rows or classification calls.
-    assert_eq!(outcome.work.membership_evaluations, 6);
-    assert_eq!(outcome.work.classification_calls, 3);
-}
-
-/// Immutable control reads cannot widen original caps. Returning an earlier complete result cannot hide later limits.
-#[test]
-fn original_caps_survive_local_configuration_changes_and_repeated_delegation() {
-    let fixture = Fixture {
-        regions: vec![Region::CornerRemoval(
-            CornerRemovalRegion::new(unit(), Vec::new()).unwrap(),
-        )],
-        layout: ComponentLayout::new(vec![vec![0]], 1).unwrap(),
-        // Two rows retain the original cap of 15 while admitting pending initialization,
-        // both corner directions, final refreshed evidence, and selected-cut validation.
-        samples: array![[0.0], [1.0]],
-        acceptable: array![true, false],
-        useful: array![true, true],
-        scores: array![-1.0, 1.0],
-        protected: None,
-    };
-    for cap in 0..4 {
-        let options = ComponentTrimmingOptions {
-            maximum_passes: (cap == 0).then_some(1),
-            maximum_candidates: (cap == 1).then_some(1),
-            measure: MeasureOptions {
-                maximum_evaluations: Some(64),
-                ..settings().measure
-            },
-            geometry_work: GeometryWorkPolicy {
-                maximum_cells: Some(1000),
-                ..Default::default()
-            },
-            ..settings()
-        };
-        let limits = ComponentStrategyLimits {
-            maximum_geometry_queries: (cap == 2).then_some(8),
-            maximum_membership_evaluations: (cap == 3).then_some(15),
-        };
-        let mut delegate = |request: &ComponentTrimmerRequest<'_>,
-                            controls: &mut ComponentTrimmingControls<'_, '_>,
-                            rng: &mut dyn RngCore| {
-            assert_eq!(controls.options().maximum_passes, options.maximum_passes);
-            assert_eq!(
-                controls.options().maximum_candidates,
-                options.maximum_candidates
-            );
-            assert_eq!(
-                controls.limits().maximum_geometry_queries,
-                limits.maximum_geometry_queries
-            );
-            assert_eq!(
-                controls.limits().maximum_membership_evaluations,
-                limits.maximum_membership_evaluations
-            );
-            let first = controls.run_builtin(request, rng)?;
-            assert_eq!(
-                first.work.search_complete,
-                Some(true),
-                "cap={cap}: {:?}",
-                first.work
-            );
-            let mut local_options = controls.options().clone();
-            local_options.maximum_passes = None;
-            local_options.maximum_candidates = None;
-            local_options.measure.maximum_evaluations = None;
-            local_options.geometry_work.maximum_cells = None;
-            let mut local_limits = controls.limits().clone();
-            local_limits.maximum_geometry_queries = None;
-            local_limits.maximum_membership_evaluations = None;
-            assert!(local_options.maximum_passes.is_none());
-            assert!(local_limits.maximum_geometry_queries.is_none());
-            assert_eq!(controls.options().maximum_passes, options.maximum_passes);
-            assert_eq!(
-                controls.options().maximum_candidates,
-                options.maximum_candidates
-            );
-            assert_eq!(controls.options().measure.maximum_evaluations, Some(64));
-            assert_eq!(controls.options().geometry_work.maximum_cells, Some(1000));
-            assert_eq!(
-                controls.limits().maximum_geometry_queries,
-                limits.maximum_geometry_queries
-            );
-            assert_eq!(
-                controls.limits().maximum_membership_evaluations,
-                limits.maximum_membership_evaluations
-            );
-            let second = controls.run_builtin(request, rng)?;
-            assert_eq!(second.work.search_complete, Some(false));
-            Ok(first)
-        };
-        let outcome = execute(
-            &fixture,
-            &options,
-            &mut ComponentTrimmingStrategies {
-                trimmer: Some(&mut delegate),
-                limits: limits.clone(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            outcome.work.external.as_ref().unwrap().search_complete,
-            Some(true)
-        );
-        assert_eq!(
-            outcome.trimming.as_ref().unwrap().status,
-            ComponentTrimStatus::WorkLimit
-        );
-        assert!(!outcome.trimming.unwrap().search_complete);
-        match cap {
-            0 => assert_eq!(outcome.work.passes_completed, 1),
-            1 => assert_eq!(outcome.work.trial_regions + outcome.work.final_regions, 1),
-            2 => assert_eq!(outcome.work.geometry_queries, 8),
-            3 => assert!(
-                outcome.work.membership_evaluations + outcome.work.membership_rows_reserved <= 15
-            ),
-            _ => unreachable!(),
-        }
-    }
 }

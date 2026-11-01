@@ -219,8 +219,6 @@ pub struct CommonDesignOptions {
     pub use_variant_score: bool,
     /// One absolute allowance for raw physical residuals. Bounds and membership stay exact.
     pub feasibility_tolerance: f64,
-    /// Optional native classification-cell cap. None requests no extra cap.
-    pub maximum_classification_cells: Option<usize>,
     /// Explicit local or global solver method and optional history controls.
     pub search: ContinuousSearchOptions,
 }
@@ -237,7 +235,6 @@ impl Default for CommonDesignOptions {
             initial_design: None,
             use_variant_score: true,
             feasibility_tolerance: DEFAULT_FEASIBILITY_TOLERANCE,
-            maximum_classification_cells: None,
             search: ContinuousSearchOptions {
                 method: ContinuousSearchMethod::SequentialQuadraticProgramming,
                 ..Default::default()
@@ -290,8 +287,6 @@ pub struct CommonDesignResult {
     pub evidence: Option<SubproblemEvidence>,
     /// Explicit search/preparation explanation.
     pub reason: String,
-    /// Certificate description for exact infeasibility only.
-    pub certificate: Option<String>,
 }
 
 /// Construct unavailable common-design evidence without a fabricated witness.
@@ -311,7 +306,6 @@ pub(super) fn unavailable_common(
         adapter_output: None,
         evidence: None,
         reason: reason.into(),
-        certificate: (outcome == SearchOutcome::CertifiedInfeasible).then(|| reason.into()),
     }
 }
 
@@ -321,7 +315,6 @@ struct CommonCalls<'a, 'b, 'c, 'd> {
     options: &'b CommonDesignOptions,
     execution: &'c mut CommonDesignExecution<'d>,
     diagnostics: FamilyDiagnostics,
-    classification_limit: bool,
 }
 
 impl CommonCalls<'_, '_, '_, '_> {
@@ -331,18 +324,6 @@ impl CommonCalls<'_, '_, '_, '_> {
             .nrows()
             .checked_mul(self.regions.len())
             .ok_or_else(|| DesignOptError::Numerical("classification count overflow".into()))?;
-        if self
-            .options
-            .maximum_classification_cells
-            .is_some_and(|limit| {
-                cells > limit.saturating_sub(self.diagnostics.classification_cells)
-            })
-        {
-            self.classification_limit = true;
-            return Err(DesignOptError::Evaluation(
-                "common-design classification budget exhausted".into(),
-            ));
-        }
         let (inside, raw) = classify_region_scores(designs, self.regions)?;
         add_count(&mut self.diagnostics.classification_cells, cells)?;
         add_count(&mut self.diagnostics.scored_rows, designs.nrows())?;
@@ -465,7 +446,6 @@ pub fn find_common_design_with_execution<R: Rng>(
             common_design_searches: 1,
             ..Default::default()
         },
-        classification_limit: false,
     });
     let mut retained: Option<(Array1<f64>, f64)> = None;
     let mut diagnostic: Option<(Array1<f64>, f64)> = None;
@@ -583,14 +563,6 @@ pub fn find_common_design_with_execution<R: Rng>(
             };
             let mut membership = |point: ArrayView1<'_, f64>| {
                 let mut context = calls.borrow_mut();
-                if options.maximum_classification_cells.is_some_and(|limit| {
-                    regions.len() > limit.saturating_sub(context.diagnostics.classification_cells)
-                }) {
-                    context.classification_limit = true;
-                    return Err(DesignOptError::Evaluation(
-                        "common-design classification budget exhausted".into(),
-                    ));
-                }
                 let inside =
                     classify_region_scores(point.insert_axis(ndarray::Axis(0)), regions)?.0[0];
                 add_count(&mut context.diagnostics.classification_cells, regions.len())?;
@@ -658,12 +630,7 @@ pub fn find_common_design_with_execution<R: Rng>(
         })();
     let mut context = calls.into_inner();
     context.execution.optimizer = optimizer;
-    if context.classification_limit {
-        result.termination = FamilyTermination::ClassificationLimit;
-        result.reason = "evaluation-budget".into();
-    } else {
-        operation?;
-    }
+    operation?;
     if result.termination == FamilyTermination::Cancelled {
         result.reason = "cancelled".into();
     } else if result.termination == FamilyTermination::EvaluationLimit {

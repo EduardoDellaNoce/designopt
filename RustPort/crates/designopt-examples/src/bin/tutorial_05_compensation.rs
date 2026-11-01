@@ -4,12 +4,11 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignEvaluation, Result, score_deficits};
+use designopt_core::{DesignEvaluation, DesignEvaluator, Result, score_deficits};
 use designopt_examples::LessonOptions;
 use designopt_sso::evaluation::{
     CompensationEvaluator, CompensationOptions, CompensationRetention, CompensationSpace,
 };
-use designopt_sso::model_work::{LeafEvaluator, ModelWorkPolicy, evaluate_with_work};
 use ndarray::{Array2, ArrayView2, array};
 
 /// Search `b` in `[0, 1]` for each dimensionless fixed `a`, with `(a+b-1)^2 <= 0.01`.
@@ -26,9 +25,6 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
     let space = CompensationSpace::new(vec![true, false], array![0.0], array![1.0])?;
     let options = CompensationOptions {
-        model_work: ModelWorkPolicy {
-            maximum_rows: Some(2000),
-        },
         retention: CompensationRetention {
             designs: command.diagnostics,
             searches: command.diagnostics,
@@ -37,18 +33,21 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             evaluations: command.diagnostics,
             // Retains completed verification records without requesting extra model rows.
             base_evaluations: command.diagnostics,
-            initial_counts: command.diagnostics,
         },
         ..Default::default()
     };
-    let mut evaluator = CompensationEvaluator::new(LeafEvaluator::new(model), space, options)?;
+    let mut evaluator = CompensationEvaluator::new(model, space, options)?;
     // Native sequential quadratic programming builds local derivative-based B-space subproblems.
     // Physical residual checks remain separate from the solver's numerical convergence evidence.
-    // The satisfying shortcut saves work and can select a smaller margin than a full search.
-    let operation =
-        evaluate_with_work(&mut evaluator, a_samples.view(), ModelWorkPolicy::default());
-    println!("Actual model rows: {}", operation.model_work.total_rows);
-    let evaluation = operation.result?;
+    // The valid-start shortcut saves work and can select a smaller margin than a full search.
+    let evaluation = evaluator.evaluate(a_samples.view())?;
+    println!(
+        "Model rows: {}",
+        evaluator
+            .diagnostics()
+            .expect("the evaluation ran")
+            .number_of_evaluations
+    );
     let labels = score_deficits(evaluation.performance_deficit().view(), None)?.0;
     println!("Fixed A rows: {}", a_samples.column(0));
     println!(

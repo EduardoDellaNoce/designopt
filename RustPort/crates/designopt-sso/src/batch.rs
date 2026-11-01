@@ -508,9 +508,7 @@ fn apply_component_batch_option(
     name: &str,
     value: &BatchOptionValue,
 ) -> Result<()> {
-    use crate::components::{
-        ComponentCutRanking, ComponentGrowthPolicy, ComponentPhasePolicy, ComponentShapeType,
-    };
+    use crate::components::{ComponentCutRanking, ComponentShapeType};
     use designopt_regions::{CornerSearch, ReferenceDesigns};
     assign_component_batch_fields!(options, name, value,
         "number_samples" => number_samples,
@@ -548,7 +546,6 @@ fn apply_component_batch_option(
         "maximum_growth_rate" => maximum_growth_rate,
         "target_accepted_fraction" => target_accepted_fraction,
         "minimum_purity_reset" => minimum_purity_reset,
-        "stop_on_pure_consolidation" => stop_on_pure_consolidation,
         "retain_iterations" => retain_iterations,
         "retain_samples" => retain_samples,
         "retain_evaluations" => retain_evaluations,
@@ -562,7 +559,6 @@ fn apply_component_batch_option(
         "trimming.passes" => trimming.passes,
         "trimming.order" => trimming.order,
         "trimming.maximum_passes" => trimming.maximum_passes,
-        "trimming.maximum_candidates" => trimming.maximum_candidates,
         "trimming.retain_diagnostics" => trimming.retain_diagnostics,
         "trimming.geometry_work.maximum_facets" => trimming.geometry_work.maximum_facets,
         "trimming.geometry_work.maximum_cells" => trimming.geometry_work.maximum_cells,
@@ -605,20 +601,29 @@ fn apply_component_batch_option(
         "maximum_padding_schedule" => {
             options.maximum_padding_schedule = batch_count_schedule(value)?
         }
-        "phase_policy" => {
-            options.phase_policy = batch_enum(
-                value,
-                &[ComponentPhasePolicy::Source, ComponentPhasePolicy::Native],
-            )?
+        "performance_weights" | "physical_weights" => {
+            let weights = if matches!(value, BatchOptionValue::Text(text) if text == "none") {
+                None
+            } else {
+                Some(ndarray::Array1::from_vec(batch_numeric_vector(value)?))
+            };
+            if name == "performance_weights" {
+                options.performance_weights = weights;
+            } else {
+                options.physical_weights = weights;
+            }
         }
-        "growth_policy" => {
-            options.growth_policy = batch_enum(
-                value,
-                &[
-                    ComponentGrowthPolicy::Source,
-                    ComponentGrowthPolicy::PurityRatio,
-                ],
-            )?
+        "performance_scoring" | "physical_scoring" => {
+            let policy = serde_json::from_value(batch_json_value(value)?).map_err(|error| {
+                DesignOptError::InvalidInput(format!(
+                    "invalid component batch option '{name}': {error}"
+                ))
+            })?;
+            if name == "performance_scoring" {
+                options.performance_scoring = policy;
+            } else {
+                options.physical_scoring = policy;
+            }
         }
         "trimming.ranking" => {
             options.trimming.ranking = batch_enum(
@@ -845,11 +850,12 @@ pub fn validate_batch_cases<O>(
     cases: &[BatchCase<O>],
     mut validate_options: impl FnMut(&O) -> Result<()>,
 ) -> Result<()> {
+    // Case identifiers compare without letter case, so `A` and `a` are one identifier.
     let mut identifiers = BTreeSet::new();
     for case in cases {
-        if case.id.trim().is_empty() || !identifiers.insert(case.id.as_str()) {
+        if case.id.trim().is_empty() || !identifiers.insert(case.id.to_lowercase()) {
             return Err(DesignOptError::InvalidInput(
-                "batch case IDs must be nonblank and unique".into(),
+                "batch case IDs must be nonblank and unique without letter case".into(),
             ));
         }
         validate_options(&case.options).map_err(|error| annotate_case(error, &case.id))?;
@@ -858,7 +864,7 @@ pub fn validate_batch_cases<O>(
         if case
             .reference_id
             .as_ref()
-            .is_some_and(|reference| !identifiers.contains(reference.as_str()))
+            .is_some_and(|reference| !identifiers.contains(&reference.to_lowercase()))
         {
             return Err(DesignOptError::InvalidInput(format!(
                 "batch case '{}' references an unknown case",
@@ -1112,6 +1118,26 @@ pub fn postprocess_box(result: &BoxOptimizationResult) -> Result<BoxRunMetrics> 
     })
 }
 
+/// Streamed batch runs, together with what the common case limits changed before the first run.
+/// `limit_diagnostics` holds the cases that the limits changed and the cases that the limits made equal.
+/// Two equalized cases execute equal settings, so their comparison says nothing about the declared difference.
+/// Iterate this value to run the cases one by one.
+pub struct BatchRuns<I> {
+    /// Cases that the limits changed, and declared cases that the limits made equal.
+    pub limit_diagnostics: BatchCaseLimitDiagnostics,
+    /// The case stream. It stops after the first failure.
+    pub runs: I,
+}
+
+impl<I: Iterator> Iterator for BatchRuns<I> {
+    type Item = I::Item;
+
+    /// Run the next case and return its result, or `None` after the last case or the first failure.
+    fn next(&mut self) -> Option<Self::Item> {
+        self.runs.next()
+    }
+}
+
 /// Final box and metrics, with an optional complete optimization trace.
 #[derive(Debug, Clone, Serialize)]
 pub struct BatchBoxRun {
@@ -1129,6 +1155,7 @@ pub struct BatchBoxRun {
 /// Validate every options record and the common initial box before any model evaluation.
 /// `retain_optimization_results=false` changes retention only. It does not change search work or options.
 /// Use generic `iter_batch` to create isolated evaluators or run component SSO cases.
+/// The returned value iterates the runs and holds the limit diagnostics.
 pub fn iter_batch_box<'a, E: DesignEvaluator + ?Sized, R: Rng + Clone + 'a>(
     cases: &[BatchCase<BoxSsoOptions>],
     evaluator: &'a mut E,
@@ -1138,7 +1165,10 @@ pub fn iter_batch_box<'a, E: DesignEvaluator + ?Sized, R: Rng + Clone + 'a>(
     retain_optimization_results: bool,
     case_limits: Option<&BatchCaseLimits>,
 ) -> Result<
-    impl Iterator<Item = std::result::Result<BatchRun<BoxSsoOptions, BatchBoxRun>, BatchFailure>> + 'a,
+    BatchRuns<
+        impl Iterator<Item = std::result::Result<BatchRun<BoxSsoOptions, BatchBoxRun>, BatchFailure>>
+        + 'a,
+    >,
 > {
     if initial.dimension() != domain.dimension()
         || initial
@@ -1157,9 +1187,10 @@ pub fn iter_batch_box<'a, E: DesignEvaluator + ?Sized, R: Rng + Clone + 'a>(
         ));
     }
     let prepared = prepare_box_case_limits(cases, case_limits)?;
+    let limit_diagnostics = prepared.diagnostics;
     let declared = cases.to_vec();
     let baseline = baseline.clone();
-    Ok(declared.into_iter().zip(prepared.executed_options).scan(
+    let runs = declared.into_iter().zip(prepared.executed_options).scan(
         false,
         move |failed, (case, executed_options)| {
             if *failed {
@@ -1187,7 +1218,11 @@ pub fn iter_batch_box<'a, E: DesignEvaluator + ?Sized, R: Rng + Clone + 'a>(
                 }
             })
         },
-    ))
+    );
+    Ok(BatchRuns {
+        limit_diagnostics,
+        runs,
+    })
 }
 
 /// Scientific summaries for one retained component iteration.
@@ -1335,14 +1370,20 @@ pub fn iter_batch_components<'a, E: DesignEvaluator, R: Rng + Clone + 'a>(
     retain_optimization_results: bool,
     case_limits: Option<&BatchCaseLimits>,
 ) -> Result<
-    impl Iterator<
-        Item = std::result::Result<BatchRun<ComponentSsoOptions, BatchComponentRun>, BatchFailure>,
-    > + 'a,
+    BatchRuns<
+        impl Iterator<
+            Item = std::result::Result<
+                BatchRun<ComponentSsoOptions, BatchComponentRun>,
+                BatchFailure,
+            >,
+        > + 'a,
+    >,
 > {
     let prepared = prepare_component_case_limits(cases, case_limits)?;
+    let limit_diagnostics = prepared.diagnostics;
     let declared = cases.to_vec();
     let baseline = baseline.clone();
-    Ok(declared.into_iter().zip(prepared.executed_options).scan(
+    let runs = declared.into_iter().zip(prepared.executed_options).scan(
         false,
         move |failed, (case, executed_options)| {
             if *failed {
@@ -1377,7 +1418,11 @@ pub fn iter_batch_components<'a, E: DesignEvaluator, R: Rng + Clone + 'a>(
                 }
             })
         },
-    ))
+    );
+    Ok(BatchRuns {
+        limit_diagnostics,
+        runs,
+    })
 }
 
 /// Descriptive statistics of finite scalar observations. Missing observations are counted separately.

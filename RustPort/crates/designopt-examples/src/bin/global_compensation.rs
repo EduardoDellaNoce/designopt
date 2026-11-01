@@ -4,16 +4,15 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignEvaluation, Result};
+use designopt_core::{DesignEvaluation, DesignEvaluator, Result};
 use designopt_examples::{
     LessonOptions,
     global_compensation::{GlobalCompensationOptimizer, GlobalCompensationOptions},
 };
 use designopt_sso::evaluation::{
-    CompensationEvaluator, CompensationOptions, CompensationRetention, CompensationSearchOptions,
-    CompensationSelectionPolicy, CompensationSpace,
+    CompensationEvaluator, CompensationOptions, CompensationRetention, CompensationSelectionPolicy,
+    CompensationSpace,
 };
-use designopt_sso::model_work::{LeafEvaluator, ModelWorkPolicy, evaluate_with_work};
 use ndarray::{Array2, ArrayView2, array};
 
 /// Evaluate finite `[fixed_a, adjustable_b]` rows for a dimensionless disconnected adjustment study.
@@ -43,13 +42,15 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
     options.global.population.population_size = 4;
     options.global.population.max_iterations = 8;
-    options.global.population.max_evaluations = 40;
+    options.global.population.max_evaluations = Some(40);
+    // Keep searching after the first valid design, for a better margin.
+    options.stop_when_valid = false;
     let optimizer = GlobalCompensationOptimizer {
         options,
         diagnostics: None,
     };
     let mut evaluator = CompensationEvaluator::with_optimizer(
-        LeafEvaluator::new(disconnected_model),
+        disconnected_model,
         CompensationSpace::new(vec![true, false], array![0.0], array![1.0])?,
         CompensationOptions {
             selection_policy: CompensationSelectionPolicy::PhysicalViolationThenPerformance,
@@ -60,13 +61,6 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             use_additional: false,
             maximum_optimizations: Some(1),
             noisy_repeats: true,
-            model_work: ModelWorkPolicy {
-                maximum_rows: Some(128),
-            },
-            search: CompensationSearchOptions {
-                stop_when_satisfied: false,
-                ..Default::default()
-            },
             retention: CompensationRetention {
                 designs: true,
                 evaluations: command.diagnostics,
@@ -77,16 +71,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         },
         optimizer,
     )?;
-    let operation = evaluate_with_work(
-        &mut evaluator,
-        array![[0.0]].view(),
-        ModelWorkPolicy::default(),
-    );
-    println!(
-        "Actual leaf-model rows: {}",
-        operation.model_work.total_rows
-    );
-    let evaluation = operation.result?;
+    let evaluation = evaluator.evaluate(array![[0.0]].view())?;
     println!(
         "Selected performance deficits {}; physical deficits {}",
         evaluation.performance_deficit(),
@@ -95,30 +80,30 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let diagnostics = evaluator
         .diagnostics()
         .expect("a completed evaluation retains counts");
+    println!("Model rows: {}", diagnostics.number_of_evaluations);
     println!(
         "Final evidence selection policy: {:?}",
         diagnostics.selection_policy
     );
     for row in &diagnostics.samples {
         println!(
-            "Selected B {:?}; final witness source {:?}; actual rows {}",
-            row.b_space_selected, row.final_evaluation_source, row.number_of_evaluations
+            "Selected B-space design {:?}; stop reason {:?}; model rows {}",
+            row.b_space_selected, row.termination, row.number_of_evaluations
         );
     }
     let (_, optimizer) = evaluator.into_parts();
     if let Some(diagnostics) = optimizer.diagnostics {
         println!(
-            "Global stop {:?}; global objective calls {}; objective requests {}; local polish {}; completed {}",
+            "Global stop {:?}; global objective calls {}; objective requests {}; completed {}",
             diagnostics.global_stop,
             diagnostics.global_objective_calls,
             diagnostics.oracle_requests,
-            diagnostics.local_polish_attempted,
             diagnostics.completed
         );
     }
     println!("The declared population includes the second basin. Random populations can miss it.");
     println!(
-        "This run requests margin improvement after satisfaction, so local polishing spends additional counted model work."
+        "This run keeps searching after the first valid design, so it spends additional counted model rows."
     );
     Ok(())
 }

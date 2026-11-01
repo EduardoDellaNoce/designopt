@@ -340,9 +340,9 @@ fn query_only_analytical_regions_fail_component_preflight_without_model_work() {
     assert_eq!(evaluated.get(), 0);
 }
 
-/// An available trial cannot replace a selected final operation that reports unavailable geometry.
+/// An unavailable selected update drops only that cut, and the run status reports the incomplete search.
 #[test]
-fn unavailable_final_dynamic_update_keeps_last_accepted_geometry() {
+fn unavailable_final_dynamic_update_drops_only_its_cut() {
     let initial = initial(true, Rc::new(RefCell::new(Vec::new())));
     let mut draw = sampler;
     let mut callbacks = ComponentSsoCallbacks {
@@ -361,14 +361,14 @@ fn unavailable_final_dynamic_update_keeps_last_accepted_geometry() {
     .unwrap();
     assert_eq!(
         result.termination_reason,
-        ComponentTerminationReason::GeometryUnavailable
+        ComponentTerminationReason::IterationLimit
     );
     assert_eq!(
         result.geometry_status,
         Some(GeometryStatus::ArithmeticUnavailable)
     );
     assert_eq!(result.evaluated_rows, 2);
-    assert_eq!(result.candidate_regions[0].sampling_box().upper()[0], 0.8);
+    assert_eq!(result.candidate_regions[0].sampling_box().upper()[0], 0.9);
 }
 
 /// Provider metric identifiers and unknown work counters remain explicit even when iteration history is disabled.

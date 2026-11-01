@@ -280,7 +280,10 @@ fn common_case_limits_scale_all_schedules_before_independent_phase_caps() -> Res
 fn component_batch_preserves_measurement_diagnostics_when_full_results_are_released()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     let domain = DesignBox::new(array![0.0], array![1.0])?;
-    let initial = vec![Region::BoundingBox(BoundingBoxRegion::new(domain.clone())?)];
+    let initial = vec![Region::BoundingBox(BoundingBoxRegion::from_box(
+        domain.clone(),
+        domain.clone(),
+    )?)];
     let layout = ComponentLayout::new(vec![vec![0]], 1)?;
     let options = ComponentSsoOptions {
         maximum_exploration_iterations: Some(0),
@@ -389,5 +392,38 @@ fn component_batch_initial_measure_limit_retains_unavailable_measure_and_zero_mo
             assert!(full.final_component_measures.is_empty());
         }
     }
+    Ok(())
+}
+
+/// Protects the equalized-cases signal: limits that make two cases equal reach the caller.
+#[test]
+fn batch_stream_reports_cases_that_limits_make_equal()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let domain = DesignBox::new(array![0.0], array![1.0])?;
+    let options = |number_samples| BoxSsoOptions {
+        number_samples,
+        ..BoxSsoOptions::default()
+    };
+    let cases = vec![
+        BatchCase::new("first", None, options(10))?,
+        BatchCase::new("second", None, options(20))?,
+    ];
+    let mut evaluator = acceptable_evaluator;
+    let stream = iter_batch_box(
+        &cases,
+        &mut evaluator,
+        &domain,
+        &domain,
+        &ChaCha8Rng::seed_from_u64(1),
+        false,
+        Some(&BatchCaseLimits {
+            maximum_iterations: Some(0),
+            ..BatchCaseLimits::default()
+        }),
+    )?;
+    assert_eq!(
+        stream.limit_diagnostics.changed_cases,
+        vec!["first".to_string(), "second".to_string()]
+    );
     Ok(())
 }

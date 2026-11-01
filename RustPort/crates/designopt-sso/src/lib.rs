@@ -5,7 +5,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 pub mod evaluation;
-pub mod model_work;
 mod models;
 mod trimming;
 mod workflow;
@@ -27,5 +26,4 @@ pub use trimming::{
 pub use workflow::{
     growth_rate_multiplier, label_evaluation, label_evaluation_with_callbacks,
     label_evaluation_with_policy, optimize_box, optimize_box_seeded, optimize_box_with,
-    optimize_box_with_work,
 };

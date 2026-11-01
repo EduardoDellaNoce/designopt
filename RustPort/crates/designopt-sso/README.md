@@ -7,8 +7,8 @@ One design occupies one matrix row. Coordinates and deficits use double precisio
 `RequirementSpace`, `TrimmingPasses`, `TrimmingOrderMode`, `LeannessPolicy`, and `GrowthAdaptation`
 own their exact workflow names through `as_str` and `from_name`. Unknown names return `None`.
 Trimming orders use `score-ascending`, `score-descending`, `score-ascending-then-descending`, and `random` only.
-Native component trimming keeps its thorough `Full` default. PythonPort uses `Reduced` by default.
-Native model-work controls also remain available after PythonPort removed its implicit ledger.
+Component trimming defaults to `Reduced`, and box trimming defaults to `Full`, as in the Python package.
+Budgets count logical designs. No option caps model rows, and each evaluator reports its row counts as metadata.
 The [component guide](COMPONENTS.md) explains guarded replay, pooled shape sampling, and incomplete convergence evidence.
 The [evaluation guide](evaluation.md) explains optional verified compensation records and native work counts.
 The language adapters use these native rules. Search defaults and archive serialization stay unchanged.
@@ -48,12 +48,8 @@ The core prepares inactive entries and violations before invoking these function
 Explicit rejection bypasses custom scoring. Finite custom scores can have either sign.
 `label_evaluation_with_callbacks` exposes the same behavior outside a run.
 An optional `ordering` callback returns complete local permutations of selected exclusions.
-The workflow checks each permutation before trimming or leanness.
-Without a callback, leanness uses ascending scores. Multiple custom orders interleave by selected row.
-`optimize_box_with_work` accepts a contextual evaluator and an explicit `ModelWorkContext`.
-Composite evaluators charge actual leaf rows against every applicable cap before invoking a model.
-An exhausted cap returns `WorkLimit`, the prior box, actual leaf counts, and available partial evidence.
-Logical completed rows and attempted evaluation batches remain separate from leaf work.
+The workflow checks each permutation before trimming.
+An independent `leanness_ordering` callback returns one permutation for leanness. Without it, leanness uses ascending scores.
 Progress receives every completed iteration, including when `retain_history` is false.
 A progress callback returns true to request a normal `Stopped` result.
 The seeded entry point records the ChaCha8 algorithm and initial seed.
@@ -135,7 +131,7 @@ The anchored pass resumes from the box before that removal.
 First-exit positions reconstruct membership without storing a mask at every order position.
 An anchor retained to the end still reuses the whole unanchored pass.
 Every resumed or skipped pass counts toward pass limits and completion diagnostics.
-Full remains the default search policy. First ties, reduced coverage, and residual counts keep their meanings.
+First ties, reduced coverage, and residual counts keep their meanings.
 A custom measure must return the same result for the same box and viable fraction.
 Reuse gives it an ordered subsequence of its previous calls.
 Its outputs and errors must not depend on call count. Errors from invoked calls still propagate.
@@ -151,10 +147,7 @@ and iteration leanness stay outside these three internal stages.
 Concrete boxes can rank exact refitted membership without constructing a complete trial region.
 Their planar proposal masks remain inexact. Actual box membership determines ranking.
 Every selected box cut receives a complete update with merged prior evidence before publication.
-`applied_box_components` records these completed native updates for the winning pass, even without diagnostics.
-Postselection refresh preserves that evidence. Custom whole-trimmer outputs keep mandatory evidence attachment.
-The construction cap counts actual trial and selected full-region attempts.
-Avoiding a trial construction can admit more search under the same cap and change the selected result.
+Custom whole-trimmer outputs receive the supplied rows as evidence.
 Configured directions, order modes, anchors, and ranking policies remain unchanged.
 Dynamic providers retain authoritative callbacks. Geometry is never inferred from a provider's envelope.
 Membership-only comparisons consume membership rows, without fabricated scored-classification calls.
@@ -170,9 +163,9 @@ Compensation diagnostics record the effective policy independently of optional r
 Solver evidence retains `status`, `solver_status`, `feasible: Option<bool>`, and `elapsed_seconds`.
 Completed physical infeasibility corrects nominal convergence in both status fields; budget denial preserves the nominal stop.
 Compensation now defaults to native sequential quadratic programming with explicit original physical constraints.
-Coordinate polling remains available through `with_optimizer` as an explicit work-versus-quality choice.
+A custom solver goes through `with_optimizer`.
 Supplied or pooled strict positive-definite statistical distances, mutable metrics and score callbacks,
-and full-component projection into fixed A coordinates are documented in [composite evaluators](evaluation.md).
+and full-component projection into fixed A-space coordinates are documented in [composite evaluators](evaluation.md).
 The separate `designopt-xray` crate provides native projections, sessions, exports, and an optional desktop interface.
 The component [trimming strategy guide](COMPONENT_STRATEGIES.md) describes independent whole-trimmer and ranking callbacks.
 Lazy measures retain per-trial observations. Mandatory postvalidation checks actual geometry and original labels.

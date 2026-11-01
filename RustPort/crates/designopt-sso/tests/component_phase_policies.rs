@@ -27,7 +27,7 @@ fn good_model(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
 fn fixed_pure_consolidation_skips_trimming_and_repeats_schedules() {
     let (domain, layout) = scalar_fixture();
     let initial = vec![Region::BoundingBox(
-        BoundingBoxRegion::new(domain.clone()).unwrap(),
+        BoundingBoxRegion::from_box(domain.clone(), domain.clone()).unwrap(),
     )];
     let options = ComponentSsoOptions {
         maximum_exploration_iterations: Some(0),
@@ -36,10 +36,6 @@ fn fixed_pure_consolidation_skips_trimming_and_repeats_schedules() {
         minimum_padding_schedule: Some(ComponentCountSchedule::Values(vec![1, 2])),
         maximum_padding_schedule: Some(ComponentCountSchedule::Fixed(2)),
         retain_padding_samples: true,
-        trimming: ComponentTrimmingOptions {
-            maximum_candidates: Some(0),
-            ..Default::default()
-        },
         ..Default::default()
     };
     let result =
@@ -96,10 +92,6 @@ fn consolidation_threshold_skips_rejected_rows_without_claiming_continuous_feasi
         consolidation_purity: 0.8,
         fixed_consolidation_iterations: false,
         apply_leanness: LeannessPolicy::Never,
-        trimming: ComponentTrimmingOptions {
-            maximum_candidates: Some(0),
-            ..Default::default()
-        },
         ..Default::default()
     };
     let mut model = |samples: ArrayView2<'_, f64>| {
@@ -238,9 +230,8 @@ fn growth_policies_use_measured_volume_clipping_and_full_purity_bypass() {
     options.growth_adaptation = GrowthAdaptation::Linear;
     let linear = adapt_component_growth(0.1, 0.8, 2.0, 1.0, 2, &options).unwrap();
     assert!((linear - 0.1 * 0.8 / 0.7).abs() < 1e-14);
-    let native = ComponentSsoOptions::native();
     assert_eq!(
-        adapt_component_growth(0.1, 1.0, 2.0, 1.0, 2, &native).unwrap(),
+        adapt_component_growth(0.1, 1.0, 2.0, 1.0, 2, &ComponentSsoOptions::default()).unwrap(),
         0.1
     );
 }

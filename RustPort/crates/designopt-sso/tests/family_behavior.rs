@@ -214,11 +214,6 @@ fn common_design_distinguishes_empty_boxes_search_misses_and_verified_boundary_w
     assert!(missed.design.is_none());
     assert_eq!(missed.diagnostics.scored_rows, 1);
     assert_eq!(missed.diagnostics.classification_cells, 1);
-    settings.maximum_classification_cells = Some(0);
-    let unrun = find_common_design(&[&first], &settings, &mut rng, None, None)?;
-    assert_eq!(unrun.outcome, SearchOutcome::SearchMiss);
-    assert_eq!(unrun.termination, FamilyTermination::ClassificationLimit);
-    assert_eq!(unrun.diagnostics.scored_rows, 0);
     Ok(())
 }
 
@@ -380,8 +375,8 @@ fn component_family_constraints_and_genetic_search_keep_truthful_heuristic_signa
             maximum_generations: 3,
             mutation_probability: 0.4,
             tournament_size: 2,
+            ..Default::default()
         }),
-        maximum_objective_evaluations: Some(200),
         ..FamilyOptimizationOptions::default()
     };
     let mut rng = ChaCha8Rng::seed_from_u64(3);
@@ -395,7 +390,6 @@ fn component_family_constraints_and_genetic_search_keep_truthful_heuristic_signa
         None,
     )?;
     assert!(!result.traversal_complete);
-    assert!(result.diagnostics.objective_evaluations <= 200);
     let best = result
         .best
         .expect("all-singleton assignment supplies a feasible start");

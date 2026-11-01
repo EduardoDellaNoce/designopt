@@ -165,15 +165,6 @@ fn leanness_protects_evaluated_rows_and_ignores_synthetic_anchors() {
     assert_eq!(lean.residual_removals, 0);
     assert_eq!(lean.is_inside, array![true, true, false, false]);
     assert!(lean.cuts_applied > 0);
-    let limited = ComponentTrimmingOptions {
-        maximum_candidates: Some(0),
-        ..ComponentTrimmingOptions::default()
-    };
-    let stopped = make_components_lean(&regions, &layout, &data, &limited).unwrap();
-    assert!(!stopped.search_complete);
-    assert_eq!(stopped.status, ComponentTrimStatus::WorkLimit);
-    assert_eq!(stopped.is_inside, array![true, true, true, true]);
-    assert!(stopped.measure.is_none());
 }
 
 /// Consolidation reuse and synthetic shape/padding augmentation add no model rows.
@@ -194,8 +185,6 @@ fn workflow_reuse_and_auxiliary_rows_do_not_add_model_evaluations() {
         number_samples: 6,
         maximum_exploration_iterations: Some(0),
         maximum_consolidation_iterations: Some(3),
-        stop_on_pure_consolidation: false,
-        phase_policy: ComponentPhasePolicy::Native,
         reuse_previous_samples: true,
         minimum_padding: 2,
         maximum_padding: Some(2),
@@ -237,7 +226,10 @@ fn workflow_reuse_and_auxiliary_rows_do_not_add_model_evaluations() {
         vec![0, 6, 12]
     );
     for record in &result.iterations {
-        let data = record.trimming_data.as_ref().unwrap();
+        // A pure batch needs no trim, so it holds no trimming evidence.
+        let Some(data) = record.trimming_data.as_ref() else {
+            continue;
+        };
         assert_eq!(record.generated_padding, 2);
         assert_eq!(record.used_padding, 2);
         assert_eq!(

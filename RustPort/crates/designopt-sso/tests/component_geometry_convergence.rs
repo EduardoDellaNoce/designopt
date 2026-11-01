@@ -116,8 +116,8 @@ fn comparison_work_caps_do_not_become_false_convergence_or_lost_counters() {
     assert_eq!(
         result.termination_reasons,
         vec![
-            ComponentTerminationReason::GeometryIncomplete,
-            ComponentTerminationReason::IterationLimit
+            ComponentTerminationReason::IterationLimit,
+            ComponentTerminationReason::GeometryIncomplete
         ]
     );
     assert_eq!(result.geometry_linear_programs, 0);

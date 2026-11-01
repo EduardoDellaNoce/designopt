@@ -422,14 +422,10 @@ pub enum FamilyTermination {
     PatternLimit,
     /// The explicit common-design search limit prevented another search.
     CommonDesignLimit,
-    /// The explicit row-region classification limit prevented another classification.
-    ClassificationLimit,
     /// The explicit candidate-evaluation limit prevented another evaluation.
     EvaluationLimit,
     /// A caller predicate requested termination before more work.
     Cancelled,
-    /// A finite heuristic did not find another verified witness.
-    SearchMiss,
     /// A requested verified witness was found before the full search schedule ended.
     WitnessFound,
 }
@@ -852,7 +848,7 @@ pub enum ContinuousSearchMethod {
 }
 
 /// Controls for finite native continuous search on a finite box.
-/// The default differential-evolution schedule retains a thorough stochastic search choice.
+/// The default of this type is differential evolution, for a direct `search_bounded` call. High-level family options select sequential quadratic programming.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContinuousSearchOptions {
     /// Requested native method.

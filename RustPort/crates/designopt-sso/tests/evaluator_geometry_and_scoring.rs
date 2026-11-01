@@ -3,8 +3,10 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignEvaluation, DistanceMetric, Result, StatisticalDistance};
-use designopt_sso::{LabelScorers, evaluation::*, model_work::*};
+use designopt_core::{
+    DesignEvaluation, DesignEvaluator, DistanceMetric, Result, StatisticalDistance,
+};
+use designopt_sso::{LabelScorers, evaluation::*};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 
 /// Return one satisfying performance requirement and no physical requirements per finite design row.
@@ -29,8 +31,7 @@ fn full_coordinate_components_and_initial_values_project_into_a_space() {
         component_index: Some(vec![vec![1, 3], vec![0, 4], vec![2]]),
         ..Default::default()
     };
-    let evaluator =
-        CompensationEvaluator::new(LeafEvaluator::new(satisfying), space.clone(), options).unwrap();
+    let evaluator = CompensationEvaluator::new(satisfying, space.clone(), options).unwrap();
     assert_eq!(evaluator.a_space_component_index(), &[vec![0, 2], vec![1]]);
     assert_eq!(
         evaluator.a_space_initial_design(),
@@ -65,15 +66,11 @@ fn pooled_path_variance_remains_fixed_across_all_segments() {
         },
         ..Default::default()
     };
-    let mut evaluator =
-        CompensationEvaluator::new(LeafEvaluator::new(satisfying), space, options).unwrap();
-    let operation = evaluate_with_work(
-        &mut evaluator,
-        array![[0.0, 0.0], [1.0, 100.0], [2.0, 100.0], [3.0, 0.0]].view(),
-        ModelWorkPolicy::default(),
-    );
-    operation.result.unwrap();
-    assert_eq!(operation.model_work.total_rows, 4);
+    let mut evaluator = CompensationEvaluator::new(satisfying, space, options).unwrap();
+    let operation =
+        evaluator.evaluate(array![[0.0, 0.0], [1.0, 100.0], [2.0, 100.0], [3.0, 0.0]].view());
+    operation.unwrap();
+    assert_eq!(evaluator.diagnostics().unwrap().number_of_evaluations, 4);
     let output = evaluator.diagnostics().unwrap();
     let mut distances = output.a_space_path_distance.as_ref().unwrap().clone();
     distances.sort_by(f64::total_cmp);
@@ -110,19 +107,14 @@ fn singular_statistics_require_an_explicit_usable_metric() {
             },
             ..Default::default()
         };
-        let mut evaluator =
-            CompensationEvaluator::new(LeafEvaluator::new(satisfying), space, options).unwrap();
-        let operation = evaluate_with_work(
-            &mut evaluator,
-            array![[0.0, 0.0], [1.0, 1.0]].view(),
-            ModelWorkPolicy::default(),
-        );
+        let mut evaluator = CompensationEvaluator::new(satisfying, space, options).unwrap();
+        let operation = evaluator.evaluate(array![[0.0, 0.0], [1.0, 1.0]].view());
         if statistical {
-            assert!(operation.result.is_err());
-            assert_eq!(operation.model_work.total_rows, 0);
+            assert!(operation.is_err());
+            assert!(evaluator.diagnostics().is_none());
         } else {
-            operation.result.unwrap();
-            assert_eq!(operation.model_work.total_rows, 2);
+            operation.unwrap();
+            assert_eq!(evaluator.diagnostics().unwrap().number_of_evaluations, 2);
         }
     }
 }
@@ -143,18 +135,13 @@ fn nearby_starts_use_configured_or_custom_distance_without_reusing_old_deficits(
         },
         ..Default::default()
     };
-    let mut evaluator =
-        CompensationEvaluator::new(LeafEvaluator::new(satisfying), space, options).unwrap();
+    let mut evaluator = CompensationEvaluator::new(satisfying, space, options).unwrap();
     evaluator
         .set_precomputed_designs(array![[1.0, 0.0, 0.25], [0.0, 3.0, 0.75]].view())
         .unwrap();
-    let ordinary = evaluate_with_work(
-        &mut evaluator,
-        array![[0.0, 0.0]].view(),
-        ModelWorkPolicy::default(),
-    );
-    ordinary.result.unwrap();
-    assert_eq!(ordinary.model_work.total_rows, 1);
+    let ordinary = evaluator.evaluate(array![[0.0, 0.0]].view());
+    ordinary.unwrap();
+    assert_eq!(evaluator.diagnostics().unwrap().number_of_evaluations, 1);
     assert_eq!(
         evaluator.diagnostics().unwrap().samples[0].b_space_selected,
         Some(array![0.75])
@@ -169,11 +156,7 @@ fn nearby_starts_use_configured_or_custom_distance_without_reusing_old_deficits(
         ..Default::default()
     };
     evaluator
-        .evaluate_with_callbacks(
-            array![[0.0, 0.0]].view(),
-            &mut ModelWorkContext::default(),
-            &mut callbacks,
-        )
+        .evaluate_with_callbacks(array![[0.0, 0.0]].view(), &mut callbacks)
         .unwrap();
     assert_eq!(
         evaluator.diagnostics().unwrap().samples[0].b_space_selected,
@@ -188,7 +171,6 @@ fn nearby_starts_use_configured_or_custom_distance_without_reusing_old_deficits(
     evaluator
         .evaluate_with_callbacks(
             array![[0.0, 0.0]].view(),
-            &mut ModelWorkContext::default(),
             &mut CompensationCallbacks {
                 distance: Some(&mut zero_distance),
                 ..Default::default()
@@ -209,8 +191,7 @@ fn later_distance_failure_retains_completed_rows_without_fabricating_rejection()
         path: CompensationPathPolicy::InputOrder,
         ..Default::default()
     };
-    let mut evaluator =
-        CompensationEvaluator::new(LeafEvaluator::new(satisfying), space, options).unwrap();
+    let mut evaluator = CompensationEvaluator::new(satisfying, space, options).unwrap();
     // A single witness bypasses distances. Two witnesses exercise the actual callback path.
     evaluator
         .set_precomputed_designs(array![[0.0, 0.25], [0.5, 0.75]].view())
@@ -229,29 +210,24 @@ fn later_distance_failure_retains_completed_rows_without_fabricating_rejection()
             ))
         }
     };
-    let mut context = ModelWorkContext::default();
     let failure = evaluator
         .evaluate_with_callbacks(
             array![[0.0], [1.0]].view(),
-            &mut context,
             &mut CompensationCallbacks {
                 distance: Some(&mut distance),
                 ..Default::default()
             },
         )
         .unwrap_err();
-    assert!(failure.work_limit().is_none());
-    assert!(matches!(failure.reason, EvaluationFailureReason::Model(_)));
-    assert_eq!(context.summary().total_rows, 1);
+    assert!(matches!(
+        failure,
+        designopt_core::DesignOptError::Evaluation(_)
+    ));
     assert_eq!(calls, 4);
     assert_eq!(
         distance_trace,
         vec![(0.0, 1.0), (0.0, 0.0), (0.0, 0.5), (1.0, 0.0)]
     );
-    let frame = failure.partial_evidence.last().unwrap();
-    assert_eq!(frame.sample_indices, vec![0]);
-    assert_eq!(frame.finalized, vec![true]);
-    assert_eq!(frame.evaluation.performance_deficit(), &array![[-1.0]]);
     let diagnostics = evaluator.diagnostics().unwrap();
     assert!(!diagnostics.completed);
     assert_eq!(
@@ -291,8 +267,7 @@ fn mutable_scores_rank_actual_witnesses_without_owning_satisfaction() {
         },
         ..Default::default()
     };
-    let mut evaluator =
-        CompensationEvaluator::new(LeafEvaluator::new(model), space, options).unwrap();
+    let mut evaluator = CompensationEvaluator::new(model, space, options).unwrap();
     let mut score = |deficits: ArrayView2<'_, f64>, weights: ArrayView1<'_, f64>| {
         assert_eq!(deficits[(0, 2)], 0.0);
         Ok(deficits.column(1).mapv(|value| -value * weights[1]))
@@ -305,11 +280,7 @@ fn mutable_scores_rank_actual_witnesses_without_owning_satisfaction() {
         ..Default::default()
     };
     let result = evaluator
-        .evaluate_with_callbacks(
-            array![[0.0]].view(),
-            &mut ModelWorkContext::default(),
-            &mut callbacks,
-        )
+        .evaluate_with_callbacks(array![[0.0]].view(), &mut callbacks)
         .unwrap();
     assert_eq!(
         result.performance_deficit(),
@@ -333,7 +304,7 @@ fn mutable_scores_rank_actual_witnesses_without_owning_satisfaction() {
             },
         )
         .unwrap();
-    assert!(!rejected.satisfying && !rejected.physically_feasible);
+    assert!(!rejected.valid && !rejected.physically_feasible);
     assert_eq!(rejected.score, f64::INFINITY);
 }
 

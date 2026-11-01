@@ -4,10 +4,9 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignEvaluation, Result, score_deficits};
+use designopt_core::{DesignEvaluation, DesignEvaluator, Result, score_deficits};
 use designopt_examples::LessonOptions;
 use designopt_sso::evaluation::{MultiFidelityEvaluator, ScoreThreshold, ScoreThresholdDecision};
-use designopt_sso::model_work::{LeafEvaluator, ModelWorkPolicy, evaluate_with_work};
 use ndarray::{Array2, ArrayView2, array};
 
 /// Compare biased and exact dimensionless squared-radius deficits for finite scalar designs.
@@ -33,26 +32,17 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         performance: ScoreThreshold::symmetric(0.2)?,
         ..Default::default()
     };
-    let mut combined =
-        MultiFidelityEvaluator::new(LeafEvaluator::new(low), LeafEvaluator::new(high), decision);
+    let mut combined = MultiFidelityEvaluator::new(low, high, decision);
     combined.set_retain_evaluations(command.diagnostics);
 
     // All rows use low fidelity. Only selected rows need detailed performance replacement.
-    // The default independently verifies every physical row when physical channels exist.
-    let operation = evaluate_with_work(
-        &mut combined,
-        samples.view(),
-        ModelWorkPolicy {
-            maximum_rows: Some(20),
-        },
-    );
+    // By default, unselected rows keep their low-fidelity physical deficits.
+    let corrected = combined.evaluate(samples.view())?;
+    let diagnostics = combined.diagnostics().expect("the evaluation ran");
     println!(
-        "Actual model rows: low {}, high {}, total {}",
-        operation.model_work.low_rows,
-        operation.model_work.high_rows,
-        operation.model_work.total_rows
+        "Model rows: low {}, high {}",
+        diagnostics.low_rows, diagnostics.high_rows
     );
-    let corrected = operation.result?;
     let corrected_labels = score_deficits(corrected.performance_deficit().view(), None)?.0;
     let exact_labels = score_deficits(high(samples.view())?.performance_deficit().view(), None)?.0;
     println!("Approximate labels: {low_labels}");
