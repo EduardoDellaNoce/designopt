@@ -74,7 +74,11 @@ Keep tests to a minimum. Their goal is to increase confidence in changing code s
 
 - Do all project quality assurance and CI-equivalent qualification locally.
   Use the applicable local tests for specialized checks.
-  Keep the results of these checks in the ignored `.artifacts` directory. Create a folder and store results there. The naming scheme for the folder is`YYYY-MM-DD<-HH-MM-SS>_descriptive-name` (the hour/minute/second part is optional, signaled by the <>). 
+  Write a file only if a later step or a report needs it. Otherwise, read the console output.
+  Put generated files in a new folder in the ignored `.artifacts` directory, named `YYYY-MM-DD<-HH-MM-SS>_descriptive-name`.
+  `.artifacts` is disposable scratch space. Anything in it can be deleted at any time.
+  Delete your folder when the task ends, unless the user needs it.
+  Copy results that matter to the report folder in `.agent-docs`.
 - Keep behavior tests, static checks, and package qualification separate.
 - Ordinary source checks must work without Git metadata.
 - Calculate current source inventories and dependency relationships automatically. 
