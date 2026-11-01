@@ -53,7 +53,7 @@ pub struct RegionGrowthResult {
 /// Separately prepare a fixed supplied or pooled metric from the unique unit rows and original unit-positive rows.
 /// Label each result by whether its nearest original-positive distance is at most the same growth rate.
 /// The labeling metric changes labels, not the L1-normalized radial directions. It need not preserve original negative labels.
-/// Return samples, labels, actual moves, fixed geometry, and actual distance work. This transformation does not certify a physical feasible region.
+/// Return samples, labels, actual moves, fixed geometry, and actual distance work. This transformation does not certify a physically feasible region.
 pub fn grow_positive_label_region(
     samples: ArrayView2<'_, f64>,
     labels: ArrayView1<'_, bool>,
@@ -185,9 +185,7 @@ pub fn grow_positive_label_region(
     combined.sort_by(|first, second| {
         for (a, b) in first.iter().zip(second) {
             if a != b {
-                return a
-                    .partial_cmp(b)
-                    .expect("normalized growth points are finite");
+                return a.total_cmp(b);
             }
         }
         Ordering::Equal

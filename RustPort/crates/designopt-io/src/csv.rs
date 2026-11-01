@@ -58,6 +58,8 @@ impl CsvOptions {
 }
 
 /// Read bounded delimited text into literal UTF-8 records, without header inference.
+/// The reader skips blank lines, so a one-column table cannot hold an empty cell as an empty line.
+/// Write such a table with `write_numeric_csv`, which quotes a lone empty field.
 /// Return an error for invalid UTF-8, inconsistent widths, or configured resource-limit violations.
 pub fn read_csv(reader: impl Read, options: &CsvOptions) -> Result<Vec<Vec<String>>> {
     options.validate()?;

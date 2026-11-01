@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice, array};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 use serde::{Deserialize, Serialize};
 
 use crate::{DesignOptError, Result};
@@ -211,19 +211,8 @@ pub struct IntegrationOptions {
     pub method: RungeKuttaMethod,
     /// Optional custom explicit tableau. This overrides `method`.
     pub tableau: Option<RungeKuttaTableau>,
-    /// Maximum derivative calls. `None` means no explicit evaluation limit.
-    pub max_evaluations: Option<usize>,
     /// Retain every evaluated stage state and derivative.
     pub retain_stage_history: bool,
-}
-
-/// Ordinary termination of fixed-grid integration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum IntegrationTermination {
-    /// Every requested time was reached.
-    FinalTimeReached,
-    /// The derivative budget could not complete the next interval.
-    EvaluationBudgetExhausted,
 }
 
 /// Optional derivative-stage evidence.
@@ -241,10 +230,10 @@ pub struct IntegrationStage {
     pub derivative: Array1<f64>,
 }
 
-/// Completed time rows and states, with numerical-work evidence.
+/// Time rows and states of the whole requested grid, with numerical-work evidence.
 #[derive(Debug, Clone, Serialize)]
 pub struct IntegrationResult {
-    /// Reached time points, including the initial time.
+    /// The requested time points, including the initial time.
     pub times: Array1<f64>,
     /// State rows corresponding to `times`, with one state coordinate per column.
     pub states: Array2<f64>,
@@ -254,8 +243,6 @@ pub struct IntegrationResult {
     pub output_evaluations: usize,
     /// Optional finite sample-major auxiliary outputs at reached times.
     pub outputs: Option<Array2<f64>>,
-    /// Reason integration stopped. A budget stop returns a completed prefix of the grid.
-    pub termination: IntegrationTermination,
     /// Total execution time in seconds.
     pub elapsed_seconds: f64,
     /// Optional stage states and derivatives.
@@ -272,7 +259,8 @@ pub struct IntegrationResult {
 ///
 /// Each interval uses one explicit Runge-Kutta step. The full coupled state participates in every stage.
 /// No error estimate adjusts the time grid. Accuracy and stability require suitably spaced requested times.
-/// A derivative budget stops before an incomplete interval. Invalid shapes and numerical failures return typed errors.
+/// The grid length bounds the work exactly: `stages * (n_times - 1)` derivative calls.
+/// Invalid shapes and numerical failures return typed errors.
 pub fn integrate_ode_runge_kutta<F>(
     ode: &mut F,
     times: ArrayView1<'_, f64>,
@@ -311,15 +299,8 @@ where
     let mut derivatives = Array2::<f64>::zeros((tableau.stages(), initial_state.len()));
     let empty_input = Array1::<f64>::zeros(0);
     let mut evaluations = 0usize;
-    let mut completed = 1;
     let mut history = options.retain_stage_history.then(Vec::new);
-    let mut termination = IntegrationTermination::FinalTimeReached;
     for interval in 0..times.len() - 1 {
-        let budget = options.max_evaluations.unwrap_or(usize::MAX);
-        if tableau.stages() > budget.saturating_sub(evaluations) {
-            termination = IntegrationTermination::EvaluationBudgetExhausted;
-            break;
-        }
         let step = times[interval + 1] - times[interval];
         if !step.is_finite() {
             return Err(DesignOptError::Numerical(
@@ -378,19 +359,13 @@ where
             ));
         }
         states.row_mut(interval + 1).assign(&next);
-        completed += 1;
     }
     Ok(IntegrationResult {
-        times: times
-            .slice_axis(Axis(0), Slice::from(..completed))
-            .to_owned(),
-        states: states
-            .slice_axis(Axis(0), Slice::from(..completed))
-            .to_owned(),
+        times: times.to_owned(),
+        states,
         evaluations,
         output_evaluations: 0,
         outputs: None,
-        termination,
         elapsed_seconds: started.elapsed().as_secs_f64(),
         history,
     })
@@ -452,7 +427,7 @@ pub enum AuxiliaryOutputPolicy {
 /// `Auto` detects outputs only for multi-time requests, following the Python default.
 /// `Required` also evaluates and validates outputs for a single initial time.
 /// Output presence and width must remain constant. Disabled output evaluation makes no extra calls.
-/// The derivative budget controls derivative stages. Additional output calls are counted separately in `output_evaluations`.
+/// Additional output calls are counted separately from derivative calls, in `output_evaluations`.
 pub fn integrate_ode_runge_kutta_with_outputs<F>(
     ode: &mut F,
     times: ArrayView1<'_, f64>,

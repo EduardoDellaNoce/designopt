@@ -1,4 +1,4 @@
-//! Full-count box proposal batches retain region-accepted rows in their original order.
+//! Rejection sampling of a box with uniform or Latin proposal batches.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -11,8 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     DesignBox, DesignOptError, LatinHypercubeOptions, LatinHypercubeResult, Result,
-    SamplingHistory, SamplingResult, SamplingTermination, sample_box,
-    sample_latin_hypercube_with_options,
+    SamplingHistory, SamplingResult, sample_box, sample_latin_hypercube_with_options,
 };
 
 /// A mutable region predicate for finite sample-major proposal rows, with one Boolean output per input row.
@@ -30,12 +29,14 @@ pub enum BoxSamplingMethod {
     LatinHypercube(LatinHypercubeOptions),
 }
 
-/// Bounded complete-batch controls for uniform or Latin box sampling.
+/// Limits and diagnostics for uniform or Latin box sampling.
+/// The defaults are 1000 batches and no proposal cap, as in Python `random_sample`. The batch limit bounds the work of a region with a tiny acceptance rate.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoxRegionSamplingOptions {
     /// Positive maximum number of proposal batches. Each batch contains the original target row count.
     pub max_iterations: usize,
     /// Hard total proposed-row cap, including rejected rows. None leaves this cap disabled.
+    /// A cap bounds the number of criterion evaluations exactly. This matters for an expensive criterion.
     pub max_proposals: Option<usize>,
     /// Retain all proposed rows and their region labels, including unused accepted rows in the last batch.
     pub retain_history: bool,
@@ -54,7 +55,7 @@ impl Default for BoxRegionSamplingOptions {
 /// Accepted samples and optional evidence for complete Latin proposal searches.
 #[derive(Debug, Clone, Serialize)]
 pub struct BoxRegionSamplingResult {
-    /// Accepted row prefix, actual work counts, optional region history, and an explicit completion status.
+    /// Accepted rows, actual work counts, and optional region history.
     pub sampling: SamplingResult,
     /// One complete Latin result per evaluated batch when the Latin method requests its own history.
     /// Uniform sampling and disabled Latin history return None.
@@ -69,8 +70,11 @@ pub struct BoxRegionSamplingResult {
 /// Retain accepted rows in proposal order and truncate the last batch to the remaining target.
 /// A zero target validates options, returns an empty design, and makes no random draws or criterion calls.
 ///
-/// Return an explicit partial-result status when the positive iteration budget ends.
-/// Python's sample-only interface can translate that ordinary native status into its documented exhaustion error.
+/// The result always holds exactly `count` rows.
+/// If `max_iterations` batches end first, the function returns a numerical error that starts with
+/// "maximum iterations reached". If `max_proposals` ends first, the error starts with "proposal limit reached".
+/// Both errors return no partial sample, because a partial sample would not follow the requested distribution.
+/// Such an error does not prove that the region is empty. It shows that the limits ended the search.
 /// Invalid settings return input errors. Criterion shape failures return evaluation errors; callback errors propagate unchanged.
 /// Neither criterion nor random generator needs a global state, thread-safety bound, or static lifetime.
 ///
@@ -125,7 +129,9 @@ pub fn sample_box_region(
                 .map_or(usize::MAX, |cap| cap.saturating_sub(proposals)),
         );
         if batch_count == 0 {
-            break;
+            return Err(DesignOptError::Numerical(format!(
+                "proposal limit reached; accepted {accepted_rows} of {count} rows after {proposals} proposals"
+            )));
         }
         let batch = match method {
             BoxSamplingMethod::Uniform => sample_box(bounds, batch_count, rng)?,
@@ -163,6 +169,11 @@ pub fn sample_box_region(
             history_labels.extend(labels);
         }
     }
+    if accepted_rows < count {
+        return Err(DesignOptError::Numerical(format!(
+            "maximum iterations reached; accepted {accepted_rows} of {count} rows"
+        )));
+    }
     let samples = Array2::from_shape_vec((accepted_rows, dimension), accepted)
         .map_err(|error| DesignOptError::Numerical(error.to_string()))?;
     let history = if options.retain_history {
@@ -179,11 +190,6 @@ pub fn sample_box_region(
             samples,
             proposals,
             batches,
-            termination: if accepted_rows == count {
-                SamplingTermination::SampleCountReached
-            } else {
-                SamplingTermination::ProposalBudgetExhausted
-            },
             elapsed_seconds: started.elapsed().as_secs_f64(),
             history,
         },

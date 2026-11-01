@@ -29,42 +29,42 @@ pub enum BadScorePolicy {
 }
 
 impl GoodScorePolicy {
-    /// Return the exact lowercase name used by numerical workflow interfaces.
+    /// Return the hyphenated name that the Python package also uses.
     /// Archive serialization keeps its independent serde representation.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::GeometricMean => "geometric_mean",
-            Self::WorstCase => "worst_case",
+            Self::GeometricMean => "geometric-mean",
+            Self::WorstCase => "worst-case",
         }
     }
 
-    /// Parse an exact workflow name, or return None for an unsupported name.
-    /// Accept `geometric_mean` and `worst_case` without aliases or case folding.
+    /// Parse an exact name, or return None for an unsupported name.
+    /// Accept `geometric-mean` and `worst-case` without aliases or case folding.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
-            "geometric_mean" => Some(Self::GeometricMean),
-            "worst_case" => Some(Self::WorstCase),
+            "geometric-mean" => Some(Self::GeometricMean),
+            "worst-case" => Some(Self::WorstCase),
             _ => None,
         }
     }
 }
 
 impl BadScorePolicy {
-    /// Return the exact lowercase name used by numerical workflow interfaces.
+    /// Return the hyphenated name that the Python package also uses.
     /// Archive serialization keeps its independent serde representation.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::EuclideanNorm => "euclidean_norm",
-            Self::WorstCase => "worst_case",
+            Self::EuclideanNorm => "euclidean-norm",
+            Self::WorstCase => "worst-case",
         }
     }
 
-    /// Parse an exact workflow name, or return None for an unsupported name.
-    /// Accept `euclidean_norm` and `worst_case` without aliases or case folding.
+    /// Parse an exact name, or return None for an unsupported name.
+    /// Accept `euclidean-norm` and `worst-case` without aliases or case folding.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
-            "euclidean_norm" => Some(Self::EuclideanNorm),
-            "worst_case" => Some(Self::WorstCase),
+            "euclidean-norm" => Some(Self::EuclideanNorm),
+            "worst-case" => Some(Self::WorstCase),
             _ => None,
         }
     }
@@ -113,13 +113,13 @@ pub fn score_deficits_with_policy(
     let mut labels = Array1::from_elem(deficits.nrows(), true);
     let mut scores = Array1::from_elem(deficits.nrows(), -1.0);
     for (row_index, row) in deficits.rows().into_iter().enumerate() {
-        let feasible = row.iter().all(|value| *value <= 0.0);
-        labels[row_index] = feasible;
+        let good = row.iter().all(|value| *value <= 0.0);
+        labels[row_index] = good;
         if row.iter().any(|value| *value == f64::INFINITY) {
             scores[row_index] = f64::INFINITY;
             continue;
         }
-        let use_default = if feasible {
+        let use_default = if good {
             policy.good == GoodScorePolicy::GeometricMean
         } else {
             policy.bad == BadScorePolicy::EuclideanNorm

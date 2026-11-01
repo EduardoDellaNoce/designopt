@@ -3,7 +3,7 @@
 This crate supplies Rust-native numerical contracts. It has no Python or sibling-crate dependency.
 All numerical matrices use `ndarray` 0.17 and `f64`. Each sample occupies one row.
 
-`GoodScorePolicy` and `BadScorePolicy` own their exact workflow names through `as_str` and `from_name`.
+`GoodScorePolicy` and `BadScorePolicy` own their exact names through `as_str` and `from_name`. The names are hyphenated: `geometric-mean`, `euclidean-norm`, and `worst-case`.
 Unknown names return `None`. These methods do not change scoring arithmetic, defaults, or archive serialization.
 
 ## Rust Basics Teaching path
@@ -38,7 +38,7 @@ Keep the numerical domains, theory, assumptions, and result signals in those API
 | Stop | Exact symbol and source | Language focus |
 | --- | --- | --- |
 | RBT-07 | [sampling.rs](src/sampling.rs): `sample_latin_hypercube` | ?, Vec, collect, exclusive borrow, into_iter, usize, numeric casts, explicit type arguments. |
-| RBT-08 | [sampling.rs](src/sampling.rs): `RejectionSamplingOptions`, `SamplingResult`, `SamplingTermination` | Default, Option, Some, None, termination enum. |
+| RBT-08 | [sampling.rs](src/sampling.rs): `SamplingResult`, `SamplingHistory` | Option, Some, None for optional evidence. |
 | RBT-09 | [conversion.rs](src/conversion.rs): `expand` | match, pattern guards, wildcards. |
 | RBT-10 | [lib.rs](src/lib.rs): `DesignEvaluator` and `impl<F> DesignEvaluator for F` | trait, generic implementation, where bounds, FnMut, static dispatch. |
 | RBT-11 | [scoring_policy.rs](src/scoring_policy.rs): `score_deficits_with_callbacks` | trait object, dynamic dispatch. |
@@ -159,14 +159,12 @@ Overflow and nonzero product underflow return numerical errors. Solver tolerance
 
 `sample_latin_hypercube` uses random permutations and jitter, without a maximin optimization stage.
 `sample_full_factorial` enumerates all combinations, with the first coordinate changing fastest.
-`sample_rejection` uses a finite proposal budget and returns an explicit completion or partial-result status.
-Optional sampling history retains all proposals and criterion labels.
 `sample_box_region` selects uniform or Latin proposals with the source utility's complete-batch iteration controls.
 Each iteration proposes the original target row count, shortened by any remaining `max_proposals` allowance.
 The proposal cap defaults to `None`; the iteration limit defaults to 1,000.
 Rejected rows consume the cap. Accepted rows retain their original order.
 An absent criterion accepts every proposal. A zero target makes no random draws or criterion calls.
-Iteration exhaustion returns the accepted prefix and an explicit partial status.
+Exhausting the iteration limit or the proposal cap returns a numerical error and no partial sample. A partial sample would not follow the requested distribution.
 `BoxRegionSamplingResult::sampling` retains counts and optional proposal membership history.
 The separate `latin_batches` field retains candidate-quality evidence when the Latin settings request history.
 Rejection, truncation, and combining batches can remove final Latin strata or orthogonal-array pair balance.
@@ -195,7 +193,7 @@ The hybrid method also proposes adaptive fixed-radius shell moves in unit box co
 Defaults use 100 burn-in steps, ten thinning steps, and explicit shell, radius-adaptation, and ray controls.
 Optional `max_steps` preflights `burn_in_steps + count*thinning_steps` before predicate work.
 Fixed coordinates remain exact. Optional history keeps actual predicate evaluations and completed transitions.
-A predicate-row budget returns a completed sample prefix and the current accepted state separately.
+A failed initialization returns no rows and the status `InitializationFailed`.
 Distance-based thinning selects the state farthest from previous samples under explicit metric settings.
 More transitions and ray probes cost more model evaluations and can change the returned sample quality.
 Adaptation, local ray evidence, and distance selection do not guarantee independent or uniformly distributed samples.
@@ -282,7 +280,7 @@ Tableau validation checks dimensions, explicitness, row sums, and first-order co
 It does not prove a claimed higher order. Every method uses fixed steps without adaptive error control.
 The requested grid must resolve the dynamics and satisfy the method's stability limits.
 
-An evaluation budget stops before an incomplete interval and returns only reached time rows.
+The grid length bounds the work: `stages * (n_times - 1)` derivative calls.
 Optional history retains stage states and derivatives. Numerical failures return typed errors.
 `integrate_ode_runge_kutta_with_outputs` accepts derivatives and optional auxiliary output vectors.
 Auxiliary evaluations use stored states, stored times, and the external-input row at that exact time.

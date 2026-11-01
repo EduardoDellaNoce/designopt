@@ -57,7 +57,7 @@ impl<M> MappingResult<M> {
         self.performance.as_ref()
     }
 
-    /// Return the optional physical-feasibility matrix, including available zero-column groups.
+    /// Return the optional physical feasibility matrix, including available zero-column groups.
     pub fn physical_feasibility(&self) -> Option<&Array2<f64>> {
         self.physical_feasibility.as_ref()
     }
@@ -93,7 +93,7 @@ pub struct MeasureOutput<M = ()> {
     pub metadata: Option<M>,
 }
 
-/// Auxiliary outputs from the system and separately executed physical-feasibility functions.
+/// Auxiliary outputs from the system and separately executed physical feasibility functions.
 #[derive(Debug, Clone, Serialize)]
 pub struct CallableMappingMetadata<S, F> {
     /// Original typed system metadata, or unavailable when the system supplies none.

@@ -360,16 +360,6 @@ pub struct TrussAnalysisOptions {
     pub keep_diagnostics: bool,
 }
 
-/// Identifies whether an inverse one-norm used every basis vector or selected probes.
-/// The native truss analysis returns `ExactOneNorm` at every supported dimension.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub enum ConditionEstimateKind {
-    /// Every inverse column contributes; the one-norm is exact up to rounding.
-    ExactOneNorm,
-    /// Selected unit-one-norm probes give a lower bound, rather than an exact norm.
-    DeterministicLowerBound,
-}
-
 /// Optional evidence from one native sparse analysis.
 #[derive(Debug, Clone, Serialize)]
 pub struct TrussDiagnostics {
@@ -381,8 +371,6 @@ pub struct TrussDiagnostics {
     pub stiffness_backward_error: f64,
     /// Componentwise backward error from recovered axial-force equilibrium.
     pub recovered_force_backward_error: f64,
-    /// One correction is applied using the same sparse factorization when coordinates are free.
-    pub refinement_steps: usize,
     /// Material-independent support-rigidity evidence, reused only for matching supports.
     pub rigidity: RigidityEvidence,
     /// Whether this solve reused a support-rigidity certificate from caller-supplied geometry.
@@ -407,9 +395,9 @@ pub struct TrussResult {
     /// Tensile-positive element stress in force-per-area units.
     pub stress: Array1<f64>,
     /// Unscaled stiffness one-norm condition number, exact up to rounding; one for no free coordinates.
+    /// It is infinite when the unscaled inverse overflows. The design is then accepted
+    /// if the scaled stiffness passes its rank test, and `conditioning_warning` is true.
     pub conditioning_estimate: f64,
-    /// Interpretation of `conditioning_estimate`.
-    pub condition_estimate_kind: ConditionEstimateKind,
     /// True when the condition estimate exceeds `1e12`; accepted equilibrium can remain sensitive.
     pub conditioning_warning: bool,
     /// Maximum of stiffness and recovered-force componentwise backward errors, at most `1e-8`.
@@ -467,15 +455,14 @@ pub fn analyze_truss_with_options(
             .map(|value| !value.is_nan()),
     );
     let (free, free_index) = free_coordinates(&fixed);
-    let rigidity_cached =
-        prepared.fixed_dofs.as_ref() == Some(&fixed) && prepared.rigidity.is_some();
-    let rigidity = if rigidity_cached {
-        prepared
-            .rigidity
-            .clone()
-            .expect("matching prepared certificate exists")
-    } else {
-        require_rigidity(prepared, &fixed)?
+    let cached_rigidity = prepared
+        .rigidity
+        .as_ref()
+        .filter(|_| prepared.fixed_dofs.as_ref() == Some(&fixed));
+    let rigidity_cached = cached_rigidity.is_some();
+    let rigidity = match cached_rigidity {
+        Some(certificate) => certificate.clone(),
+        None => require_rigidity(prepared, &fixed)?,
     };
     let mut element_stiffness = Array1::zeros(prepared.lengths.len());
     for element in 0..element_stiffness.len() {
@@ -550,11 +537,6 @@ pub fn analyze_truss_with_options(
             return Err(TrussError::DesignRejected(
                 "scaled free stiffness is numerically singular; rounding decides the response"
                     .into(),
-            ));
-        }
-        if !unscaled_condition.is_finite() {
-            return Err(TrussError::Numerical(
-                "stiffness condition number is not finite".into(),
             ));
         }
         conditioning_estimate = unscaled_condition;
@@ -660,7 +642,6 @@ pub fn analyze_truss_with_options(
         stress,
         strain,
         conditioning_estimate,
-        condition_estimate_kind: ConditionEstimateKind::ExactOneNorm,
         conditioning_warning: conditioning_estimate > 1e12,
         equilibrium_backward_error: stiffness_error.max(recovered_error),
         diagnostics: options.keep_diagnostics.then(|| TrussDiagnostics {
@@ -668,7 +649,6 @@ pub fn analyze_truss_with_options(
             stiffness_nonzeros,
             stiffness_backward_error: stiffness_error,
             recovered_force_backward_error: recovered_error,
-            refinement_steps: usize::from(!free.is_empty()),
             rigidity,
             rigidity_reused: geometry.is_some() && rigidity_cached,
         }),

@@ -155,7 +155,7 @@ impl SampleElementValues {
     }
 }
 
-/// A mutable material model returning one finite physical-feasibility deficit per element.
+/// A mutable material model returning one finite physical feasibility deficit per element.
 /// A nonpositive deficit satisfies the material condition. No thread-safety requirement is imposed.
 pub trait MaterialFeasibilityEstimator {
     /// Evaluate finite modulus and density vectors of equal element length.

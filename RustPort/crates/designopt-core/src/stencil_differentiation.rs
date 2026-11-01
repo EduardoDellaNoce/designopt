@@ -568,6 +568,7 @@ impl StencilDifferentiationPlan {
 }
 
 /// Fit integer finite-difference stencils and evaluate one complete matrix through a mutable model or adapter.
+/// This is the configurable path. `differentiate` is the simple path with the fixed three-point central stencil.
 /// Return one derivative result per finite sample-major output group. Empty axes preserve their declared dimensions.
 /// Options select relative or absolute steps, typical coordinate magnitudes, domain bounds, and retained traces.
 /// Every node and applied weight is validated before the one model call. Smoothness and resolution remain caller assumptions.

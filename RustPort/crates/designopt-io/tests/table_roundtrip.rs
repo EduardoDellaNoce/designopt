@@ -6,6 +6,33 @@ use designopt_io::workbook::{
 };
 use std::io::{Cursor, Read, Write};
 
+/// A one-column table keeps its missing cell through a write and read, even though blank lines are skipped on input.
+/// This protects against shifting later rows up when a quoted empty field is mistaken for a blank line.
+#[test]
+fn one_column_missing_cell_survives_a_round_trip() {
+    let options = CsvOptions::default();
+    let values = vec![vec![Some(1.0)], vec![None], vec![Some(3.0)]];
+    let mut bytes = Vec::new();
+    write_numeric_csv(&mut bytes, &values, &options).unwrap();
+    assert_eq!(
+        read_numeric_csv(bytes.as_slice(), &options).unwrap(),
+        values
+    );
+    assert_eq!(
+        read_csv(
+            b"1
+
+3
+"
+            .as_slice(),
+            &options
+        )
+        .unwrap()
+        .len(),
+        2
+    );
+}
+
 /// Retain quoted UTF-8 text and distinguish numerical missing cells from NaN and infinity.
 #[test]
 fn csv_retains_quotes_missing_and_special_numbers() {

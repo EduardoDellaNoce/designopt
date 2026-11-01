@@ -25,6 +25,27 @@ fn finite_limits_normalization_and_weights_have_analytic_deficits() {
     assert_eq!(factors, array![2.0]);
 }
 
+/// The rejection setting marks every positive-infinity measure as rejected. Without it, the limits decide.
+/// This protects the model-rejection signal in columns that have no active upper limit.
+#[test]
+fn reject_positive_infinity_overrides_the_limits_of_a_lower_only_column() {
+    let measures = array![[f64::INFINITY], [3.0]];
+    let lower_only = DeficitConversionPolicy {
+        lower_limit: Some(array![0.0]),
+        upper_limit: Some(array![f64::NAN]),
+        ..Default::default()
+    };
+    let (by_limits, _) = measure_to_deficit(measures.view(), &lower_only).unwrap();
+    assert_eq!(by_limits[(0, 0)], f64::NEG_INFINITY);
+    let rejecting = DeficitConversionPolicy {
+        reject_positive_infinity: true,
+        ..lower_only
+    };
+    let (rejected, _) = measure_to_deficit(measures.view(), &rejecting).unwrap();
+    assert_eq!(rejected[(0, 0)], f64::INFINITY);
+    assert!(rejected[(1, 0)].is_finite());
+}
+
 /// Inactive limits preserve infinite response arithmetic. Restrictive infinite limits fail as configuration errors.
 #[test]
 fn inactive_limits_infinite_responses_and_empty_batches_remain_valid() {

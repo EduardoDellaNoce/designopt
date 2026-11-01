@@ -24,7 +24,6 @@ fn hybrid_chain_preserves_region_membership_fixed_coordinates_and_counts() {
         burn_in_steps: 3,
         thinning_steps: 2,
         line_search_iterations: 6,
-        max_evaluations: Some(5000),
         retain_history: true,
         ..Default::default()
     };
@@ -53,9 +52,9 @@ fn hybrid_chain_preserves_region_membership_fixed_coordinates_and_counts() {
     assert_eq!(history.transitions.len(), result.transitions);
 }
 
-/// Failed bounded initialization and exhausted predicate budgets return distinct ordinary signals.
+/// Failed bounded initialization is an ordinary signal that does not claim an empty region.
 #[test]
-fn hybrid_initialization_failures_and_budget_stops_do_not_claim_an_empty_region() {
+fn hybrid_initialization_failure_does_not_claim_an_empty_region() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
     let mut reject = |points: ArrayView2<'_, f64>| Ok(Array1::from_elem(points.nrows(), false));
     let options = HitAndRunOptions {
@@ -78,43 +77,6 @@ fn hybrid_initialization_failures_and_budget_stops_do_not_claim_an_empty_region(
     );
     assert_eq!(failed.samples.nrows(), 0);
     assert!(failed.current_point.is_none());
-    let limited = HitAndRunOptions {
-        max_evaluations: Some(1),
-        ..options
-    };
-    let stopped = sample_hit_and_run(
-        &bounds,
-        3,
-        &mut ChaCha8Rng::seed_from_u64(11),
-        &mut reject,
-        &limited,
-    )
-    .unwrap();
-    assert_eq!(
-        stopped.termination,
-        HitAndRunTermination::EvaluationBudgetExhausted
-    );
-    assert_eq!(stopped.evaluations, 1);
-    let truncated_scan = HitAndRunOptions {
-        initial_random_draws: 2,
-        initial_line_scans: 1,
-        initial_line_scan_grid_points: 3,
-        max_evaluations: Some(5),
-        ..Default::default()
-    };
-    let truncated = sample_hit_and_run(
-        &bounds,
-        1,
-        &mut ChaCha8Rng::seed_from_u64(11),
-        &mut reject,
-        &truncated_scan,
-    )
-    .unwrap();
-    assert_eq!(
-        truncated.termination,
-        HitAndRunTermination::EvaluationBudgetExhausted
-    );
-    assert_eq!(truncated.evaluations, 5);
     let fixed = DesignBox::new(array![2.0], array![2.0]).unwrap();
     let mut accept = |points: ArrayView2<'_, f64>| Ok(Array1::from_elem(points.nrows(), true));
     let repeated = sample_hit_and_run(
@@ -122,7 +84,7 @@ fn hybrid_initialization_failures_and_budget_stops_do_not_claim_an_empty_region(
         4,
         &mut ChaCha8Rng::seed_from_u64(1),
         &mut accept,
-        &limited,
+        &options,
     )
     .unwrap();
     assert_eq!(
@@ -135,7 +97,7 @@ fn hybrid_initialization_failures_and_budget_stops_do_not_claim_an_empty_region(
 
 /// Endpoint-only probing may miss a hole, but final proposal checks preserve accepted states.
 #[test]
-fn nonconvex_holes_stay_rejected_and_budget_stops_keep_only_complete_samples() {
+fn nonconvex_holes_stay_rejected_by_the_final_proposal_check() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
     let mut criterion = |points: ArrayView2<'_, f64>| {
         Ok(Array1::from_iter(
@@ -153,7 +115,6 @@ fn nonconvex_holes_stay_rejected_and_budget_stops_keep_only_complete_samples() {
         ball_walk_probability: 0.0,
         line_search_first_search: RaySearchStrategy::None,
         line_search_iterations: 1,
-        max_evaluations: Some(11),
         ..Default::default()
     };
     let result = sample_hit_and_run(
@@ -164,13 +125,9 @@ fn nonconvex_holes_stay_rejected_and_budget_stops_keep_only_complete_samples() {
         &options,
     )
     .unwrap();
-    assert_eq!(
-        result.termination,
-        HitAndRunTermination::EvaluationBudgetExhausted
-    );
-    assert_eq!(result.samples.nrows(), 3);
-    assert_eq!(result.transitions, 3);
-    assert_eq!(result.evaluations, 11);
+    assert_eq!(result.termination, HitAndRunTermination::SampleCountReached);
+    assert_eq!(result.samples.nrows(), 20);
+    assert_eq!(result.transitions, 20);
     assert!(
         result
             .samples

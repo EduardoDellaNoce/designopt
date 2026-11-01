@@ -3,8 +3,8 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_truss::{ConditionEstimateKind, TrussError, TrussModel, analyze_truss};
-use ndarray::Array2;
+use designopt_truss::{TrussError, TrussModel, analyze_truss};
+use ndarray::{Array2, array};
 
 /// Check exact one-norm evidence beyond the former 32-coordinate cutoff.
 /// No inputs or return value. Unit-bar chains have inverse entries `min(i,j)`.
@@ -23,10 +23,6 @@ fn supported_chains_report_exact_stiffness_condition_at_every_dimension() {
         let result = analyze_truss(&model, None).unwrap();
         let expected = (2 * bars * (bars + 1)) as f64;
         assert!((result.conditioning_estimate - expected).abs() <= 1e-11 * expected);
-        assert_eq!(
-            result.condition_estimate_kind,
-            ConditionEstimateKind::ExactOneNorm
-        );
     }
 }
 
@@ -80,4 +76,26 @@ fn locally_singular_joints_are_rejected_even_among_independent_supported_bars() 
             Err(TrussError::DesignRejected(_))
         ));
     }
+}
+
+/// Accept a stiffness contrast that diagonal scaling removes, and warn about its large unscaled condition.
+/// No inputs or return value. Two bars in series have moduli 1 and 1e-18.
+/// The scaled stiffness is well conditioned, and the unscaled condition number exceeds 1e12.
+/// This regression prevents rejecting a usable design only because of its unit contrast,
+/// and prevents hiding the sensitivity from the caller.
+#[test]
+fn stiffness_contrast_removed_by_scaling_is_accepted_with_a_warning() {
+    let model = TrussModel::new(
+        array![[0.0], [1.0], [2.0]],
+        array![[0, 1], [1, 2]],
+        1.0,
+        array![1.0, 1e-18],
+        array![[0.0], [0.0], [1.0]],
+        array![[0.0], [f64::NAN], [f64::NAN]],
+    )
+    .unwrap();
+    let result = analyze_truss(&model, None).unwrap();
+    assert!(result.conditioning_estimate > 1e12);
+    assert!(result.conditioning_warning);
+    assert!(result.equilibrium_backward_error <= 1e-8);
 }

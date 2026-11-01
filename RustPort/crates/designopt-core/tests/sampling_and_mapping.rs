@@ -3,10 +3,9 @@
 use designopt_core::{
     BadScorePolicy, BottomUpMapping, DeficitConversionPolicy, DeficitScoringPolicy, DesignBox,
     DesignEvaluator, FixedVariableMapping, GoodScorePolicy, MappedDesignEvaluator, MappingResponse,
-    RejectionSamplingOptions, SamplingTermination, sample_full_factorial, sample_latin_hypercube,
-    sample_rejection, score_deficits_with_policy,
+    sample_full_factorial, sample_latin_hypercube, score_deficits_with_policy,
 };
-use ndarray::{Array1, Array2, ArrayView2, array};
+use ndarray::{Array2, ArrayView2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
@@ -41,36 +40,6 @@ fn latin_intervals_and_factorial_combinations_cover_the_box() {
         array![[0.5, 1.0]]
     );
     assert!(sample_full_factorial(&simple, usize::MAX, false).is_err());
-}
-
-/// Exhausted sampling budgets return partial evidence instead of false completion.
-#[test]
-fn rejection_sampling_distinguishes_completion_from_budget_exhaustion() {
-    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
-    let mut rng = ChaCha8Rng::seed_from_u64(9);
-    let options = RejectionSamplingOptions {
-        batch_size: 3,
-        max_proposals: 7,
-        retain_history: true,
-    };
-    let mut reject = |rows: ArrayView2<'_, f64>| Ok(Array1::from_elem(rows.nrows(), false));
-    let partial = sample_rejection(&bounds, 2, &mut rng, &mut reject, &options).unwrap();
-    assert_eq!(
-        partial.termination,
-        SamplingTermination::ProposalBudgetExhausted
-    );
-    assert_eq!(partial.samples.dim(), (0, 1));
-    assert_eq!(partial.proposals, 7);
-    assert_eq!(partial.batches, 3);
-    assert_eq!(partial.history.unwrap().proposals.dim(), (7, 1));
-    let mut accept = |rows: ArrayView2<'_, f64>| Ok(Array1::from_elem(rows.nrows(), true));
-    let complete = sample_rejection(&bounds, 2, &mut rng, &mut accept, &options).unwrap();
-    assert_eq!(
-        complete.termination,
-        SamplingTermination::SampleCountReached
-    );
-    assert_eq!(complete.samples.nrows(), 2);
-    assert_eq!(complete.proposals, 3);
 }
 
 /// Fixed-variable adapters preserve coordinate order and convert model responses with stable scales.

@@ -4,7 +4,7 @@ use crate::{Axis, Canvas, PlotOptions, Result, SvgPlot, color, invalid};
 use ndarray::ArrayView2;
 use std::fmt::Write;
 
-/// A finite closed rectangle overlaid on a scatter plot, without asserting sample feasibility.
+/// A finite closed rectangle overlaid on a scatter plot, without asserting that its samples are good.
 #[derive(Clone, Debug)]
 pub struct BoxOverlay {
     /// Finite horizontal and vertical lower bounds.
@@ -100,9 +100,9 @@ pub fn scatter_svg_colored_with_boxes(
     Ok(canvas.finish(finite.len(), points.nrows() - finite.len()))
 }
 
-/// Draw finite two-column sample rows as points, with optional Boolean feasibility labels.
+/// Draw finite two-column sample rows as points, with optional Boolean labels.
 /// `true` is green and `false` is orange. Reject mismatched dimensions and excessive input counts.
-/// Omit and count rows with nonfinite coordinates. Samples do not imply continuous feasibility.
+/// Omit and count rows with nonfinite coordinates. Samples do not imply a continuous region.
 pub fn scatter_svg(
     points: ArrayView2<'_, f64>,
     labels: Option<&[bool]>,

@@ -258,6 +258,9 @@ pub struct DifferentiationResult {
 
 /// Estimate Jacobians, and optionally Hessians, for finite sample-major design rows.
 ///
+/// This is the simple path. It always uses the three-point central stencil with relative points `[-1, 0, 1]`, the default stencil.
+/// Use `differentiate_stencil` to choose other relative points. That function fits its stencils with its own code.
+///
 /// The mutable model receives finite design batches and returns one finite output row per design row.
 /// Output width must remain constant. Return only complete sample derivatives when the evaluation budget ends.
 /// With no evaluated samples, output width is unavailable and represented by zero output columns.

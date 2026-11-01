@@ -104,7 +104,7 @@ fn ray_bracketing_accepts_large_limits_and_stops_before_stalled_callbacks() {
     );
 }
 
-/// A final partial Latin batch uses its own strata and never crosses the original-row proposal cap.
+/// A final partial Latin batch uses its own strata, never crosses the proposal cap, and ends with an error.
 #[test]
 fn box_sampling_caps_the_final_latin_batch() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -126,8 +126,10 @@ fn box_sampling_caps_the_final_latin_batch() {
             max_proposals: Some(7),
             ..Default::default()
         },
-    )
-    .unwrap();
+    );
+    assert!(
+        matches!(result, Err(DesignOptError::Numerical(message)) if message.starts_with("proposal limit reached"))
+    );
     assert_eq!(
         batches.iter().map(|rows| rows.nrows()).collect::<Vec<_>>(),
         vec![4, 3]
@@ -137,7 +139,6 @@ fn box_sampling_caps_the_final_latin_batch() {
     for (actual, expected) in last.iter().zip([1.0 / 6.0, 0.5, 5.0 / 6.0]) {
         assert!((actual - expected).abs() < 1e-15);
     }
-    assert_eq!(result.sampling.proposals, 7);
 }
 
 /// Transition budgets reject an unaffordable chain before initialization calls its predicate.

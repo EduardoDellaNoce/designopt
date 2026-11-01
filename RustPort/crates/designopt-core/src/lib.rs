@@ -105,9 +105,9 @@ pub use geometry::{
     ellipse_2d, ellipsoid_3d, sphere_3d,
 };
 pub use integration::{
-    AuxiliaryOutputPolicy, IntegrationOptions, IntegrationResult, IntegrationStage,
-    IntegrationTermination, OdeEvaluation, RungeKuttaMethod, RungeKuttaTableau,
-    integrate_ode_runge_kutta, integrate_ode_runge_kutta_with_outputs,
+    AuxiliaryOutputPolicy, IntegrationOptions, IntegrationResult, IntegrationStage, OdeEvaluation,
+    RungeKuttaMethod, RungeKuttaTableau, integrate_ode_runge_kutta,
+    integrate_ode_runge_kutta_with_outputs,
 };
 pub use interpolation::{
     ContinuousVariableMapping, FunctionalMapping, FunctionalVariable, InterpolationCurve,
@@ -123,8 +123,7 @@ pub use mapping::{
     MappingDiagnostics, MappingResponse,
 };
 pub use sampling::{
-    RejectionSamplingOptions, SamplingHistory, SamplingResult, SamplingTermination,
-    sample_full_factorial, sample_latin_hypercube, sample_rejection,
+    SamplingHistory, SamplingResult, sample_full_factorial, sample_latin_hypercube,
 };
 pub use scoring_policy::{
     BadScorePolicy, DeficitScore, DeficitScoringPolicy, GoodScorePolicy,
@@ -343,7 +342,7 @@ impl DesignEvaluation {
         &self.performance_deficit
     }
 
-    /// Return sample-major physical-feasibility deficits without copying them.
+    /// Return sample-major physical feasibility deficits without copying them.
     pub fn physical_feasibility_deficit(&self) -> &Array2<f64> {
         &self.physical_feasibility_deficit
     }
@@ -411,10 +410,10 @@ pub fn sample_box(bounds: &DesignBox, count: usize, rng: &mut impl Rng) -> Resul
 /// Deficits must not contain NaN. Optional weights are positive finite scalars or requirement-width vectors.
 /// Labels depend only on deficits: every nonpositive deficit satisfies its requirement.
 /// Positive infinity rejects a row with score infinity. Negative infinity disables a requirement.
-/// Empty or all-inactive rows are feasible with score -1. Any active zero margin gives score zero.
+/// Empty or all-inactive rows are good with score -1. Any active zero margin gives score zero.
 ///
-/// Feasible scores are negative geometric means, using weights as normalized active exponents.
-/// Infeasible scores use stable Euclidean norms of weighted positive deficits.
+/// Scores of good rows are negative geometric means, using weights as normalized active exponents.
+/// Scores of bad rows use stable Euclidean norms of weighted positive deficits.
 /// Finite inputs that produce unrepresentable violation scores return numerical errors.
 pub fn score_deficits(
     deficits: ArrayView2<'_, f64>,
@@ -443,11 +442,11 @@ pub fn score_deficits(
     let mut labels = Array1::from_elem(deficits.nrows(), true);
     let mut scores = Array1::from_elem(deficits.nrows(), -1.0);
     for (row_index, row) in deficits.rows().into_iter().enumerate() {
-        let feasible = row.iter().all(|value| *value <= 0.0);
-        labels[row_index] = feasible;
+        let good = row.iter().all(|value| *value <= 0.0);
+        labels[row_index] = good;
         if row.iter().any(|value| *value == f64::INFINITY) {
             scores[row_index] = f64::INFINITY;
-        } else if !feasible {
+        } else if !good {
             let mut norm: f64 = 0.0;
             for (index, &value) in row.iter().enumerate() {
                 if value > 0.0 {

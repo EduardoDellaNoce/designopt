@@ -62,10 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     println!("Free coordinates: {}", evidence.rigidity.free_coordinates);
     println!("Stored stiffness entries: {}", evidence.stiffness_nonzeros);
-    println!(
-        "Condition estimate ({:?}): {:.5e}",
-        result.condition_estimate_kind, result.conditioning_estimate
-    );
+    println!("Condition estimate: {:.5e}", result.conditioning_estimate);
     println!(
         "Equilibrium backward error: {:.3e}",
         result.equilibrium_backward_error

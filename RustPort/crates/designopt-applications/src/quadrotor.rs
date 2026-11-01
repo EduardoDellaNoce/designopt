@@ -1,6 +1,7 @@
 //! Thirteen-variable quadrotor responses and empirical component/fleet costs.
 //!
-//! Formulas ported from PythonPort/examples/application_examples/quadrotor_uav.py.
+//! The formulas follow the "Physical algorithm" section of the crate README
+//! and PythonPort/examples/application_examples/quadrotor_uav.py (Python).
 //! Source units and the conditional meaning of ideal hover time are retained.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
@@ -24,7 +25,7 @@ pub const QUADROTOR_PERFORMANCE_NAMES: [&str; 5] = [
     "package_size_inches",
 ];
 
-/// Physical-feasibility and fleet-cost component column order.
+/// Physical feasibility and fleet-cost component column order.
 pub const QUADROTOR_COMPONENT_NAMES: [&str; 5] = ["motor", "frame", "esc", "battery", "propeller"];
 
 /// Validated shared carried payload. Listed component masses do not include this payload.

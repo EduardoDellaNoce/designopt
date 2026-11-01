@@ -79,13 +79,12 @@ The one-norm is the largest absolute column sum. The condition number is `norm(K
 Every inverse basis column gives the exact norm up to rounding, at every supported dimension.
 Blocks of at most 64 columns bound inverse storage. No random numbers are drawn.
 The field remains `conditioning_estimate` because arithmetic has finite precision.
-The analysis reports `condition_estimate_kind=ExactOneNorm`. `conditioning_warning` is true above `1e12`.
+`conditioning_warning` is true above `1e12`. An unscaled inverse that overflows gives an infinite estimate and the warning, as in the Python package.
 Uniform normalization prevents engineering-unit changes from overflowing an otherwise usable inverse.
 The diagonally scaled stiffness has its own condition check.
 A condition above `1/f64::EPSILON` rejects that system because rounding can decide its displacement.
 A zero applied load does not bypass this check merely because it gives an exact zero residual.
 Stiffness contrasts that diagonal scaling removes can still pass, even with a large unscaled condition.
-This complete diagnostic requires more solves than selected lower-bound probes on large structures.
 
 `analyze_truss_with_options` accepts `TrussAnalysisOptions { keep_diagnostics: true }`.
 Its optional evidence includes elapsed time, sparse entry counts, individual backward errors, and the rigidity certificate.

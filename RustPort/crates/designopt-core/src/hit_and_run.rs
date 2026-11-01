@@ -1,4 +1,4 @@
-//! Hybrid hit-and-run and adaptive shell moves produce sampled feasible chains with explicit work evidence.
+//! Hybrid hit-and-run and adaptive shell moves produce sampled chains in an accepted region with explicit work evidence.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -82,8 +82,6 @@ pub struct HitAndRunOptions {
     pub thinning_normalize_dimensions: bool,
     /// Fixed distance settings. Statistical metrics require explicit variance or inverse covariance.
     pub thinning_distance_metric: DistanceMetric,
-    /// Hard cap on actual region-predicate sample rows. `None` leaves the finite algorithm budgets in control.
-    pub max_evaluations: Option<usize>,
     /// Retain evaluated model points, their labels, and every transition state.
     pub retain_history: bool,
 }
@@ -114,7 +112,6 @@ impl Default for HitAndRunOptions {
             line_search_tolerance: None,
             thinning_normalize_dimensions: true,
             thinning_distance_metric: DistanceMetric::Euclidean,
-            max_evaluations: None,
             retain_history: false,
         }
     }
@@ -125,8 +122,6 @@ impl Default for HitAndRunOptions {
 pub enum HitAndRunTermination {
     /// Every requested returned row was produced.
     SampleCountReached,
-    /// The predicate budget could not complete the current initialization or thinning group.
-    EvaluationBudgetExhausted,
     /// Bounded initialization found no accepted point.
     InitializationFailed,
 }
@@ -134,7 +129,7 @@ pub enum HitAndRunTermination {
 /// Proposal rule used for a recorded chain transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HitAndRunProposal {
-    /// Draw a point along a sampled feasible interval through the current state.
+    /// Draw a point along a sampled accepted interval through the current state.
     Directional,
     /// Propose a point on the current scaled sphere surface.
     BallWalkShell,
@@ -170,10 +165,10 @@ pub struct HitAndRunHistory {
     pub transitions: Vec<HitAndRunTransition>,
 }
 
-/// Returned feasible chain rows with counts, timing, and explicit partial-result signals.
+/// Returned accepted chain rows with counts, timing, and an explicit initialization signal.
 #[derive(Debug, Clone, Serialize)]
 pub struct HitAndRunResult {
-    /// Returned finite physical design rows. This can contain a completed prefix of the requested count.
+    /// Returned finite physical design rows. This is empty when initialization failed.
     pub samples: Array2<f64>,
     /// Latest accepted physical chain point, or unavailable when initialization did not succeed.
     pub current_point: Option<Array1<f64>>,
@@ -230,10 +225,12 @@ where
         .ok_or_else(|| {
             DesignOptError::InvalidInput("hit-and-run chain step count overflowed".into())
         })?;
-    if count > 0 && options.max_steps.is_some_and(|cap| required_steps > cap) {
+    if let Some(cap) = options.max_steps
+        && count > 0
+        && required_steps > cap
+    {
         return Err(DesignOptError::InvalidInput(format!(
-            "step limit exceeded: burn-in and thinning need {required_steps} chain steps, more than max_steps={}",
-            options.max_steps.unwrap()
+            "step limit exceeded: burn-in and thinning need {required_steps} chain steps, more than max_steps={cap}"
         )));
     }
     let metric =
@@ -246,7 +243,6 @@ where
         bounds,
         free,
         criterion,
-        budget: options.max_evaluations.unwrap_or(usize::MAX),
         evaluations: 0,
         calls: 0,
         points: options.retain_history.then(Vec::new),
@@ -257,9 +253,8 @@ where
     } else {
         initialize(&mut context, rng, options)?
     };
-    let mut termination = match initial {
+    let termination = match initial {
         InitialOutcome::NotFound => HitAndRunTermination::InitializationFailed,
-        InitialOutcome::Budget => HitAndRunTermination::EvaluationBudgetExhausted,
         _ => HitAndRunTermination::SampleCountReached,
     };
     let mut returned = Vec::<Array1<f64>>::new();
@@ -275,7 +270,7 @@ where
         if context.free.iter().all(|free| !free) {
             returned.resize(count, current.clone());
         } else {
-            'groups: for group in 0..=count {
+            for group in 0..=count {
                 let burn_in = group == 0;
                 let steps = if burn_in {
                     options.burn_in_steps
@@ -284,10 +279,6 @@ where
                 };
                 let mut thinning = Vec::new();
                 for _ in 0..steps {
-                    if context.remaining() == 0 {
-                        termination = HitAndRunTermination::EvaluationBudgetExhausted;
-                        break 'groups;
-                    }
                     let direction = unit_direction(&context.free, rng)?;
                     let shell = rng.random::<f64>() < options.ball_walk_probability;
                     let proposal = if shell {
@@ -305,26 +296,14 @@ where
                         proposal
                     } else {
                         let negative = direction.mapv(|value| -value);
-                        let Some(lower) = ray_endpoint(&mut context, &current, &negative, options)?
-                        else {
-                            termination = HitAndRunTermination::EvaluationBudgetExhausted;
-                            break 'groups;
-                        };
-                        let Some(upper) =
-                            ray_endpoint(&mut context, &current, &direction, options)?
-                        else {
-                            termination = HitAndRunTermination::EvaluationBudgetExhausted;
-                            break 'groups;
-                        };
+                        let lower = ray_endpoint(&mut context, &current, &negative, options)?;
+                        let upper = ray_endpoint(&mut context, &current, &direction, options)?;
                         let first = ray_point(&current, &negative, lower, &context.free);
                         let second = ray_point(&current, &direction, upper, &context.free);
                         let fraction = rng.random::<f64>();
                         &first * (1.0 - fraction) + &second * fraction
                     };
-                    let Some(accepted) = context.evaluate_one(&proposal)? else {
-                        termination = HitAndRunTermination::EvaluationBudgetExhausted;
-                        break 'groups;
-                    };
+                    let accepted = context.evaluate_one(&proposal)?;
                     let moved = accepted && proposal != current;
                     if accepted {
                         current = proposal;
@@ -483,7 +462,6 @@ struct CriterionContext<'a, F> {
     bounds: &'a DesignBox,
     free: Vec<bool>,
     criterion: &'a mut F,
-    budget: usize,
     evaluations: usize,
     calls: usize,
     points: Option<Vec<f64>>,
@@ -494,14 +472,9 @@ impl<F> CriterionContext<'_, F>
 where
     F: for<'a> FnMut(ArrayView2<'a, f64>) -> Result<Array1<bool>>,
 {
-    /// Return remaining predicate rows without counting out-of-box proposals as model work.
-    fn remaining(&self) -> usize {
-        self.budget.saturating_sub(self.evaluations)
-    }
-
     /// Test unit-coordinate rows, mapping only in-box rows to physical predicate inputs.
-    /// Return unavailable when the remaining budget cannot admit the complete in-box batch.
-    fn evaluate(&mut self, unit: ArrayView2<'_, f64>) -> Result<Option<Array1<bool>>> {
+    /// Out-of-box rows get the label false and are not counted as model work.
+    fn evaluate(&mut self, unit: ArrayView2<'_, f64>) -> Result<Array1<bool>> {
         let inside: Vec<usize> = unit
             .rows()
             .into_iter()
@@ -517,10 +490,7 @@ where
             .collect();
         let mut labels = Array1::from_elem(unit.nrows(), false);
         if inside.is_empty() {
-            return Ok(Some(labels));
-        }
-        if inside.len() > self.remaining() {
-            return Ok(None);
+            return Ok(labels);
         }
         let mut accepted_unit = Array2::zeros((inside.len(), self.bounds.dimension()));
         for (row, &index) in inside.iter().enumerate() {
@@ -542,14 +512,12 @@ where
             points.extend(physical.iter().copied());
             self.labels.extend(evaluated.iter().copied());
         }
-        Ok(Some(labels))
+        Ok(labels)
     }
 
-    /// Evaluate one unit-coordinate point within the remaining predicate-row budget.
-    fn evaluate_one(&mut self, point: &Array1<f64>) -> Result<Option<bool>> {
-        Ok(self
-            .evaluate(point.view().insert_axis(Axis(0)))?
-            .map(|labels| labels[0]))
+    /// Evaluate one unit-coordinate point.
+    fn evaluate_one(&mut self, point: &Array1<f64>) -> Result<bool> {
+        Ok(self.evaluate(point.view().insert_axis(Axis(0)))?[0])
     }
 }
 
@@ -557,7 +525,6 @@ where
 enum InitialOutcome {
     Found(Array1<f64>),
     NotFound,
-    Budget,
     Empty,
 }
 
@@ -590,17 +557,12 @@ where
                 .map(|free| if *free { 0.5 } else { 0.0 }),
         ))
     };
-    if let Some(point) = preferred {
-        match context.evaluate_one(&point)? {
-            Some(true) => return Ok(InitialOutcome::Found(point)),
-            None => return Ok(InitialOutcome::Budget),
-            Some(false) => {}
-        }
+    if let Some(point) = preferred
+        && context.evaluate_one(&point)?
+    {
+        return Ok(InitialOutcome::Found(point));
     }
-    let draws = options.initial_random_draws.min(context.remaining());
-    if draws == 0 {
-        return Ok(InitialOutcome::Budget);
-    }
+    let draws = options.initial_random_draws;
     let candidates =
         Array2::from_shape_fn((draws, context.bounds.dimension()), |(_, coordinate)| {
             if context.free[coordinate] {
@@ -609,28 +571,18 @@ where
                 0.0
             }
         });
-    let Some(labels) = context.evaluate(candidates.view())? else {
-        return Ok(InitialOutcome::Budget);
-    };
+    let labels = context.evaluate(candidates.view())?;
     if let Some(index) = labels.iter().position(|label| *label) {
         return Ok(InitialOutcome::Found(candidates.row(index).to_owned()));
-    }
-    if draws < options.initial_random_draws {
-        return Ok(InitialOutcome::Budget);
     }
     if context.free.iter().all(|free| !free) {
         return Ok(InitialOutcome::NotFound);
     }
     for _ in 0..options.initial_line_scans {
-        if context.remaining() == 0 {
-            return Ok(InitialOutcome::Budget);
-        }
         let start = candidates.row(rng.random_range(0..draws)).to_owned();
         let direction = unit_direction(&context.free, rng)?;
         let limit = box_ray_limit(&start, &direction);
-        let count = options
-            .initial_line_scan_grid_points
-            .min(context.remaining());
+        let count = options.initial_line_scan_grid_points;
         let mut points = Array2::zeros((count, context.bounds.dimension()));
         for row in 0..count {
             let fraction = if options.initial_line_scan_grid_points == 1 {
@@ -645,33 +597,28 @@ where
                 &context.free,
             ));
         }
-        let Some(labels) = context.evaluate(points.view())? else {
-            return Ok(InitialOutcome::Budget);
-        };
+        let labels = context.evaluate(points.view())?;
         if let Some(index) = labels.iter().position(|label| *label) {
             return Ok(InitialOutcome::Found(points.row(index).to_owned()));
-        }
-        if count < options.initial_line_scan_grid_points {
-            return Ok(InitialOutcome::Budget);
         }
     }
     Ok(InitialOutcome::NotFound)
 }
 
-/// Return a sampled accepted ray endpoint, or unavailable when predicate work exhausts its budget.
+/// Return a sampled accepted ray endpoint.
 /// Probes can miss nonconvex crossings. Returned steps do not certify the nearest boundary.
 fn ray_endpoint<F>(
     context: &mut CriterionContext<'_, F>,
     origin: &Array1<f64>,
     direction: &Array1<f64>,
     options: &HitAndRunOptions,
-) -> Result<Option<f64>>
+) -> Result<f64>
 where
     F: for<'a> FnMut(ArrayView2<'a, f64>) -> Result<Array1<bool>>,
 {
     let maximum = box_ray_limit(origin, direction);
     if maximum == 0.0 {
-        return Ok(Some(0.0));
+        return Ok(0.0);
     }
     let mut low = 0.0;
     let mut high = match options.line_search_first_search {
@@ -685,15 +632,12 @@ where
     let mut found = false;
     for probe in 0..=options.line_search_iterations {
         let point = ray_point(origin, direction, high, &context.free);
-        let Some(accepted) = context.evaluate_one(&point)? else {
-            return Ok(None);
-        };
-        if !accepted {
+        if !context.evaluate_one(&point)? {
             found = true;
             break;
         }
         if high >= maximum {
-            return Ok(Some(maximum));
+            return Ok(maximum);
         }
         low = high;
         high = match options.line_search_first_search {
@@ -705,7 +649,7 @@ where
         };
     }
     if !found {
-        return Ok(Some(maximum));
+        return Ok(maximum);
     }
     for _ in 0..options.line_search_iterations {
         if options
@@ -719,16 +663,13 @@ where
             break;
         }
         let point = ray_point(origin, direction, middle, &context.free);
-        let Some(accepted) = context.evaluate_one(&point)? else {
-            return Ok(None);
-        };
-        if accepted {
+        if context.evaluate_one(&point)? {
             low = middle;
         } else {
             high = middle;
         }
     }
-    Ok(Some(low))
+    Ok(low)
 }
 
 /// Calculate the nonnegative box-boundary step along a finite unit-coordinate direction.

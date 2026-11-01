@@ -123,17 +123,17 @@ pub enum LloydTermination {
 }
 
 impl LloydTermination {
-    /// Return the stable lowercase name of this completion or termination reason.
+    /// Return the stable hyphenated name of this completion or termination reason.
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::ToleranceSatisfied => "tolerance_satisfied",
-            Self::MaximumIterations => "maximum_iterations",
-            Self::MaximumGeometryWork => "maximum_geometry_work",
-            Self::MaximumVertices => "maximum_vertices",
-            Self::NoSamples => "no_samples",
-            Self::NoFreeCoordinates => "no_free_coordinates",
-            Self::DegenerateGeometry => "degenerate_geometry",
-            Self::NumericalGeometry => "numerical_geometry",
+            Self::ToleranceSatisfied => "tolerance-satisfied",
+            Self::MaximumIterations => "maximum-iterations",
+            Self::MaximumGeometryWork => "maximum-geometry-work",
+            Self::MaximumVertices => "maximum-vertices",
+            Self::NoSamples => "no-samples",
+            Self::NoFreeCoordinates => "no-free-coordinates",
+            Self::DegenerateGeometry => "degenerate-geometry",
+            Self::NumericalGeometry => "numerical-geometry",
         }
     }
 }

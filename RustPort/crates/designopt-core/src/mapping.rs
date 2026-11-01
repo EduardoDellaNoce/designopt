@@ -46,7 +46,7 @@ impl MappingResponse {
         &self.performance_measure
     }
 
-    /// Return sample-major physical-feasibility measures without copying them.
+    /// Return sample-major physical feasibility measures without copying them.
     pub fn physical_feasibility_measure(&self) -> &Array2<f64> {
         &self.physical_feasibility_measure
     }

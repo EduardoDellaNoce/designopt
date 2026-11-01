@@ -1,15 +1,13 @@
-//! Alternative box designs and budgeted rejection sampling retain explicit completion signals.
+//! Latin hypercube and full factorial box designs, and the result records of region sampling.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::time::Instant;
-
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::{Array1, Array2};
 use rand::{Rng, seq::SliceRandom};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use crate::{DesignBox, DesignOptError, Result, sample_box};
+use crate::{DesignBox, DesignOptError, Result};
 
 // RBT-07 (Rust Basics Teaching): Build a sampling work list.
 // validate_size(...)? continues with its Ok value or returns its error from this function.
@@ -93,43 +91,10 @@ pub fn sample_full_factorial(
     Ok(samples)
 }
 
-// RBT-08: Read defaults and missing evidence.
-// RejectionSamplingOptions::default() constructs the settings in its Default implementation.
+// RBT-08 (Rust Basics Teaching): Read optional evidence.
 // SamplingResult.history can hold Some(record) or None.
 // Rust represents this choice with Option<SamplingHistory>.
 // None means evidence is unavailable. Some with empty arrays still holds an available record.
-// SamplingTermination names why sampling stopped.
-// Exhausting a proposal budget can return an ordinary Ok result.
-
-/// Settings for uniform proposals followed by a supplied region-membership test.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RejectionSamplingOptions {
-    /// Maximum rows sent to one criterion call. Must be positive.
-    pub batch_size: usize,
-    /// Total proposal budget, including rejected and unused accepted rows.
-    pub max_proposals: usize,
-    /// Retain proposed points and their acceptance labels for later inspection.
-    pub retain_history: bool,
-}
-
-impl Default for RejectionSamplingOptions {
-    fn default() -> Self {
-        Self {
-            batch_size: 1024,
-            max_proposals: 1_000_000,
-            retain_history: false,
-        }
-    }
-}
-
-/// Ordinary rejection-sampling termination. Configuration and callback failures return errors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SamplingTermination {
-    /// The requested number of accepted rows was produced.
-    SampleCountReached,
-    /// The proposal budget ended before enough rows were accepted.
-    ProposalBudgetExhausted,
-}
 
 /// Optional evidence for all evaluated proposals, including rows unused after the target was reached.
 #[derive(Debug, Clone, Serialize)]
@@ -140,97 +105,20 @@ pub struct SamplingHistory {
     pub accepted: Array1<bool>,
 }
 
-/// Accepted design rows with counts, timing, and an explicit completion signal.
+/// Accepted design rows with work counts, timing, and optional proposal evidence.
+/// A result exists only when the requested number of rows was accepted.
 #[derive(Debug, Clone, Serialize)]
 pub struct SamplingResult {
-    /// Accepted rows, truncated to the target count. This can be a partial result.
+    /// Accepted rows in proposal order. The row count equals the requested count.
     pub samples: Array2<f64>,
     /// Total number of rows evaluated by the acceptance criterion.
     pub proposals: usize,
     /// Number of evaluated batches.
     pub batches: usize,
-    /// Reason sampling stopped.
-    pub termination: SamplingTermination,
     /// Total execution time in seconds.
     pub elapsed_seconds: f64,
     /// Optional proposal evidence.
     pub history: Option<SamplingHistory>,
-}
-
-/// Draw uniform box proposals and retain rows accepted by a mutable region criterion.
-///
-/// The criterion returns one Boolean per proposal row or a typed failure.
-/// Return accepted rows with counts and a completion signal. Exhausting the proposal budget is an ordinary partial result.
-/// A zero target succeeds without calling the criterion. A zero budget permits only this empty success.
-/// Rejection sampling is uniform on the accepted region when the criterion is deterministic and the region has positive volume.
-pub fn sample_rejection<F>(
-    bounds: &DesignBox,
-    count: usize,
-    rng: &mut impl Rng,
-    criterion: &mut F,
-    options: &RejectionSamplingOptions,
-) -> Result<SamplingResult>
-where
-    F: for<'a> FnMut(ArrayView2<'a, f64>) -> Result<Array1<bool>>,
-{
-    if options.batch_size == 0 {
-        return Err(DesignOptError::InvalidInput(
-            "rejection-sampling batch size must be positive".into(),
-        ));
-    }
-    let started = Instant::now();
-    let dimension = bounds.dimension();
-    let mut accepted = Vec::new();
-    let mut history_points = Vec::new();
-    let mut history_labels = Vec::new();
-    let mut proposals = 0;
-    let mut batches = 0;
-    let mut accepted_rows = 0;
-    while accepted_rows < count && proposals < options.max_proposals {
-        let batch_count = options.batch_size.min(options.max_proposals - proposals);
-        let batch = sample_box(bounds, batch_count, rng)?;
-        let labels = criterion(batch.view())?;
-        if labels.len() != batch_count {
-            return Err(DesignOptError::Evaluation(
-                "region criterion must return one label per proposal row".into(),
-            ));
-        }
-        proposals += batch_count;
-        batches += 1;
-        for (row, label) in batch.rows().into_iter().zip(labels.iter()) {
-            if *label && accepted_rows < count {
-                accepted.extend(row.iter().copied());
-                accepted_rows += 1;
-            }
-        }
-        if options.retain_history {
-            history_points.extend(batch.iter().copied());
-            history_labels.extend(labels.iter().copied());
-        }
-    }
-    let samples = Array2::from_shape_vec((accepted_rows, dimension), accepted)
-        .map_err(|error| DesignOptError::Numerical(error.to_string()))?;
-    let history = if options.retain_history {
-        Some(SamplingHistory {
-            proposals: Array2::from_shape_vec((proposals, dimension), history_points)
-                .map_err(|error| DesignOptError::Numerical(error.to_string()))?,
-            accepted: Array1::from_vec(history_labels),
-        })
-    } else {
-        None
-    };
-    Ok(SamplingResult {
-        samples,
-        proposals,
-        batches,
-        termination: if accepted_rows == count {
-            SamplingTermination::SampleCountReached
-        } else {
-            SamplingTermination::ProposalBudgetExhausted
-        },
-        elapsed_seconds: started.elapsed().as_secs_f64(),
-        history,
-    })
 }
 
 /// Reject matrix shapes whose byte count exceeds signed pointer range before allocation.

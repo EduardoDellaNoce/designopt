@@ -33,6 +33,10 @@ pub struct DeficitConversionPolicy {
     /// Permit observed range and absolute mean as automatic-scale fallbacks.
     /// These fallbacks make scales depend on the entire current sample batch.
     pub normalize_with_measure: bool,
+    /// Give every measure of positive infinity a deficit of positive infinity, whatever its limits.
+    /// Use this when a model returns positive infinity to mark a design that it rejected.
+    /// The default follows the limits: positive infinity then satisfies a lower-only requirement.
+    pub reject_positive_infinity: bool,
 }
 
 /// Owned signed deficits and the normalization factors used for one measure batch.
@@ -59,6 +63,7 @@ pub struct PreparedDeficitConversion {
     upper_weight: Array1<f64>,
     width: Option<usize>,
     normalize_with_measure: bool,
+    reject_positive_infinity: bool,
 }
 
 impl PreparedDeficitConversion {
@@ -78,7 +83,8 @@ impl PreparedDeficitConversion {
     /// Scalar-only settings also accept zero-column groups. Empty batches retain their declared shape.
     /// Normalize active-side differences, multiply positive deficits by weights, and divide nonpositive deficits.
     /// Keep the larger side deficit. Both inactive sides give negative infinity.
-    /// Ordinary conversion follows the limits for infinite measures. Mapping adapters preserve explicit model rejection separately.
+    /// Conversion follows the limits for infinite measures, unless `reject_positive_infinity` is set.
+    /// With that setting, every measure of positive infinity gives a deficit of positive infinity.
     /// Recover overflowing finite differences by subtracting normalized values instead.
     /// Unrepresentable finite results and positive-deficit underflow return numerical errors.
     pub fn convert(&self, measure: ArrayView2<'_, f64>) -> Result<DeficitConversion> {
@@ -161,6 +167,7 @@ impl PreparedDeficitConversion {
             upper_weight,
             width,
             normalize_with_measure: policy.normalize_with_measure,
+            reject_positive_infinity: policy.reject_positive_infinity,
         })
     }
 
@@ -201,6 +208,10 @@ impl PreparedDeficitConversion {
                 false,
             )?;
             *output = low.max(high);
+            if self.reject_positive_infinity && response == f64::INFINITY {
+                // Positive infinity is the model's rejection signal. It overrides every limit.
+                *output = f64::INFINITY;
+            }
             if response.is_finite()
                 && (self.lower[setting].is_finite() || self.upper[setting].is_finite())
                 && !output.is_finite()
@@ -276,8 +287,9 @@ pub fn finite_solver_residuals(
 /// For each active side, calculate `(lower - measure) / scale` or `(measure - upper) / scale`.
 /// Multiply positive deficits by their side weight. Divide nonpositive deficits by that weight.
 /// Return the larger side deficit. Nonpositive results satisfy the requirement.
-/// Both inactive sides produce negative infinity. Explicit rejection produces positive infinity.
-/// Ordinary conversion follows the limits for infinite measures. Mapping adapters separately preserve explicit model rejection.
+/// Both inactive sides produce negative infinity. A measure on the violating side of a finite limit produces positive infinity.
+/// Conversion follows the limits for infinite measures, unless `reject_positive_infinity` is set.
+/// With that setting, every measure of positive infinity gives a deficit of positive infinity.
 /// Skip inactive sides before arithmetic to avoid undefined infinity subtraction.
 /// Finite-input overflow and positive-deficit underflow return numerical errors.
 /// Prepare the current policy on every call. Mutable policy changes therefore take effect immediately.

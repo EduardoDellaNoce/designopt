@@ -2,7 +2,7 @@
 
 use designopt_core::{
     BoxRegionSamplingOptions, BoxSamplingMethod, DesignBox, DesignOptError, LatinHypercubeOptions,
-    SamplingTermination, sample_box_region,
+    sample_box_region,
 };
 use ndarray::{Array1, ArrayView2, array};
 use rand::{RngCore, SeedableRng};
@@ -42,10 +42,7 @@ fn latin_region_batches_keep_full_counts_and_separate_candidate_evidence() {
     )
     .unwrap();
     assert_eq!(calls, 2);
-    assert_eq!(
-        result.sampling.termination,
-        SamplingTermination::SampleCountReached
-    );
+    assert_eq!(result.sampling.samples.nrows(), 4);
     assert_eq!((result.sampling.proposals, result.sampling.batches), (8, 2));
     let history = result.sampling.history.unwrap();
     for (row, source) in [0, 1, 2, 4].into_iter().enumerate() {
@@ -65,7 +62,7 @@ fn latin_region_batches_keep_full_counts_and_separate_candidate_evidence() {
     }
 }
 
-/// Empty batches use no randomness, exhaustion keeps a partial result, and callback failures retain their category.
+/// Empty targets use no randomness, exhausted limits raise errors without a partial sample, and callback failures retain their category.
 #[test]
 fn box_region_budgets_and_empty_targets_preserve_truthful_signals() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -93,21 +90,26 @@ fn box_region_budgets_and_empty_targets_preserve_truthful_signals() {
         &BoxSamplingMethod::Uniform,
         &BoxRegionSamplingOptions {
             max_iterations: 2,
-            retain_history: true,
             ..Default::default()
         },
-    )
-    .unwrap();
-    assert_eq!(
-        exhausted.sampling.termination,
-        SamplingTermination::ProposalBudgetExhausted
     );
-    assert_eq!(exhausted.sampling.samples.dim(), (0, 1));
-    assert_eq!(
-        (exhausted.sampling.proposals, exhausted.sampling.batches),
-        (6, 2)
+    assert!(
+        matches!(exhausted, Err(DesignOptError::Numerical(message)) if message.starts_with("maximum iterations reached"))
     );
-    assert_eq!(exhausted.sampling.history.unwrap().accepted.len(), 6);
+    let capped = sample_box_region(
+        &bounds,
+        3,
+        &mut rng,
+        Some(&mut reject),
+        &BoxSamplingMethod::Uniform,
+        &BoxRegionSamplingOptions {
+            max_proposals: Some(4),
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(capped, Err(DesignOptError::Numerical(message)) if message.starts_with("proposal limit reached"))
+    );
     let mut failed =
         |_: ArrayView2<'_, f64>| Err(DesignOptError::Numerical("callback detail".into()));
     assert!(

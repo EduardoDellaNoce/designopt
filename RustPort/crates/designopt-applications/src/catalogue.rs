@@ -11,7 +11,7 @@ use designopt_regions::{
 use ndarray::{Array1, Array2, ArrayView2};
 use serde::Serialize;
 
-/// The five component interfaces in physical-feasibility and fleet-cost column order.
+/// The five component interfaces in physical feasibility and fleet-cost column order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum QuadrotorComponent {
     /// Motor speed constant `[rpm/V]`, maximum current `[A]`, and mass `[g]`.

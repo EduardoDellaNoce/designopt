@@ -1,9 +1,8 @@
 //! Analytic differential equations protect integration order, coupling, input holds, and budgets.
 
 use designopt_core::{
-    AuxiliaryOutputPolicy, IntegrationOptions, IntegrationTermination, OdeEvaluation,
-    RungeKuttaMethod, RungeKuttaTableau, integrate_ode_runge_kutta,
-    integrate_ode_runge_kutta_with_outputs,
+    AuxiliaryOutputPolicy, IntegrationOptions, OdeEvaluation, RungeKuttaMethod, RungeKuttaTableau,
+    integrate_ode_runge_kutta, integrate_ode_runge_kutta_with_outputs,
 };
 
 /// Auxiliary outputs use stored state/time and the input at that exact row, including single-time requests.
@@ -106,29 +105,14 @@ fn fourth_order_resolves_a_coupled_oscillator() {
     assert_eq!(result.evaluations, 400);
 }
 
-/// Budget termination returns complete intervals; malformed tableaux and model outputs fail explicitly.
+/// Malformed tableaux and model outputs fail explicitly.
 #[test]
-fn integration_budget_and_validation_produce_truthful_results() {
+fn integration_validation_rejects_malformed_tableaux_and_outputs() {
     let mut constant = |_: ArrayView1<'_, f64>, _: ArrayView1<'_, f64>, _: f64| Ok(array![1.0]);
     let options = IntegrationOptions {
         method: RungeKuttaMethod::FourthOrder,
-        max_evaluations: Some(5),
         ..Default::default()
     };
-    let result = integrate_ode_runge_kutta(
-        &mut constant,
-        array![0.0, 0.5, 1.0].view(),
-        array![0.0].view(),
-        None,
-        &options,
-    )
-    .unwrap();
-    assert_eq!(
-        result.termination,
-        IntegrationTermination::EvaluationBudgetExhausted
-    );
-    assert_eq!(result.times, array![0.0, 0.5]);
-    assert_eq!(result.evaluations, 4);
     assert!(RungeKuttaTableau::new(array![[1.0]], array![1.0], array![1.0]).is_err());
     assert!(
         RungeKuttaTableau::new(

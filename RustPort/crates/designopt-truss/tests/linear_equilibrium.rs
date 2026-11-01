@@ -4,9 +4,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_truss::{
-    ConditionEstimateKind, TrussAnalysisOptions, TrussError, TrussGeometry, TrussModel,
-    analyze_truss, analyze_truss_with_options, prepare_truss_geometry,
-    prescribed_displacements_from_mask, truss_strain, truss_stress,
+    TrussAnalysisOptions, TrussError, TrussGeometry, TrussModel, analyze_truss,
+    analyze_truss_with_options, prepare_truss_geometry, prescribed_displacements_from_mask,
+    truss_strain, truss_stress,
 };
 use nalgebra::{DMatrix, DVector};
 use ndarray::{Array1, Array2, array};
@@ -54,12 +54,7 @@ fn axial_loads_and_support_settlement_give_analytic_responses() {
         close(result.conditioning_estimate, 1.0, 1e-14);
         assert!(result.equilibrium_backward_error <= 1e-8);
         assert!(!result.conditioning_warning);
-        assert_eq!(
-            result.condition_estimate_kind,
-            ConditionEstimateKind::ExactOneNorm
-        );
         let diagnostic = result.diagnostics.unwrap();
-        assert_eq!(diagnostic.refinement_steps, 1);
         assert_eq!(diagnostic.rigidity.free_coordinates, 1);
         assert!(!diagnostic.rigidity_reused);
     }
@@ -292,10 +287,6 @@ fn long_chain_uses_updated_element_properties_and_sparse_storage() {
         close(*force, 1.0, 2e-10);
     }
     close(response.reactions[[0, 0]], -1.0, 2e-10);
-    assert_eq!(
-        response.condition_estimate_kind,
-        ConditionEstimateKind::ExactOneNorm
-    );
     let diagnostics = response.diagnostics.unwrap();
     assert!(diagnostics.stiffness_nonzeros <= 3 * nodes);
     assert!(diagnostics.rigidity.compatibility_nonzeros <= 2 * nodes);
