@@ -333,12 +333,11 @@ def solve_brachistochrone(
     with the reconstructed endpoint errors ``e`` and the distances ``d = [x, y]``. The cycloid
     is homogeneous in the endpoint: scaling ``x`` and ``y`` by ``c`` scales ``r`` by ``c`` and
     keeps ``theta``, so each error scales by ``c`` too. A test relative to each distance
-    therefore does not depend on the length unit. The default certifies each coordinate
-    to 1e-8 of itself. Beyond an aspect ratio ``y/x`` or ``x/y`` of about 1e14, double
-    precision cannot resolve the smaller coordinate to this accuracy, and the solve raises
-    ``RuntimeError``. A tighter tolerance can reject less extreme aspect ratios. The
-    acceptance test applies a
-    per-coordinate rule.
+    therefore does not depend on the length unit. The default checks each coordinate
+    to 1e-8 of itself. Extreme aspect ratios can leave a coordinate unresolved because
+    of angle rounding or the chosen root tolerances. The independent endpoint check
+    then raises ``RuntimeError``. A tighter endpoint tolerance can reject less extreme
+    aspect ratios. The threshold depends on the endpoint and solver settings.
     """
 
     distances = _vector([horizontal_distance, vertical_distance], size=2, name="endpoint distances")
