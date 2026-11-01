@@ -335,6 +335,26 @@ Use [PATTERN_SEARCH.md](PATTERN_SEARCH.md) for `pattern_search_with_constraints`
 Optional randomized polling uses a reproducible seed instead of Python's default fresh generator.
 Mesh convergence also requires an unsuccessful complete poll, even when the initial mesh already meets tolerance.
 
+## Benchmark study metadata
+
+`benchmarks::get_benchmark` returns a shared immutable `BenchmarkDefinition`.
+Its bounds and response limits describe the study. Its callback evaluates designs without clipping them to those bounds.
+`regime` states whether the study classifies requirements or explores an all-good response shape.
+An all-good study has no separating requirement boundary in its stated design domain.
+This label does not change the response formula or provide an optimization certificate.
+
+`BenchmarkRegime::RequirementClassification` has the stable name `requirement-classification`.
+`BenchmarkRegime::AllGoodShapeOnly` has the stable name `all-good-shape-only`.
+Entries with unbounded response limits use the all-good regime.
+`Levy-2` also states this regime explicitly, although it has a finite response limit.
+
+`output_names` and `output_units` contain one string per response column, in callback order.
+Ordinary entries use `Output 1`, `Output 2`, and so on, with `dimensionless` units.
+Both micro-actuator entries name `Pull-in displacement` in `micrometer` and `Pull-in voltage` in `V`.
+Clone a definition to edit a local copy. Its `validate` method checks aligned bounds, roles, and output metadata widths.
+The native benchmark catalogue is not currently exposed through the Python, C++, or Julia bindings.
+Their existing individual benchmark functions keep their current contracts.
+
 ## Local qualification
 
 Use the installed Rust compiler and the environment in `../../PORTING.md`.

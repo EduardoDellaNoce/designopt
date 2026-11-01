@@ -913,6 +913,29 @@ impl BenchmarkFunction {
     }
 }
 
+/// State whether a benchmark study classifies requirements or explores an all-good response shape.
+///
+/// An all-good study has no separating requirement boundary in its stated design domain.
+/// The regime describes the study. It does not change the formula or clip evaluated designs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BenchmarkRegime {
+    /// The study compares responses with its configured requirements.
+    RequirementClassification,
+    /// Every design in the stated domain is good; the study explores the response shape only.
+    AllGoodShapeOnly,
+}
+
+impl BenchmarkRegime {
+    /// Return the stable study name used in benchmark metadata.
+    /// Both variants return a fixed nonempty string without allocating or changing the study.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RequirementClassification => "requirement-classification",
+            Self::AllGoodShapeOnly => "all-good-shape-only",
+        }
+    }
+}
+
 /// Describe a named benchmark study with original search bounds, response limits, and coordinate roles.
 /// Desired limits describe a design task, not a known function minimum. Metadata does not clip inputs.
 /// Shared registry records are immutable. Clone a record to change an independent local copy.
@@ -934,10 +957,16 @@ pub struct BenchmarkDefinition {
     pub desired_output_upper_limit: Array1<f64>,
     /// One flag per design coordinate. True identifies a compensation coordinate in the A space.
     pub compensation_is_a_space: Vec<bool>,
+    /// Whether the stated task classifies requirements or explores an all-good response shape.
+    pub regime: BenchmarkRegime,
+    /// One human-readable name per response column, in the callback's output order.
+    pub output_names: Vec<String>,
+    /// One unit label per response column. A response without physical units is dimensionless.
+    pub output_units: Vec<String>,
 }
 
 impl BenchmarkDefinition {
-    /// Validate finite ordered design bounds, paired non-NaN response limits, and coordinate roles.
+    /// Validate ordered design bounds, response limits, coordinate roles, and output metadata widths.
     /// Return successful validation or an input error. The callback's formula validates evaluation inputs.
     /// Public local copies can be modified; call this method again to check such changes.
     pub fn validate(&self) -> Result<()> {
@@ -956,12 +985,14 @@ impl BenchmarkDefinition {
                 .any(|(a, b)| !a.is_finite() || !b.is_finite() || a > b)
             || out_lower.is_empty()
             || out_lower.len() != out_upper.len()
+            || self.output_names.len() != out_lower.len()
+            || self.output_units.len() != out_lower.len()
             || out_lower
                 .iter()
                 .zip(out_upper)
                 .any(|(a, b)| a.is_nan() || b.is_nan() || a > b)
         {
-            return Err(DesignOptError::InvalidInput("benchmark metadata requires named, aligned, ordered bounds, response limits, and coordinate roles".into()));
+            return Err(DesignOptError::InvalidInput("benchmark metadata requires named, aligned, ordered bounds, response limits, coordinate roles, and output metadata".into()));
         }
         Ok(())
     }
@@ -1011,6 +1042,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![3.0]),
             desired_output_upper_limit: Array1::from_vec(vec![6.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Ackley-10-RegularLimits".into(),
@@ -1027,6 +1061,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             compensation_is_a_space: vec![
                 true, true, true, true, true, false, false, false, false, false,
             ],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Ackley-10-WavyLimits".into(),
@@ -1043,6 +1080,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             compensation_is_a_space: vec![
                 true, true, true, true, true, false, false, false, false, false,
             ],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Beale".into(),
@@ -1053,6 +1093,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![20.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Bohachevsky1".into(),
@@ -1063,6 +1106,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![500.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Bohachevsky2".into(),
@@ -1073,6 +1119,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![1000.0]),
             desired_output_upper_limit: Array1::from_vec(vec![f64::INFINITY]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Bohachevsky3".into(),
@@ -1083,6 +1132,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![500.0]),
             desired_output_upper_limit: Array1::from_vec(vec![1000.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Booth".into(),
@@ -1093,6 +1145,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![100.0]),
             compensation_is_a_space: vec![false, true],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Branin".into(),
@@ -1103,6 +1158,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![10.0]),
             desired_output_upper_limit: Array1::from_vec(vec![20.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Bukin6".into(),
@@ -1113,6 +1171,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![10.0]),
             desired_output_upper_limit: Array1::from_vec(vec![40.0]),
             compensation_is_a_space: vec![false, true],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Colville".into(),
@@ -1123,6 +1184,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![100000.0]),
             desired_output_upper_limit: Array1::from_vec(vec![200000.0]),
             compensation_is_a_space: vec![true, false, true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "CrossInTray".into(),
@@ -1133,6 +1197,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![-1.6]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Dejong5".into(),
@@ -1143,6 +1210,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![100.0]),
             desired_output_upper_limit: Array1::from_vec(vec![400.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "DixonPrice-2".into(),
@@ -1153,6 +1223,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![20.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "DixonPrice-10".into(),
@@ -1169,6 +1242,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             compensation_is_a_space: vec![
                 true, true, true, true, true, false, false, false, false, false,
             ],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "DropWave".into(),
@@ -1179,6 +1255,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![-0.5]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Easom".into(),
@@ -1189,6 +1268,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![-0.6]),
             desired_output_upper_limit: Array1::from_vec(vec![-0.4]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Eggholder".into(),
@@ -1199,6 +1281,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![0.0]),
             desired_output_upper_limit: Array1::from_vec(vec![f64::INFINITY]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "ForresterEtAl2008".into(),
@@ -1209,6 +1294,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![0.0]),
             desired_output_upper_limit: Array1::from_vec(vec![5.0]),
             compensation_is_a_space: vec![true],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "GoldsteinPrice".into(),
@@ -1219,6 +1307,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![500.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "GramacyLee2012".into(),
@@ -1229,6 +1320,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![-2.0]),
             desired_output_upper_limit: Array1::from_vec(vec![2.0]),
             compensation_is_a_space: vec![true],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Griewank-2".into(),
@@ -1239,6 +1333,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![1.5]),
             desired_output_upper_limit: Array1::from_vec(vec![f64::INFINITY]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Hartman3".into(),
@@ -1249,6 +1346,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![-0.7]),
             desired_output_upper_limit: Array1::from_vec(vec![-0.3]),
             compensation_is_a_space: vec![true, true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Hartman4".into(),
@@ -1259,6 +1359,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![-0.7]),
             desired_output_upper_limit: Array1::from_vec(vec![-0.3]),
             compensation_is_a_space: vec![true, true, false, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Hartman6".into(),
@@ -1269,6 +1372,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![-0.3]),
             desired_output_upper_limit: Array1::from_vec(vec![-0.1]),
             compensation_is_a_space: vec![true, true, true, false, false, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "HolderTable".into(),
@@ -1279,6 +1385,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![-10.0]),
             desired_output_upper_limit: Array1::from_vec(vec![-5.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Langermann-2".into(),
@@ -1289,6 +1398,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![-1.0]),
             desired_output_upper_limit: Array1::from_vec(vec![f64::INFINITY]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Levy-2".into(),
@@ -1299,6 +1411,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![134822.0]),
             compensation_is_a_space: vec![false, true],
+            regime: BenchmarkRegime::AllGoodShapeOnly,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Levy13".into(),
@@ -1309,6 +1424,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![50.0]),
             desired_output_upper_limit: Array1::from_vec(vec![110.0]),
             compensation_is_a_space: vec![false, true],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Matyas".into(),
@@ -1319,6 +1437,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![5.0]),
             desired_output_upper_limit: Array1::from_vec(vec![10.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "McCormick".into(),
@@ -1329,6 +1450,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![3.0]),
             desired_output_upper_limit: Array1::from_vec(vec![10.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Michalewicz-2".into(),
@@ -1339,6 +1463,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![-0.6]),
             desired_output_upper_limit: Array1::from_vec(vec![f64::INFINITY]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Peaks".into(),
@@ -1349,6 +1476,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![-2.0]),
             desired_output_upper_limit: Array1::from_vec(vec![2.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Perm0DB-2".into(),
@@ -1359,6 +1489,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![500.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "PermDB-2".into(),
@@ -1369,6 +1502,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![40.0]),
             desired_output_upper_limit: Array1::from_vec(vec![60.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Powell-4".into(),
@@ -1379,6 +1515,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![f64::INFINITY]),
             compensation_is_a_space: vec![true, true, false, false],
+            regime: BenchmarkRegime::AllGoodShapeOnly,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "PowerSum-4".into(),
@@ -1389,6 +1528,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![f64::INFINITY]),
             compensation_is_a_space: vec![true, false, true, false],
+            regime: BenchmarkRegime::AllGoodShapeOnly,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Rastrigin-2".into(),
@@ -1399,6 +1541,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![40.0]),
             desired_output_upper_limit: Array1::from_vec(vec![50.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Rosenbrock-2".into(),
@@ -1409,6 +1554,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![1000.0]),
             desired_output_upper_limit: Array1::from_vec(vec![20000.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "RotatedHyperEllipsoid-2".into(),
@@ -1419,6 +1567,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![2000.0]),
             desired_output_upper_limit: Array1::from_vec(vec![4000.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Schaffer2".into(),
@@ -1429,6 +1580,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![0.3]),
             desired_output_upper_limit: Array1::from_vec(vec![0.6]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Schaffer4".into(),
@@ -1439,6 +1593,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![f64::INFINITY]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::AllGoodShapeOnly,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Schwefel-2".into(),
@@ -1449,6 +1606,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![836.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Shekel".into(),
@@ -1459,6 +1619,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![-8.0]),
             desired_output_upper_limit: Array1::from_vec(vec![-5.0]),
             compensation_is_a_space: vec![true, true, false, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Shubert".into(),
@@ -1469,6 +1632,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![-6.0]),
             desired_output_upper_limit: Array1::from_vec(vec![-2.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "SixHumpCamel".into(),
@@ -1479,6 +1645,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![5.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Sphere-2".into(),
@@ -1489,6 +1658,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![50.0]),
             desired_output_upper_limit: Array1::from_vec(vec![100.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "StyblinskiTang-2".into(),
@@ -1499,6 +1671,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![-50.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "SumOfDifferentPowers-2".into(),
@@ -1509,6 +1684,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![200.0]),
             desired_output_upper_limit: Array1::from_vec(vec![400.0]),
             compensation_is_a_space: vec![false, true],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "SumSquares-2".into(),
@@ -1519,6 +1697,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![150.0]),
             desired_output_upper_limit: Array1::from_vec(vec![f64::INFINITY]),
             compensation_is_a_space: vec![false, true],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "ThreeHumpCamel".into(),
@@ -1529,6 +1710,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![0.5]),
             desired_output_upper_limit: Array1::from_vec(vec![1.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Trid-2".into(),
@@ -1539,6 +1723,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![10.0]),
             desired_output_upper_limit: Array1::from_vec(vec![f64::INFINITY]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "Zakharov-2".into(),
@@ -1549,6 +1736,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![100.0]),
             compensation_is_a_space: vec![false, true],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into()],
+            output_units: vec!["dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "TridZakharov".into(),
@@ -1559,6 +1749,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![10.0, f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![f64::INFINITY, 100.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into(), "Output 2".into()],
+            output_units: vec!["dimensionless".into(), "dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "GoldsteinPriceThreeHumpCamel".into(),
@@ -1569,6 +1762,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![f64::NEG_INFINITY, 0.5]),
             desired_output_upper_limit: Array1::from_vec(vec![500.0, 1.0]),
             compensation_is_a_space: vec![true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into(), "Output 2".into()],
+            output_units: vec!["dimensionless".into(), "dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "ColvilleDixonPrice".into(),
@@ -1579,6 +1775,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![100000.0, f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![200000.0, 2000.0]),
             compensation_is_a_space: vec![true, true, false, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Output 1".into(), "Output 2".into()],
+            output_units: vec!["dimensionless".into(), "dimensionless".into()],
         },
         BenchmarkDefinition {
             key: "MicroActuator3D".into(),
@@ -1589,6 +1788,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![1.0, f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![f64::INFINITY, 100.0]),
             compensation_is_a_space: vec![true, true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Pull-in displacement".into(), "Pull-in voltage".into()],
+            output_units: vec!["micrometer".into(), "V".into()],
         },
         BenchmarkDefinition {
             key: "MicroActuator4D".into(),
@@ -1599,6 +1801,9 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             desired_output_lower_limit: Array1::from_vec(vec![1.0, f64::NEG_INFINITY]),
             desired_output_upper_limit: Array1::from_vec(vec![f64::INFINITY, 100.0]),
             compensation_is_a_space: vec![true, true, false, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec!["Pull-in displacement".into(), "Pull-in voltage".into()],
+            output_units: vec!["micrometer".into(), "V".into()],
         },
     ]
 });

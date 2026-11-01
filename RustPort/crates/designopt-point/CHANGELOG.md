@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add benchmark study `regime`, `output_names`, and `output_units` metadata without changing formulas or search limits.
+  State the all-good regime explicitly for `Levy-2` and entries with unbounded response limits.
+  Name the micro-actuator displacement and voltage columns with their physical units.
+  Validate output metadata widths and keep catalogue records native; no new binding exports are added.
+
 - Report failed elastic SLP subproblems as `NumericalError` while retaining the complete inner result.
   Preserve the last accepted observation and keep inner work limits separate from the outer evaluation budget.
 - Include bound-width coordinate scales in simplex final primal-feasibility allowances.

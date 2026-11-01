@@ -66,7 +66,8 @@ fn ackley_and_branin_accept_finite_configurable_coefficients() {
 }
 
 #[test]
-/// Registry metadata retains study limits and coordinate roles without clipping function inputs.
+/// Registry metadata retains study limits, output meanings, and regimes without changing formulas.
+/// The checks protect all-good task labels and physical actuator units from becoming implicit.
 fn registry_metadata_preserves_limits_roles_and_direct_evaluation() {
     for definition in BENCHMARK_REGISTRY.iter() {
         definition.validate().unwrap();
@@ -85,6 +86,20 @@ fn registry_metadata_preserves_limits_roles_and_direct_evaluation() {
         ndarray::array![100.0]
     );
     assert_eq!(sphere_study.compensation_is_a_space, vec![true, false]);
+    assert_eq!(
+        sphere_study.regime,
+        BenchmarkRegime::RequirementClassification
+    );
+    assert_eq!(sphere_study.output_names, vec!["Output 1"]);
+    assert_eq!(sphere_study.output_units, vec!["dimensionless"]);
+    let levy_study = get_benchmark("Levy-2").unwrap();
+    assert_eq!(levy_study.regime, BenchmarkRegime::AllGoodShapeOnly);
+    assert!(levy_study.desired_output_upper_limit[0].is_finite());
+    assert_eq!(levy_study.regime.as_str(), "all-good-shape-only");
+    assert_eq!(
+        get_benchmark("Powell-4").unwrap().regime,
+        BenchmarkRegime::AllGoodShapeOnly
+    );
     assert_eq!(
         sphere_study
             .function
@@ -109,11 +124,23 @@ fn registry_metadata_preserves_limits_roles_and_direct_evaluation() {
         actuator.desired_output_lower_limit,
         ndarray::array![1.0, f64::NEG_INFINITY]
     );
+    for key in ["MicroActuator3D", "MicroActuator4D"] {
+        let actuator_study = get_benchmark(key).unwrap();
+        assert_eq!(
+            actuator_study.output_names,
+            vec!["Pull-in displacement", "Pull-in voltage"]
+        );
+        assert_eq!(actuator_study.output_units, vec!["micrometer", "V"]);
+    }
     assert!(get_benchmark("sphere-2").is_err());
     let mut local_copy = sphere_study.clone();
     local_copy.compensation_is_a_space.pop();
     assert!(local_copy.validate().is_err());
     assert_eq!(sphere_study.compensation_is_a_space.len(), 2);
+    let mut local_copy = sphere_study.clone();
+    local_copy.output_units.clear();
+    assert!(local_copy.validate().is_err());
+    assert_eq!(sphere_study.output_units, vec!["dimensionless"]);
     let x = ndarray::array![[1.0f64, 1.2]];
     let expected = -x
         .row(0)
